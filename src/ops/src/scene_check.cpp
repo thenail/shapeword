@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 
@@ -26,7 +27,12 @@ constexpr std::size_t kCastBudget = 3000000;
 struct Shape {
     const Object* object = nullptr;
     std::shared_ptr<const Mesh> mesh;
-    std::shared_ptr<const Bvh> bvh;
+    // Its triangles indexed, made on first use: many shapes are never hit by a ray at all.
+    const Bvh& tree() const {
+        if (!bvh) bvh = mesh_bvh(mesh);
+        return *bvh;
+    }
+    mutable std::shared_ptr<const Bvh> bvh;
     glm::mat4 world{1.0f};
     glm::mat4 inverse{1.0f};
     Bounds bounds;  // world box
@@ -65,7 +71,7 @@ struct Checker {
         const glm::vec3 o(s.inverse * glm::vec4(origin, 1.0f));
         const glm::vec3 d(s.inverse * glm::vec4(direction, 0.0f));  // not unit: t stays in world units
         Hit hit;
-        if (!s.bvh->intersect({o, d, max_distance}, hit)) return false;
+        if (!s.tree().intersect({o, d, max_distance}, hit)) return false;
         const std::array<glm::vec3, 3> c = corners(s, hit.triangle);
         const glm::vec3 n = glm::cross(c[1] - c[0], c[2] - c[0]);
         const float length = glm::length(n);
@@ -142,6 +148,45 @@ std::string direction_text(const glm::vec3& n) {
     return text;
 }
 
+// The world box of a mesh's points under a transform.
+Bounds world_bounds(const Mesh& m, const glm::mat4& w) {
+    const glm::mat3 r(w);
+    const glm::vec3 t(w[3]);
+    glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
+    for (const glm::vec3& p : m.positions) {
+        const glm::vec3 q = r * p + t;
+        lo = glm::min(lo, q);
+        hi = glm::max(hi, q);
+    }
+    Bounds b;
+    if (!m.positions.empty()) b = Bounds{lo, hi, false};
+    return b;
+}
+
+// A world box seen from a shape's own space: the box around its corners, which holds every point of it.
+Bounds local_box(const Shape& s, const Bounds& world_box) {
+    Bounds b;
+    for (int k = 0; k < 8; ++k) {
+        const glm::vec3 p((k & 1) ? world_box.max.x : world_box.min.x, (k & 2) ? world_box.max.y : world_box.min.y,
+                          (k & 4) ? world_box.max.z : world_box.min.z);
+        b.expand(glm::vec3(s.inverse * glm::vec4(p, 1.0f)));
+    }
+    return b;
+}
+
+// How much a transform scales areas, when it scales every direction alike (turns and a uniform
+// scale): then a mesh's area is its own area times this. Zero for any other transform.
+float similarity_area_scale(const glm::mat4& w) {
+    const glm::mat3 r(w);
+    const float a = glm::dot(r[0], r[0]), b = glm::dot(r[1], r[1]), c = glm::dot(r[2], r[2]);
+    const float e = 1e-5f * std::max({a, b, c});
+    if (std::abs(a - b) > e || std::abs(a - c) > e || std::abs(glm::dot(r[0], r[1])) > e || std::abs(glm::dot(r[0], r[2])) > e ||
+        std::abs(glm::dot(r[1], r[2])) > e) {
+        return 0.0f;
+    }
+    return a;
+}
+
 // A point spread evenly over a triangle for sample i of n (a fixed, well spread sequence).
 glm::vec3 triangle_point(const std::array<glm::vec3, 3>& c, int i, int n) {
     if (n == 1) return (c[0] + c[1] + c[2]) / 3.0f;
@@ -160,12 +205,17 @@ float coplanar_area(Checker& ck, const Shape& a, const Shape& b, const std::vect
     Bounds region = b.bounds;
     region.min -= glm::vec3(ck.tol * 4.0f);
     region.max += glm::vec3(ck.tol * 4.0f);
-    const Mesh& m = *a.mesh;
-    const std::size_t count = m.triangle_count();
-    // The triangles of `a` near `b`, and their total area: about 256 samples spread over it.
+    // The triangles of `a` near `b`, and their total area: about 256 samples spread over it. A box
+    // in a's own space around the region skips most of them before they are moved into the world.
+    Bounds own = local_box(a, region);
+    const glm::vec3 slack = (own.max - own.min) * 1e-5f + glm::vec3(1e-7f);
+    own.min -= slack;
+    own.max += slack;
+    std::vector<std::uint32_t> candidates;
+    a.tree().overlapping(own.min, own.max, candidates);
     std::vector<std::size_t> near;
     float total = 0.0f;
-    for (std::size_t t = 0; t < count; ++t) {
+    for (const std::uint32_t t : candidates) {
         const std::array<glm::vec3, 3> c = ck.corners(a, t);
         Bounds tb;
         for (const glm::vec3& p : c) tb.expand(p);
@@ -273,10 +323,9 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         Shape s;
         s.object = &o;
         s.mesh = mesh;
-        s.bvh = mesh_bvh(mesh);
         s.world = world[i];
         s.inverse = glm::inverse(world[i]);
-        for (const glm::vec3& p : mesh->positions) s.bounds.expand(glm::vec3(world[i] * glm::vec4(p, 1.0f)));
+        s.bounds = world_bounds(*mesh, world[i]);
         all.expand(s.bounds);
         ck.shapes.push_back(std::move(s));
     }
@@ -308,8 +357,22 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
     }
 
     std::vector<float> areas(ck.shapes.size(), -1.0f);
+    std::unordered_map<const Mesh*, float> own_areas;  // copies of one mesh, turned and scaled alike
     const auto area_of = [&](std::size_t i) {
-        if (areas[i] < 0.0f) areas[i] = surface_area(ck, ck.shapes[i]);
+        if (areas[i] >= 0.0f) return areas[i];
+        const Shape& s = ck.shapes[i];
+        const float scale = similarity_area_scale(s.world);
+        if (scale > 0.0f) {
+            auto it = own_areas.find(s.mesh.get());
+            if (it == own_areas.end()) {
+                Shape own = s;
+                own.world = glm::mat4(1.0f);
+                it = own_areas.emplace(s.mesh.get(), surface_area(ck, own)).first;
+            }
+            areas[i] = it->second * scale;
+        } else {
+            areas[i] = surface_area(ck, s);
+        }
         return areas[i];
     };
 
@@ -378,6 +441,9 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
     for (std::size_t i = 0; i < ck.shapes.size() && result.issues.size() < max_issues; ++i) {
         const Shape& a = ck.shapes[i];
         if (hidden[i]) continue;
+        // Resting on or leaning against something: nothing to look for. Anything that close is a
+        // neighbor already.
+        if (std::any_of(neighbors[i].begin(), neighbors[i].end(), [&](const Shape* b) { return overlap(a.bounds, b->bounds, ck.tol); })) continue;
         // Its lowest points.
         std::vector<glm::vec3> low;
         const float band = std::max(ck.tol, a.bounds.size().z * 0.02f);
@@ -467,6 +533,23 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
     for (std::size_t i = 0; i < ck.shapes.size() && result.issues.size() < max_issues; ++i) {
         const Shape& a = ck.shapes[i];
         if (hidden[i] || neighbors[i].empty()) continue;
+        const float depth = std::max(0.02f, 0.25f * a.bounds.size().z);
+        const ObjectId family = family_of(scene, *a.object);
+        // Neighbors that could cover it: not glass (water over a riverbed is fine), not part of the
+        // same thing (a trunk in its own crown), over its footprint and reaching above its lowest
+        // top face by more than the depth.
+        std::vector<const Shape*> covers;
+        for (const Shape* other : neighbors[i]) {
+            if (other->object->material.transmission > 0.5f) continue;
+            if (other->bounds.max.z < a.bounds.min.z + depth) continue;
+            if (other->bounds.max.x < a.bounds.min.x - ck.tol || other->bounds.min.x > a.bounds.max.x + ck.tol ||
+                other->bounds.max.y < a.bounds.min.y - ck.tol || other->bounds.min.y > a.bounds.max.y + ck.tol) {
+                continue;
+            }
+            if (family_of(scene, *other->object) == family) continue;
+            covers.push_back(other);
+        }
+        if (covers.empty()) continue;
         const Mesh& m = *a.mesh;
         const std::size_t count = m.triangle_count();
         const std::size_t stride = std::max<std::size_t>(1, count / 1024);
@@ -481,10 +564,8 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
             top += 0.5f * area2;
         }
         if (top <= 0.0f) continue;
-        const float depth = std::max(0.02f, 0.25f * a.bounds.size().z);
-        const ObjectId family = family_of(scene, *a.object);
         float sampled = 0.0f, buried = 0.0f;
-        std::vector<float> under(ck.shapes.size(), 0.0f);
+        std::vector<float> under(covers.size(), 0.0f);
         for (const std::size_t t : faces) {
             const std::array<glm::vec3, 3> c = ck.corners(a, t);
             const float area = 0.5f * glm::length(glm::cross(c[1] - c[0], c[2] - c[0]));
@@ -492,9 +573,8 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
             for (int k = 0; k < samples; ++k) {
                 const glm::vec3 p = triangle_point(c, k, samples) + glm::vec3(0.0f, 0.0f, ck.tol * 2.0f);
                 sampled += area / static_cast<float>(samples);
-                for (const Shape* other : neighbors[i]) {
-                    if (other->object->material.transmission > 0.5f) continue;  // water over a riverbed is fine
-                    if (family_of(scene, *other->object) == family) continue;    // a trunk in its own crown
+                for (std::size_t n = 0; n < covers.size(); ++n) {
+                    const Shape* other = covers[n];
                     if (p.x < other->bounds.min.x || p.x > other->bounds.max.x || p.y < other->bounds.min.y ||
                         p.y > other->bounds.max.y || p.z + depth > other->bounds.max.z) {
                         continue;
@@ -505,19 +585,19 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                     if (ck.cast(*other, p, {0.0f, 0.0f, -1.0f}, ck.tol * 4.0f, hit) && hit.normal.z < 0.0f) continue;
                     if (ck.cast(*other, p, {0.0f, 0.0f, 1.0f}, other->bounds.max.z - p.z + ck.tol, hit) && hit.normal.z > 0.0f && hit.t >= depth) {
                         buried += area / static_cast<float>(samples);
-                        under[static_cast<std::size_t>(other - ck.shapes.data())] += area;
+                        under[n] += area;
                         break;
                     }
                 }
             }
         }
         if (sampled <= 0.0f || buried < 0.25f * sampled) continue;
-        const std::size_t over = static_cast<std::size_t>(std::max_element(under.begin(), under.end()) - under.begin());
+        const Shape& over = *covers[static_cast<std::size_t>(std::max_element(under.begin(), under.end()) - under.begin())];
         const int percent = static_cast<int>(std::lround(100.0f * buried / sampled));
-        add("buried", {a.object->id, ck.shapes[over].object->id},
-            name(a) + " is about " + std::to_string(percent) + "% buried under " + name(ck.shapes[over]) +
+        add("buried", {a.object->id, over.object->id},
+            name(a) + " is about " + std::to_string(percent) + "% buried under " + name(over) +
             ": its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above " +
-            name(ck.shapes[over]) + " and add a conform modifier with object " + name(ck.shapes[over]) + "; otherwise move it up");
+            name(over) + " and add a conform modifier with object " + name(over) + "; otherwise move it up");
     }
 
     // 4. Lamps and cameras inside objects.

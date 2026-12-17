@@ -38,16 +38,27 @@ manifold::Manifold to_manifold(const Mesh& mesh, const char* which) {
 
 }  // namespace
 
-Mesh boolean(const Mesh& first, const Mesh& second, BooleanOp op, bool allow_empty) {
+Mesh boolean(const Mesh& first, const std::vector<Mesh>& tools, BooleanOp op, bool allow_empty, std::size_t* bad_tool) {
     if (first.indices.empty() && allow_empty) {
-        return op == BooleanOp::Union ? second : Mesh{};
+        if (op != BooleanOp::Union || tools.empty()) return Mesh{};
+        if (tools.size() == 1) return tools.front();
+        const std::vector<Mesh> rest(tools.begin() + 1, tools.end());
+        return boolean(tools.front(), rest, op, allow_empty, bad_tool);
     }
-    const manifold::Manifold a = to_manifold(first, "first");
-    const manifold::Manifold b = to_manifold(second, "second");
+    std::vector<manifold::Manifold> solids;
+    solids.reserve(tools.size() + 1);
+    if (bad_tool) *bad_tool = static_cast<std::size_t>(-1);
+    solids.push_back(to_manifold(first, "first"));
+    for (std::size_t i = 0; i < tools.size(); ++i) {
+        if (bad_tool) *bad_tool = i;
+        solids.push_back(to_manifold(tools[i], "second"));
+    }
     const manifold::OpType type = op == BooleanOp::Union        ? manifold::OpType::Add
                                   : op == BooleanOp::Difference ? manifold::OpType::Subtract
                                                                 : manifold::OpType::Intersect;
-    const manifold::MeshGL out = a.Boolean(b, type).GetMeshGL();
+    // Difference with BatchBoolean subtracts every later solid from the first one.
+    const manifold::MeshGL out =
+        (solids.size() == 2 ? solids[0].Boolean(solids[1], type) : manifold::Manifold::BatchBoolean(solids, type)).GetMeshGL();
     if (out.NumTri() == 0) {
         if (allow_empty) return Mesh{};
         throw std::invalid_argument(op == BooleanOp::Intersection
@@ -57,12 +68,17 @@ Mesh boolean(const Mesh& first, const Mesh& second, BooleanOp op, bool allow_emp
 
     SharedVertexMesh result;
     const std::size_t stride = out.numProp;
+    result.positions.reserve(out.NumVert());
     for (std::size_t v = 0; v < out.NumVert(); ++v) {
         result.positions.emplace_back(out.vertProperties[v * stride], out.vertProperties[v * stride + 1],
                                       out.vertProperties[v * stride + 2]);
     }
     result.indices = out.triVerts;
     return with_auto_smooth_normals(result);
+}
+
+Mesh boolean(const Mesh& first, const Mesh& second, BooleanOp op, bool allow_empty) {
+    return boolean(first, std::vector<Mesh>{second}, op, allow_empty);
 }
 
 }  // namespace shapeword::ops

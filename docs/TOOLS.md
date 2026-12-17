@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.11.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.12.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -24,6 +24,8 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [mirror_object](#mirror_object)
 - [import_gltf](#import_gltf)
 - [export_gltf](#export_gltf)
+- [export_mesh](#export_mesh)
+- [import_mesh](#import_mesh)
 - [create_tree](#create_tree)
 - [create_rock](#create_rock)
 - [create_furniture](#create_furniture)
@@ -428,6 +430,31 @@ Read-only: it does not change the scene.
 | `names` | string[] |  | Objects to export. Default: all objects. |
 | `overwrite` | boolean |  | Replace an existing file. Default false. |
 | `path` | string | yes | File path ending in .glb, e.g. "chair.glb". |
+
+## export_mesh
+
+Save objects as an STL file for 3D printing (slicers such as PrusaSlicer, Cura and Bambu Studio) or as a Wavefront OBJ with its .mtl materials, which nearly every 3D program opens. Objects are written as shown, with modifiers applied and placed in the world (at the scene's current time if animated); named objects bring their visible children (a sofa its cushions). STL keeps only the shape, Z up, in millimeters by default as slicers expect; the result says which parts are not watertight (holes make prints fail: close them, or build the part from closed solids). OBJ is Y up like Blender's, in meters, with colors, roughness, metallic, glow, glass and image textures (patterns are written as their main color; use export_gltf to keep them). A relative path is saved in Shapeword's export directory; existing files are only replaced with overwrite: true.
+
+Read-only: it does not change the scene.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `collection` | string |  | Export this collection (with or instead of 'names'). |
+| `names` | string[] |  | Objects to export, with their visible children. Default: all visible objects. |
+| `overwrite` | boolean |  | Replace existing files. Default false. |
+| `path` | string | yes | File path ending in .stl or .obj, e.g. "vase.stl". |
+| `units` | `mm`, `cm`, `m` |  | Units of the numbers in the file. Default: mm for STL (what slicers assume), m for OBJ. |
+
+## import_mesh
+
+Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder) or an STL file as new objects. OBJ files are taken as Y up (as Blender and most programs write them) and turned Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working directory. Check the size of what you got with get_scene.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
+| `path` | string | yes | File ending in .obj or .stl. |
+| `scale` | number |  | Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ, 0.001 for STL. |
 
 ## create_tree
 

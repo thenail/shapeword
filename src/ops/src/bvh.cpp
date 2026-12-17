@@ -372,6 +372,37 @@ bool Bvh::occluded(const Ray& ray) const {
     return traverse<true>(ray, nullptr);
 }
 
+void Bvh::overlapping(const glm::vec3& lo, const glm::vec3& hi, std::vector<std::uint32_t>& out) const {
+    out.clear();
+    if (tris_.empty()) return;
+    std::uint32_t stack[4 * kMaxDepth + 8];
+    int top = 0;
+    stack[top++] = 0;
+    while (top > 0) {
+        const Wide& node = wide_[stack[--top]];
+        for (int k = 0; k < 4; ++k) {
+            if (node.count[k] == kEmpty) continue;
+            if (node.max_x[k] < lo.x || node.min_x[k] > hi.x || node.max_y[k] < lo.y || node.min_y[k] > hi.y ||
+                node.max_z[k] < lo.z || node.min_z[k] > hi.z) {
+                continue;
+            }
+            if (node.count[k] == 0) {
+                stack[top++] = node.child[k];
+                continue;
+            }
+            for (std::uint32_t i = node.child[k]; i < node.child[k] + node.count[k]; ++i) {
+                const std::uint32_t id = tris_[i].id;
+                const glm::vec3* c = &positions_[3 * static_cast<std::size_t>(id)];
+                const glm::vec3 tmin = glm::min(glm::min(c[0], c[1]), c[2]);
+                const glm::vec3 tmax = glm::max(glm::max(c[0], c[1]), c[2]);
+                if (tmax.x < lo.x || tmin.x > hi.x || tmax.y < lo.y || tmin.y > hi.y || tmax.z < lo.z || tmin.z > hi.z) continue;
+                out.push_back(id);
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+}
+
 // ---- meshes indexed once, placed many times ----
 
 std::shared_ptr<const Bvh> mesh_bvh(const std::shared_ptr<const Mesh>& mesh) {

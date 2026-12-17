@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <glm/geometric.hpp>
@@ -86,80 +87,122 @@ std::vector<Polygon> recover_quads(const SharedVertexMesh& m) {
     return faces;
 }
 
+// Polygons stored flat: face f has the corners first[f] .. first[f + 1] - 1.
 struct PolyMesh {
     std::vector<glm::vec3> positions;
-    std::vector<Polygon> faces;
+    std::vector<Index> corners;
+    std::vector<Index> first{0};
+
+    std::size_t face_count() const { return first.size() - 1; }
+};
+
+// Undirected edges numbered in the order they are first met, with each corner's edge to the next
+// corner of its face. An open-addressing table: far fewer allocations than std::unordered_map.
+struct EdgeTable {
+    std::vector<std::uint64_t> keys;
+    std::vector<Index> ids;
+    std::size_t mask = 0;
+
+    explicit EdgeTable(std::size_t expected) {
+        std::size_t size = 16;
+        while (size < expected * 2) size <<= 1;
+        keys.assign(size, ~std::uint64_t{0});
+        ids.resize(size);
+        mask = size - 1;
+    }
+    // The edge's id, and whether it is new.
+    std::pair<Index, bool> find_or_add(std::uint64_t key, Index next_id) {
+        std::size_t slot = static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ull) >> 20) & mask;
+        for (;;) {
+            if (keys[slot] == key) return {ids[slot], false};
+            if (keys[slot] == ~std::uint64_t{0}) {
+                keys[slot] = key;
+                ids[slot] = next_id;
+                return {next_id, true};
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
 };
 
 PolyMesh catmull_clark(const PolyMesh& in) {
-    struct Edge {
-        Index a, b;
-        int faces = 0;
-        glm::vec3 face_sum{0.0f};
-        Index point = 0;
-    };
     const std::size_t vertex_count = in.positions.size();
-    PolyMesh out;
-    out.positions = in.positions;  // vertex points are written over these below
+    const std::size_t faces = in.face_count();
+    const std::size_t corner_count = in.corners.size();
 
-    // Face points.
-    std::vector<Index> face_point(in.faces.size());
-    std::vector<glm::vec3> face_center(in.faces.size());
-    for (std::size_t f = 0; f < in.faces.size(); ++f) {
-        glm::vec3 c(0.0f);
-        for (Index v : in.faces[f]) c += in.positions[v];
-        c /= static_cast<float>(in.faces[f].size());
-        face_center[f] = c;
-        face_point[f] = static_cast<Index>(out.positions.size());
-        out.positions.push_back(c);
+    // Each corner's edge (to the next corner of its face), the edges' ends and their faces.
+    std::vector<Index> corner_edge(corner_count);
+    std::vector<Index> edge_a, edge_b;
+    std::vector<std::uint8_t> edge_faces;
+    edge_a.reserve(corner_count);
+    edge_b.reserve(corner_count);
+    edge_faces.reserve(corner_count);
+    {
+        EdgeTable table(corner_count);
+        for (std::size_t f = 0; f < faces; ++f) {
+            const Index begin = in.first[f], end = in.first[f + 1];
+            for (Index c = begin; c < end; ++c) {
+                const Index a = in.corners[c], b = in.corners[c + 1 < end ? c + 1 : begin];
+                const auto [id, added] = table.find_or_add(edge_key(a, b), static_cast<Index>(edge_a.size()));
+                if (added) {
+                    edge_a.push_back(a);
+                    edge_b.push_back(b);
+                    edge_faces.push_back(0);
+                }
+                if (++edge_faces[id] > 2) throw std::invalid_argument("subdivision needs a mesh where each edge joins at most two faces");
+                corner_edge[c] = id;
+            }
+        }
     }
+    const std::size_t edge_count = edge_a.size();
 
-    // Edges and their faces.
-    std::unordered_map<std::uint64_t, Edge> edges;
-    edges.reserve(in.faces.size() * 4);
-    for (std::size_t f = 0; f < in.faces.size(); ++f) {
-        const Polygon& p = in.faces[f];
-        for (std::size_t i = 0; i < p.size(); ++i) {
-            const Index a = p[i], b = p[(i + 1) % p.size()];
-            Edge& e = edges.try_emplace(edge_key(a, b), Edge{a, b}).first->second;
-            e.faces += 1;
-            e.face_sum += face_center[f];
-            if (e.faces > 2) throw std::invalid_argument("subdivision needs a mesh where each edge joins at most two faces");
+    PolyMesh out;
+    out.positions.resize(vertex_count + faces + edge_count);
+    const Index face_base = static_cast<Index>(vertex_count);
+    const Index edge_base = static_cast<Index>(vertex_count + faces);
+
+    // Face points, and the sums the edge and vertex rules need.
+    std::vector<glm::vec3> edge_face_sum(edge_count, glm::vec3(0.0f));
+    std::vector<glm::vec3> face_sum(vertex_count, glm::vec3(0.0f));
+    std::vector<int> face_count(vertex_count, 0);
+    for (std::size_t f = 0; f < faces; ++f) {
+        const Index begin = in.first[f], end = in.first[f + 1];
+        glm::vec3 c(0.0f);
+        for (Index k = begin; k < end; ++k) c += in.positions[in.corners[k]];
+        c /= static_cast<float>(end - begin);
+        out.positions[face_base + f] = c;
+        for (Index k = begin; k < end; ++k) {
+            edge_face_sum[corner_edge[k]] += c;
+            face_sum[in.corners[k]] += c;
+            face_count[in.corners[k]] += 1;
         }
     }
 
     // Edge points, and per-vertex sums for the vertex rule.
-    std::vector<glm::vec3> face_sum(vertex_count, glm::vec3(0.0f));
-    std::vector<int> face_count(vertex_count, 0);
     std::vector<glm::vec3> mid_sum(vertex_count, glm::vec3(0.0f));
     std::vector<int> valence(vertex_count, 0);
     std::vector<glm::vec3> boundary_sum(vertex_count, glm::vec3(0.0f));
     std::vector<int> boundary_count(vertex_count, 0);
-    for (auto& [key, e] : edges) {
-        const glm::vec3 pa = in.positions[e.a], pb = in.positions[e.b];
-        const glm::vec3 point = e.faces == 2 ? (pa + pb + e.face_sum) * 0.25f : (pa + pb) * 0.5f;
-        e.point = static_cast<Index>(out.positions.size());
-        out.positions.push_back(point);
-        for (Index v : {e.a, e.b}) {
-            mid_sum[v] += (pa + pb) * 0.5f;
-            valence[v] += 1;
-        }
-        if (e.faces == 1) {
-            boundary_sum[e.a] += pb;
-            boundary_sum[e.b] += pa;
-            boundary_count[e.a] += 1;
-            boundary_count[e.b] += 1;
-        }
-    }
-    for (std::size_t f = 0; f < in.faces.size(); ++f) {
-        for (Index v : in.faces[f]) {
-            face_sum[v] += face_center[f];
-            face_count[v] += 1;
+    for (std::size_t e = 0; e < edge_count; ++e) {
+        const Index a = edge_a[e], b = edge_b[e];
+        const glm::vec3 pa = in.positions[a], pb = in.positions[b];
+        const bool inner = edge_faces[e] == 2;
+        out.positions[edge_base + e] = inner ? (pa + pb + edge_face_sum[e]) * 0.25f : (pa + pb) * 0.5f;
+        const glm::vec3 mid = (pa + pb) * 0.5f;
+        mid_sum[a] += mid;
+        mid_sum[b] += mid;
+        valence[a] += 1;
+        valence[b] += 1;
+        if (!inner) {
+            boundary_sum[a] += pb;
+            boundary_sum[b] += pa;
+            boundary_count[a] += 1;
+            boundary_count[b] += 1;
         }
     }
 
     // Vertex points.
-    for (Index v = 0; v < vertex_count; ++v) {
+    for (std::size_t v = 0; v < vertex_count; ++v) {
         const glm::vec3 p = in.positions[v];
         if (boundary_count[v] == 2 && valence[v] > 2) {
             out.positions[v] = (6.0f * p + boundary_sum[v]) / 8.0f;  // smooth boundary curve
@@ -175,16 +218,41 @@ PolyMesh catmull_clark(const PolyMesh& in) {
     }
 
     // New quads: corner, next edge, face centre, previous edge.
-    out.faces.reserve(in.faces.size() * 4);
-    for (std::size_t f = 0; f < in.faces.size(); ++f) {
-        const Polygon& p = in.faces[f];
-        const std::size_t n = p.size();
-        for (std::size_t i = 0; i < n; ++i) {
-            const Index v = p[i];
-            const Index next = edges.at(edge_key(v, p[(i + 1) % n])).point;
-            const Index prev = edges.at(edge_key(p[(i + n - 1) % n], v)).point;
-            out.faces.push_back({v, next, face_point[f], prev});
+    out.corners.resize(corner_count * 4);
+    out.first.resize(corner_count + 1);
+    std::size_t at = 0;
+    for (std::size_t f = 0; f < faces; ++f) {
+        const Index begin = in.first[f], end = in.first[f + 1];
+        for (Index k = begin; k < end; ++k) {
+            const Index prev = k > begin ? k - 1 : end - 1;
+            out.first[k] = static_cast<Index>(at);
+            out.corners[at++] = in.corners[k];
+            out.corners[at++] = edge_base + corner_edge[k];
+            out.corners[at++] = face_base + static_cast<Index>(f);
+            out.corners[at++] = edge_base + corner_edge[prev];
         }
+    }
+    out.first[corner_count] = static_cast<Index>(at);
+    return out;
+}
+
+// Smooth normals for a subdivided surface: area-weighted face normals summed at shared vertices.
+// (The surface has no sharp edges left to keep apart.)
+Mesh with_smooth_normals(SharedVertexMesh&& m) {
+    Mesh out;
+    out.positions = std::move(m.positions);
+    out.indices = std::move(m.indices);
+    out.normals.assign(out.positions.size(), glm::vec3(0.0f));
+    for (std::size_t i = 0; i + 2 < out.indices.size(); i += 3) {
+        const Index a = out.indices[i], b = out.indices[i + 1], c = out.indices[i + 2];
+        const glm::vec3 n = glm::cross(out.positions[b] - out.positions[a], out.positions[c] - out.positions[a]);
+        out.normals[a] += n;
+        out.normals[b] += n;
+        out.normals[c] += n;
+    }
+    for (glm::vec3& n : out.normals) {
+        const float l = glm::length(n);
+        n = l > 0.0f ? n / l : glm::vec3(0.0f, 0.0f, 1.0f);
     }
     return out;
 }
@@ -194,10 +262,14 @@ PolyMesh catmull_clark(const PolyMesh& in) {
 Mesh subdivide(const Mesh& mesh, int levels) {
     if (levels < 1 || levels > 5) throw std::invalid_argument("subdivision levels must be between 1 and 5");
     const SharedVertexMesh welded = weld(mesh);
-    PolyMesh current{welded.positions, recover_quads(welded)};
+    PolyMesh current;
+    current.positions = welded.positions;
+    for (const Polygon& p : recover_quads(welded)) {
+        current.corners.insert(current.corners.end(), p.begin(), p.end());
+        current.first.push_back(static_cast<Index>(current.corners.size()));
+    }
 
-    std::size_t estimate = 0;
-    for (const Polygon& p : current.faces) estimate += p.size();
+    std::size_t estimate = current.corners.size();
     for (int i = 1; i < levels; ++i) estimate *= 4;
     if (estimate * 2 > 8'000'000) {
         throw std::invalid_argument("subdivision at level " + std::to_string(levels) +
@@ -207,8 +279,9 @@ Mesh subdivide(const Mesh& mesh, int levels) {
 
     SharedVertexMesh out;
     out.positions = std::move(current.positions);
-    out.indices.reserve(current.faces.size() * 6);
-    for (const Polygon& q : current.faces) {
+    out.indices.reserve(current.face_count() * 6);
+    for (std::size_t f = 0; f < current.face_count(); ++f) {
+        const Index* q = current.corners.data() + current.first[f];  // every face is a quad after one level
         // Split along the shorter diagonal for a nicer surface.
         const float d02 = glm::length(out.positions[q[0]] - out.positions[q[2]]);
         const float d13 = glm::length(out.positions[q[1]] - out.positions[q[3]]);
@@ -218,7 +291,7 @@ Mesh subdivide(const Mesh& mesh, int levels) {
             out.indices.insert(out.indices.end(), {q[1], q[2], q[3], q[1], q[3], q[0]});
         }
     }
-    return with_auto_smooth_normals(out, 89.0f);
+    return with_smooth_normals(std::move(out));
 }
 
 }  // namespace shapeword::ops

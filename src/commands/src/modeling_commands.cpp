@@ -18,6 +18,7 @@
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/io/fonts.hpp"
 #include "shapeword/io/gltf.hpp"
+#include "shapeword/io/mesh_files.hpp"
 #include "shapeword/ops/boolean.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
@@ -125,7 +126,7 @@ std::string lower_extension(const std::filesystem::path& path) {
 
 // Buffers a .gltf names must be plain relative files next to it (or in a subfolder): no absolute
 // paths, no "..", no URL schemes.
-std::filesystem::path buffer_path(const std::filesystem::path& folder, const std::string& uri) {
+std::filesystem::path buffer_path(const std::filesystem::path& folder, const std::string& uri, const char* what = "glTF file") {
     std::string decoded;
     for (std::size_t i = 0; i < uri.size(); ++i) {
         if (uri[i] == '%' && i + 2 < uri.size() && std::isxdigit(static_cast<unsigned char>(uri[i + 1])) &&
@@ -139,8 +140,38 @@ std::filesystem::path buffer_path(const std::filesystem::path& folder, const std
     const std::filesystem::path relative(std::u8string(decoded.begin(), decoded.end()));
     bool safe = !decoded.empty() && decoded.find(':') == std::string::npos && relative.is_relative() && !relative.has_root_path();
     for (const auto& part : relative) safe = safe && part != "..";
-    if (!safe) throw std::invalid_argument("the glTF file refers to '" + uri + "', which is outside its folder; only files next to it can be read");
+    if (!safe) throw std::invalid_argument(std::string("the ") + what + " refers to '" + uri + "', which is outside its folder; only files next to it can be read");
     return folder / relative;
+}
+
+// Writes through a temporary file and a rename, so a failed write never leaves half a file behind.
+void write_file_atomically(const std::filesystem::path& path, const void* data, std::size_t size) {
+    std::filesystem::path temp = path;
+    temp += ".partial";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+        if (!out) {
+            out.close();
+            std::error_code ignored;
+            std::filesystem::remove(temp, ignored);
+            throw std::runtime_error("could not write '" + utf8(path) + "'");
+        }
+    }
+    std::error_code error;
+    std::filesystem::rename(temp, path, error);
+    if (error) {
+        std::filesystem::remove(temp, error);
+        throw std::runtime_error("could not write '" + utf8(path) + "'");
+    }
+}
+
+// Meters per unit of a mesh file.
+float unit_scale(const std::string& unit) {
+    if (unit == "mm") return 1000.0f;
+    if (unit == "cm") return 100.0f;
+    if (unit == "m") return 1.0f;
+    throw std::invalid_argument("'units' must be \"mm\", \"cm\" or \"m\"");
 }
 
 std::filesystem::path export_path(const std::filesystem::path& directory, const std::string& text) {
@@ -397,26 +428,31 @@ void register_modeling_commands(CommandProcessor& processor) {
             const glm::mat4 target_matrix = invertible_matrix(scene, target);
             Mesh result = ops::transformed(*target.mesh, target_matrix);
             std::vector<ObjectId> tool_ids;
+            std::vector<std::string> tool_names;
+            std::vector<Mesh> tool_meshes;
             std::set<ObjectId> seen;
             for (const std::string& name : required_names(args, "tools")) {
                 const Object& tool = require_object(scene, name);
                 if (tool.id == target.id) throw std::invalid_argument("'" + name + "' cannot be both the target and a tool");
                 if (!seen.insert(tool.id).second) continue;
                 if (!tool.shown_mesh()) throw std::invalid_argument("'" + name + "' has no geometry");
-                const Mesh tool_world = ops::transformed(*tool.shown_mesh(), scene.world_matrix(tool));
-                try {
-                    result = ops::boolean(result, tool_world, op);
-                } catch (const std::invalid_argument& e) {
-                    std::string message = e.what();
-                    // Name the objects instead of "first"/"second".
-                    for (auto [word, who] : {std::pair<std::string, std::string>{"the first object", target.name},
-                                             std::pair<std::string, std::string>{"the second object", name}}) {
-                        const auto at = message.find(word);
-                        if (at != std::string::npos) message.replace(at, word.size(), "'" + who + "'");
-                    }
-                    throw std::invalid_argument(message);
-                }
+                tool_meshes.push_back(ops::transformed(*tool.shown_mesh(), scene.world_matrix(tool)));
                 tool_ids.push_back(tool.id);
+                tool_names.push_back(name);
+            }
+            std::size_t bad_tool = static_cast<std::size_t>(-1);
+            try {
+                result = ops::boolean(result, tool_meshes, op, false, &bad_tool);
+            } catch (const std::invalid_argument& e) {
+                std::string message = e.what();
+                // Name the objects instead of "first"/"second".
+                const std::string tool_name = bad_tool < tool_names.size() ? tool_names[bad_tool] : std::string("a tool");
+                for (auto [word, who] : {std::pair<std::string, std::string>{"the first object", target.name},
+                                         std::pair<std::string, std::string>{"the second object", tool_name}}) {
+                    const auto at = message.find(word);
+                    if (at != std::string::npos) message.replace(at, word.size(), "'" + who + "'");
+                }
+                throw std::invalid_argument(message);
             }
 
             const std::string target_name = target.name;
@@ -609,6 +645,183 @@ void register_modeling_commands(CommandProcessor& processor) {
             return CommandResult::success({{"path", utf8(path)},
                                            {"bytes", bytes.size()},
                                            {"object_count", ids.empty() ? scene.objects().size() : ids.size()}});
+        };
+        processor.add(std::move(c));
+    }
+
+    {
+        CommandSpec c;
+        c.name = "export_mesh";
+        c.description =
+            "Save objects as an STL file for 3D printing (slicers such as PrusaSlicer, Cura and Bambu Studio) or as a "
+            "Wavefront OBJ with its .mtl materials, which nearly every 3D program opens. Objects are written as shown, "
+            "with modifiers applied and placed in the world (at the scene's current time if animated); named objects "
+            "bring their visible children (a sofa its cushions). STL keeps only the shape, Z up, in millimeters by "
+            "default as slicers expect; the result says which parts are not watertight (holes make prints fail: close "
+            "them, or build the part from closed solids). OBJ is Y up like Blender's, in meters, with colors, roughness, "
+            "metallic, glow, glass and image textures (patterns are written as their main color; use export_gltf to "
+            "keep them). A relative path is saved in Shapeword's export directory; existing files are only replaced "
+            "with overwrite: true.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "File path ending in .stl or .obj, e.g. \"vase.stl\"."},
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                          "description": "Objects to export, with their visible children. Default: all visible objects."},
+                "collection": {"type": "string", "description": "Export this collection (with or instead of 'names')."},
+                "units": {"type": "string", "enum": ["mm", "cm", "m"],
+                          "description": "Units of the numbers in the file. Default: mm for STL (what slicers assume), m for OBJ."},
+                "overwrite": {"type": "boolean", "description": "Replace existing files. Default false."}
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        })");
+        c.read_only = true;
+        c.run = [&processor](Scene& scene, const json& args) {
+            const std::string text = required_string(args, "path");
+            if (text.empty()) throw std::invalid_argument("'path' must not be empty");
+            std::filesystem::path path(std::u8string(text.begin(), text.end()));
+            if (path.is_relative()) path = processor.export_directory() / path;
+            path = path.lexically_normal();
+            const std::string extension = lower_extension(path);
+            if (extension != ".stl" && extension != ".obj") throw std::invalid_argument("'path' must end in .stl or .obj");
+            const bool stl = extension == ".stl";
+            const std::string unit = optional_string(args, "units").value_or(stl ? "mm" : "m");
+            const float scale = unit_scale(unit);
+            bool overwrite = false;
+            if (args.contains("overwrite")) {
+                if (!args.at("overwrite").is_boolean()) throw std::invalid_argument("'overwrite' must be true or false");
+                overwrite = args.at("overwrite").get<bool>();
+            }
+            std::error_code error;
+            if (!path.has_parent_path() || !std::filesystem::is_directory(path.parent_path(), error)) {
+                throw std::invalid_argument("the folder '" + utf8(path.parent_path()) + "' does not exist");
+            }
+            const std::vector<ObjectId> ids = target_objects(scene, args, false);
+            const Scene shown = posed(scene, scene.time());
+
+            io::MeshExportStats stats;
+            std::vector<std::pair<std::filesystem::path, std::vector<std::uint8_t>>> files;
+            if (stl) {
+                files.emplace_back(path, io::export_stl(shown, ids, scale, &stats));
+            } else {
+                const std::u8string stem8 = path.stem().u8string();
+                const io::ObjFiles obj = io::export_obj(shown, ids, scale, std::string(stem8.begin(), stem8.end()), &stats);
+                files.emplace_back(path, std::vector<std::uint8_t>(obj.obj.begin(), obj.obj.end()));
+                // export_obj names the library after the stem with spaces made '_' ('mtllib' takes no spaces).
+                std::string mtl_name;
+                for (const char ch : std::string(stem8.begin(), stem8.end())) mtl_name.push_back(static_cast<unsigned char>(ch) <= ' ' ? '_' : ch);
+                const std::filesystem::path mtl = path.parent_path() / std::filesystem::path(std::u8string(mtl_name.begin(), mtl_name.end()) + u8".mtl");
+                files.emplace_back(mtl, std::vector<std::uint8_t>(obj.mtl.begin(), obj.mtl.end()));
+                for (const auto& [name, bytes] : obj.images) {
+                    files.emplace_back(path.parent_path() / std::filesystem::path(std::u8string(name.begin(), name.end())), bytes);
+                }
+            }
+            if (!overwrite) {
+                for (const auto& [file, bytes] : files) {
+                    if (std::filesystem::exists(file, error)) {
+                        throw std::invalid_argument("'" + utf8(file) + "' already exists; pass overwrite: true to replace it");
+                    }
+                }
+            }
+            json written = json::array();
+            std::size_t total = 0;
+            for (const auto& [file, bytes] : files) {
+                write_file_atomically(file, bytes.data(), bytes.size());
+                written.push_back(utf8(file));
+                total += bytes.size();
+            }
+            const glm::vec3 size = stats.bounds.empty ? glm::vec3(0.0f) : stats.bounds.size();
+            json result = {{"path", utf8(path)},
+                           {"files", written},
+                           {"bytes", total},
+                           {"object_count", stats.objects},
+                           {"triangles", stats.triangles},
+                           {"units", unit},
+                           {"size", {std::round(size.x * 1000.0f) / 1000.0f, std::round(size.y * 1000.0f) / 1000.0f,
+                                     std::round(size.z * 1000.0f) / 1000.0f}}};
+            if (!stats.open_parts.empty()) {
+                std::string names;
+                for (std::size_t i = 0; i < stats.open_parts.size() && i < 8; ++i) names += (i ? ", '" : "'") + stats.open_parts[i] + "'";
+                if (stats.open_parts.size() > 8) names += " and " + std::to_string(stats.open_parts.size() - 8) + " more";
+                result["warnings"] = json::array({names + (stats.open_parts.size() == 1 ? " is" : " are") +
+                                                  " not watertight (the surface has holes or open edges)" +
+                                                  (stl ? ": slicers may refuse it or fill it wrongly. Close it, or build it from closed solids "
+                                                         "(boxes, cylinders, lathes with the profile reaching the axis, solidify on open surfaces)"
+                                                       : "")});
+            }
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "import_mesh";
+        c.description =
+            "Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder) or an "
+            "STL file as new objects. OBJ files are taken as Y up (as Blender and most programs write them) and turned "
+            "Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: "
+            "they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give "
+            "'scale'. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working "
+            "directory. Check the size of what you got with get_scene.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "File ending in .obj or .stl."},
+                "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+                             "description": "[x, y, z] offset added to every imported object. Default [0, 0, 0]."},
+                "scale": {"type": "number", "description": "Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ, 0.001 for STL."}
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        })");
+        c.run = [&processor](Scene& scene, const json& args) {
+            const std::string text = required_string(args, "path");
+            std::filesystem::path path(std::u8string(text.begin(), text.end()));
+            if (path.is_relative()) path = processor.export_directory() / path;
+            path = path.lexically_normal();
+            const std::string extension = lower_extension(path);
+            if (extension != ".obj" && extension != ".stl") throw std::invalid_argument("'path' must end in .obj or .stl");
+            const glm::vec3 offset = optional_vec3(args, "location").value_or(glm::vec3(0.0f));
+            const float factor = optional_number(args, "scale").value_or(extension == ".stl" ? 0.001f : 1.0f);
+            if (!(factor > 0.0f) || !std::isfinite(factor)) throw std::invalid_argument("'scale' must be greater than 0");
+
+            io::ImportResult imported;
+            if (extension == ".stl") {
+                const std::u8string stem = path.stem().u8string();
+                imported = io::import_stl(read_file(path), std::string(stem.begin(), stem.end()));
+            } else {
+                const std::filesystem::path folder = path.parent_path();
+                std::uintmax_t loaded = 0;
+                imported = io::import_obj(read_file(path), [&](const std::string& name) {
+                    std::vector<std::uint8_t> bytes = read_file(buffer_path(folder, name, "OBJ file"));
+                    loaded += bytes.size();
+                    if (loaded > kMaxImportBytes) throw std::invalid_argument("the materials and textures are larger than 512 MB");
+                    return bytes;
+                });
+            }
+            json created = json::array();
+            Bounds bounds;
+            for (const io::ImportedObject& source : imported.objects) {
+                Object object;
+                object.name = source.name;
+                object.kind = "imported";
+                object.mesh = source.mesh;
+                object.material = source.material;
+                object.transform = source.transform;
+                object.transform.translation = object.transform.translation * factor + offset;
+                object.transform.scale *= factor;
+                const ObjectId id = scene.add(std::move(object));
+                created.push_back(scene.find(id)->name);
+                bounds.expand(scene.world_bounds(*scene.find(id)));
+            }
+            const glm::vec3 size = bounds.empty ? glm::vec3(0.0f) : bounds.size();
+            json result = {{"created", created},
+                           {"object_count", created.size()},
+                           {"size", {std::round(size.x * 1000.0f) / 1000.0f, std::round(size.y * 1000.0f) / 1000.0f,
+                                     std::round(size.z * 1000.0f) / 1000.0f}}};
+            if (!imported.warnings.empty()) result["warnings"] = imported.warnings;
+            return CommandResult::success(result);
         };
         processor.add(std::move(c));
     }

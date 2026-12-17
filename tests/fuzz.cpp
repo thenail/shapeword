@@ -15,6 +15,7 @@
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/io/gltf.hpp"
 #include "shapeword/io/image.hpp"
+#include "shapeword/io/mesh_files.hpp"
 #include "shapeword/io/png.hpp"
 #include "shapeword/io/scene_file.hpp"
 #include "shapeword/mcp/server.hpp"
@@ -137,7 +138,7 @@ std::unique_ptr<shapeword::CommandProcessor> rich_scene(const std::filesystem::p
 }
 
 struct Seeds {
-    Bytes glb, gltf_json, gltf_bin, scene, png, jpeg, hdr;
+    Bytes glb, gltf_json, gltf_bin, scene, png, jpeg, hdr, obj, mtl, stl, stl_ascii;
 };
 
 const Seeds& seeds(const std::filesystem::path& work) {
@@ -158,6 +159,14 @@ const Seeds& seeds(const std::filesystem::path& work) {
     const std::string text = document.dump();
     s.gltf_json.assign(text.begin(), text.end());
     s.gltf_bin.assign(s.glb.begin() + 20 + json_length + 8, s.glb.end());
+    const shapeword::io::ObjFiles obj = shapeword::io::export_obj(p->scene(), {}, 1.0f, "fuzz");
+    s.obj.assign(obj.obj.begin(), obj.obj.end());
+    s.mtl.assign(obj.mtl.begin(), obj.mtl.end());
+    s.stl = shapeword::io::export_stl(p->scene(), {}, 1000.0f);
+    const std::string ascii =
+        "solid part\n facet normal 0 0 1\n  outer loop\n   vertex 0 0 0\n   vertex 10 0 0\n   vertex 0 10 0\n  endloop\n endfacet\n"
+        " facet normal 0 0 1\n  outer loop\n   vertex 10 0 0\n   vertex 10 10 0\n   vertex 0 10 0\n  endloop\n endfacet\nendsolid part\n";
+    s.stl_ascii.assign(ascii.begin(), ascii.end());
     return made.emplace(work, std::move(s)).first->second;
 }
 
@@ -541,7 +550,29 @@ Stats run_mcp(std::uint64_t seed, std::size_t first, std::size_t count, const st
     return stats;
 }
 
+// Text formats (OBJ, MTL, ASCII STL): swap words for awkward ones (indices out of range, zero,
+// negative, huge, not numbers, stray slashes), and sometimes flip bytes as well.
+Bytes mutate_words(const Bytes& seed, Random& r) {
+    static const std::vector<std::string> awkward = {"0", "-1", "-999999", "4294967296", "99999999999", "1e39", "-1e39", "nan", "inf",
+                                                     "/", "//", "1//", "/1/", "1/1/1/1", "", "f", "v", "o", "usemtl", "mtllib",
+                                                     "../secret.mtl", "C:/x.mtl", "map_Kd", "vertex", "endfacet", "solid", "#"};
+    std::string text(seed.begin(), seed.end());
+    const std::size_t edits = 1 + r.below(r.chance(0.2) ? 24 : 4);
+    for (std::size_t k = 0; k < edits && !text.empty(); ++k) {
+        std::size_t at = r.below(text.size());
+        while (at > 0 && text[at - 1] != ' ' && text[at - 1] != '\n') --at;
+        std::size_t end = at;
+        while (end < text.size() && text[end] != ' ' && text[end] != '\n') ++end;
+        text.replace(at, end - at, awkward[r.below(awkward.size())]);
+    }
+    Bytes b(text.begin(), text.end());
+    if (r.chance(0.2)) mutate_bytes(b, r);
+    return b;
+}
+
 Bytes make_input(const std::string& target, Random& r, const Seeds& s) {
+    if (target == "obj") return mutate_words(s.obj, r);
+    if (target == "stl") return r.chance(0.5) ? mutate_words(s.stl_ascii, r) : [&] { Bytes b = s.stl; mutate_bytes(b, r); return b; }();
     if (target == "glb") return mutate_glb(s.glb, r);
     if (target == "gltf") return mutate_text_json(s.gltf_json, r);
     if (target == "scene") return mutate_scene(s.scene, r);
@@ -551,7 +582,8 @@ Bytes make_input(const std::string& target, Random& r, const Seeds& s) {
 }
 
 bool is_file_target(const std::string& target) {
-    return target == "glb" || target == "gltf" || target == "scene" || target == "png" || target == "jpeg" || target == "hdr";
+    return target == "glb" || target == "gltf" || target == "scene" || target == "png" || target == "jpeg" || target == "hdr" ||
+           target == "obj" || target == "stl";
 }
 
 }  // namespace
@@ -576,7 +608,7 @@ std::size_t batch_size(const std::string& target) {
 }
 
 std::vector<std::string> targets() {
-    return {"glb", "gltf", "scene", "png", "jpeg", "hdr", "mcp", "commands"};
+    return {"glb", "gltf", "scene", "png", "jpeg", "hdr", "obj", "stl", "mcp", "commands"};
 }
 
 std::vector<std::uint8_t> input(const std::string& target, std::uint64_t seed, std::size_t iteration, const std::filesystem::path& work) {
@@ -604,6 +636,17 @@ Stats run(const std::string& target, std::uint64_t seed, std::size_t first, std:
                     if (uri != "data.bin") throw std::invalid_argument("no such buffer");
                     return buffer;
                 });
+            } else if (target == "obj") {
+                // The material library is sometimes broken too; textures come back as PNG bytes.
+                Bytes mtl = s.mtl;
+                if (r.chance(0.3)) mtl = mutate_words(mtl, r);
+                shapeword::io::import_obj(data, [&](const std::string& name) {
+                    if (name == "fuzz.mtl") return mtl;
+                    if (name.size() > 4 && (name.ends_with(".png") || name.ends_with(".jpg"))) return s.png;
+                    throw std::invalid_argument("no such file");
+                }, 200'000);
+            } else if (target == "stl") {
+                shapeword::io::import_stl(data, "fuzz", 200'000);
             } else if (target == "scene") {
                 shapeword::io::load_scene(data);
             } else if (target == "hdr") {

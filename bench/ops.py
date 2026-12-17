@@ -1,0 +1,337 @@
+"""Modeling benchmarks, the same workloads in Shapeword and in Blender.
+
+  python bench/ops.py shapeword path/to/shapeword.exe [--repeat N] [--out results.json]
+  blender -b --factory-startup --python bench/ops.py -- blender [--repeat N] [--out results.json]
+
+Shapeword is driven over MCP, as an AI client drives it, so each time includes the JSON round trip
+(well under a millisecond). Blender runs the same operations through bpy without a window; modifier
+results are timed by evaluating the dependency graph. Every case runs on a fresh scene and reports the
+median of --repeat runs (default 3) in seconds, with the triangle count of the result so the two sides
+can be checked for doing the same work.
+"""
+import json, math, os, statistics, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def ray_directions(n):
+    """n directions spread evenly over a sphere (a Fibonacci spiral), the same on both sides."""
+    out = []
+    for i in range(n):
+        z = 1 - 2 * (i + 0.5) / n
+        r = math.sqrt(1 - z * z)
+        a = i * math.pi * (3 - math.sqrt(5))
+        out.append((r * math.cos(a), r * math.sin(a), z))
+    return out
+
+
+def euler_to(d):
+    """XYZ Euler degrees that turn +Z onto direction d."""
+    x, y, z = d
+    pitch = math.degrees(math.acos(max(-1.0, min(1.0, z))))
+    yaw = math.degrees(math.atan2(y, x))
+    return [0.0, pitch, yaw]
+
+
+HOLES = [(tuple(0.9 * c for c in d), euler_to(d)) for d in ray_directions(40)]
+WORK = os.path.join(tempfile.gettempdir(), "shapeword_bench")
+
+
+# ---------------------------------------------------------------- Shapeword over MCP
+class Shapeword:
+    name = "shapeword"
+
+    def __init__(self, exe):
+        self.exe = os.path.abspath(exe)
+        self.p = None
+
+    def start(self):
+        os.makedirs(WORK, exist_ok=True)
+        self.p = subprocess.Popen([self.exe, "--mcp", "--headless"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, cwd=WORK)
+        self.n = 0
+        self.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "bench", "version": "1"}})
+
+    def stop(self):
+        self.p.stdin.close()
+        self.p.wait()
+
+    def call(self, method, params):
+        self.n += 1
+        self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n").encode())
+        self.p.stdin.flush()
+        while True:
+            m = json.loads(self.p.stdout.readline())
+            if m.get("id") == self.n:
+                return m
+
+    def tool(self, tool_name, **args):
+        r = self.call("tools/call", {"name": tool_name, "arguments": args})["result"]
+        text = r["content"][0]["text"] if r.get("content") and r["content"][0]["type"] == "text" else "{}"
+        if r.get("isError"):
+            raise RuntimeError(f"{tool_name}: {text[:300]}")
+        return json.loads(text)
+
+    def timed(self, tool_name, **args):
+        t = time.perf_counter()
+        self.tool(tool_name, **args)
+        return time.perf_counter() - t
+
+    def triangles(self, obj):
+        d = self.tool("get_scene", names=[obj])
+        o = d["objects"][0]
+        return o.get("triangles") or o.get("shown_triangles") or 0
+
+    def reset(self):
+        self.tool("clear_scene")
+
+    # The cases. Each returns (seconds, triangles of the result).
+    def boolean_40(self):
+        self.tool("create_primitive", shape="uv_sphere", name="Ball", radius=1, segments=64, rings=32)
+        names = []
+        for i, (loc, rot) in enumerate(HOLES):
+            names.append(f"Hole{i}")
+            self.tool("create_primitive", shape="cylinder", name=names[-1], radius=0.08, depth=1.0, segments=32, location=list(loc), rotation=rot)
+        dt = self.timed("boolean", target="Ball", tools=names, operation="difference")
+        return dt, self.triangles("Ball")
+
+    def boolean_live_edit(self):
+        """40 holes kept as boolean modifiers; the time to move one hole (the whole stack re-cuts)."""
+        self.tool("create_primitive", shape="uv_sphere", name="Ball", radius=1, segments=64, rings=32)
+        for i, (loc, rot) in enumerate(HOLES):
+            self.tool("create_primitive", shape="cylinder", name=f"Hole{i}", radius=0.08, depth=1.0, segments=32, location=list(loc), rotation=rot)
+            self.tool("add_modifier", name="Ball", type="boolean", object=f"Hole{i}")
+        loc = [c * 1.02 for c in HOLES[0][0]]
+        dt = self.timed("set_transform", name="Hole0", location=loc)
+        return dt, self.triangles("Ball")
+
+    def bevel_after_boolean(self):
+        self.boolean_40()
+        dt = self.timed("add_modifier", name="Ball", type="bevel", width=0.01, segments=3)
+        return dt, self.triangles("Ball")
+
+    def subdivision_torus(self):
+        self.tool("create_primitive", shape="torus", name="Ring", major_segments=48, minor_segments=12)
+        dt = self.timed("add_modifier", name="Ring", type="subdivision", levels=4)
+        return dt, self.triangles("Ring")
+
+    def array_1000(self):
+        self.tool("create_primitive", shape="uv_sphere", name="Bead", radius=1, segments=32, rings=16)
+        dt = self.timed("add_modifier", name="Bead", type="array", count=1000, offset=[2.5, 0, 0])
+        return dt, self.triangles("Bead")
+
+    def terrain(self):
+        self.tool("create_primitive", shape="plane", name="Land", size=200)
+        t = time.perf_counter()
+        self.tool("add_modifier", name="Land", type="subdivision", levels=5)
+        self.tool("add_modifier", name="Land", type="displace", strength=6, size=40)
+        return time.perf_counter() - t, self.triangles("Land")
+
+    def gltf_export_import(self):
+        self.array_1000()
+        path = os.path.join(WORK, "array.glb")
+        t = time.perf_counter()
+        self.tool("export_gltf", path=path, overwrite=True)
+        export = time.perf_counter() - t
+        self.reset()
+        t = time.perf_counter()
+        self.tool("import_gltf", path=path)
+        return export + (time.perf_counter() - t), 0
+
+    # Shapeword-only cases: things an AI does that Blender has no single operation for.
+    def scatter_5000(self):
+        self.tool("create_primitive", shape="plane", name="Field", size=200)
+        self.tool("create_primitive", shape="uv_sphere", name="Stone", radius=0.3, location=[0, 0, 50])
+        return self.timed("scatter_objects", source="Stone", target="Field", count=5000, uncovered_only=False), 0
+
+    def command_latency(self):
+        """200 small edits in a 5000-object scene: the cost of one AI step."""
+        self.scatter_5000()
+        self.tool("create_primitive", shape="cube", name="Box", size=1, location=[0, 0, 3])
+        t = time.perf_counter()
+        for i in range(200):
+            self.tool("set_transform", name="Box", location=[i * 0.01, 0, 3])
+        return (time.perf_counter() - t) / 200, 0
+
+    def check_scene_5000(self):
+        self.scatter_5000()
+        return self.timed("check_scene"), 0
+
+    def capture_5000(self):
+        self.scatter_5000()
+        self.tool("capture_view", width=640, height=400)  # the first one sets up OpenGL
+        return self.timed("capture_view", width=1024, height=768), 0
+
+
+# ---------------------------------------------------------------- Blender through bpy
+class Blender:
+    name = "blender"
+
+    def start(self):
+        import bpy
+        self.bpy = bpy
+        os.makedirs(WORK, exist_ok=True)
+
+    def stop(self):
+        pass
+
+    def reset(self):
+        bpy = self.bpy
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    def evaluated_triangles(self, obj):
+        bpy = self.bpy
+        dg = bpy.context.evaluated_depsgraph_get()
+        mesh = obj.evaluated_get(dg).to_mesh()
+        mesh.calc_loop_triangles()
+        n = len(mesh.loop_triangles)
+        obj.evaluated_get(dg).to_mesh_clear()
+        return n
+
+    def evaluate(self, obj):
+        """Time the modifier stack by evaluating the depsgraph and reading the result."""
+        bpy = self.bpy
+        t = time.perf_counter()
+        dg = bpy.context.evaluated_depsgraph_get()
+        dg.update()
+        mesh = obj.evaluated_get(dg).to_mesh()
+        mesh.calc_loop_triangles()
+        n = len(mesh.loop_triangles)
+        dt = time.perf_counter() - t
+        obj.evaluated_get(dg).to_mesh_clear()
+        return dt, n
+
+    def boolean_setup(self):
+        bpy = self.bpy
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=1, segments=64, ring_count=32)
+        ball = bpy.context.object
+        holes = bpy.data.collections.new("Holes")
+        bpy.context.scene.collection.children.link(holes)
+        for loc, rot in HOLES:
+            bpy.ops.mesh.primitive_cylinder_add(radius=0.08, depth=1.0, vertices=32, location=loc, rotation=[math.radians(a) for a in rot])
+            c = bpy.context.object
+            for coll in c.users_collection:
+                coll.objects.unlink(c)
+            holes.objects.link(c)
+            c.hide_set(True)
+        m = ball.modifiers.new("Boolean", "BOOLEAN")
+        m.operation = "DIFFERENCE"
+        m.operand_type = "COLLECTION"
+        m.collection = holes
+        m.solver = "EXACT"
+        return ball
+
+    def boolean_40(self):
+        ball = self.boolean_setup()
+        return self.evaluate(ball)
+
+    def boolean_live_edit(self):
+        ball = self.boolean_setup()
+        self.evaluate(ball)
+        hole = self.bpy.data.collections["Holes"].objects[0]
+        hole.location = [c * 1.02 for c in hole.location]
+        return self.evaluate(ball)
+
+    def bevel_after_boolean(self):
+        ball = self.boolean_setup()
+        self.evaluate(ball)
+        bpy = self.bpy
+        with bpy.context.temp_override(object=ball):
+            bpy.ops.object.modifier_apply(modifier="Boolean")
+        b = ball.modifiers.new("Bevel", "BEVEL")
+        b.width = 0.01
+        b.segments = 3
+        b.limit_method = "ANGLE"
+        return self.evaluate(ball)
+
+    def subdivision_torus(self):
+        bpy = self.bpy
+        bpy.ops.mesh.primitive_torus_add(major_segments=48, minor_segments=12)
+        ring = bpy.context.object
+        m = ring.modifiers.new("Subdivision", "SUBSURF")
+        m.levels = 4
+        m.render_levels = 4
+        return self.evaluate(ring)
+
+    def array_1000(self):
+        bpy = self.bpy
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=1, segments=32, ring_count=16)
+        bead = bpy.context.object
+        m = bead.modifiers.new("Array", "ARRAY")
+        m.count = 1000
+        m.use_relative_offset = False
+        m.use_constant_offset = True
+        m.constant_offset_displace = (2.5, 0, 0)
+        return self.evaluate(bead)
+
+    def terrain(self):
+        bpy = self.bpy
+        bpy.ops.mesh.primitive_plane_add(size=200)
+        land = bpy.context.object
+        s = land.modifiers.new("Subdivision", "SUBSURF")
+        s.levels = 5
+        s.render_levels = 5
+        tex = bpy.data.textures.new("Noise", "CLOUDS")
+        tex.noise_scale = 40 / 4
+        d = land.modifiers.new("Displace", "DISPLACE")
+        d.texture = tex
+        d.strength = 6
+        return self.evaluate(land)
+
+    def gltf_export_import(self):
+        bpy = self.bpy
+        self.array_1000()
+        path = os.path.join(WORK, "array_blender.glb")
+        t = time.perf_counter()
+        bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", export_apply=True)
+        export = time.perf_counter() - t
+        self.reset()
+        t = time.perf_counter()
+        bpy.ops.import_scene.gltf(filepath=path)
+        return export + (time.perf_counter() - t), 0
+
+
+CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
+         "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
+
+
+def main(argv):
+    backend_name = argv[0]
+    repeat, out, only = 3, None, None
+    i = 1 if backend_name == "blender" else 2
+    while i < len(argv):
+        if argv[i] == "--repeat": repeat = int(argv[i + 1]); i += 2
+        elif argv[i] == "--out": out = argv[i + 1]; i += 2
+        elif argv[i] == "--only": only = argv[i + 1].split(","); i += 2
+        else: i += 1
+    backend = Blender() if backend_name == "blender" else Shapeword(argv[1])
+    backend.start()
+    results = {}
+    for case in CASES:
+        if only and case not in only:
+            continue
+        if not hasattr(backend, case):
+            continue
+        times, tris = [], 0
+        try:
+            for _ in range(repeat):
+                backend.reset()
+                dt, tris = getattr(backend, case)()
+                times.append(dt)
+        except Exception as e:  # a case that fails is a finding too
+            results[case] = {"error": str(e)[:300]}
+            print(f"{backend.name:9s} {case:22s} FAILED: {str(e)[:200]}", flush=True)
+            continue
+        results[case] = {"seconds": statistics.median(times), "all": times, "triangles": tris}
+        print(f"{backend.name:9s} {case:22s} {statistics.median(times) * 1000:10.1f} ms   {tris:>9} triangles", flush=True)
+    backend.stop()
+    if out:
+        with open(out, "w") as f:
+            json.dump({"backend": backend.name, "results": results}, f, indent=1)
+
+
+if __name__ == "__main__":
+    if "--" in sys.argv:  # inside Blender
+        main(sys.argv[sys.argv.index("--") + 1:])
+    else:
+        main(sys.argv[1:])

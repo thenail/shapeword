@@ -184,10 +184,20 @@ private:
         const glm::mat4 to_sized = glm::inverse(placed);
         Mesh sized = flat ? *o.mesh : transformed(*o.mesh, glm::scale(glm::mat4(1.0f), scale));
 
-        for (Modifier& m : o.modifiers) {
+        // Booleans in a row with one operation (a hole per modifier) are cut together.
+        std::size_t batched_until = 0;
+        for (std::size_t position = 0; position < o.modifiers.size(); ++position) {
+            Modifier& m = o.modifiers[position];
             m.error.clear();
             m.used_width = 0.0f;
-            if (!m.enabled) continue;
+            if (!m.enabled || position < batched_until) continue;
+            if (!flat && m.type == ModifierType::Boolean) {
+                const std::size_t end = boolean_run(o, position, to_sized, sized, inputs);
+                if (end > position) {
+                    batched_until = end;
+                    continue;
+                }
+            }
             if (flat) {
                 m.error = "the object has a zero scale on some axis";
                 continue;
@@ -289,6 +299,39 @@ private:
         o.evaluated = std::make_shared<const Mesh>(o.material.flat_shading ? flat_shaded(shown) : std::move(shown));
         o.evaluation_key = std::move(key);
         o.evaluation_inputs = std::move(inputs);
+    }
+
+    // Applies the boolean modifiers from `first` on with the same operation in one cut, when there
+    // are at least two and all their tools are there: returns the index after the last one, or
+    // `first` when nothing was cut (then each runs on its own and reports its own trouble).
+    std::size_t boolean_run(const Object& o, std::size_t first, const glm::mat4& to_sized, Mesh& sized,
+                            std::vector<std::shared_ptr<const Mesh>>& inputs) {
+        const BooleanMode mode = o.modifiers[first].operation;
+        std::vector<const Object*> tools;
+        std::size_t end = first;
+        for (; end < o.modifiers.size(); ++end) {
+            const Modifier& m = o.modifiers[end];
+            if (!m.enabled) continue;
+            if (m.type != ModifierType::Boolean || m.operation != mode) break;
+            std::string why;
+            const Object* tool = tool_of(m, why);
+            if (!tool) break;
+            tools.push_back(tool);
+        }
+        if (tools.size() < 2) return first;
+        std::vector<Mesh> cutters;
+        cutters.reserve(tools.size());
+        for (const Object* tool : tools) cutters.push_back(transformed(*tool->shown_mesh(), to_sized * scene_.world_matrix(*tool)));
+        const BooleanOp op = mode == BooleanMode::Union ? BooleanOp::Union : mode == BooleanMode::Difference ? BooleanOp::Difference : BooleanOp::Intersection;
+        try {
+            Mesh cut = boolean(sized, cutters, op, true);
+            check_size(cut);
+            sized = std::move(cut);
+        } catch (const std::exception&) {
+            return first;
+        }
+        for (const Object* tool : tools) inputs.push_back(tool->shown_mesh());
+        return end;
     }
 
     const Scene& scene_;

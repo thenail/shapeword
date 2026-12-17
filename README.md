@@ -33,7 +33,7 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 ## What it can do
 
-**Status: 1.11.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
+**Status: 1.12.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
 bend, twist, taper, displace, solidify, uv_project),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
@@ -41,14 +41,15 @@ flat shading for low-poly looks, bump from patterns, subsurface scattering (wax,
 glass and glowing materials, point, spot and area lights, fog, cameras with depth of field, a sun with shadows,
 a studio, daylight sky or HDRI panorama around the scene, exposure and an AgX view transform, keyframe animation,
 parenting, layout tools (rest objects on surfaces, align, distribute, scatter, raycast, measure), scene
-files, a denoised CPU path tracer for final images and animation frames, glTF import and export, undo/redo,
+files, a denoised CPU path tracer for final images and animation frames, glTF import and export, STL and OBJ
+for 3D printing and other tools, undo/redo,
 a scene check that warns about z-fighting, floating objects and other easy-to-miss mistakes,
 an MCP server whose `capture_view` tool lets the AI look at what it built,
 and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.11.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.12.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -144,6 +145,8 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet |
 | `import_gltf` | Loads meshes from `.glb` / `.gltf` with PBR factors, base color textures and UVs, with location and scale |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
+| `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials and textures; reports the size and names parts that are not watertight |
+| `import_mesh` | Loads an OBJ (objects, groups, materials, textures, UVs) or an ASCII or binary STL (millimeters by default) |
 
 `boolean`, `array_object` and `mirror_object` are one-off, destructive versions; the modifiers do the
 same thing but stay editable. Relative import and export paths are resolved against the directory
@@ -276,6 +279,20 @@ and animation. `set_parent` keeps children where they are by default. Deleting a
 children in place. Exported glTF files keep the hierarchy; a hidden parent becomes an empty node.
 Modifiers keep measuring in the object's own scale, but mirror planes and boolean cutters are in the
 world, so moving a cutter's parent moves the cut.
+
+## STL and OBJ (3D printing)
+
+`export_mesh` with a `.stl` path writes a binary STL with Z up in millimeters (`units` cm or m if the
+slicer wants them), the posed shapes of the named objects, a collection or everything visible, each
+with its modifiers applied. The result gives the printed size and warns about each part that is not
+watertight (an open plane, a lathe without a bottom), since slicers cannot fill those. With a `.obj`
+path it writes Y-up OBJ in meters with a `.mtl` file: colors, roughness, metallic, glass and glow as
+Blender reads them, and image textures next to it.
+
+`import_mesh` reads OBJ files with their objects, groups, materials, UVs and textures (only from the
+OBJ's own folder) and ASCII or binary STL files, taken as millimeters unless `scale` says otherwise.
+Imported shapes get their origin at their middle, and the file's normals or, without them, smooth or crisp
+normals by the angles between faces.
 
 ## Final rendering
 
@@ -469,8 +486,8 @@ CMake 3.25+, Ninja and Git. GLM, GLFW, nlohmann/json and Manifold are downloaded
 
 ## Robustness and performance
 
-Every file Shapeword reads is treated as untrusted: glTF (`.glb`, `.gltf` and its buffers), scene files,
-PNG, JPEG and HDR images. `shapeword_fuzz` (built with the tests) feeds each reader, every tool and the
+Every file Shapeword reads is treated as untrusted: glTF (`.glb`, `.gltf` and its buffers), OBJ and its
+`.mtl`, STL, scene files, PNG, JPEG and HDR images. `shapeword_fuzz` (built with the tests) feeds each reader, every tool and the
 MCP protocol thousands of mutated inputs made from a rich seed scene, and checks that each is either
 read or refused with a clear error, never a crash; scene states the tools produce must also save and
 open again. A short run of every target is part of the tests; longer campaigns:
@@ -482,9 +499,30 @@ build/release/tests/shapeword_fuzz.exe glb --seed 7 --from 1200 --iterations 1  
 
 Large scenes stay interactive: names and lookups are near-constant time, and ray queries (layout tools
 and the path tracer) use a two-level index in which each distinct mesh is indexed once and shared by all
-its copies, so scattering 5,000 objects takes about 0.4 s and resting objects on them about 10 ms.
+its copies, so scattering 5,000 objects takes about 0.5 s and resting objects on them about 10 ms.
 Imported glTF files share meshes the same way. Meshes used once are baked into one world-space tree;
 both levels are 4-wide trees whose boxes are tested four at a time with SSE.
+
+### Against Blender
+
+`bench/` runs the same work in Shapeword (driven over MCP, as an AI drives it) and in Blender 5.2
+(through bpy, timing the evaluated result); see [bench/README.md](bench/README.md). Medians of three
+runs on one desktop CPU:
+
+| Work | Shapeword 1.12 | Blender 5.2 |
+|---|---|---|
+| 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
+| Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
+| Subdivide a torus, level 4 (295k triangles) | 27 ms | 35 ms |
+| Array of 1,000 spheres (960k triangles) | 29 ms | 29 ms |
+| Terrain: subdivide a plane 5 levels and displace | 1.4 ms | 2.3 ms |
+| Export and import those 960k triangles as glTF | 0.9 s | 7.4 s |
+| Bevel the cut edges of the 40 holes | fails | 95 ms |
+
+Bevel works on flat-faced shapes (a box with a hole is fine) but not yet on holes cut into a curved
+surface; that is on the roadmap. Things Blender has no single step for: scattering 5,000 stones
+0.5 s, the full scene check over them 0.1 s, a `capture_view` of them 0.25 s, and a small edit in that
+scene about 3 ms per command.
 
 ## Layout
 
@@ -493,8 +531,8 @@ src/core       Mesh, Bounds, Transform, Scene, lights, cameras, keyframe animati
 src/ops        Geometry operations: primitives, box/extrusion/lathe/tube, text, booleans, bevel,
                subdivision, pattern baking, modifier evaluation, BVH and scene ray queries.
 src/io         glTF: binary export with textures, lights, cameras, hierarchy and animation; import of
-               .glb and .gltf (untrusted input, bounds-checked); .shapeword scene files; PNG/JPEG
-               decoding; system font discovery.
+               .glb and .gltf (untrusted input, bounds-checked); STL and OBJ in and out; .shapeword
+               scene files; PNG/JPEG decoding; system font discovery.
 src/render     CPU path tracer: metallic-roughness BRDF, glass, glowing surfaces as lights, soft
                lamp and sun shadows, multi-threaded, and the edge-aware denoiser.
 src/commands   Named commands with JSON arguments, validation and undo/redo.
@@ -506,6 +544,7 @@ app            The shapeword executable: viewer and watch window, MCP stdio serv
 tests          Headless tests for core, ops, commands, export and MCP; the fuzzer (shapeword_fuzz).
 examples       Scripts run with shapeword --run (and by the tests).
 docs           TOOLS.md, the generated tool reference.
+bench          Timing tests: the same work in Shapeword and in Blender, and path tracer against Cycles.
 packaging      install.ps1, the per-user installer packed into the ZIP; the icon (icon/make_icon.py draws it).
 .github        The GitHub Actions workflow: release and debug builds with tests, and the ZIP, on every push.
 ```
@@ -590,6 +629,14 @@ packaging      install.ps1, the per-user installer packed into the ZIP; the icon
     no longer shows through floors at z = 0 in the window and in `capture_view`, a single `name` is
     accepted where a command takes `names`, overlapping scattered copies get advice that fits them, and
     every push is built and tested on GitHub Actions *(done)*
+26. **Files for 3D printing and timing against Blender**: STL and OBJ export (millimeters, open parts
+    named) and import, a benchmark suite that runs the same work in Blender, and the slow parts made
+    fast: subdivision 12x, boolean with many tools 5x (also as modifiers), the scene check 4x and
+    captures of big scenes 3x, arrays 2x, glTF, OBJ and STL export of big meshes 3-7x *(done)*
+27. **Curves and paths**: objects and cameras that follow a path, a camera that keeps an object in view
+28. **Physics drop**: let objects fall and settle on each other
+29. **Face editing**: pick faces and extrude, inset or move them
+30. **Bevel on curved surfaces**: round the edges of holes cut into spheres and cylinders
 
 ## License
 

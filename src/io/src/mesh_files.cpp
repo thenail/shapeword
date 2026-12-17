@@ -1,0 +1,637 @@
+#include "shapeword/io/mesh_files.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string_view>
+#include <unordered_map>
+
+#include <glm/gtc/matrix_transform.hpp>
+
+#include "shapeword/io/image.hpp"
+#include "shapeword/ops/mesh_tools.hpp"
+
+namespace shapeword::io {
+namespace {
+
+[[noreturn]] void bad(const std::string& what) {
+    throw std::invalid_argument(what);
+}
+
+// The objects to write: the named ones with their visible children (and theirs), or every visible
+// mesh object. Lights, cameras and groups add no geometry.
+std::vector<const Object*> objects_to_write(const Scene& scene, const std::vector<ObjectId>& ids) {
+    std::vector<const Object*> out;
+    std::set<ObjectId> chosen;
+    if (ids.empty()) {
+        for (const Object& o : scene.objects()) {
+            if (o.visible) chosen.insert(o.id);
+        }
+    } else {
+        std::vector<ObjectId> todo(ids.begin(), ids.end());
+        while (!todo.empty()) {
+            const ObjectId id = todo.back();
+            todo.pop_back();
+            if (!chosen.insert(id).second) continue;
+            for (const Object& o : scene.objects()) {
+                if (o.parent == id && o.visible) todo.push_back(o.id);
+            }
+        }
+    }
+    for (const Object& o : scene.objects()) {
+        if (chosen.count(o.id) && o.type == ObjectType::Mesh && o.shown_mesh() && o.shown_mesh()->triangle_count() > 0) {
+            out.push_back(&o);
+        }
+    }
+    if (out.empty()) bad("there is nothing to export: no visible objects with a surface");
+    return out;
+}
+
+// The object as shown, placed in the world and scaled to the file's units.
+Mesh world_mesh(const Scene& scene, const Object& o, float scale) {
+    return ops::transformed(*o.shown_mesh(), glm::scale(glm::mat4(1.0f), glm::vec3(scale)) * scene.world_matrix(o));
+}
+
+void put_u32(std::vector<std::uint8_t>& out, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+}
+
+void put_f32(std::vector<std::uint8_t>& out, float f) {
+    std::uint32_t v = 0;
+    std::memcpy(&v, &f, 4);
+    put_u32(out, v);
+}
+
+std::string number(float v) {
+    char buffer[32];
+    const auto r = std::to_chars(buffer, buffer + sizeof(buffer), v);
+    return std::string(buffer, r.ptr);
+}
+
+// Text written straight into one string (an OBJ of a million triangles is ~100 MB of numbers).
+struct Text {
+    std::string out;
+    Text& operator<<(char c) {
+        out.push_back(c);
+        return *this;
+    }
+    Text& operator<<(std::string_view text) {
+        out.append(text);
+        return *this;
+    }
+    Text& operator<<(float v) {
+        char buffer[32];
+        const auto r = std::to_chars(buffer, buffer + sizeof(buffer), v);
+        out.append(buffer, r.ptr);
+        return *this;
+    }
+    Text& operator<<(std::size_t v) {
+        char buffer[24];
+        const auto r = std::to_chars(buffer, buffer + sizeof(buffer), v);
+        out.append(buffer, r.ptr);
+        return *this;
+    }
+};
+
+// A name usable after 'o', 'usemtl' and 'newmtl': no spaces or control characters.
+std::string token(const std::string& name) {
+    std::string out;
+    for (const char ch : name) out.push_back(static_cast<unsigned char>(ch) <= ' ' ? '_' : ch);
+    return out.empty() ? std::string("object") : out;
+}
+
+// ---------------------------------------------------------------- reading text
+struct Lines {
+    std::string_view text;
+    std::size_t at = 0;
+    std::size_t number = 0;
+    bool next(std::string_view& line) {
+        if (at >= text.size()) return false;
+        std::size_t end = text.find('\n', at);
+        if (end == std::string_view::npos) end = text.size();
+        line = text.substr(at, end - at);
+        at = end + 1;
+        ++number;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        return true;
+    }
+};
+
+std::string_view trim(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+    return s;
+}
+
+// Splits off the first word.
+std::string_view word(std::string_view& s) {
+    s = trim(s);
+    std::size_t end = 0;
+    while (end < s.size() && s[end] != ' ' && s[end] != '\t') ++end;
+    const std::string_view w = s.substr(0, end);
+    s.remove_prefix(end);
+    return w;
+}
+
+float parse_float(std::string_view w, const char* what, std::size_t line) {
+    float v = 0.0f;
+    const auto r = std::from_chars(w.data(), w.data() + w.size(), v);
+    if (r.ec != std::errc() || r.ptr != w.data() + w.size() || !std::isfinite(v)) {
+        bad("line " + std::to_string(line) + ": '" + std::string(w.substr(0, 40)) + "' is not a valid " + what);
+    }
+    return v;
+}
+
+glm::vec3 floats3(std::string_view rest, const char* what, std::size_t line, int needed = 3) {
+    glm::vec3 v(0.0f);
+    for (int k = 0; k < 3; ++k) {
+        const std::string_view w = word(rest);
+        if (w.empty()) {
+            if (k < needed) bad("line " + std::to_string(line) + ": a " + std::string(what) + " needs " + std::to_string(needed) + " numbers");
+            break;
+        }
+        v[k] = parse_float(w, what, line);
+    }
+    return v;
+}
+
+glm::vec3 y_up_to_z_up(const glm::vec3& v) {
+    return {v.x, -v.z, v.y};
+}
+
+glm::vec3 z_up_to_y_up(const glm::vec3& v) {
+    return {v.x, v.z, -v.y};
+}
+
+// sRGB-ish colors in MTL files are written and read as Blender does: the linear values as they are.
+glm::vec3 clamp01(const glm::vec3& c) {
+    return glm::clamp(c, glm::vec3(0.0f), glm::vec3(1.0f));
+}
+
+// Centers a finished mesh on its bounds and returns the offset, so the object's origin is its middle.
+glm::vec3 center_on_bounds(Mesh& mesh) {
+    const Bounds b = mesh.bounds();
+    const glm::vec3 c = b.empty ? glm::vec3(0.0f) : b.center();
+    for (glm::vec3& p : mesh.positions) p -= c;
+    return c;
+}
+
+// Normals for a mesh read without them: smooth where faces meet gently, crisp at sharp edges. With
+// texture coordinates the vertices are kept (welding would lose seams) and normals are averaged.
+void add_normals(Mesh& mesh) {
+    if (!mesh.uvs.empty()) {
+        mesh.normals.assign(mesh.positions.size(), glm::vec3(0.0f));
+        for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+            const glm::vec3 &a = mesh.positions[mesh.indices[i]], &b = mesh.positions[mesh.indices[i + 1]],
+                            &c = mesh.positions[mesh.indices[i + 2]];
+            const glm::vec3 face = glm::cross(b - a, c - a);
+            for (int k = 0; k < 3; ++k) mesh.normals[mesh.indices[i + static_cast<std::size_t>(k)]] += face;
+        }
+        for (glm::vec3& n : mesh.normals) n = glm::length(n) > 0.0f ? glm::normalize(n) : glm::vec3(0, 0, 1);
+    } else {
+        mesh.normals.assign(mesh.positions.size(), glm::vec3(0, 0, 1));
+        mesh = ops::with_auto_smooth_normals(ops::weld(mesh));
+    }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- STL
+std::vector<std::uint8_t> export_stl(const Scene& scene, const std::vector<ObjectId>& objects, float scale,
+                                     MeshExportStats* stats) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) bad("the scale must be greater than 0");
+    const std::vector<const Object*> chosen = objects_to_write(scene, objects);
+    std::vector<std::uint8_t> out(80, 0);
+    const char header[] = "Shapeword STL, Z up";  // must not begin with "solid" (that marks ASCII STL)
+    std::memcpy(out.data(), header, sizeof(header) - 1);
+    put_u32(out, 0);  // triangle count, filled in below
+    MeshExportStats s;
+    std::uint64_t triangles = 0;
+    for (const Object* o : chosen) {
+        const Mesh m = world_mesh(scene, *o, scale);
+        if (!ops::is_closed(*o->shown_mesh())) s.open_parts.push_back(o->name);
+        ++s.objects;
+        for (std::size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+            const glm::vec3 &a = m.positions[m.indices[i]], &b = m.positions[m.indices[i + 1]], &c = m.positions[m.indices[i + 2]];
+            glm::vec3 n = glm::cross(b - a, c - a);
+            n = glm::length(n) > 0.0f ? glm::normalize(n) : glm::vec3(0.0f);
+            for (const glm::vec3& v : {n, a, b, c}) {
+                put_f32(out, v.x);
+                put_f32(out, v.y);
+                put_f32(out, v.z);
+            }
+            out.push_back(0);
+            out.push_back(0);
+            s.bounds.expand(a);
+            s.bounds.expand(b);
+            s.bounds.expand(c);
+            ++triangles;
+        }
+    }
+    if (triangles > 0xffffffffu) bad("too many triangles for one STL file");
+    const auto count = static_cast<std::uint32_t>(triangles);
+    for (int i = 0; i < 4; ++i) out[80 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(count >> (8 * i));
+    s.triangles = triangles;
+    if (stats) *stats = std::move(s);
+    return out;
+}
+
+ImportResult import_stl(const std::vector<std::uint8_t>& file, const std::string& name, std::size_t max_triangles) {
+    Mesh mesh;
+    const auto add = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec3& c) {
+        if (!std::isfinite(a.x + a.y + a.z + b.x + b.y + b.z + c.x + c.y + c.z)) bad("the STL file has a corner that is not a number");
+        const auto base = static_cast<std::uint32_t>(mesh.positions.size());
+        mesh.positions.insert(mesh.positions.end(), {a, b, c});
+        mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2});
+    };
+    // Binary if the size matches the count in the header; files that begin with "solid" are often
+    // binary anyway, so the size decides.
+    bool binary = false;
+    std::uint32_t count = 0;
+    if (file.size() >= 84) {
+        for (int i = 0; i < 4; ++i) count |= static_cast<std::uint32_t>(file[80 + static_cast<std::size_t>(i)]) << (8 * i);
+        binary = 84 + static_cast<std::uint64_t>(count) * 50 == file.size();
+    }
+    if (binary) {
+        if (count > max_triangles) bad("the STL file has " + std::to_string(count) + " triangles, more than the limit of " + std::to_string(max_triangles));
+        mesh.positions.reserve(static_cast<std::size_t>(count) * 3);
+        mesh.indices.reserve(static_cast<std::size_t>(count) * 3);
+        for (std::uint32_t t = 0; t < count; ++t) {
+            const std::uint8_t* p = file.data() + 84 + static_cast<std::size_t>(t) * 50 + 12;  // skip the normal
+            float f[9];
+            std::memcpy(f, p, sizeof(f));
+            add({f[0], f[1], f[2]}, {f[3], f[4], f[5]}, {f[6], f[7], f[8]});
+        }
+    } else {
+        const std::string_view text(reinterpret_cast<const char*>(file.data()), file.size());
+        if (trim(text.substr(0, std::min<std::size_t>(text.size(), 256))).substr(0, 5) != "solid") {
+            bad("this is not an STL file: neither binary STL (the size does not match its triangle count) nor ASCII STL (it does not begin with 'solid')");
+        }
+        Lines lines{text};
+        std::string_view line;
+        glm::vec3 corner[3];
+        int corners = 0;
+        while (lines.next(line)) {
+            std::string_view rest = line;
+            const std::string_view w = word(rest);
+            if (w == "vertex") {
+                if (corners == 3) bad("line " + std::to_string(lines.number) + ": a facet with more than three corners");
+                corner[corners++] = floats3(rest, "vertex", lines.number);
+            } else if (w == "endfacet") {
+                if (corners != 3) bad("line " + std::to_string(lines.number) + ": a facet without three corners");
+                add(corner[0], corner[1], corner[2]);
+                corners = 0;
+                if (mesh.triangle_count() > max_triangles) bad("the STL file has more than " + std::to_string(max_triangles) + " triangles");
+            }
+        }
+    }
+    if (mesh.indices.empty()) bad("the STL file has no triangles");
+    add_normals(mesh);
+    ImportResult result;
+    ImportedObject object;
+    object.name = name.empty() ? std::string("Imported") : name;
+    object.transform.translation = center_on_bounds(mesh);
+    object.mesh = std::make_shared<const Mesh>(std::move(mesh));
+    object.material.base_color = glm::vec3(0.6038f);
+    result.objects.push_back(std::move(object));
+    return result;
+}
+
+// ---------------------------------------------------------------- OBJ
+ObjFiles export_obj(const Scene& scene, const std::vector<ObjectId>& objects, float scale, const std::string& stem,
+                    MeshExportStats* stats) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) bad("the scale must be greater than 0");
+    const std::vector<const Object*> chosen = objects_to_write(scene, objects);
+    ObjFiles files;
+    Text obj;
+    std::ostringstream mtl;
+    obj << "# Shapeword OBJ, Y up\nmtllib " << token(stem) << ".mtl\n";
+    mtl << "# Shapeword materials\n";
+    std::map<const Image*, std::string> image_files;
+    std::set<std::string> material_names;
+    std::size_t base_v = 1, base_vt = 1, base_vn = 1;
+    MeshExportStats s;
+    for (const Object* o : chosen) {
+        const Mesh m = world_mesh(scene, *o, scale);
+        ++s.objects;
+        s.triangles += m.triangle_count();
+        if (!ops::is_closed(*o->shown_mesh())) s.open_parts.push_back(o->name);
+        // One material per object, named after it.
+        std::string material = token(o->name);
+        for (int k = 2; material_names.count(material); ++k) material = token(o->name) + "_" + std::to_string(k);
+        material_names.insert(material);
+        const Material& mat = o->material;
+        const float ns = 1000.0f * (1.0f - mat.roughness) * (1.0f - mat.roughness);  // Blender's mapping
+        mtl << "\nnewmtl " << material << "\n";
+        mtl << "Kd " << number(mat.base_color.r) << ' ' << number(mat.base_color.g) << ' ' << number(mat.base_color.b) << "\n";
+        mtl << "Ks 0.5 0.5 0.5\nNs " << number(ns) << "\nNi " << number(mat.ior) << "\n";
+        mtl << "Pr " << number(mat.roughness) << "\nPm " << number(mat.metallic) << "\n";
+        if (mat.emits()) {
+            const glm::vec3 e = mat.emission * mat.emission_strength;
+            mtl << "Ke " << number(e.r) << ' ' << number(e.g) << ' ' << number(e.b) << "\n";
+        }
+        if (mat.transmission > 0.0f) {
+            mtl << "Tf " << number(mat.base_color.r) << ' ' << number(mat.base_color.g) << ' ' << number(mat.base_color.b) << "\n";
+            mtl << "illum 7\nd 1\n";
+        } else {
+            mtl << "illum 2\nd 1\n";
+        }
+        if (mat.image && !mat.image->encoded.empty() && !m.uvs.empty()) {
+            auto it = image_files.find(mat.image.get());
+            if (it == image_files.end()) {
+                const std::string ext = mat.image->mime_type == "image/jpeg" ? ".jpg" : ".png";
+                const std::string file = token(stem) + "_" + std::to_string(image_files.size() + 1) + ext;
+                it = image_files.emplace(mat.image.get(), file).first;
+                files.images.emplace_back(file, mat.image->encoded);
+            }
+            mtl << "map_Kd " << it->second << "\n";
+        }
+
+        obj.out.reserve(obj.out.size() + m.positions.size() * 100 + m.indices.size() * 12);
+        obj << "o " << token(o->name) << "\n";
+        for (const glm::vec3& p : m.positions) {
+            const glm::vec3 v = z_up_to_y_up(p);
+            obj << "v " << v.x << ' ' << v.y << ' ' << v.z << '\n';
+            s.bounds.expand(v);
+        }
+        const bool uvs = m.uvs.size() == m.positions.size();
+        if (uvs) {
+            for (const glm::vec2& t : m.uvs) obj << "vt " << t.x << ' ' << (1.0f - t.y) << '\n';
+        }
+        const bool normals = m.normals.size() == m.positions.size();
+        if (normals) {
+            for (const glm::vec3& n0 : m.normals) {
+                const glm::vec3 n = z_up_to_y_up(n0);
+                obj << "vn " << n.x << ' ' << n.y << ' ' << n.z << '\n';
+            }
+        }
+        obj << "usemtl " << material << "\ns off\n";
+        for (std::size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+            obj << 'f';
+            for (int k = 0; k < 3; ++k) {
+                const std::size_t v = m.indices[i + static_cast<std::size_t>(k)];
+                obj << ' ' << (base_v + v);
+                if (uvs || normals) obj << '/';
+                if (uvs) obj << (base_vt + v);
+                if (normals) obj << '/' << (base_vn + v);
+            }
+            obj << '\n';
+        }
+        base_v += m.positions.size();
+        if (uvs) base_vt += m.positions.size();
+        if (normals) base_vn += m.positions.size();
+    }
+    files.obj = std::move(obj.out);
+    files.mtl = mtl.str();
+    if (stats) *stats = std::move(s);
+    return files;
+}
+
+namespace {
+
+struct ObjMaterial {
+    Material material;
+    std::string texture;  // map_Kd file name
+};
+
+std::map<std::string, ObjMaterial> read_mtl(const std::vector<std::uint8_t>& bytes, std::vector<std::string>& warnings) {
+    std::map<std::string, ObjMaterial> out;
+    ObjMaterial* current = nullptr;
+    bool have_pr = false;
+    Lines lines{std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())};
+    std::string_view line;
+    while (lines.next(line)) {
+        std::string_view rest = line;
+        const std::string_view w = word(rest);
+        if (w.empty() || w[0] == '#') continue;
+        if (w == "newmtl") {
+            const std::string name(trim(rest));
+            current = &out[name];
+            current->material.base_color = glm::vec3(0.6038f);
+            have_pr = false;
+            continue;
+        }
+        if (!current) continue;
+        try {
+            if (w == "Kd") {
+                current->material.base_color = clamp01(floats3(rest, "color", lines.number, 1));
+            } else if (w == "Ns" && !have_pr) {
+                const float ns = std::clamp(parse_float(word(rest), "number", lines.number), 0.0f, 1000.0f);
+                current->material.roughness = 1.0f - std::sqrt(ns / 1000.0f);
+            } else if (w == "Pr") {
+                current->material.roughness = std::clamp(parse_float(word(rest), "number", lines.number), 0.0f, 1.0f);
+                have_pr = true;
+            } else if (w == "Pm") {
+                current->material.metallic = std::clamp(parse_float(word(rest), "number", lines.number), 0.0f, 1.0f);
+            } else if (w == "Ke") {
+                const glm::vec3 e = glm::max(floats3(rest, "color", lines.number, 1), glm::vec3(0.0f));
+                const float strength = std::max({e.r, e.g, e.b});
+                if (strength > 0.0f) {
+                    current->material.emission = e / std::max(strength, 1.0f);
+                    current->material.emission_strength = std::min(std::max(strength, 1.0f), 1000.0f);
+                }
+            } else if (w == "Ni") {
+                current->material.ior = std::clamp(parse_float(word(rest), "number", lines.number), 1.0f, 3.0f);
+            } else if (w == "illum") {
+                const std::string_view v = word(rest);
+                if (v == "4" || v == "6" || v == "7" || v == "9") current->material.transmission = 1.0f;
+            } else if (w == "map_Kd") {
+                // The file name is the last word; options such as -s come before it.
+                std::string_view last;
+                for (std::string_view part = word(rest); !part.empty(); part = word(rest)) last = part;
+                current->texture = std::string(last);
+            }
+        } catch (const std::invalid_argument& e) {
+            warnings.push_back(std::string("material file: ") + e.what());
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoader& load_sibling, std::size_t max_vertices) {
+    ImportResult result;
+    std::set<std::string> warned;
+    const auto warn = [&](const std::string& text) {
+        if (warned.insert(text).second) result.warnings.push_back(text);
+    };
+    std::vector<glm::vec3> v, vn;
+    std::vector<glm::vec2> vt;
+    std::map<std::string, ObjMaterial> materials;
+    std::map<std::string, std::shared_ptr<const Image>> textures;
+
+    // The object being read: corners deduplicated by their (v, vt, vn) triple.
+    struct Building {
+        std::string name;
+        std::string material;
+        std::vector<std::uint32_t> indices;
+        std::vector<std::array<std::int64_t, 3>> corners;
+        std::map<std::array<std::int64_t, 3>, std::uint32_t> lookup;
+    };
+    Building current;
+    current.name = "Imported";
+    std::size_t total_corners = 0;
+    std::map<std::string, int> name_uses;
+
+    const auto finish = [&]() {
+        if (current.indices.empty()) return;
+        Mesh mesh;
+        bool has_uv = true, has_normal = true;
+        for (const auto& c : current.corners) {
+            has_uv = has_uv && c[1] >= 0;
+            has_normal = has_normal && c[2] >= 0;
+        }
+        for (const auto& c : current.corners) {
+            mesh.positions.push_back(y_up_to_z_up(v[static_cast<std::size_t>(c[0])]));
+            if (has_uv) {
+                const glm::vec2 t = vt[static_cast<std::size_t>(c[1])];
+                mesh.uvs.emplace_back(t.x, 1.0f - t.y);
+            }
+            if (has_normal) {
+                const glm::vec3 n = vn[static_cast<std::size_t>(c[2])];
+                mesh.normals.push_back(glm::length(n) > 0.0f ? glm::normalize(y_up_to_z_up(n)) : glm::vec3(0, 0, 1));
+            }
+        }
+        mesh.indices = std::move(current.indices);
+        if (!has_normal) add_normals(mesh);
+        ImportedObject object;
+        const int uses = name_uses[current.name]++;
+        object.name = uses == 0 ? current.name : current.name + "." + std::to_string(uses);
+        object.material.base_color = glm::vec3(0.6038f);
+        if (const auto it = materials.find(current.material); it != materials.end()) {
+            object.material = it->second.material;
+            if (!it->second.texture.empty()) {
+                if (!mesh.uvs.empty()) {
+                    auto tex = textures.find(it->second.texture);
+                    if (tex == textures.end()) {
+                        std::shared_ptr<const Image> image;
+                        try {
+                            image = decode_image(load_sibling(it->second.texture), it->second.texture);
+                        } catch (const std::exception& e) {
+                            warn("texture '" + it->second.texture + "' was not loaded: " + e.what());
+                        }
+                        tex = textures.emplace(it->second.texture, image).first;
+                    }
+                    if (tex->second) {
+                        object.material.image = tex->second;
+                        object.material.image_mapping = ImageMapping::UV;
+                    }
+                } else {
+                    warn("textures need texture coordinates ('vt'), which some objects do not have");
+                }
+            }
+        } else if (!current.material.empty()) {
+            warn("material '" + current.material + "' is not in the material library");
+        }
+        object.transform.translation = center_on_bounds(mesh);
+        object.mesh = std::make_shared<const Mesh>(std::move(mesh));
+        result.objects.push_back(std::move(object));
+        current.indices.clear();
+        current.corners.clear();
+        current.lookup.clear();
+    };
+
+    const auto resolve = [&](std::string_view w, std::size_t count, std::size_t line, const char* what) -> std::int64_t {
+        std::int64_t index = 0;
+        const auto r = std::from_chars(w.data(), w.data() + w.size(), index);
+        if (r.ec != std::errc() || r.ptr != w.data() + w.size() || index == 0) {
+            bad("line " + std::to_string(line) + ": '" + std::string(w.substr(0, 40)) + "' is not a valid " + what + " index");
+        }
+        const std::int64_t i = index > 0 ? index - 1 : static_cast<std::int64_t>(count) + index;
+        if (i < 0 || i >= static_cast<std::int64_t>(count)) {
+            bad("line " + std::to_string(line) + ": " + what + " " + std::to_string(index) + " does not exist (there are " +
+                std::to_string(count) + " so far)");
+        }
+        return i;
+    };
+
+    Lines lines{std::string_view(reinterpret_cast<const char*>(file.data()), file.size())};
+    std::string_view line;
+    bool any_o = false;
+    std::vector<std::uint32_t> polygon;
+    while (lines.next(line)) {
+        std::string_view rest = line;
+        const std::string_view w = word(rest);
+        if (w.empty() || w[0] == '#') continue;
+        if (w == "v") {
+            if (v.size() >= max_vertices) bad("the OBJ file has more than " + std::to_string(max_vertices) + " vertices");
+            v.push_back(floats3(rest, "vertex", lines.number));
+        } else if (w == "vt") {
+            if (vt.size() >= max_vertices) bad("the OBJ file has more than " + std::to_string(max_vertices) + " texture coordinates");
+            const glm::vec3 t = floats3(rest, "texture coordinate", lines.number, 1);
+            vt.emplace_back(t.x, t.y);
+        } else if (w == "vn") {
+            if (vn.size() >= max_vertices) bad("the OBJ file has more than " + std::to_string(max_vertices) + " normals");
+            vn.push_back(floats3(rest, "normal", lines.number));
+        } else if (w == "f") {
+            polygon.clear();
+            for (std::string_view corner = word(rest); !corner.empty(); corner = word(rest)) {
+                std::array<std::int64_t, 3> key{-1, -1, -1};
+                std::size_t part = 0;
+                for (int k = 0; k < 3 && part <= corner.size(); ++k) {
+                    std::size_t slash = corner.find('/', part);
+                    if (slash == std::string_view::npos) slash = corner.size();
+                    const std::string_view piece = corner.substr(part, slash - part);
+                    if (!piece.empty()) {
+                        key[static_cast<std::size_t>(k)] = resolve(piece, k == 0 ? v.size() : k == 1 ? vt.size() : vn.size(), lines.number,
+                                                                   k == 0 ? "vertex" : k == 1 ? "texture coordinate" : "normal");
+                    } else if (k == 0) {
+                        bad("line " + std::to_string(lines.number) + ": a face corner without a vertex");
+                    }
+                    part = slash + 1;
+                    if (slash == corner.size()) break;
+                }
+                auto [it, added] = current.lookup.emplace(key, static_cast<std::uint32_t>(current.corners.size()));
+                if (added) {
+                    current.corners.push_back(key);
+                    if (++total_corners > max_vertices) bad("the OBJ file has more than " + std::to_string(max_vertices) + " distinct corners");
+                }
+                polygon.push_back(it->second);
+            }
+            if (polygon.size() < 3) {
+                warn("faces with fewer than three corners (points and lines) were skipped");
+                continue;
+            }
+            for (std::size_t k = 1; k + 1 < polygon.size(); ++k) {  // a fan: fine for the convex polygons OBJ files hold
+                current.indices.insert(current.indices.end(), {polygon[0], polygon[k], polygon[k + 1]});
+            }
+            if (current.indices.size() / 3 > 4 * max_vertices) bad("the OBJ file has too many faces");
+        } else if (w == "o" || (w == "g" && !any_o)) {
+            any_o = any_o || w == "o";
+            finish();
+            const std::string name(trim(rest));
+            if (!name.empty() && name != "default") current.name = name;
+        } else if (w == "usemtl") {
+            const std::string name(trim(rest));
+            if (name != current.material) {
+                finish();  // keeps the object's name: the next part gets ".1", ".2", ...
+                current.material = name;
+            }
+        } else if (w == "mtllib") {
+            for (std::string_view lib = word(rest); !lib.empty(); lib = word(rest)) {
+                try {
+                    std::map<std::string, ObjMaterial> more = read_mtl(load_sibling(std::string(lib)), result.warnings);
+                    materials.insert(more.begin(), more.end());
+                } catch (const std::exception& e) {
+                    warn("material library '" + std::string(lib) + "' was not loaded: " + e.what());
+                }
+            }
+        } else if (w == "l" || w == "p") {
+            warn("lines and points were skipped");
+        } else if (w == "curv" || w == "surf" || w == "cstype") {
+            warn("curves and free-form surfaces were skipped");
+        }
+    }
+    finish();
+    if (result.objects.empty()) bad("the OBJ file has no faces");
+    return result;
+}
+
+}  // namespace shapeword::io

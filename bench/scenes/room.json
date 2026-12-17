@@ -1,0 +1,271 @@
+{
+ "about": "A closed room lit by a warm lamp and a window light: mostly indirect light bouncing between walls, a mirror.",
+ "width": 640,
+ "height": 480,
+ "commands": [
+  [
+   "set_environment",
+   {
+    "sky": "studio",
+    "ambient": 0.15,
+    "sun_strength": 0
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "box",
+    "name": "Floor",
+    "dimensions": [
+     5,
+     4,
+     0.1
+    ],
+    "location": [
+     0,
+     0,
+     -0.05
+    ],
+    "color": "#a87b4f",
+    "roughness": 0.55
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "box",
+    "name": "Ceiling",
+    "dimensions": [
+     5,
+     4,
+     0.1
+    ],
+    "location": [
+     0,
+     0,
+     2.85
+    ],
+    "color": "#eeeeee",
+    "roughness": 0.9
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "box",
+    "name": "Back wall",
+    "dimensions": [
+     5,
+     0.15,
+     2.8
+    ],
+    "location": [
+     0,
+     2.075,
+     1.4
+    ],
+    "color": "#e8dccb",
+    "roughness": 0.9
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "box",
+    "name": "Left wall",
+    "dimensions": [
+     0.15,
+     4,
+     2.8
+    ],
+    "location": [
+     -2.575,
+     0,
+     1.4
+    ],
+    "color": "#e8dccb",
+    "roughness": 0.9
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "box",
+    "name": "Right wall",
+    "dimensions": [
+     0.15,
+     4,
+     2.8
+    ],
+    "location": [
+     2.575,
+     0,
+     1.4
+    ],
+    "color": "#c9d6c8",
+    "roughness": 0.9
+   }
+  ],
+  [
+   "create_furniture",
+   {
+    "kind": "sofa",
+    "name": "Sofa",
+    "location": [
+     -0.6,
+     1.45,
+     0
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "color": "#5d6f8a"
+   }
+  ],
+  [
+   "create_furniture",
+   {
+    "kind": "bookcase",
+    "name": "Bookcase",
+    "location": [
+     1.7,
+     1.8,
+     0
+    ]
+   }
+  ],
+  [
+   "create_furniture",
+   {
+    "kind": "table",
+    "name": "Coffee table",
+    "dimensions": [
+     1.0,
+     0.6,
+     0.42
+    ],
+    "location": [
+     -0.6,
+     0.3,
+     0
+    ]
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "uv_sphere",
+    "name": "Bowl ball",
+    "radius": 0.12,
+    "location": [
+     -0.6,
+     0.3,
+     0.54
+    ],
+    "color": "#d04030",
+    "roughness": 0.2
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "box",
+    "name": "Rug",
+    "dimensions": [
+     2.4,
+     1.6,
+     0.01
+    ],
+    "location": [
+     -0.6,
+     0.5,
+     0.005
+    ],
+    "color": "#8a2f2f",
+    "roughness": 0.95
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "box",
+    "name": "Mirror",
+    "dimensions": [
+     0.02,
+     1.0,
+     1.2
+    ],
+    "location": [
+     2.49,
+     0.2,
+     1.5
+    ],
+    "color": "#ffffff",
+    "metallic": 1,
+    "roughness": 0.02
+   }
+  ],
+  [
+   "create_light",
+   {
+    "name": "Lamp",
+    "type": "point",
+    "location": [
+     -2.0,
+     1.6,
+     1.6
+    ],
+    "power": 120,
+    "color": "#ffd8a8"
+   }
+  ],
+  [
+   "create_light",
+   {
+    "name": "Window",
+    "type": "area",
+    "location": [
+     -2.45,
+     -0.5,
+     1.6
+    ],
+    "rotation": [
+     0,
+     90,
+     0
+    ],
+    "size": 1.2,
+    "size_y": 1.4,
+    "power": 400
+   }
+  ],
+  [
+   "create_camera",
+   {
+    "name": "Camera",
+    "location": [
+     1.6,
+     -2.4,
+     1.5
+    ],
+    "look_at": [
+     -0.6,
+     1.0,
+     0.8
+    ],
+    "lens": 24,
+    "active": true
+   }
+  ]
+ ],
+ "blender": {
+  "ambient": 0.15,
+  "sun_strength": 0,
+  "lights": {
+   "Lamp": 120
+  },
+  "lens": 24
+ }
+}

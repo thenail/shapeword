@@ -1,0 +1,304 @@
+{
+ "about": "A glass perfume bottle on a marble pedestal: glass, liquid, a metal cap, text conformed to the glass, depth of field.",
+ "width": 600,
+ "height": 750,
+ "commands": [
+  [
+   "set_environment",
+   {
+    "sky": "studio",
+    "ambient": 1.0,
+    "sun_strength": 2,
+    "sun_direction": [
+     0.5,
+     -0.6,
+     0.6
+    ]
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "plane",
+    "name": "Backdrop floor",
+    "size": 6,
+    "color": "#d9d4cc",
+    "roughness": 0.7
+   }
+  ],
+  [
+   "create_lathe",
+   {
+    "name": "Pedestal",
+    "profile": [
+     [
+      0,
+      0
+     ],
+     [
+      0.22,
+      0
+     ],
+     [
+      0.22,
+      0.12
+     ],
+     [
+      0,
+      0.12
+     ]
+    ],
+    "color": "#f2efea",
+    "pattern": "marble",
+    "pattern_color": "#9c968c",
+    "pattern_scale": 0.3,
+    "roughness": 0.25
+   }
+  ],
+  [
+   "create_lathe",
+   {
+    "name": "Bottle",
+    "profile": [
+     [
+      0,
+      0
+     ],
+     [
+      0.075,
+      0
+     ],
+     [
+      0.08,
+      0.01
+     ],
+     [
+      0.08,
+      0.15
+     ],
+     [
+      0.05,
+      0.18
+     ],
+     [
+      0.018,
+      0.19
+     ],
+     [
+      0.018,
+      0.215
+     ],
+     [
+      0.012,
+      0.215
+     ],
+     [
+      0.012,
+      0.19
+     ],
+     [
+      0.042,
+      0.178
+     ],
+     [
+      0.07,
+      0.15
+     ],
+     [
+      0.07,
+      0.012
+     ],
+     [
+      0,
+      0.012
+     ]
+    ],
+    "transmission": 1,
+    "roughness": 0.02,
+    "ior": 1.5,
+    "location": [
+     0,
+     0,
+     0.12
+    ]
+   }
+  ],
+  [
+   "create_lathe",
+   {
+    "name": "Perfume",
+    "profile": [
+     [
+      0,
+      0
+     ],
+     [
+      0.069,
+      0
+     ],
+     [
+      0.069,
+      0.11
+     ],
+     [
+      0,
+      0.11
+     ]
+    ],
+    "transmission": 1,
+    "roughness": 0.0,
+    "ior": 1.33,
+    "color": "#f0b860",
+    "location": [
+     0,
+     0,
+     0.133
+    ]
+   }
+  ],
+  [
+   "create_lathe",
+   {
+    "name": "Cap",
+    "profile": [
+     [
+      0,
+      0
+     ],
+     [
+      0.028,
+      0
+     ],
+     [
+      0.028,
+      0.06
+     ],
+     [
+      0.022,
+      0.07
+     ],
+     [
+      0,
+      0.07
+     ]
+    ],
+    "color": "#d4af37",
+    "metallic": 1,
+    "roughness": 0.2,
+    "location": [
+     0,
+     0,
+     0.33
+    ]
+   }
+  ],
+  [
+   "create_text",
+   {
+    "name": "Label",
+    "text": "NOIR",
+    "font": "Georgia",
+    "size": 0.04,
+    "depth": 0.002,
+    "rotation": [
+     90,
+     0,
+     0
+    ],
+    "location": [
+     0,
+     -0.081,
+     0.19
+    ],
+    "vertical_align": "center",
+    "color": "#1a1a1a",
+    "metallic": 0.3,
+    "roughness": 0.3
+   }
+  ],
+  [
+   "add_modifier",
+   {
+    "name": "Label",
+    "type": "conform",
+    "object": "Bottle",
+    "direction": [
+     0,
+     1,
+     0
+    ],
+    "gap": 0.0005
+   }
+  ],
+  [
+   "place_on",
+   {
+    "names": [
+     "Cap"
+    ],
+    "onto": "Bottle"
+   }
+  ],
+  [
+   "create_camera",
+   {
+    "name": "Camera",
+    "location": [
+     0.35,
+     -0.9,
+     0.42
+    ],
+    "look_at": [
+     0,
+     0,
+     0.24
+    ],
+    "lens": 70,
+    "active": true,
+    "fstop": 2.8,
+    "focus_on": "Bottle"
+   }
+  ],
+  [
+   "create_light",
+   {
+    "name": "Key",
+    "type": "spot",
+    "location": [
+     -0.6,
+     -0.5,
+     0.9
+    ],
+    "look_at": "Bottle",
+    "power": 150,
+    "spot_size": 40,
+    "spot_blend": 0.5
+   }
+  ],
+  [
+   "create_light",
+   {
+    "name": "Rim",
+    "type": "point",
+    "location": [
+     0.3,
+     0.6,
+     0.6
+    ],
+    "power": 60,
+    "color": "#cfe0ff"
+   }
+  ]
+ ],
+ "blender": {
+  "ambient": 1.0,
+  "sun_strength": 2,
+  "lights": {
+   "Key": 150,
+   "Rim": 60
+  },
+  "focus_distance": 0.985,
+  "fstop": 2.8,
+  "lens": 70
+ }
+}

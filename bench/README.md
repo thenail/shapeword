@@ -1,0 +1,56 @@
+# Timing tests
+
+The same work in Shapeword and in Blender, to see where Shapeword is slow and to keep it from getting
+slower. Needs Python 3 and Blender 5.2; the render comparison also needs Pillow (`pip install pillow`).
+
+## Modeling: `ops.py`
+
+```powershell
+python bench/ops.py shapeword build/release/app/shapeword.exe --repeat 3 --out sw.json
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python bench/ops.py -- blender --repeat 3 --out bl.json
+```
+
+`--only boolean_40,array_1000` runs some cases. Each case starts from an empty scene and reports the
+median time and the triangle count of the result, so you can check that both sides did the same work.
+
+- Shapeword is driven over MCP exactly as an AI client drives it, so every time includes the JSON
+  round trip (well under a millisecond).
+- Blender runs headless through bpy. A modifier's time is the time to evaluate the dependency graph
+  and get the evaluated mesh, which is when Blender actually does the work.
+
+| Case | What it does |
+|---|---|
+| `boolean_40` | 40 thin cylinders (spread evenly over directions) cut out of a 64x32 sphere; in Blender one Boolean modifier with a collection operand, exact solver |
+| `boolean_live_edit` | The same 40 holes kept as modifiers, then one hole moved: the time to cut again |
+| `bevel_after_boolean` | A 1 cm, 3-segment bevel on the result |
+| `subdivision_torus` | A 48x12 torus subdivided 4 levels (295k triangles) |
+| `array_1000` | A 32x16 sphere repeated 1,000 times (960k triangles) |
+| `terrain` | A 200 m plane subdivided 5 levels and displaced |
+| `gltf_export_import` | The 960k-triangle array written as `.glb` and read back |
+| `scatter_5000`, `check_scene_5000`, `capture_5000`, `command_latency` | Shapeword only: 5,000 stones scattered on a field, the scene check over them, a 1024x768 `capture_view`, and a small edit in that scene |
+
+## Rendering: `render.py`
+
+```powershell
+python bench/render.py build/release/app/shapeword.exe build/release/tests/shapeword_bench.exe "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --samples 64,256 --reference 1024
+```
+
+The scenes in `scenes/` (a glass bottle in a studio, a closed room lit by a lamp and a window, a
+field of rocks with a chrome ball) are built in Shapeword through MCP, saved, and exported as `.glb`
+for Blender. `blender_render.py` matches the lights, the studio surroundings and the camera for Cycles
+(CPU). Then each engine renders:
+
+- **fixed**: exactly N samples per pixel, no adaptive sampling and no denoiser, so the path tracers
+  are compared on their own. Noise is the RMS difference (8-bit sRGB) from that engine's own
+  1024-sample reference. Efficiency is how long each engine needs for the same noise: since noise falls
+  with the square root of the samples, `(t_blender * noise_blender^2) / (t_shapeword * noise_shapeword^2)`.
+  Above 1, Shapeword gets there sooner.
+- **default**: each engine's defaults at the largest N, adaptive sampling and denoiser included, for
+  time and a side-by-side picture.
+- The two references are also compared with each other, to check that both engines rendered the
+  same scene.
+
+Run timing tests on a quiet machine: other programs using the CPU change the results, the renders
+most of all.
+
+Results and temporary files go to `%TEMP%\shapeword_bench`.

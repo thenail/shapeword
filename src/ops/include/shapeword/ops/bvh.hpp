@@ -34,6 +34,8 @@ public:
 
     bool intersect(const Ray& ray, Hit& hit) const;  // closest hit
     bool occluded(const Ray& ray) const;              // any hit before t_max
+    // The triangles whose box meets the box lo..hi, in increasing order.
+    void overlapping(const glm::vec3& lo, const glm::vec3& hi, std::vector<std::uint32_t>& out) const;
     std::size_t triangle_count() const { return positions_.size() / 3; }
     const glm::vec3* corners(std::uint32_t triangle) const { return &positions_[3 * static_cast<std::size_t>(triangle)]; }
     // The box around all triangles (inverted when there are none).

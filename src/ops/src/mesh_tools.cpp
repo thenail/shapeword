@@ -26,13 +26,82 @@ struct CellKey {
     bool operator==(const CellKey&) const = default;
 };
 
-struct CellHash {
-    std::size_t operator()(const CellKey& k) const {
-        std::size_t h = static_cast<std::size_t>(k.x) * 73856093u;
-        h ^= static_cast<std::size_t>(k.y) * 19349663u;
-        h ^= static_cast<std::size_t>(k.z) * 83492791u;
-        return h;
+// Grid cells to the points in them, in the order the points came: an open-addressing table with a
+// chain through `next` per cell.
+class CellTable {
+public:
+    static constexpr std::uint32_t kNone = UINT32_MAX;
+
+    explicit CellTable(std::size_t expected) {
+        std::size_t capacity = 64;
+        while (capacity < expected * 2) capacity *= 2;
+        slots_.resize(capacity);
+        mask_ = capacity - 1;
+        next_.reserve(expected);
     }
+
+    // The first point in a cell, or kNone; next(point) walks on.
+    std::uint32_t first(const CellKey& key) const {
+        for (std::size_t i = hash(key) & mask_;; i = (i + 1) & mask_) {
+            const Slot& slot = slots_[i];
+            if (slot.head == kNone) return kNone;
+            if (slot.key == key) return slot.head;
+        }
+    }
+    std::uint32_t next(std::uint32_t point) const { return next_[point]; }
+
+    // Adds a point (numbered in order from 0) to the end of its cell.
+    void add(const CellKey& key, std::uint32_t point) {
+        if (next_.size() <= point) next_.resize(static_cast<std::size_t>(point) + 1, kNone);
+        if (++used_ * 2 > slots_.size()) grow();
+        for (std::size_t i = hash(key) & mask_;; i = (i + 1) & mask_) {
+            Slot& slot = slots_[i];
+            if (slot.head == kNone) {
+                slot = {key, point, point};
+                return;
+            }
+            if (slot.key == key) {
+                --used_;
+                next_[slot.tail] = point;
+                slot.tail = point;
+                return;
+            }
+        }
+    }
+
+private:
+    struct Slot {
+        CellKey key{};
+        std::uint32_t head = kNone;
+        std::uint32_t tail = kNone;
+    };
+
+    static std::size_t hash(const CellKey& k) {
+        std::uint64_t h = static_cast<std::uint64_t>(k.x) * 0x9E3779B97F4A7C15ull;
+        h ^= static_cast<std::uint64_t>(k.y) * 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2);
+        h ^= static_cast<std::uint64_t>(k.z) * 0x165667B19E3779F9ull + (h << 6) + (h >> 2);
+        h ^= h >> 31;
+        h *= 0xBF58476D1CE4E5B9ull;
+        h ^= h >> 29;
+        return static_cast<std::size_t>(h);
+    }
+
+    void grow() {
+        std::vector<Slot> old = std::move(slots_);
+        slots_.assign(old.size() * 2, Slot{});
+        mask_ = slots_.size() - 1;
+        for (const Slot& slot : old) {
+            if (slot.head == kNone) continue;
+            std::size_t i = hash(slot.key) & mask_;
+            while (slots_[i].head != kNone) i = (i + 1) & mask_;
+            slots_[i] = slot;
+        }
+    }
+
+    std::vector<Slot> slots_;
+    std::vector<std::uint32_t> next_;
+    std::size_t mask_ = 0;
+    std::size_t used_ = 0;
 };
 
 float weld_tolerance(const Bounds& bounds) {
@@ -51,7 +120,7 @@ std::array<std::int32_t, 3> normal_key(const glm::vec3& n) {
 SharedVertexMesh weld(const Mesh& mesh) {
     const float tolerance = weld_tolerance(mesh.bounds());
     const float cell = tolerance * 2.0f;
-    std::unordered_map<CellKey, std::vector<std::uint32_t>, CellHash> grid;
+    CellTable grid(mesh.positions.size());
     SharedVertexMesh result;
     std::vector<std::uint32_t> remap(mesh.positions.size());
 
@@ -64,9 +133,8 @@ SharedVertexMesh weld(const Mesh& mesh) {
         for (std::int64_t dx = -1; dx <= 1 && found == UINT32_MAX; ++dx) {
             for (std::int64_t dy = -1; dy <= 1 && found == UINT32_MAX; ++dy) {
                 for (std::int64_t dz = -1; dz <= 1 && found == UINT32_MAX; ++dz) {
-                    const auto it = grid.find({key.x + dx, key.y + dy, key.z + dz});
-                    if (it == grid.end()) continue;
-                    for (std::uint32_t candidate : it->second) {
+                    for (std::uint32_t candidate = grid.first({key.x + dx, key.y + dy, key.z + dz}); candidate != CellTable::kNone;
+                         candidate = grid.next(candidate)) {
                         if (glm::length(result.positions[candidate] - p) <= tolerance) {
                             found = candidate;
                             break;
@@ -78,7 +146,7 @@ SharedVertexMesh weld(const Mesh& mesh) {
         if (found == UINT32_MAX) {
             found = static_cast<std::uint32_t>(result.positions.size());
             result.positions.push_back(p);
-            grid[key].push_back(found);
+            grid.add(key, found);
         }
         remap[i] = found;
     }
@@ -227,16 +295,25 @@ bool is_closed(const Mesh& mesh) {
     if (geometry.indices.empty()) {
         return false;
     }
-    std::unordered_map<std::uint64_t, int> edge_uses;
+    // Closed: every edge is used by exactly two triangles. Sorted, the uses of one edge sit together.
+    std::vector<std::uint64_t> edges;
+    edges.reserve(geometry.indices.size());
     for (std::size_t t = 0; t + 2 < geometry.indices.size(); t += 3) {
         for (int k = 0; k < 3; ++k) {
             std::uint64_t a = geometry.indices[t + static_cast<std::size_t>(k)];
             std::uint64_t b = geometry.indices[t + static_cast<std::size_t>((k + 1) % 3)];
             if (a > b) std::swap(a, b);
-            ++edge_uses[(a << 32) | b];
+            edges.push_back((a << 32) | b);
         }
     }
-    return std::all_of(edge_uses.begin(), edge_uses.end(), [](const auto& e) { return e.second == 2; });
+    std::sort(edges.begin(), edges.end());
+    for (std::size_t i = 0; i < edges.size();) {
+        std::size_t j = i + 1;
+        while (j < edges.size() && edges[j] == edges[i]) ++j;
+        if (j - i != 2) return false;
+        i = j;
+    }
+    return true;
 }
 
 double signed_volume(const Mesh& mesh) {
@@ -254,13 +331,29 @@ Mesh array(const Mesh& mesh, int count, const glm::vec3& offset) {
     if (count < 1) {
         throw std::invalid_argument("array count must be at least 1");
     }
+    if (count == 1) return mesh;
+    // Each copy written once into storage sized up front (as append would join them, texture
+    // coordinates survive only when every vertex has one).
+    const std::size_t n = static_cast<std::size_t>(count);
+    const auto vertices = static_cast<std::uint32_t>(mesh.positions.size());
+    if (static_cast<std::uint64_t>(vertices) * n > 0xffffffffull) {
+        throw std::invalid_argument("array result has too many vertices");
+    }
+    const bool keep_uvs = !mesh.uvs.empty() && mesh.uvs.size() == mesh.positions.size();
     Mesh result;
-    for (int i = 0; i < count; ++i) {
-        Mesh copy = mesh;
-        for (glm::vec3& p : copy.positions) {
-            p += offset * static_cast<float>(i);
-        }
-        append(result, copy);
+    result.positions.resize(mesh.positions.size() * n);
+    result.normals.reserve(mesh.normals.size() * n);
+    result.indices.resize(mesh.indices.size() * n);
+    if (keep_uvs) result.uvs.reserve(mesh.uvs.size() * n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const glm::vec3 shift = offset * static_cast<float>(i);
+        glm::vec3* out = result.positions.data() + i * mesh.positions.size();
+        for (std::size_t v = 0; v < mesh.positions.size(); ++v) out[v] = mesh.positions[v] + shift;
+        result.normals.insert(result.normals.end(), mesh.normals.begin(), mesh.normals.end());
+        if (keep_uvs) result.uvs.insert(result.uvs.end(), mesh.uvs.begin(), mesh.uvs.end());
+        const std::uint32_t base = vertices * static_cast<std::uint32_t>(i);
+        std::uint32_t* idx = result.indices.data() + i * mesh.indices.size();
+        for (std::size_t k = 0; k < mesh.indices.size(); ++k) idx[k] = mesh.indices[k] + base;
     }
     return result;
 }

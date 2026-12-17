@@ -1,0 +1,125 @@
+{
+ "about": "400 scattered rocks and pebbles in low sun around a chrome ball: many instances, shadows, a mirror reflection.",
+ "width": 640,
+ "height": 480,
+ "commands": [
+  [
+   "set_environment",
+   {
+    "sky": "studio",
+    "ambient": 1.0,
+    "sun_strength": 4,
+    "sun_direction": [
+     -0.6,
+     -0.5,
+     0.45
+    ]
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "plane",
+    "name": "Field",
+    "size": 40,
+    "color": "#7d8a5a",
+    "roughness": 0.9
+   }
+  ],
+  [
+   "create_rock",
+   {
+    "name": "Rock",
+    "size": 0.8,
+    "seed": 3,
+    "location": [
+     0,
+     0,
+     30
+    ]
+   }
+  ],
+  [
+   "create_rock",
+   {
+    "name": "Pebble",
+    "size": 0.3,
+    "seed": 5,
+    "location": [
+     2,
+     0,
+     30
+    ],
+    "color": "#a09a90"
+   }
+  ],
+  [
+   "scatter_objects",
+   {
+    "source": "Rock",
+    "target": "Field",
+    "count": 150,
+    "scale_range": [
+     0.5,
+     1.6
+    ],
+    "hide_source": true,
+    "seed": 2
+   }
+  ],
+  [
+   "scatter_objects",
+   {
+    "source": "Pebble",
+    "target": "Field",
+    "count": 250,
+    "scale_range": [
+     0.6,
+     1.4
+    ],
+    "hide_source": true,
+    "seed": 4
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "uv_sphere",
+    "name": "Chrome ball",
+    "radius": 0.6,
+    "location": [
+     0,
+     0,
+     0.6
+    ],
+    "color": "#ffffff",
+    "metallic": 1,
+    "roughness": 0.05
+   }
+  ],
+  [
+   "create_camera",
+   {
+    "name": "Camera",
+    "location": [
+     7,
+     -9,
+     4
+    ],
+    "look_at": [
+     0,
+     0,
+     0.5
+    ],
+    "lens": 35,
+    "active": true
+   }
+  ]
+ ],
+ "blender": {
+  "ambient": 1.0,
+  "sun_strength": 4,
+  "lights": {},
+  "lens": 35
+ }
+}
