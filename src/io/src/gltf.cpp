@@ -1,0 +1,654 @@
+#include "shapeword/io/gltf.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <array>
+#include <cstring>
+#include <cstdio>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+
+#include <glm/geometric.hpp>
+#include <glm/gtc/constants.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/trigonometric.hpp>
+#include <nlohmann/json.hpp>
+
+#include "shapeword/io/png.hpp"
+#include "shapeword/ops/mesh_tools.hpp"
+#include "shapeword/ops/pattern.hpp"
+
+namespace shapeword::io {
+namespace {
+
+using nlohmann::json;
+
+constexpr std::uint32_t kGlbMagic = 0x46546C67;  // "glTF"
+constexpr std::uint32_t kChunkJson = 0x4E4F534A;
+constexpr std::uint32_t kChunkBin = 0x004E4942;
+constexpr int kArrayBuffer = 34962;
+constexpr int kElementArrayBuffer = 34963;
+constexpr int kFloat = 5126;
+constexpr int kUnsignedInt = 5125;
+constexpr int kTriangles = 4;
+constexpr int kNoTarget = 0;
+constexpr int kLinear = 9729;
+constexpr int kLinearMipmapLinear = 9987;
+constexpr int kRepeat = 10497;
+constexpr int kClampToEdge = 33071;
+constexpr int kPatternImageSize = 512;
+
+json vec3(const glm::vec3& v) {
+    return json::array({v.x, v.y, v.z});
+}
+
+class GlbBuilder {
+public:
+    // Appends raw bytes as a new buffer view and returns its index.
+    int add_buffer_view(const void* data, std::size_t size, int target) {
+        while (bin_.size() % 4 != 0) bin_.push_back(0);
+        const std::size_t offset = bin_.size();
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+        bin_.insert(bin_.end(), bytes, bytes + size);
+        json view = {{"buffer", 0}, {"byteOffset", offset}, {"byteLength", size}};
+        if (target != kNoTarget) view["target"] = target;
+        buffer_views_.push_back(std::move(view));
+        return static_cast<int>(buffer_views_.size() - 1);
+    }
+
+    int add_accessor(json accessor) {
+        accessors_.push_back(std::move(accessor));
+        return static_cast<int>(accessors_.size() - 1);
+    }
+
+    std::vector<std::uint8_t> finish(json document) {
+        while (bin_.size() % 4 != 0) bin_.push_back(0);
+        document["buffers"] = json::array({{{"byteLength", bin_.size()}}});
+        document["bufferViews"] = buffer_views_;
+        document["accessors"] = accessors_;
+
+        std::string text = document.dump(-1, ' ', false, json::error_handler_t::replace);
+        while (text.size() % 4 != 0) text.push_back(' ');
+
+        std::vector<std::uint8_t> out;
+        const auto put32 = [&out](std::uint32_t v) {
+            for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+        };
+        const auto total = static_cast<std::uint32_t>(12 + 8 + text.size() + 8 + bin_.size());
+        put32(kGlbMagic);
+        put32(2);
+        put32(total);
+        put32(static_cast<std::uint32_t>(text.size()));
+        put32(kChunkJson);
+        out.insert(out.end(), text.begin(), text.end());
+        put32(static_cast<std::uint32_t>(bin_.size()));
+        put32(kChunkBin);
+        out.insert(out.end(), bin_.begin(), bin_.end());
+        return out;
+    }
+
+private:
+    std::vector<std::uint8_t> bin_;
+    json buffer_views_ = json::array();
+    json accessors_ = json::array();
+};
+
+constexpr float kBakeRate = 30.0f;  // samples per second for smooth animation channels
+
+// Keyframes as glTF samples. Channels with only step keys export exactly as STEP; the others are
+// sampled at 30 fps plus every key time, LINEAR, which reproduces smooth Euler curves well.
+struct ChannelSamples {
+    std::vector<float> times;
+    std::vector<glm::vec3> values;
+    bool step = false;
+};
+
+ChannelSamples sample_channel(const std::vector<Keyframe>& keys, const glm::vec3& rest) {
+    ChannelSamples out;
+    out.step = std::all_of(keys.begin(), keys.end() - 1, [](const Keyframe& k) { return k.interpolation == Interpolation::Step; });
+    if (out.step || keys.size() == 1) {
+        out.step = true;
+        for (const Keyframe& k : keys) {
+            out.times.push_back(k.time);
+            out.values.push_back(k.value);
+        }
+        return out;
+    }
+    std::vector<float> times;
+    const float start = keys.front().time;
+    const float end = keys.back().time;
+    const auto steps = static_cast<long>(std::floor((end - start) * kBakeRate));
+    for (long i = 0; i <= steps; ++i) times.push_back(start + static_cast<float>(i) / kBakeRate);
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        times.push_back(keys[i].time);
+        // Hold a step key until just before the next one, so the jump stays sharp.
+        if (i + 1 < keys.size() && keys[i].interpolation == Interpolation::Step) {
+            times.push_back(std::max(keys[i].time, keys[i + 1].time - 0.0005f));
+        }
+    }
+    std::sort(times.begin(), times.end());
+    for (const float t : times) {
+        if (!out.times.empty() && t - out.times.back() < 1e-5f) continue;
+        out.times.push_back(t);
+        out.values.push_back(sample(keys, t, rest));
+    }
+    return out;
+}
+
+// Builds one glTF animation for the exported nodes; returns null if none is animated.
+json export_animation(GlbBuilder& builder, const std::vector<std::pair<const Object*, int>>& nodes) {
+    json samplers = json::array();
+    json channels = json::array();
+    const auto add_floats = [&builder](const float* data, std::size_t count, int components, json extra) {
+        json accessor = {{"bufferView", builder.add_buffer_view(data, count * components * sizeof(float), kNoTarget)},
+                         {"componentType", kFloat},
+                         {"count", count},
+                         {"type", components == 1 ? "SCALAR" : components == 3 ? "VEC3" : "VEC4"}};
+        accessor.update(extra);
+        return builder.add_accessor(std::move(accessor));
+    };
+    for (const auto& [object, node] : nodes) {
+        const Animation& animation = object->animation;
+        const Transform& rest = object->transform;
+        for (auto [path, keys, rest_value] : {std::tuple{"translation", &animation.location, rest.translation},
+                                              std::tuple{"rotation", &animation.rotation, rest.rotation},
+                                              std::tuple{"scale", &animation.scale, rest.scale}}) {
+            if (keys->empty()) continue;
+            if (object->type != ObjectType::Mesh && std::string_view(path) == "scale") continue;  // lamps and cameras are not scaled
+            const ChannelSamples s = sample_channel(*keys, rest_value);
+            const int input = add_floats(s.times.data(), s.times.size(), 1,
+                                         {{"min", json::array({s.times.front()})}, {"max", json::array({s.times.back()})}});
+            int output = 0;
+            if (std::string_view(path) == "rotation") {
+                std::vector<glm::vec4> quats;
+                glm::quat previous(1, 0, 0, 0);
+                for (const glm::vec3& euler : s.values) {
+                    glm::quat q(glm::radians(euler));
+                    if (!quats.empty() && glm::dot(q, previous) < 0.0f) q = -q;  // take the short way between samples
+                    previous = q;
+                    quats.emplace_back(q.x, q.y, q.z, q.w);
+                }
+                output = add_floats(&quats[0].x, quats.size(), 4, json::object());
+            } else {
+                output = add_floats(&s.values[0].x, s.values.size(), 3, json::object());
+            }
+            samplers.push_back({{"input", input}, {"output", output}, {"interpolation", s.step ? "STEP" : "LINEAR"}});
+            channels.push_back({{"sampler", static_cast<int>(samplers.size() - 1)}, {"target", {{"node", node}, {"path", path}}}});
+        }
+    }
+    if (channels.empty()) return nullptr;
+    return {{"name", "Animation"}, {"samplers", samplers}, {"channels", channels}};
+}
+
+struct GeometryAccessors {
+    int position;
+    int normal;
+    int texcoord;  // -1 when the geometry has no UVs
+    int indices;
+    bool closed;
+};
+
+// Copy of a mesh with the box-projection UVs the viewer uses for patterns. A vertex is split
+// wherever triangles around it project along different axes, since its UV differs between them.
+struct TexturedMesh {
+    std::vector<glm::vec3> positions;
+    std::vector<glm::vec3> normals;
+    std::vector<glm::vec2> uvs;
+    std::vector<std::uint32_t> indices;
+};
+
+// Copies a mesh with texture coordinates from `project(sized position, face normal)`. A vertex is
+// split wherever triangles around it face different ways, since its coordinates differ between them.
+template <typename Project>
+TexturedMesh with_projected_uvs(const Mesh& mesh, const glm::vec3& scale, Project project) {
+    TexturedMesh out;
+    out.indices.reserve(mesh.indices.size());
+    std::map<std::pair<std::uint32_t, int>, std::uint32_t> split;  // (vertex, facing) -> new vertex
+    for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        const std::uint32_t corners[3] = {mesh.indices[t], mesh.indices[t + 1], mesh.indices[t + 2]};
+        const glm::vec3 p0 = mesh.positions[corners[0]] * scale, p1 = mesh.positions[corners[1]] * scale,
+                        p2 = mesh.positions[corners[2]] * scale;
+        const glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
+        const glm::vec3 a = glm::abs(n);
+        const int axis = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);
+        const int facing = axis * 2 + (n[axis] >= 0.0f ? 1 : 0);
+        for (std::uint32_t c : corners) {
+            auto [it, inserted] = split.try_emplace({c, facing}, static_cast<std::uint32_t>(out.positions.size()));
+            if (inserted) {
+                out.positions.push_back(mesh.positions[c]);
+                out.normals.push_back(mesh.normals[c]);
+                out.uvs.push_back(project(mesh.positions[c] * scale, n));
+            }
+            out.indices.push_back(it->second);
+        }
+    }
+    return out;
+}
+
+// What an object's surface needs from its geometry.
+enum class Surface { Plain, Pattern, ImageTile, ImageFit, ImageUV };
+
+}  // namespace
+
+std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<ObjectId>& objects, float camera_aspect) {
+    if (!(camera_aspect > 0.0f) || !std::isfinite(camera_aspect)) throw std::invalid_argument("the camera aspect ratio must be positive");
+    std::vector<const Object*> selected;
+    if (objects.empty()) {
+        for (const Object& o : scene.objects()) {
+            if (o.visible) selected.push_back(&o);  // hidden helpers such as boolean cutters stay out
+        }
+    } else {
+        for (ObjectId id : objects) {
+            const Object* o = scene.find(id);
+            if (o == nullptr) throw std::invalid_argument("object " + std::to_string(id) + " does not exist");
+            selected.push_back(o);
+        }
+    }
+
+    GlbBuilder builder;
+    json nodes = json::array();
+    json meshes = json::array();
+    json materials = json::array();
+    // Rotate -90 degrees about X: Shapeword's Z-up becomes glTF's Y-up.
+    nodes.push_back({{"name", "Shapeword scene (Z-up)"},
+                     {"rotation", json::array({-0.70710678, 0.0, 0.0, 0.70710678})},
+                     {"children", json::array()}});
+
+    // Geometry is shared between objects showing the same mesh; patterned objects get their own
+    // copy with UVs, keyed by everything the projection depends on.
+    using GeometryKey = std::tuple<const Mesh*, Surface, float, float, float, float, float, bool>;
+    std::map<GeometryKey, GeometryAccessors> geometry;
+    std::map<std::string, int> material_index;
+    std::set<std::string> material_extensions;
+    std::map<std::pair<GeometryKey, int>, int> mesh_index;
+    json images = json::array();
+    json textures = json::array();
+    std::map<std::tuple<int, float, float, float, float, float, float>, int> texture_index;
+    std::map<std::pair<const Image*, int>, int> image_texture_index;
+    bool clamped_sampler = false;
+
+    const auto add_geometry = [&builder](const std::vector<glm::vec3>& positions, const std::vector<glm::vec3>& normals,
+                                         const std::vector<glm::vec2>* uvs, const std::vector<std::uint32_t>& indices) {
+        Bounds bounds;
+        for (const glm::vec3& p : positions) bounds.expand(p);
+        GeometryAccessors a{};
+        a.position = builder.add_accessor({
+            {"bufferView", builder.add_buffer_view(positions.data(), positions.size() * sizeof(glm::vec3), kArrayBuffer)},
+            {"componentType", kFloat},
+            {"count", positions.size()},
+            {"type", "VEC3"},
+            {"min", vec3(bounds.min)},
+            {"max", vec3(bounds.max)},
+        });
+        a.normal = builder.add_accessor({
+            {"bufferView", builder.add_buffer_view(normals.data(), normals.size() * sizeof(glm::vec3), kArrayBuffer)},
+            {"componentType", kFloat},
+            {"count", normals.size()},
+            {"type", "VEC3"},
+        });
+        a.texcoord = -1;
+        if (uvs != nullptr) {
+            a.texcoord = builder.add_accessor({
+                {"bufferView", builder.add_buffer_view(uvs->data(), uvs->size() * sizeof(glm::vec2), kArrayBuffer)},
+                {"componentType", kFloat},
+                {"count", uvs->size()},
+                {"type", "VEC2"},
+            });
+        }
+        a.indices = builder.add_accessor({
+            {"bufferView", builder.add_buffer_view(indices.data(), indices.size() * sizeof(std::uint32_t), kElementArrayBuffer)},
+            {"componentType", kUnsignedInt},
+            {"count", indices.size()},
+            {"type", "SCALAR"},
+        });
+        return a;
+    };
+
+    // One embedded PNG per distinct pattern, baked by the same code the viewer uses.
+    const auto texture_for = [&](const Material& m) {
+        const auto key = std::make_tuple(static_cast<int>(m.pattern), m.base_color.r, m.base_color.g, m.base_color.b,
+                                         m.pattern_color.r, m.pattern_color.g, m.pattern_color.b);
+        if (auto found = texture_index.find(key); found != texture_index.end()) return found->second;
+        const ops::PatternImage image = ops::bake_pattern(m, kPatternImageSize);
+        const std::vector<std::uint8_t> png = encode_png_rgba(image.size, image.size, image.rgba.data());
+        images.push_back({{"name", std::string(to_string(m.pattern))},
+                          {"mimeType", "image/png"},
+                          {"bufferView", builder.add_buffer_view(png.data(), png.size(), kNoTarget)}});
+        textures.push_back({{"source", static_cast<int>(images.size() - 1)}, {"sampler", 0}});
+        const int index = static_cast<int>(textures.size() - 1);
+        texture_index.emplace(key, index);
+        return index;
+    };
+    // A tangent-space normal map of the pattern's relief (Material::bump), for the same UVs. Blender
+    // and glTF read green as "up" in the picture, which is toward smaller v here.
+    std::map<std::pair<int, float>, int> normal_texture_index;
+    const auto normal_texture_for = [&](const Material& m) {
+        const float k = m.bump / std::max(m.pattern_scale, 0.001f);  // meters of height per meter, per unit of slope
+        const auto key = std::make_pair(static_cast<int>(m.pattern), k);
+        if (auto found = normal_texture_index.find(key); found != normal_texture_index.end()) return found->second;
+        const int size = kPatternImageSize;
+        std::vector<float> height(static_cast<std::size_t>(size) * static_cast<std::size_t>(size));
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                height[static_cast<std::size_t>(y) * size + x] =
+                    ops::pattern_height(m, (static_cast<float>(x) + 0.5f) / size, (static_cast<float>(y) + 0.5f) / size);
+            }
+        }
+        std::vector<std::uint8_t> rgba(static_cast<std::size_t>(size) * static_cast<std::size_t>(size) * 4);
+        const auto at = [&](int x, int y) { return height[static_cast<std::size_t>((y + size) % size) * size + (x + size) % size]; };
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const float du = (at(x + 1, y) - at(x - 1, y)) * 0.5f * static_cast<float>(size);  // per repeat
+                const float dv = (at(x, y + 1) - at(x, y - 1)) * 0.5f * static_cast<float>(size);
+                glm::vec3 n(-du * k, dv * k, 1.0f);
+                n = glm::normalize(n);
+                std::uint8_t* p = &rgba[(static_cast<std::size_t>(y) * size + x) * 4];
+                for (int c = 0; c < 3; ++c) p[c] = static_cast<std::uint8_t>(std::lround((n[c] * 0.5f + 0.5f) * 255.0f));
+                p[3] = 255;
+            }
+        }
+        const std::vector<std::uint8_t> png = encode_png_rgba(size, size, rgba.data());
+        images.push_back({{"name", std::string(to_string(m.pattern)) + " relief"},
+                          {"mimeType", "image/png"},
+                          {"bufferView", builder.add_buffer_view(png.data(), png.size(), kNoTarget)}});
+        textures.push_back({{"source", static_cast<int>(images.size() - 1)}, {"sampler", 0}});
+        const int index = static_cast<int>(textures.size() - 1);
+        normal_texture_index.emplace(key, index);
+        return index;
+    };
+    // Pictures are embedded as their original PNG or JPEG files, once per sampler (fit uses clamped edges).
+    const auto image_texture_for = [&](const std::shared_ptr<const Image>& image, bool clamp) {
+        const auto key = std::make_pair(image.get(), clamp ? 1 : 0);
+        if (auto found = image_texture_index.find(key); found != image_texture_index.end()) return found->second;
+        int source = -1;
+        for (const auto& [other, index] : image_texture_index) {
+            if (other.first == image.get()) source = textures[index]["source"].get<int>();
+        }
+        if (source < 0) {
+            images.push_back({{"name", image->source},
+                              {"mimeType", image->mime_type},
+                              {"bufferView", builder.add_buffer_view(image->encoded.data(), image->encoded.size(), kNoTarget)}});
+            source = static_cast<int>(images.size() - 1);
+        }
+        clamped_sampler = clamped_sampler || clamp;
+        textures.push_back({{"source", source}, {"sampler", clamp ? 1 : 0}});
+        const int index = static_cast<int>(textures.size() - 1);
+        image_texture_index.emplace(key, index);
+        return index;
+    };
+
+    json cameras = json::array();
+    json lights = json::array();
+    std::vector<std::pair<const Object*, int>> animated;  // exported objects with keyframes, and their nodes
+    const auto add_node = [&nodes](json node) {
+        nodes.push_back(std::move(node));
+        nodes[0]["children"].push_back(static_cast<int>(nodes.size() - 1));
+    };
+    // Each exported object's node; it is attached under its parent's node at the end.
+    std::vector<std::pair<const Object*, int>> placed;
+    std::map<ObjectId, int> node_of;
+    const auto place = [&](const Object& object, json node) {
+        nodes.push_back(std::move(node));
+        const int index = static_cast<int>(nodes.size() - 1);
+        placed.emplace_back(&object, index);
+        node_of.emplace(object.id, index);
+        if (!object.animation.empty()) animated.emplace_back(&object, index);
+    };
+    const auto rigid_node = [&scene](const Object& object) {
+        const glm::quat q(glm::radians(object.transform.rotation));
+        json node{{"name", object.name},
+                  {"translation", vec3(object.transform.translation)},
+                  {"rotation", json::array({q.x, q.y, q.z, q.w})}};
+        // Lamps and cameras are not scaled, but their children are.
+        if (!scene.children(object.id).empty()) node["scale"] = vec3(object.transform.scale);
+        return node;
+    };
+
+    for (const Object* object : selected) {
+        if (object->type == ObjectType::Camera) {
+            const Camera& c = object->camera;
+            const float kAspect = camera_aspect;
+            cameras.push_back({{"name", object->name},
+                               {"type", "perspective"},
+                               {"perspective",
+                                {{"yfov", vertical_fov(c, kAspect)}, {"aspectRatio", kAspect}, {"znear", c.clip_start}, {"zfar", c.clip_end}}}});
+            json node = rigid_node(*object);
+            node["camera"] = static_cast<int>(cameras.size() - 1);
+            place(*object, std::move(node));
+            continue;
+        }
+        if (object->type == ObjectType::Light) {
+            const Light& l = object->light;
+            // Watts of radiant power to candela, with 683 lm/W, spread over the whole sphere.
+            json light = {{"name", object->name},
+                          {"type", l.type == LightType::Point ? "point" : "spot"},
+                          {"color", vec3(l.color)},
+                          {"intensity", l.power * 683.0f / (4.0f * glm::pi<float>())}};
+            if (l.type == LightType::Spot) {
+                const float outer = glm::radians(std::clamp(l.spot_size, 1.0f, 180.0f) * 0.5f);
+                light["spot"] = {{"outerConeAngle", outer}, {"innerConeAngle", outer * (1.0f - std::clamp(l.spot_blend, 0.0f, 1.0f))}};
+            } else if (l.type == LightType::Area) {
+                // glTF has no area lights: a spot over the whole front half, as bright straight ahead
+                // as the rectangle (power / pi candela-watts), fading to its sides.
+                light["intensity"] = l.power * 683.0f / glm::pi<float>();
+                light["spot"] = {{"outerConeAngle", glm::half_pi<float>()}, {"innerConeAngle", 0.0f}};
+            }
+            lights.push_back(std::move(light));
+            json node = rigid_node(*object);
+            node["extensions"] = {{"KHR_lights_punctual", {{"light", static_cast<int>(lights.size() - 1)}}}};
+            if (l.type == LightType::Area) {
+                // The real shape, for tools that read it (Blender keeps extras as custom properties).
+                node["extras"] = {{"shapeword_area_light", {{"size_x", l.size_x}, {"size_y", l.size_y}, {"power", l.power}}}};
+            }
+            place(*object, std::move(node));
+            continue;
+        }
+        const std::shared_ptr<const Mesh>& shown = object->shown_mesh();
+        if (!shown || shown->indices.empty()) continue;
+        const Mesh& mesh = *shown;
+        const Material& m = object->material;
+        Surface surface = Surface::Plain;
+        if (m.image && !m.image->encoded.empty()) {
+            surface = m.image_mapping == ImageMapping::Tile ? Surface::ImageTile
+                      : m.image_mapping == ImageMapping::UV && !mesh.uvs.empty() ? Surface::ImageUV
+                                                                                  : Surface::ImageFit;
+        } else if (m.pattern != Pattern::None) {
+            surface = Surface::Pattern;
+        }
+
+        const glm::vec3 scale = object->transform.scale;
+        const Bounds local = mesh.bounds();
+        Bounds sized;
+        sized.expand(local.min * scale);
+        sized.expand(local.max * scale);
+        const float aspect = m.image ? static_cast<float>(m.image->height) / static_cast<float>(std::max(m.image->width, 1)) : 1.0f;
+        const float pattern_scale = std::max(m.pattern_scale, 0.001f);
+        const float image_scale = std::max(m.image_scale, 0.001f);
+        const bool swap_xy = surface == Surface::Pattern && ops::grain_along_x(m, local.size() * glm::abs(scale));
+        GeometryKey geometry_key{&mesh, surface, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false};
+        switch (surface) {
+            case Surface::Plain:
+            case Surface::ImageUV:
+                break;
+            case Surface::Pattern:
+                geometry_key = GeometryKey{&mesh, surface, scale.x, scale.y, scale.z, pattern_scale, 0.0f, swap_xy};
+                break;
+            case Surface::ImageTile:
+            case Surface::ImageFit:
+                geometry_key = GeometryKey{&mesh, surface, scale.x, scale.y, scale.z, image_scale, aspect, false};
+                break;
+        }
+        auto geo = geometry.find(geometry_key);
+        if (geo == geometry.end()) {
+            GeometryAccessors a{};
+            TexturedMesh textured;
+            switch (surface) {
+                case Surface::Plain:
+                    a = add_geometry(mesh.positions, mesh.normals, nullptr, mesh.indices);
+                    break;
+                case Surface::ImageUV:
+                    a = add_geometry(mesh.positions, mesh.normals, &mesh.uvs, mesh.indices);
+                    break;
+                case Surface::Pattern:
+                    textured = with_projected_uvs(mesh, scale, [&](const glm::vec3& p, const glm::vec3& n) {
+                        return ops::pattern_uv(p, n, pattern_scale, swap_xy);
+                    });
+                    a = add_geometry(textured.positions, textured.normals, &textured.uvs, textured.indices);
+                    break;
+                case Surface::ImageTile:
+                case Surface::ImageFit:
+                    textured = with_projected_uvs(mesh, scale, [&](const glm::vec3& p, const glm::vec3& n) {
+                        return ops::image_uv(p, n, m.image_mapping == ImageMapping::Tile ? ImageMapping::Tile : ImageMapping::Fit,
+                                             image_scale, aspect, sized);
+                    });
+                    a = add_geometry(textured.positions, textured.normals, &textured.uvs, textured.indices);
+                    break;
+            }
+            a.closed = ops::is_closed(mesh);
+            geo = geometry.emplace(geometry_key, a).first;
+        }
+
+        const int texture = surface == Surface::Plain     ? -1
+                            : surface == Surface::Pattern ? texture_for(m)
+                                                          : image_texture_for(m.image, surface == Surface::ImageFit);
+        const int normal_texture = surface == Surface::Pattern && m.bump > 0.0f ? normal_texture_for(m) : -1;
+        char material_key[512];
+        std::snprintf(material_key, sizeof material_key, "%.9g %.9g %.9g %.9g %.9g %d %d %.9g %.9g %.9g %.9g %.9g %.9g %d",
+                      m.base_color.r, m.base_color.g, m.base_color.b, m.roughness, m.metallic, geo->second.closed ? 0 : 1,
+                      texture, m.emits() ? m.emission.r : 0.0f, m.emits() ? m.emission.g : 0.0f, m.emits() ? m.emission.b : 0.0f,
+                      m.emits() ? m.emission_strength : 0.0f, m.transmission, m.ior, normal_texture);
+        auto mat = material_index.find(material_key);
+        if (mat == material_index.end()) {
+            json pbr = {{"baseColorFactor", json::array({m.base_color.r, m.base_color.g, m.base_color.b, 1.0f})},
+                        {"metallicFactor", m.metallic},
+                        {"roughnessFactor", m.roughness}};
+            if (texture >= 0) {
+                pbr["baseColorFactor"] = json::array({1.0f, 1.0f, 1.0f, 1.0f});  // the colors are baked into the texture
+                pbr["baseColorTexture"] = {{"index", texture}};
+            }
+            json material = {
+                {"name", object->name},
+                {"pbrMetallicRoughness", pbr},
+                {"doubleSided", !geo->second.closed},  // open surfaces such as planes are seen from both sides
+            };
+            if (normal_texture >= 0) material["normalTexture"] = {{"index", normal_texture}};
+            if (m.emits()) {
+                material["emissiveFactor"] = vec3(glm::clamp(m.emission, 0.0f, 1.0f));
+                if (m.emission_strength != 1.0f) {
+                    material["extensions"]["KHR_materials_emissive_strength"] = {{"emissiveStrength", m.emission_strength}};
+                    material_extensions.insert("KHR_materials_emissive_strength");
+                }
+            }
+            if (m.transmission > 0.0f) {
+                material["extensions"]["KHR_materials_transmission"] = {{"transmissionFactor", m.transmission}};
+                material["extensions"]["KHR_materials_ior"] = {{"ior", m.ior}};
+                material_extensions.insert("KHR_materials_transmission");
+                material_extensions.insert("KHR_materials_ior");
+            }
+            materials.push_back(std::move(material));
+            mat = material_index.emplace(material_key, static_cast<int>(materials.size() - 1)).first;
+        }
+
+        auto mesh_it = mesh_index.find({geometry_key, mat->second});
+        if (mesh_it == mesh_index.end()) {
+            json attributes = {{"POSITION", geo->second.position}, {"NORMAL", geo->second.normal}};
+            if (geo->second.texcoord >= 0) attributes["TEXCOORD_0"] = geo->second.texcoord;
+            meshes.push_back({
+                {"name", object->name},
+                {"primitives", json::array({{
+                                   {"attributes", attributes},
+                                   {"indices", geo->second.indices},
+                                   {"material", mat->second},
+                                   {"mode", kTriangles},
+                               }})},
+            });
+            mesh_it = mesh_index.emplace(std::make_pair(geometry_key, mat->second), static_cast<int>(meshes.size() - 1)).first;
+        }
+
+        const glm::quat q(glm::radians(object->transform.rotation));
+        place(*object, {
+                           {"name", object->name},
+                           {"mesh", mesh_it->second},
+                           {"translation", vec3(object->transform.translation)},
+                           {"rotation", json::array({q.x, q.y, q.z, q.w})},
+                           {"scale", vec3(object->transform.scale)},
+                       });
+    }
+
+    // Hang each node under its parent's. A parent that is not exported itself (hidden, not chosen,
+    // or without geometry) becomes an empty node, so its children keep their place and motion.
+    for (std::size_t i = 0; i < placed.size(); ++i) {  // grows while parents are added
+        const auto [object, index] = placed[i];
+        const Object* parent = object->parent != 0 ? scene.find(object->parent) : nullptr;
+        if (parent == nullptr) {
+            nodes[0]["children"].push_back(index);
+            continue;
+        }
+        auto it = node_of.find(parent->id);
+        if (it == node_of.end()) {
+            const glm::quat q(glm::radians(parent->transform.rotation));
+            place(*parent, {{"name", parent->name},
+                            {"translation", vec3(parent->transform.translation)},
+                            {"rotation", json::array({q.x, q.y, q.z, q.w})},
+                            {"scale", vec3(parent->transform.scale)}});
+            it = node_of.find(parent->id);
+        }
+        nodes[it->second]["children"].push_back(index);
+    }
+
+    if (meshes.empty() && cameras.empty() && lights.empty()) {
+        throw std::invalid_argument("there is nothing to export: no objects with geometry, lights or cameras were selected");
+    }
+
+    // The sun becomes a directional light when the whole scene is exported. It shines along its
+    // node's -Z axis, so that axis is turned away from the sun.
+    const Environment& environment = scene.environment();
+    if (objects.empty() && environment.sun_strength > 0.0f) {
+        lights.push_back({{"name", "Sun"}, {"type", "directional"}, {"color", vec3(environment.sun_color)},
+                          {"intensity", environment.sun_strength}});
+        const glm::vec3 toward_sun = glm::normalize(environment.sun_direction);
+        const glm::quat q(glm::radians(look_at_rotation(toward_sun, glm::vec3(0.0f))));
+        add_node({{"name", "Sun"},
+                  {"translation", vec3(toward_sun * 10.0f)},
+                  {"rotation", json::array({q.x, q.y, q.z, q.w})},
+                  {"extensions", {{"KHR_lights_punctual", {{"light", static_cast<int>(lights.size() - 1)}}}}}});
+    }
+
+    json document = {
+        {"asset", {{"version", "2.0"}, {"generator", "Shapeword"}}},
+        {"scene", 0},
+        {"scenes", json::array({{{"name", "Scene"}, {"nodes", json::array({0})}}})},
+        {"nodes", nodes},
+    };
+    if (json animation = export_animation(builder, animated); !animation.is_null()) {
+        document["animations"] = json::array({std::move(animation)});
+    }
+    if (!meshes.empty()) document["meshes"] = meshes;
+    if (!materials.empty()) document["materials"] = materials;
+    for (const std::string& extension : material_extensions) document["extensionsUsed"].push_back(extension);
+    if (!cameras.empty()) document["cameras"] = cameras;
+    if (!lights.empty()) {
+        document["extensionsUsed"].push_back("KHR_lights_punctual");
+        document["extensions"] = {{"KHR_lights_punctual", {{"lights", lights}}}};
+    }
+    if (!textures.empty()) {
+        document["images"] = images;
+        document["textures"] = textures;
+        document["samplers"] = json::array({{{"magFilter", kLinear},
+                                             {"minFilter", kLinearMipmapLinear},
+                                             {"wrapS", kRepeat},
+                                             {"wrapT", kRepeat}}});
+        if (clamped_sampler) {
+            document["samplers"].push_back({{"magFilter", kLinear},
+                                            {"minFilter", kLinearMipmapLinear},
+                                            {"wrapS", kClampToEdge},
+                                            {"wrapT", kClampToEdge}});
+        }
+    }
+    return builder.finish(std::move(document));
+}
+
+}  // namespace shapeword::io

@@ -1,0 +1,83 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+
+#include <glm/vec3.hpp>
+
+namespace shapeword {
+
+using ObjectId = std::uint64_t;
+
+enum class ModifierType { Array, Mirror, Bevel, Boolean, Subdivision, Bend, Twist, Taper, Displace, Solidify, UvProject, Conform };
+enum class BooleanMode { Union, Difference, Intersect };
+
+// One step of an object's non-destructive modifier stack. The object's own mesh is never
+// changed; the stack is re-evaluated from it whenever an input changes.
+//
+// Modifiers work in the object's "sized" frame: its own axes (they follow its rotation) with its
+// scale already applied, so every distance is in meters no matter how the object is scaled.
+// Only the fields of the modifier's type are used.
+struct Modifier {
+    std::string name;
+    ModifierType type = ModifierType::Array;
+    bool enabled = true;
+
+    // Array: `count` copies, each `offset` meters further along the object's axes.
+    int count = 2;
+    glm::vec3 offset{0.0f};
+
+    // Mirror: adds the mirror image across world planes through `center`, one per enabled axis.
+    std::array<bool, 3> axes{true, false, false};
+    glm::vec3 center{0.0f};
+
+    // Bevel: rounds edges sharper than `angle` degrees with radius `width` meters
+    // (`segments` 1 gives a flat chamfer).
+    float width = 0.02f;
+    int segments = 3;
+    float angle = 30.0f;
+
+    // Subdivision: Catmull-Clark smoothing, each level splitting every face into four.
+    int levels = 2;
+
+    // Boolean: combines with another object as it currently is in the scene.
+    BooleanMode operation = BooleanMode::Difference;
+    ObjectId tool = 0;  // also conform's target
+
+    // Conform: lays the shape onto the `tool` object along the world `direction`, `gap` meters short.
+    glm::vec3 direction{0.0f, 0.0f, -1.0f};
+    float gap = 0.0f;
+
+    // Bend, twist and taper work along `deform_axis` (0 x, 1 y, 2 z) from the low end of the shape,
+    // which stays put, to the high end. Bend curves it by `deform_angle` degrees toward `bend_toward`;
+    // twist turns its slices by up to `deform_angle` degrees; taper scales them to `taper` at the top.
+    int deform_axis = 2;
+    float deform_angle = 90.0f;
+    int bend_toward = 0;
+    float taper = 0.5f;
+
+    // Displace: moves the surface along its normals by up to `strength` meters with noise whose
+    // bumps are `noise_size` meters across; `seed` picks the pattern.
+    float strength = 0.1f;
+    float noise_size = 0.5f;
+    int seed = 0;
+
+    // Solidify: gives the surface `thickness` meters, growing against its normals.
+    float thickness = 0.02f;
+
+    // UV project: texture coordinates by `uv_projection` (0 box, 1 plane, 2 cylinder, 3 sphere,
+    // 4 smart) around or along `deform_axis`; box and plane repeat every `uv_tile` meters when it is > 0.
+    int uv_projection = 4;
+    float uv_tile = 0.0f;
+
+    // Evaluation feedback, not input: why the modifier was skipped, and the bevel width
+    // actually used when `width` had to be reduced to fit the geometry.
+    std::string error;
+    float used_width = 0.0f;
+};
+
+const char* to_string(ModifierType type);
+const char* to_string(BooleanMode mode);
+
+}  // namespace shapeword

@@ -1,0 +1,623 @@
+#include "fuzz.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+
+#include <nlohmann/json.hpp>
+
+#include "shapeword/commands/command_processor.hpp"
+#include "shapeword/io/gltf.hpp"
+#include "shapeword/io/image.hpp"
+#include "shapeword/io/png.hpp"
+#include "shapeword/io/scene_file.hpp"
+#include "shapeword/mcp/server.hpp"
+#include "shapeword/ops/modifiers.hpp"
+
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
+#include <stb_image_write.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+using nlohmann::json;
+using Bytes = std::vector<std::uint8_t>;
+
+namespace fuzz {
+namespace {
+
+// ---- randomness: SplitMix64, one stream per iteration ----
+
+struct Random {
+    std::uint64_t state;
+    explicit Random(std::uint64_t seed) : state(seed) {}
+    std::uint64_t next() {
+        std::uint64_t z = (state += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return z ^ (z >> 31);
+    }
+    std::size_t below(std::size_t n) { return n == 0 ? 0 : static_cast<std::size_t>(next() % n); }
+    bool chance(double p) { return static_cast<double>(next() >> 11) * 0x1.0p-53 < p; }
+    template <typename T>
+    const T& pick(const std::vector<T>& items) { return items[below(items.size())]; }
+};
+
+std::uint64_t iteration_seed(std::uint64_t seed, std::size_t iteration) {
+    return Random(seed * 0x2545F4914F6CDD1Dull + iteration).next();
+}
+
+// ---- seeds: valid inputs with as many features as possible ----
+
+void write_file(const std::filesystem::path& path, const Bytes& bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+Bytes small_rgba(int w, int h) {
+    Bytes rgba(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
+    for (std::size_t i = 0; i < rgba.size(); ++i) rgba[i] = static_cast<std::uint8_t>((i * 37) ^ (i >> 3));
+    return rgba;
+}
+
+Bytes png_seed() {
+    const Bytes rgba = small_rgba(12, 8);
+    return shapeword::io::encode_png_rgba(12, 8, rgba.data());
+}
+
+void append_bytes(void* context, void* data, int size) {
+    auto* out = static_cast<Bytes*>(context);
+    out->insert(out->end(), static_cast<std::uint8_t*>(data), static_cast<std::uint8_t*>(data) + size);
+}
+
+Bytes jpeg_seed() {
+    const Bytes rgba = small_rgba(16, 16);
+    Bytes out;
+    stbi_write_jpg_to_func(append_bytes, &out, 16, 16, 4, rgba.data(), 80);
+    return out;
+}
+
+Bytes hdr_seed() {
+    // Wide enough that the writer uses run-length rows.
+    std::vector<float> rgb(64 * 32 * 3);
+    for (std::size_t i = 0; i < rgb.size(); ++i) rgb[i] = static_cast<float>(i % 97) * 0.37f;
+    rgb[(5 * 64 + 9) * 3] = 5000.0f;
+    Bytes out;
+    stbi_write_hdr_to_func(append_bytes, &out, 64, 32, 3, rgb.data());
+    return out;
+}
+
+// A scene using most features, built through the commands as an agent would.
+std::unique_ptr<shapeword::CommandProcessor> rich_scene(const std::filesystem::path& work) {
+    write_file(work / "seed.png", png_seed());
+    write_file(work / "seed.hdr", hdr_seed());
+    auto p = std::make_unique<shapeword::CommandProcessor>();
+    p->set_export_directory(work);
+    const json calls = json::parse(R"([
+        ["create_primitive", {"shape": "box", "name": "Table", "dimensions": [2, 1, 0.1], "location": [0, 0, 1], "bevel": 0.02, "color": "#a06030", "pattern": "wood"}],
+        ["create_primitive", {"shape": "uv_sphere", "name": "Ball", "radius": 0.3, "location": [0.3, 0, 1.4], "metallic": 1, "roughness": 0.1}],
+        ["create_primitive", {"shape": "cylinder", "name": "Can", "radius": 0.2, "depth": 0.5, "location": [-0.5, 0, 1.3]}],
+        ["set_material", {"names": ["Can"], "image": "seed.png", "image_mapping": "uv"}],
+        ["add_modifier", {"name": "Can", "type": "uv_project", "projection": "cylinder"}],
+        ["create_primitive", {"shape": "torus", "name": "Ring", "location": [0, 0.4, 1.2], "emission": "#ff8000", "emission_strength": 4}],
+        ["create_primitive", {"shape": "cube", "name": "Glass", "size": 0.3, "location": [0.6, 0.3, 1.2], "transmission": 1, "ior": 1.5}],
+        ["add_modifier", {"name": "Table", "type": "bevel", "width": 0.01}],
+        ["add_modifier", {"name": "Ball", "type": "displace", "strength": 0.02}],
+        ["add_modifier", {"name": "Ring", "type": "twist", "angle": 30}],
+        ["add_modifier", {"name": "Table", "type": "boolean", "operation": "difference", "object": "Can"}],
+        ["set_parent", {"names": ["Ball", "Can"], "parent": "Table"}],
+        ["set_collection", {"names": ["Table"], "collection": "Furniture"}],
+        ["create_text", {"text": "Hi", "name": "Sign", "size": 0.2, "location": [0, -0.6, 1.1]}],
+        ["create_tube", {"name": "Pipe", "points": [[0, 0, 0], [1, 0, 0.5], [1, 1, 1]], "radius": 0.05}],
+        ["create_light", {"name": "Lamp", "type": "spot", "location": [2, -2, 3], "look_at": "Table", "power": 800}],
+        ["create_camera", {"name": "Cam", "location": [3, -4, 2.5], "look_at": "Table", "fstop": 2.8, "focus_on": "Ball"}],
+        ["set_keyframe", {"name": "Ring", "time": 0, "location": [0, 0.4, 1.2]}],
+        ["set_keyframe", {"name": "Ring", "time": 1, "location": [0, 0.4, 2.0], "rotation": [0, 0, 90], "interpolation": "linear"}],
+        ["set_environment", {"image": "seed.hdr", "sky_rotation": 45}],
+        ["create_primitive", {"shape": "plane", "name": "Ground", "size": 6}],
+        ["create_primitive", {"shape": "cone", "name": "Tree", "radius": 0.2, "depth": 0.6, "location": [0, 0, 5]}],
+        ["scatter_objects", {"source": "Tree", "target": "Ground", "count": 6, "uncovered_only": false}]
+    ])");
+    for (const json& call : calls) {
+        const shapeword::CommandResult r = p->execute(call[0].get<std::string>(), call[1]);
+        if (!r.ok) throw std::logic_error("fuzz seed command " + call[0].dump() + " failed: " + r.data.dump());
+    }
+    shapeword::ops::evaluate_modifiers(p->scene());
+    return p;
+}
+
+struct Seeds {
+    Bytes glb, gltf_json, gltf_bin, scene, png, jpeg, hdr;
+};
+
+const Seeds& seeds(const std::filesystem::path& work) {
+    static std::map<std::filesystem::path, Seeds> made;
+    auto it = made.find(work);
+    if (it != made.end()) return it->second;
+    Seeds s;
+    const auto p = rich_scene(work);
+    s.glb = shapeword::io::export_glb(p->scene());
+    s.scene = shapeword::io::save_scene(p->scene(), "fuzz");
+    s.png = png_seed();
+    s.jpeg = jpeg_seed();
+    s.hdr = hdr_seed();
+    // A .gltf: the GLB's JSON with its binary chunk as an external buffer.
+    const std::uint32_t json_length = s.glb[12] | s.glb[13] << 8 | s.glb[14] << 16 | static_cast<std::uint32_t>(s.glb[15]) << 24;
+    json document = json::parse(s.glb.begin() + 20, s.glb.begin() + 20 + json_length);
+    document["buffers"][0]["uri"] = "data.bin";
+    const std::string text = document.dump();
+    s.gltf_json.assign(text.begin(), text.end());
+    s.gltf_bin.assign(s.glb.begin() + 20 + json_length + 8, s.glb.end());
+    return made.emplace(work, std::move(s)).first->second;
+}
+
+// ---- mutations ----
+
+void mutate_bytes(Bytes& b, Random& r) {
+    static const std::vector<std::uint32_t> interesting = {0, 1, 2, 3, 4, 7, 8, 16, 0x7F, 0x80, 0xFF, 0x100, 0x7FFF, 0x8000, 0xFFFF,
+                                                           0x10000, 0x7FFFFFFF, 0x80000000u, 0xFFFFFFFFu, 0xFFFFFFFEu};
+    const std::size_t ops = 1 + r.below(r.chance(0.2) ? 32 : 4);
+    for (std::size_t k = 0; k < ops; ++k) {
+        if (b.empty()) {
+            b.push_back(static_cast<std::uint8_t>(r.next()));
+            continue;
+        }
+        const std::size_t at = r.below(b.size());
+        switch (r.below(9)) {
+            case 0: b[at] ^= static_cast<std::uint8_t>(1u << r.below(8)); break;
+            case 1: b[at] = static_cast<std::uint8_t>(r.pick(interesting)); break;
+            case 2: b[at] = static_cast<std::uint8_t>(r.next()); break;
+            case 3: {  // a little-endian 32-bit field: lengths, counts and offsets live in these
+                const std::uint32_t v = r.chance(0.5) ? r.pick(interesting) : static_cast<std::uint32_t>(b.size() + r.below(9) - 4);
+                for (std::size_t i = 0; i < 4 && at + i < b.size(); ++i) b[at + i] = static_cast<std::uint8_t>(v >> (8 * i));
+                break;
+            }
+            case 4: b.resize(at); break;  // cut off
+            case 5: b.erase(b.begin() + static_cast<std::ptrdiff_t>(at), b.begin() + static_cast<std::ptrdiff_t>(std::min(b.size(), at + 1 + r.below(64)))); break;
+            case 6: {
+                Bytes extra(1 + r.below(64));
+                for (std::uint8_t& x : extra) x = static_cast<std::uint8_t>(r.next());
+                b.insert(b.begin() + static_cast<std::ptrdiff_t>(at), extra.begin(), extra.end());
+                break;
+            }
+            case 7: {  // repeat a stretch
+                const std::size_t length = std::min(b.size() - at, 1 + r.below(256));
+                const Bytes copy(b.begin() + static_cast<std::ptrdiff_t>(at), b.begin() + static_cast<std::ptrdiff_t>(at + length));
+                b.insert(b.begin() + static_cast<std::ptrdiff_t>(r.below(b.size())), copy.begin(), copy.end());
+                break;
+            }
+            default: std::fill(b.begin() + static_cast<std::ptrdiff_t>(at), b.begin() + static_cast<std::ptrdiff_t>(std::min(b.size(), at + 1 + r.below(16))), static_cast<std::uint8_t>(r.chance(0.5) ? 0 : 0xFF)); break;
+        }
+    }
+}
+
+json random_value(Random& r, int depth) {
+    static const std::vector<double> numbers = {0.0, -0.0, 1.0, -1.0, 0.5, 2.0, 3.0, 4.0, 7.0, 255.0, 256.0, 65535.0, 65536.0,
+                                                2147483647.0, 2147483648.0, 4294967295.0, 4294967296.0, -2147483648.0,
+                                                9007199254740993.0, 1e30, -1e30, 1e308, -1e308, 1e-30, 5e-324};
+    switch (r.below(depth > 2 ? 6 : 8)) {
+        case 0: return r.pick(numbers);
+        case 1: return static_cast<std::int64_t>(r.next() % 2000) - 1000;
+        case 2: return static_cast<std::uint64_t>(r.next());
+        case 3: return r.pick(std::vector<std::string>{"", "x", "SCALAR", "VEC3", "../../x", "data:,", "data:application/octet-stream;base64,AAAA", std::string(300, 'a')});
+        case 4: return r.chance(0.5);
+        case 5: return nullptr;
+        case 6: {
+            json a = json::array();
+            for (std::size_t i = r.below(5); i-- > 0;) a.push_back(random_value(r, depth + 1));
+            return a;
+        }
+        default: {
+            json o = json::object();
+            for (std::size_t i = r.below(4); i-- > 0;) o[r.pick(std::vector<std::string>{"a", "count", "mesh", "type", "x"})] = random_value(r, depth + 1);
+            return o;
+        }
+    }
+}
+
+// Changes one value somewhere in the document: replaced, removed, emptied or duplicated.
+void mutate_json(json& document, Random& r) {
+    json* node = &document;
+    for (int depth = 0; depth < 12; ++depth) {
+        if (!(node->is_object() || node->is_array()) || node->empty() || r.chance(0.15)) break;
+        auto it = node->begin();
+        std::advance(it, static_cast<std::ptrdiff_t>(r.below(node->size())));
+        json* child = &*it;
+        if (!(child->is_object() || child->is_array()) || child->empty()) {
+            // At a leaf: change it here, in its container.
+            switch (r.below(5)) {
+                case 0:
+                    if (node->is_object()) node->erase(it.key());
+                    else node->erase(static_cast<std::size_t>(std::distance(node->begin(), it)));
+                    return;
+                case 1:
+                    if (child->is_number()) {
+                        *child = child->get<double>() * r.pick(std::vector<double>{-1.0, 2.0, 1e9, 0.0, 0.5}) + static_cast<double>(r.below(3)) - 1.0;
+                        return;
+                    }
+                    [[fallthrough]];
+                default: *child = random_value(r, depth); return;
+            }
+        }
+        node = child;
+    }
+    if (node->is_array()) {
+        if (!node->empty() && r.chance(0.5)) {
+            node->push_back((*node)[r.below(node->size())]);  // a duplicate
+        } else {
+            node->clear();
+        }
+    } else {
+        *node = random_value(r, 0);
+    }
+}
+
+Bytes glb_pack(const json& document, const Bytes& binary) {
+    std::string text = document.dump(-1, ' ', false, json::error_handler_t::replace);
+    while (text.size() % 4 != 0) text.push_back(' ');
+    Bytes bin = binary;
+    while (bin.size() % 4 != 0) bin.push_back(0);
+    Bytes out;
+    const auto u32 = [&out](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+    };
+    out.insert(out.end(), {'g', 'l', 'T', 'F'});
+    u32(2);
+    u32(static_cast<std::uint32_t>(12 + 8 + text.size() + (bin.empty() ? 0 : 8 + bin.size())));
+    u32(static_cast<std::uint32_t>(text.size()));
+    u32(0x4E4F534A);  // JSON
+    out.insert(out.end(), text.begin(), text.end());
+    if (!bin.empty()) {
+        u32(static_cast<std::uint32_t>(bin.size()));
+        u32(0x004E4942);  // BIN
+        out.insert(out.end(), bin.begin(), bin.end());
+    }
+    return out;
+}
+
+Bytes scene_pack(const Bytes& original, const json& document, const Bytes& binary) {
+    const std::string text = document.dump(-1, ' ', false, json::error_handler_t::replace);
+    Bytes out(original.begin(), original.begin() + 8);  // magic and version
+    const auto u64 = [&out](std::uint64_t v) {
+        for (int i = 0; i < 8; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+    };
+    u64(text.size());
+    out.insert(out.end(), text.begin(), text.end());
+    u64(binary.size());
+    out.insert(out.end(), binary.begin(), binary.end());
+    return out;
+}
+
+Bytes mutate_glb(const Bytes& seed, Random& r) {
+    if (r.chance(0.3)) {
+        Bytes b = seed;
+        mutate_bytes(b, r);
+        return b;
+    }
+    const std::uint32_t json_length = seed[12] | seed[13] << 8 | seed[14] << 16 | static_cast<std::uint32_t>(seed[15]) << 24;
+    json document = json::parse(seed.begin() + 20, seed.begin() + 20 + json_length);
+    Bytes binary(seed.begin() + 20 + json_length + 8, seed.end());
+    for (std::size_t k = 1 + r.below(4); k-- > 0;) mutate_json(document, r);
+    if (r.chance(0.3)) mutate_bytes(binary, r);
+    Bytes out = glb_pack(document, binary);
+    if (r.chance(0.1)) mutate_bytes(out, r);
+    return out;
+}
+
+Bytes mutate_scene(const Bytes& seed, Random& r) {
+    if (r.chance(0.3)) {
+        Bytes b = seed;
+        mutate_bytes(b, r);
+        return b;
+    }
+    std::uint64_t json_length = 0;
+    for (int i = 0; i < 8; ++i) json_length |= static_cast<std::uint64_t>(seed[8 + static_cast<std::size_t>(i)]) << (8 * i);
+    const auto json_end = seed.begin() + 16 + static_cast<std::ptrdiff_t>(json_length);
+    json document = json::parse(seed.begin() + 16, json_end);
+    Bytes binary(json_end + 8, seed.end());
+    for (std::size_t k = 1 + r.below(4); k-- > 0;) mutate_json(document, r);
+    if (r.chance(0.3)) mutate_bytes(binary, r);
+    Bytes out = scene_pack(seed, document, binary);
+    if (r.chance(0.1)) mutate_bytes(out, r);
+    return out;
+}
+
+Bytes mutate_text_json(const Bytes& seed, Random& r) {
+    if (r.chance(0.3)) {
+        Bytes b = seed;
+        mutate_bytes(b, r);
+        return b;
+    }
+    json document = json::parse(seed.begin(), seed.end());
+    for (std::size_t k = 1 + r.below(4); k-- > 0;) mutate_json(document, r);
+    const std::string text = document.dump(-1, ' ', false, json::error_handler_t::replace);
+    return Bytes(text.begin(), text.end());
+}
+
+// ---- tool arguments from the tools' own schemas ----
+
+// Keys whose large values make a call slow rather than wrong: kept small.
+bool heavy(const std::string& key) {
+    static const std::vector<std::string> keys = {"width", "height", "samples", "count", "levels", "segments", "rings", "frame_start",
+                                                  "frame_end", "max_seconds", "resolution", "bevel_segments", "size", "radius",
+                                                  "dimensions", "depth", "major_radius", "minor_radius", "copies", "time", "fps"};
+    return std::find(keys.begin(), keys.end(), key) != keys.end();
+}
+
+// The largest value a heavy key gets. Subdivision levels multiply faces by 4 each, so 5 levels on
+// a torus make 600,000 faces: valid, and refused nowhere, but it turns a 1 ms call into seconds.
+double heavy_limit(const std::string& key) {
+    if (key == "width" || key == "height") return 40.0;
+    if (key == "samples") return 2.0;
+    if (key == "levels") return 2.0;
+    return 6.0;
+}
+
+json from_schema(const json& schema, const std::string& key, Random& r, const std::vector<std::string>& names, int depth);
+
+json number_for(const json& schema, const std::string& key, Random& r, bool integer) {
+    const double low = schema.value("minimum", -1000.0), high = schema.value("maximum", 1000.0);
+    double v = 0.0;
+    switch (r.below(6)) {
+        case 0: v = low; break;
+        case 1: v = std::min(high, low + 1.0); break;
+        case 2: v = low - 1.0; break;
+        case 3: v = r.pick(std::vector<double>{0.0, -1.0, 1e9, -1e9, 1e-9, 3.0}); break;
+        default: v = low + static_cast<double>(r.next() >> 11) * 0x1.0p-53 * std::min(high - low, 2000.0); break;
+    }
+    if (heavy(key)) v = std::clamp(v, -4.0, heavy_limit(key));
+    if (key == "max_seconds") v = 1.0;
+    if (integer) return static_cast<std::int64_t>(std::llround(std::clamp(v, -1e15, 1e15)));
+    return v;
+}
+
+json string_for(const json& schema, const std::string& key, Random& r, const std::vector<std::string>& names) {
+    if (schema.contains("enum") && r.chance(0.9)) return r.pick(schema["enum"].get<std::vector<std::string>>());
+    if (key == "path" || key == "image" || key == "file") {
+        return r.pick(std::vector<std::string>{"out.png", "out.glb", "out.shapeword", "seed.png", "seed.hdr", "frames_##.png",
+                                               "missing.glb", "out.gltf", "", "sub/x.png", "seed.shapeword", "seed.glb"});
+    }
+    if (key.find("color") != std::string::npos || key == "background" || key == "emission") {
+        return r.pick(std::vector<std::string>{"#ff8800", "#000", "#zzzzzz", "red", "", "none", "#FFFFFF"});
+    }
+    if (!names.empty() && r.chance(0.7)) return r.pick(names);
+    return r.pick(std::vector<std::string>{"", "x", "New", "Ab\xC3\xA9", std::string(200, 'n'), "Cube", "Camera"});
+}
+
+json from_schema(const json& schema, const std::string& key, Random& r, const std::vector<std::string>& names, int depth) {
+    if (depth > 6) return nullptr;
+    if (r.chance(0.04)) return random_value(r, 2);  // the wrong kind of value
+    if (schema.contains("anyOf")) return from_schema(r.pick(schema["anyOf"].get<std::vector<json>>()), key, r, names, depth + 1);
+    // "type" is a name, or a list of names to choose from.
+    std::string type;
+    if (schema.contains("type") && schema["type"].is_string()) type = schema["type"].get<std::string>();
+    if (schema.contains("type") && schema["type"].is_array() && !schema["type"].empty()) type = r.pick(schema["type"].get<std::vector<std::string>>());
+    if (type == "number") return number_for(schema, key, r, false);
+    if (type == "integer") return number_for(schema, key, r, true);
+    if (type == "boolean") return r.chance(0.5);
+    if (type == "string") return string_for(schema, key, r, names);
+    if (type == "array") {
+        const json items = schema.value("items", json::object());
+        std::size_t n = schema.value("minItems", 0);
+        if (schema.contains("maxItems")) {
+            n += r.below(schema["maxItems"].get<std::size_t>() - n + 1);
+        } else {
+            n += r.below(5);
+        }
+        if (r.chance(0.05)) n = r.below(3);
+        json a = json::array();
+        for (std::size_t i = 0; i < std::min<std::size_t>(n, 64); ++i) a.push_back(from_schema(items, key, r, names, depth + 1));
+        return a;
+    }
+    if (type == "object") {
+        json o = json::object();
+        const json properties = schema.value("properties", json::object());
+        const json required = schema.value("required", json::array());
+        for (auto it = properties.begin(); it != properties.end(); ++it) {
+            const bool needed = std::find(required.begin(), required.end(), it.key()) != required.end();
+            if (r.chance(needed ? 0.95 : 0.35)) o[it.key()] = from_schema(it.value(), it.key(), r, names, depth + 1);
+        }
+        return o;
+    }
+    return random_value(r, 2);
+}
+
+std::vector<std::string> object_names(const shapeword::Scene& scene) {
+    std::vector<std::string> names;
+    for (const shapeword::Object& o : scene.objects()) names.push_back(o.name);
+    return names;
+}
+
+// Every scene the commands can make must be savable and open again.
+void check_round_trip(const shapeword::CommandProcessor& p) {
+    const shapeword::io::LoadedScene loaded = shapeword::io::load_scene(shapeword::io::save_scene(p.scene(), "fuzz"));
+    if (loaded.scene.objects().size() != p.scene().objects().size()) throw std::logic_error("a saved scene lost objects");
+}
+
+Stats run_commands(std::uint64_t seed, std::size_t first, std::size_t count, const std::filesystem::path& work) {
+    Stats stats;
+    (void)seeds(work);  // seed files in the folder
+    const auto base = rich_scene(work);
+    write_file(work / "seed.shapeword", shapeword::io::save_scene(base->scene(), "fuzz"));
+    write_file(work / "seed.glb", shapeword::io::export_glb(base->scene()));
+    std::vector<const shapeword::CommandSpec*> specs;
+    for (const shapeword::CommandSpec& spec : base->commands()) {
+        if (spec.name != "list_fonts") specs.push_back(&spec);
+    }
+    // Iterations run in groups of 20 on one scene, each group from the rich scene again.
+    const std::size_t batch = batch_size("commands");
+    for (std::size_t group = first / batch; group * batch < first + count; ++group) {
+        auto p = rich_scene(work);
+        Random r(iteration_seed(seed, group));
+        for (std::size_t i = group * batch; i < group * batch + batch; ++i) {
+            if (i < first || i >= first + count) {
+                (void)r.next();
+                continue;
+            }
+            const shapeword::CommandSpec& spec = *specs[r.below(specs.size())];
+            json args = from_schema(spec.input_schema, "", r, object_names(p->scene()), 0);
+            if (!args.is_object()) args = json::object();  // what a non-object becomes anyway
+            if (spec.name == "render_image") {
+                // Left out, these default to a full-size image (1024 x 768, 64 samples, up to 60 s).
+                for (const auto& [key, value] : {std::pair<const char*, int>{"width", 32}, {"height", 24}, {"samples", 1}, {"max_seconds", 1}}) {
+                    if (!args.contains(key)) args[key] = value;
+                }
+            }
+            shapeword::CommandResult result;
+            const auto start = std::chrono::steady_clock::now();
+            try {
+                result = p->execute(spec.name, args);
+            } catch (const std::exception& e) {
+                throw std::logic_error(std::string(e.what()) + " in " + spec.name + " " + args.dump());
+            }
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            if (seconds >= stats.slowest[spec.name]) {
+                stats.slowest[spec.name] = seconds;
+                stats.slowest_call[spec.name] = "iteration " + std::to_string(i) + ": " + args.dump();
+            }
+            ++stats.runs;
+            ++(result.ok ? stats.accepted : stats.refused);
+            if (!result.ok && !result.data.contains("error")) throw std::logic_error(spec.name + " failed without an error message");
+        }
+        try {
+            check_round_trip(*p);
+        } catch (const std::exception& e) {
+            throw std::logic_error(std::string(e.what()) + " in the save and open check");
+        }
+    }
+    return stats;
+}
+
+Stats run_mcp(std::uint64_t seed, std::size_t first, std::size_t count, const std::filesystem::path& work) {
+    Stats stats;
+    const std::vector<std::string> lines = {
+        R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"f","version":"1"}}})",
+        R"({"jsonrpc":"2.0","method":"notifications/initialized"})",
+        R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})",
+        R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_scene","arguments":{"summary":true}}})",
+        R"({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"set_transform","arguments":{"name":"Ball","location":[1,2,3]}}})",
+        R"({"jsonrpc":"2.0","id":"x","method":"ping"})",
+        R"([{"jsonrpc":"2.0","id":5,"method":"ping"}])"};
+    // Messages run in batches, each on a fresh server and seed scene: iteration i always meets the
+    // same state, however the run is sliced.
+    const std::size_t batch = batch_size("mcp");
+    for (std::size_t group = first / batch; group * batch < first + count; ++group) {
+    auto p = rich_scene(work);
+    shapeword::mcp::Server server(
+        {"shapeword", "fuzz", "fuzz"},
+        [&] {
+            json tools = json::array();
+            for (const shapeword::CommandSpec& spec : p->commands()) tools.push_back({{"name", spec.name}, {"inputSchema", spec.input_schema}});
+            return tools;
+        },
+        [&](const std::string& name, const json& arguments) {
+            const shapeword::CommandResult r = p->execute(name, arguments);
+            return json{{"content", json::array({{{"type", "text"}, {"text", r.data.dump()}}})}, {"isError", !r.ok}};
+        });
+    for (std::size_t i = std::max(first, group * batch); i < std::min(first + count, group * batch + batch); ++i) {
+        Random r(iteration_seed(seed, i));
+        const std::string& line = lines[r.below(lines.size())];
+        Bytes b(line.begin(), line.end());
+        if (r.chance(0.6)) {
+            b = mutate_text_json(b, r);
+        } else {
+            mutate_bytes(b, r);
+        }
+        (void)server.handle_message(std::string_view(reinterpret_cast<const char*>(b.data()), b.size()));
+        ++stats.runs;
+        ++stats.accepted;
+    }
+    }
+    return stats;
+}
+
+Bytes make_input(const std::string& target, Random& r, const Seeds& s) {
+    if (target == "glb") return mutate_glb(s.glb, r);
+    if (target == "gltf") return mutate_text_json(s.gltf_json, r);
+    if (target == "scene") return mutate_scene(s.scene, r);
+    Bytes b = target == "png" ? s.png : target == "jpeg" ? s.jpeg : s.hdr;
+    mutate_bytes(b, r);
+    return b;
+}
+
+bool is_file_target(const std::string& target) {
+    return target == "glb" || target == "gltf" || target == "scene" || target == "png" || target == "jpeg" || target == "hdr";
+}
+
+}  // namespace
+
+void Stats::add(const Stats& other) {
+    runs += other.runs;
+    accepted += other.accepted;
+    refused += other.refused;
+    for (const auto& [name, seconds] : other.slowest) {
+        if (seconds >= slowest[name]) {
+            slowest[name] = seconds;
+            slowest_call[name] = other.slowest_call.at(name);
+        }
+    }
+}
+
+std::size_t batch_size(const std::string& target) {
+    // Building the seed scene takes far longer than one MCP message or tool call.
+    if (target == "commands") return 20;
+    if (target == "mcp") return 100;
+    return 1;
+}
+
+std::vector<std::string> targets() {
+    return {"glb", "gltf", "scene", "png", "jpeg", "hdr", "mcp", "commands"};
+}
+
+std::vector<std::uint8_t> input(const std::string& target, std::uint64_t seed, std::size_t iteration, const std::filesystem::path& work) {
+    if (!is_file_target(target)) return {};
+    Random r(iteration_seed(seed, iteration));
+    return make_input(target, r, seeds(work));
+}
+
+Stats run(const std::string& target, std::uint64_t seed, std::size_t first, std::size_t count, const std::filesystem::path& work) {
+    if (target == "commands") return run_commands(seed, first, count, work);
+    if (target == "mcp") return run_mcp(seed, first, count, work);
+    if (!is_file_target(target)) throw std::invalid_argument("unknown fuzz target '" + target + "'");
+    const Seeds& s = seeds(work);
+    Stats stats;
+    for (std::size_t i = first; i < first + count; ++i) {
+        Random r(iteration_seed(seed, i));
+        const Bytes data = make_input(target, r, s);
+        // A bad buffer for .gltf files sometimes, as an external file may be anything.
+        Bytes buffer = s.gltf_bin;
+        if (target == "gltf" && r.chance(0.3)) mutate_bytes(buffer, r);
+        ++stats.runs;
+        try {
+            if (target == "glb" || target == "gltf") {
+                shapeword::io::import_gltf(data, [&](const std::string& uri) {
+                    if (uri != "data.bin") throw std::invalid_argument("no such buffer");
+                    return buffer;
+                });
+            } else if (target == "scene") {
+                shapeword::io::load_scene(data);
+            } else if (target == "hdr") {
+                shapeword::io::decode_sky_image(data, "fuzz.hdr");
+            } else {
+                shapeword::io::decode_image(data, "fuzz");
+                shapeword::io::decode_sky_image(data, "fuzz");
+            }
+            ++stats.accepted;
+        } catch (const std::invalid_argument&) {
+            ++stats.refused;
+        }
+    }
+    return stats;
+}
+
+}  // namespace fuzz

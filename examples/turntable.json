@@ -1,0 +1,15 @@
+{
+  "description": "Turntable: a beveled, drilled block turning a full circle in two seconds, rendered as 48 frames plus a contact sheet.",
+  "steps": [
+    {"tool": "create_primitive", "arguments": {"shape": "plane", "name": "Floor", "size": 10, "color": "#9a9a96", "pattern": "checker", "pattern_color": "#80807c", "pattern_scale": 1}},
+    {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Block", "dimensions": [1.6, 1.6, 1], "location": [0, 0, 0.5], "color": "#cc6f45", "roughness": 0.35}},
+    {"tool": "create_primitive", "arguments": {"shape": "cylinder", "name": "Drill", "radius": 0.35, "depth": 3, "location": [0, 0, 0.5], "rotation": [90, 0, 0]}},
+    {"tool": "add_modifier", "arguments": {"name": "Block", "type": "boolean", "object": "Drill"}},
+    {"tool": "add_modifier", "arguments": {"name": "Block", "type": "bevel", "width": 0.08, "segments": 4}},
+    {"tool": "set_parent", "arguments": {"names": ["Drill"], "parent": "Block"}},
+    {"tool": "set_keyframe", "arguments": {"name": "Block", "time": 0, "rotation": [0, 0, 0], "interpolation": "linear"}},
+    {"tool": "set_keyframe", "arguments": {"name": "Block", "time": 2, "rotation": [0, 0, 360], "interpolation": "linear"}},
+    {"tool": "create_camera", "arguments": {"name": "Camera", "location": [3.5, -3.5, 2.2], "look_at": [0, 0, 0.5], "active": true}},
+    {"tool": "render_image", "arguments": {"width": 480, "height": 320, "samples": 32, "fps": 24, "frame_start": 0, "frame_end": 47, "path": "turntable_##.png", "overwrite": true}}
+  ]
+}

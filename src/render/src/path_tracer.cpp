@@ -1,0 +1,1471 @@
+#include "shapeword/render/path_tracer.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <thread>
+
+#include <glm/common.hpp>
+#include <glm/geometric.hpp>
+#include <glm/gtc/constants.hpp>
+#include <glm/mat3x3.hpp>
+#include <glm/matrix.hpp>
+#include <glm/trigonometric.hpp>
+#include <glm/vec2.hpp>
+#include <glm/vec4.hpp>
+
+#include "denoise.hpp"
+#include "shapeword/ops/bvh.hpp"
+#include "shapeword/ops/pattern.hpp"
+#include "shapeword/core/display.hpp"
+#include "shapeword/core/sky.hpp"
+
+namespace shapeword::render {
+namespace {
+
+using ops::Ray;
+
+constexpr float kPi = glm::pi<float>();
+// Light units match the viewer's: it shows a sun of strength S as 0.2 S of plain diffuse light,
+// which a Lambert surface gets from an irradiance of 0.2 pi S.
+constexpr float kLightScale = 0.2f * kPi;
+constexpr float kSunAngle = 0.026f;      // radians across the sun's disk: soft shadow edges (1.5 degrees)
+constexpr float kLampRadius = 0.1f;      // meters, Blender's default lamp radius
+constexpr float kMinAlpha = 0.002f;      // GGX alpha floor: mirror-like but not a delta
+constexpr int kAdaptiveBlock = 8;          // pixels across a block that stops sampling together
+constexpr float kAdaptiveNoise = 0.05f;   // noise left (relative to brightness) at which a block stops
+constexpr int kGlassBounces = 12;         // glass surfaces a path may cross besides its max_bounces
+constexpr float kShadowWorth = 0.01f;    // light (white = 1) below which a shadow ray is traced only now and then
+constexpr float kIndirectClamp = 2.0f;   // brightest diffusely bounced light one sample may add (tames fireflies)
+constexpr float kSmoothAlpha = 0.01f;    // below this a surface counts as a mirror for the denoiser
+constexpr int kMaxGlassLayers = 8;       // glass surfaces a shadow ray may pass through
+constexpr float kInfinity = std::numeric_limits<float>::max();
+constexpr int kTile = 16;
+constexpr int kSkyGridWidth = 2048;  // the panorama is importance-sampled on a grid at most this size
+constexpr int kSkyGridHeight = 1024;
+constexpr int kSmoothSkyGridWidth = 256;  // and for the daylight sky
+
+// ---- random numbers: PCG32, seeded per pixel and sample so images do not depend on threads ----
+
+struct Random {
+    std::uint64_t state;
+    explicit Random(std::uint64_t seed) : state(seed * 6364136223846793005ull + 1442695040888963407ull) { next(); }
+    std::uint32_t next() {
+        const std::uint64_t old = state;
+        state = old * 6364136223846793005ull + 1442695040888963407ull;
+        const auto xorshifted = static_cast<std::uint32_t>(((old >> 18u) ^ old) >> 27u);
+        const auto rot = static_cast<std::uint32_t>(old >> 59u);
+        return (xorshifted >> rot) | (xorshifted << ((32u - rot) & 31u));
+    }
+    float uniform() { return static_cast<float>(next() >> 8) * (1.0f / 16777216.0f); }
+};
+
+// x to the fifth, for Schlick's Fresnel: a few multiplications instead of std::pow.
+inline float pow5(float x) {
+    const float x2 = x * x;
+    return x2 * x2 * x;
+}
+
+std::uint64_t mix_seed(std::uint64_t a, std::uint64_t b) {
+    std::uint64_t z = a * 0x9E3779B97F4A7C15ull + b + 0x632BE59BD9B4E019ull;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+float luminance(const glm::vec3& c) {
+    return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+}
+
+// An orthonormal frame around a unit normal.
+void frame(const glm::vec3& n, glm::vec3& t, glm::vec3& b) {
+    const float sign = n.z >= 0.0f ? 1.0f : -1.0f;
+    const float a = -1.0f / (sign + n.z);
+    const float c = n.x * n.y * a;
+    t = glm::vec3(1.0f + sign * n.x * n.x * a, sign * c, -sign * n.x);
+    b = glm::vec3(c, sign + n.y * n.y * a, -n.y);
+}
+
+// A GGX microfacet normal around n.
+glm::vec3 sample_ggx(const glm::vec3& n, float alpha, float u1, float u2) {
+    glm::vec3 t, b;
+    frame(n, t, b);
+    const float a2 = alpha * alpha;
+    const float cos_theta = std::sqrt((1.0f - u2) / (1.0f + (a2 - 1.0f) * u2));
+    const float sin_theta = std::sqrt(std::max(0.0f, 1.0f - cos_theta * cos_theta));
+    const float phi = 2.0f * kPi * u1;
+    return t * (sin_theta * std::cos(phi)) + b * (sin_theta * std::sin(phi)) + n * cos_theta;
+}
+
+float ggx_d(float nh, float alpha) {
+    const float a2 = alpha * alpha;
+    const float d = nh * nh * (a2 - 1.0f) + 1.0f;
+    return a2 / (kPi * d * d);
+}
+
+float smith_g1(float x, float alpha) {
+    const float a2 = alpha * alpha;
+    x = std::abs(x);
+    return 2.0f * x / (x + std::sqrt(a2 + (1.0f - a2) * x * x));
+}
+
+// Fresnel reflectance of a dielectric; `eta` is the ratio of the indices (incident / transmitted).
+float fresnel_dielectric(float cos_i, float eta) {
+    const float sin2_t = eta * eta * (1.0f - cos_i * cos_i);
+    if (sin2_t >= 1.0f) return 1.0f;  // total internal reflection
+    const float cos_t = std::sqrt(1.0f - sin2_t);
+    const float rs = (eta * cos_i - cos_t) / (eta * cos_i + cos_t);
+    const float rp = (cos_i - eta * cos_t) / (cos_i + eta * cos_t);
+    return 0.5f * (rs * rs + rp * rp);
+}
+
+float srgb_to_linear(float c) {
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+const std::array<float, 256>& srgb_table() {
+    static const std::array<float, 256> table = [] {
+        std::array<float, 256> t{};
+        for (int i = 0; i < 256; ++i) t[static_cast<std::size_t>(i)] = srgb_to_linear(static_cast<float>(i) / 255.0f);
+        return t;
+    }();
+    return table;
+}
+
+// Bilinear lookup in an sRGB image, returning linear color. glTF convention: v = 0 is the top row.
+glm::vec3 sample_image(const Image& image, glm::vec2 uv, bool clamp) {
+    const auto& table = srgb_table();
+    const float x = uv.x * static_cast<float>(image.width) - 0.5f;
+    const float y = uv.y * static_cast<float>(image.height) - 0.5f;
+    const float fx = std::floor(x), fy = std::floor(y);
+    const float tx = x - fx, ty = y - fy;
+    const auto texel = [&](long px, long py) {
+        if (clamp) {
+            px = std::clamp(px, 0L, static_cast<long>(image.width) - 1);
+            py = std::clamp(py, 0L, static_cast<long>(image.height) - 1);
+        } else {
+            px = ((px % image.width) + image.width) % image.width;
+            py = ((py % image.height) + image.height) % image.height;
+        }
+        const std::uint8_t* p = &image.rgba[(static_cast<std::size_t>(py) * static_cast<std::size_t>(image.width) +
+                                             static_cast<std::size_t>(px)) * 4];
+        return glm::vec3(table[p[0]], table[p[1]], table[p[2]]);
+    };
+    const long x0 = static_cast<long>(fx), y0 = static_cast<long>(fy);
+    return glm::mix(glm::mix(texel(x0, y0), texel(x0 + 1, y0), tx), glm::mix(texel(x0, y0 + 1), texel(x0 + 1, y0 + 1), tx), ty);
+}
+
+// ---- the scene, prepared for tracing ----
+
+struct SurfaceObject {
+    const Object* object = nullptr;
+    const Mesh* mesh = nullptr;
+    glm::mat3 normal_matrix{1.0f};
+    glm::mat3 linear{1.0f};  // the world matrix without its translation
+    glm::vec3 scale{1.0f};  // the object's own scale: patterns and images are laid out in its sized frame
+    enum class Look { Plain, Pattern, Image } look = Look::Plain;
+    bool swap_xy = false;
+    ImageMapping mapping = ImageMapping::Tile;
+    Bounds sized_bounds;
+    glm::vec3 emission{0.0f};  // radiance, already times its strength
+};
+
+struct Lamp {
+    glm::vec3 position;
+    glm::vec3 axis;       // spot direction
+    glm::vec3 intensity;  // radiant intensity, in this renderer's units
+    bool spot = false;
+    float cos_outer = -2.0f, cos_inner = -1.0f;
+};
+
+// A glowing rectangle shining from one side (Blender's area light). It is not a solid: rays pass
+// through it, and the camera does not see it, as with the other lamps.
+struct AreaLamp {
+    glm::vec3 center;
+    glm::vec3 half_x, half_y;  // from the center to the middle of the sides
+    glm::vec3 normal;          // the side it shines from
+    float area = 1.0f;
+    glm::vec3 radiance;        // in this renderer's units
+};
+
+struct Surface {
+    glm::vec3 position;
+    glm::vec3 geometric_normal;  // facing the incoming ray
+    glm::vec3 normal;            // shading normal, same side
+    bool front = true;           // the ray arrived from the outside (the side the triangle faces)
+    glm::vec3 albedo;
+    float alpha;                 // GGX roughness squared
+    float metallic;
+    float transmission;
+    float ior;
+    glm::vec3 emission;
+    std::uint32_t instance;  // the object, as an index into the tracer's objects
+    std::uint32_t triangle;  // in its mesh
+    bool medium = false;     // a point in the fog, which scatters light evenly in all directions
+    float subsurface = 0.0f;         // share of the diffuse light that walks inside first
+    float subsurface_radius = 0.05f;
+    float diffuse_scale = 1.0f;      // 0: only the glossy layer on top (the rest goes inside)
+    bool lambert = false;            // a plain matte surface of albedo 1: where walked light comes out
+};
+
+constexpr float kIsotropic = 1.0f / (4.0f * kPi);  // the fog's phase function and its pdf
+
+// Light arriving from `wi` counts at this point: in front of a surface, anywhere in fog.
+inline bool faces(const Surface& s, const glm::vec3& wi) {
+    return s.medium || glm::dot(wi, s.geometric_normal) > 0.0f;
+}
+
+// The cosine factor of light arriving from `wi` (none in fog).
+inline float cosine(const Surface& s, const glm::vec3& wi) {
+    return s.medium ? 1.0f : glm::dot(s.normal, wi);
+}
+
+// What the denoiser is told about the first surface that is not a mirror or glass.
+struct Feature {
+    glm::vec3 albedo{0.0f};
+    glm::vec3 normal{0.0f};
+    float depth = 0.0f;
+    bool set = false;
+};
+
+class Tracer {
+public:
+    Tracer(const Scene& scene, const RenderSettings& settings) : environment_(scene.environment()) {
+        const std::vector<glm::mat4> world = scene.world_matrices();
+        std::vector<ops::Instance> instances;
+        for (std::size_t i = 0; i < scene.objects().size(); ++i) {
+            const Object& o = scene.objects()[i];
+            if (o.type == ObjectType::Light && o.visible) add_lamp(o, world[i]);
+            const std::shared_ptr<const Mesh>& mesh = o.shown_mesh();
+            if (o.type != ObjectType::Mesh || !o.visible || !mesh || mesh->indices.size() < 3) continue;
+            SurfaceObject s;
+            s.object = &o;
+            s.mesh = mesh.get();
+            s.normal_matrix = glm::transpose(glm::inverse(glm::mat3(world[i])));
+            s.linear = glm::mat3(world[i]);
+            s.scale = o.transform.scale;
+            const Bounds local = mesh->bounds();
+            s.sized_bounds.expand(local.min * s.scale);
+            s.sized_bounds.expand(local.max * s.scale);
+            if (o.material.image) {
+                s.look = SurfaceObject::Look::Image;
+                s.mapping = o.material.image_mapping == ImageMapping::UV && mesh->uvs.empty() ? ImageMapping::Fit : o.material.image_mapping;
+            } else if (o.material.pattern != Pattern::None) {
+                s.look = SurfaceObject::Look::Pattern;
+                s.swap_xy = ops::grain_along_x(o.material, local.size() * glm::abs(s.scale));
+            }
+            if (o.material.emits()) s.emission = o.material.emission * o.material.emission_strength;
+            has_glass_ = has_glass_ || o.material.transmission > 0.0f;
+            objects_.push_back(s);
+            instances.push_back({mesh, world[i]});
+        }
+        if (has_glass_) {
+            // Shadow rays test the opaque surfaces first, any hit at all being enough, and only then
+            // step through the glass: much cheaper than finding every surface in turn.
+            std::vector<ops::Instance> opaque, glass;
+            for (std::size_t i = 0; i < objects_.size(); ++i) {
+                if (objects_[i].object->material.transmission > 0.0f) {
+                    glass.push_back(instances[i]);
+                    glass_object_.push_back(static_cast<std::uint32_t>(i));
+                } else {
+                    opaque.push_back(instances[i]);
+                }
+            }
+            if (!opaque.empty()) opaque_bvh_ = std::make_unique<ops::InstancedBvh>(std::move(opaque));
+            glass_bvh_ = std::make_unique<ops::InstancedBvh>(std::move(glass));
+        }
+        bvh_ = std::make_unique<ops::InstancedBvh>(std::move(instances));
+
+        // Fog fills the box around everything shown and every lamp.
+        if (environment_.fog > 0.0f) {
+            Bounds box = scene.world_bounds();
+            for (const Lamp& l : lamps_) box.expand(l.position);
+            for (const AreaLamp& a : area_lamps_) box.expand(a.center);
+            if (!box.empty) {
+                fog_ = environment_.fog;
+                fog_albedo_ = glm::clamp(environment_.fog_color, 0.0f, 1.0f);
+                fog_min_ = box.min;
+                fog_max_ = box.max;
+            }
+        }
+
+        // Glowing triangles are lights too: pick one in proportion to the light it gives off.
+        emitter_first_.assign(objects_.size(), -1);
+        float total = 0.0f;
+        for (std::uint32_t i = 0; i < objects_.size(); ++i) {
+            if (objects_[i].emission == glm::vec3(0.0f)) continue;
+            const auto count = static_cast<std::uint32_t>(objects_[i].mesh->indices.size() / 3);
+            emitter_first_[i] = static_cast<int>(emitter_slot_.size());
+            for (std::uint32_t t = 0; t < count; ++t) {
+                const std::array<glm::vec3, 3> c = bvh_->corners(i, t);
+                const float area = 0.5f * glm::length(glm::cross(c[1] - c[0], c[2] - c[0]));
+                const float power = luminance(objects_[i].emission) * area;
+                if (!(power > 0.0f)) {
+                    emitter_slot_.push_back(-1);
+                    continue;
+                }
+                emitter_slot_.push_back(static_cast<int>(emitters_.size()));
+                emitters_.push_back({i, t, area, power, c});
+                total += power;
+                emitter_cdf_.push_back(total);
+            }
+        }
+        emitter_total_ = total;
+
+        max_bounces_ = std::clamp(settings.max_bounces, 0, 32);
+        if (environment_.sun_strength > 0.0f && glm::length(environment_.sun_direction) > 0.0f) {
+            sun_direction_ = glm::normalize(environment_.sun_direction);
+            sun_irradiance_ = environment_.sun_color * (environment_.sun_strength * kLightScale);
+        }
+        background_ = environment_.background;
+        panorama_ = sky_panorama(environment_, 1024);
+        if (panorama_ && environment_.sky == SkyMode::Image) sky_rotation_ = glm::radians(environment_.sky_rotation);
+        if (panorama_ && environment_.ambient > 0.0f) build_sky_sampling();
+    }
+
+    std::size_t triangles() const { return bvh_->triangle_count(); }
+
+    // How far along `ray` the first surface is, if there is one.
+    std::optional<float> first_hit(const Ray& ray) const {
+        ops::InstanceHit hit;
+        if (!bvh_->intersect(ray, hit)) return std::nullopt;
+        return hit.t;
+    }
+
+    // Light arriving along a camera ray; `feature` describes the first surface that is neither a
+    // mirror nor glass, for the denoiser.
+    glm::vec3 trace(Ray ray, Random& random, Feature& feature) const {
+        glm::vec3 radiance(0.0f), throughput(1.0f);
+        bool only_through_glass = true;  // so far the path went only straight through glass: shows the background
+        bool diffuse_seen = false;       // a rough bounce happened: clamp what follows
+        bool specular_before = true;     // the last bounce was a mirror or glass (no light sampling there)
+        float last_pdf = 0.0f;
+        float distance = 0.0f;
+        // Glass has its own allowance on top of max_bounces: light through a bottle of perfume
+        // crosses eight surfaces, and cutting it short there turns glass dark and grainy.
+        int bounces = 0, glass_surfaces = 0;
+        bool camera_ray = true;
+        bool lamps_visible = false;  // the last bounce was glass or a mirror
+        // Light sampling looks straight through glass (see visibility()). A ray that bounced off a
+        // surface and then only passed through glass finds light that sampling there already
+        // counted, so the two are weighed as if the glass were not there, and lamps it runs into
+        // are skipped: counting both made everything behind or under glass too bright.
+        bool light_sampled = false, lamps_sampled = false;  // sky and glowing surfaces; lamps
+        bool after_fog = false;  // the ray left a point in the fog
+        glm::vec3 sampled_from(0.0f);  // where that surface is
+        int glass_since_sampled = 0;
+        for (;;) {
+            ops::InstanceHit hit;
+            bool found = bvh_->intersect(ray, hit);
+            // Fog: the ray may scatter on its way, at a distance that grows rarer the thicker it is.
+            float scatter_at = -1.0f;
+            if (fog_ > 0.0f) {
+                float t0 = 0.0f, t1 = 0.0f;
+                if (fog_span(ray.origin, ray.direction, found ? hit.t : kInfinity, t0, t1)) {
+                    // Lamps light the fog along the whole stretch: sampled where it passes them.
+                    radiance += limit(throughput * fog_lamp_light(ray, t0, t1, random), diffuse_seen);
+                    const float t = t0 - std::log(1.0f - random.uniform()) / fog_;
+                    if (t < t1) {
+                        scatter_at = t;
+                        // The denoiser still learns about the surface behind the fog, the same for
+                        // every sample, so it can smooth the fog's grain.
+                        if (!feature.set && found) {
+                            const Surface behind = surface(ray, hit, -ray.direction);
+                            if (behind.transmission <= 0.0f && (behind.alpha >= kSmoothAlpha || behind.metallic < 0.5f)) {
+                                feature.albedo = behind.albedo;
+                                feature.normal = behind.normal;
+                                feature.depth = distance + hit.t;
+                                feature.set = true;
+                            }
+                        } else if (!feature.set) {
+                            feature.albedo = glm::vec3(1.0f);
+                            feature.depth = 1e6f;
+                            feature.set = true;
+                        }
+                        found = false;
+                    }
+                }
+            }
+            // Lamps are found by sampling them, except from glass and mirror-smooth surfaces, which
+            // cannot sample a tiny light: there the ray itself may run into a lamp's sphere and show
+            // its highlight. The camera does not see lamps, as in Blender.
+            const float segment_end = scatter_at >= 0.0f ? scatter_at : (found ? hit.t : kInfinity);
+            if (lamps_visible && !camera_ray && !lamps_sampled && !lamps_.empty()) {
+                if (const glm::vec3 lamp = lamp_seen(ray, segment_end); lamp.r + lamp.g + lamp.b > 0.0f) {
+                    radiance += limit(throughput * lamp, diffuse_seen);
+                    break;
+                }
+            }
+            // Area lamps are sampled from rough surfaces and also found by bounced rays; the two are
+            // weighed against each other so glossy highlights of a softbox come out clean.
+            // The camera does not see them, as in Blender.
+            if (!camera_ray && !after_fog && !area_lamps_.empty()) {
+                const float end = segment_end;
+                for (const AreaLamp& a : area_lamps_) {
+                    float t = 0.0f;
+                    if (!area_hit(a, ray, end, t)) continue;
+                    float weight = 1.0f;
+                    if (!specular_before || lamps_sampled) {  // light sampling could have found it too
+                        const glm::vec3 point = ray.origin + ray.direction * t;
+                        const glm::vec3 from = specular_before ? sampled_from : ray.origin;
+                        const glm::vec3 to = point - from;
+                        const float d2 = glm::dot(to, to);
+                        const float cos_l = d2 > 0.0f ? -glm::dot(to, a.normal) / std::sqrt(d2) : 0.0f;
+                        if (cos_l > 0.0f) {
+                            const float light_pdf = d2 / (cos_l * a.area);
+                            weight = last_pdf * last_pdf / (last_pdf * last_pdf + light_pdf * light_pdf);
+                        }
+                    }
+                    radiance += limit(throughput * a.radiance * weight, diffuse_seen);
+                }
+            }
+            camera_ray = false;
+            if (scatter_at >= 0.0f) {
+                // Scattered by the fog: light reaching this point, then on in a new direction.
+                Surface f{};
+                f.medium = true;
+                f.position = ray.origin + ray.direction * scatter_at;
+                distance += scatter_at;
+                throughput *= fog_albedo_;
+                radiance += limit(throughput * direct_light(f, -ray.direction, random, throughput, false), diffuse_seen);  // lamps: above
+                if (bounces++ >= max_bounces_) break;
+                const float z = 1.0f - 2.0f * random.uniform(), phi = 2.0f * kPi * random.uniform();
+                const float r = std::sqrt(std::max(0.0f, 1.0f - z * z));
+                const glm::vec3 wi(r * std::cos(phi), r * std::sin(phi), z);
+                only_through_glass = false;
+                specular_before = false;
+                lamps_visible = false;
+                light_sampled = true;
+                lamps_sampled = true;
+                after_fog = true;  // lamps seen from fog were counted along the stretch
+                sampled_from = f.position;
+                glass_since_sampled = 0;
+                last_pdf = kIsotropic;
+                diffuse_seen = true;
+                if (bounces >= 3) {
+                    const float survive = std::min(0.95f, std::max({throughput.r, throughput.g, throughput.b}));
+                    if (random.uniform() >= survive) break;
+                    throughput /= survive;
+                }
+                ray = {f.position, wi, kInfinity};
+                continue;
+            }
+            if (!found) {
+                glm::vec3 sky;
+                if (only_through_glass) {  // the camera sees the background, or the sky when it is shown
+                    sky = environment_.show_sky ? surroundings(ray.direction) : background_;
+                } else {
+                    sky = surroundings(ray.direction);
+                    if (sky_total_ > 0.0f && (!specular_before || light_sampled)) {  // sky sampling could have found it too
+                        const float light_pdf = sky_pdf(ray.direction);
+                        sky *= last_pdf * last_pdf / (last_pdf * last_pdf + light_pdf * light_pdf);
+                    }
+                }
+                radiance += limit(throughput * sky, diffuse_seen);
+                if (!feature.set) {
+                    feature.albedo = glm::clamp(sky, 0.0f, 1.0f);
+                    feature.depth = 1e6f;
+                    feature.set = true;
+                }
+                break;
+            }
+            after_fog = false;
+            glm::vec3 wo = -ray.direction;
+            Surface s = surface(ray, hit, wo);
+            distance += hit.t;
+
+            if (s.emission.r + s.emission.g + s.emission.b > 0.0f) {
+                float weight = 1.0f;
+                if (!specular_before || light_sampled) {  // light sampling could have found it too: weigh the two
+                    const float light_pdf = emitter_pdf(s.instance, s.triangle, specular_before ? sampled_from : ray.origin, s.position);
+                    weight = last_pdf * last_pdf / (last_pdf * last_pdf + light_pdf * light_pdf);
+                }
+                radiance += limit(throughput * s.emission * weight, diffuse_seen);
+            }
+
+            const bool glass = s.transmission > 0.0f && random.uniform() < s.transmission;
+            if (!feature.set && !glass && (s.alpha >= kSmoothAlpha || s.metallic < 0.5f)) {
+                feature.albedo = s.albedo;
+                feature.normal = s.normal;
+                feature.depth = distance;
+                feature.set = true;
+            }
+            if (!glass && s.subsurface > 0.0f && random.uniform() < s.subsurface) {
+                // Subsurface: the glossy layer on top reflects its share (Fresnel); the rest enters,
+                // wanders inside and comes out somewhere else, where it leaves as from a matte surface.
+                const float nv = std::max(glm::dot(s.normal, wo), 0.0f);
+                const float reflect = 0.04f + 0.96f * pow5(1.0f - nv);
+                if (random.uniform() < reflect) {
+                    s.diffuse_scale = 0.0f;
+                    throughput /= reflect;
+                } else {
+                    Surface out;
+                    if (!subsurface_walk(s, wo, random, throughput, out)) break;
+                    s = out;
+                    wo = s.normal;
+                }
+            }
+            if (!glass) radiance += limit(throughput * direct_light(s, wo, random, throughput, s.alpha >= kSmoothAlpha), diffuse_seen);
+            if (glass ? ++glass_surfaces > max_bounces_ + kGlassBounces : bounces++ >= max_bounces_) break;
+
+            glm::vec3 wi, weight;
+            if (glass) {
+                bool refracted = false;
+                if (!sample_glass(s, wo, random, wi, weight, refracted)) break;
+                only_through_glass = only_through_glass && refracted && s.alpha < kSmoothAlpha;
+                // Sampling sees neither reflections nor past kMaxGlassLayers surfaces.
+                if (!refracted || ++glass_since_sampled > kMaxGlassLayers) light_sampled = lamps_sampled = false;
+                specular_before = true;
+                lamps_visible = true;
+            } else {
+                float pdf = 0.0f;
+                if (!sample_bsdf(s, wo, random, wi, weight, pdf)) break;
+                only_through_glass = false;
+                specular_before = false;
+                lamps_visible = s.alpha < kSmoothAlpha;  // a mirror: lamps are found by the reflected ray
+                light_sampled = true;
+                lamps_sampled = !lamps_visible;
+                sampled_from = s.position;
+                glass_since_sampled = 0;
+                last_pdf = pdf;
+                diffuse_seen = diffuse_seen || s.alpha >= kSmoothAlpha || s.metallic < 0.5f;
+            }
+            throughput *= weight;
+            if (bounces >= 3) {  // Russian roulette: end dim paths early, without bias (not inside clear glass)
+                const float survive = std::min(0.95f, std::max({throughput.r, throughput.g, throughput.b}));
+                if (random.uniform() >= survive) break;
+                throughput /= survive;
+            }
+            ray = {offset(s, wi), wi, kInfinity};
+        }
+        return radiance;
+    }
+
+private:
+    struct Emitter {
+        std::uint32_t instance;
+        std::uint32_t triangle;
+        float area;
+        float power;
+        std::array<glm::vec3, 3> corners;  // in the world
+    };
+
+    // The light arriving from far away along a direction: the studio, the sky or the picture.
+    glm::vec3 surroundings(const glm::vec3& direction) const {
+        if (environment_.ambient <= 0.0f) return glm::vec3(0.0f);
+        if (!panorama_) return studio_sky(direction) * environment_.ambient;
+        return sample_panorama(*panorama_, panorama_uv(direction, sky_rotation_)) * environment_.ambient;
+    }
+
+    // A grid over the panorama with each cell's share of its light (times the solid angle it covers),
+    // so bright parts such as a sun are sampled often: marginal over rows, conditional per row. The
+    // share is the cell's average of the blended lookups (sample_panorama blends neighboring
+    // pixels), so the sampling follows the light closely and a small sun gives little noise.
+    void build_sky_sampling() {
+        const SkyImage& image = *panorama_;
+        if (image.width <= 0 || image.height <= 0) return;
+        const int w = image.width, h = image.height;
+        // Luminance blurred as bilinear lookups spread it: 3/4 to the pixel, 1/8 to each side.
+        std::vector<float> lum(static_cast<std::size_t>(w) * static_cast<std::size_t>(h)), across(lum.size());
+        for (std::size_t i = 0; i < lum.size(); ++i) lum[i] = luminance({image.rgb[i * 3], image.rgb[i * 3 + 1], image.rgb[i * 3 + 2]});
+        const auto at = [w](int x, int y) { return static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x); };
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                across[at(x, y)] = 0.75f * lum[at(x, y)] + 0.125f * (lum[at((x + w - 1) % w, y)] + lum[at((x + 1) % w, y)]);
+            }
+        }
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                lum[at(x, y)] = 0.75f * across[at(x, y)] + 0.125f * (across[at(x, std::max(y - 1, 0))] + across[at(x, std::min(y + 1, h - 1))]);
+            }
+        }
+        // The daylight sky changes slowly (its sun is a light of its own): a coarse grid samples it
+        // as well and stays in the processor's cache. Pictures may hold a small bright sun.
+        const bool smooth = environment_.sky == SkyMode::Sky;
+        sky_w_ = std::min(w, smooth ? kSmoothSkyGridWidth : kSkyGridWidth);
+        sky_h_ = std::min(h, smooth ? kSmoothSkyGridWidth / 2 : kSkyGridHeight);
+        sky_cells_.assign(static_cast<std::size_t>(sky_w_) * static_cast<std::size_t>(sky_h_), 0.0f);
+        float total = 0.0f;
+        for (int cy = 0; cy < sky_h_; ++cy) {
+            const int y0 = cy * h / sky_h_, y1 = std::max(y0 + 1, (cy + 1) * h / sky_h_);
+            const float sin_theta = std::sin((static_cast<float>(cy) + 0.5f) / static_cast<float>(sky_h_) * kPi);
+            for (int cx = 0; cx < sky_w_; ++cx) {
+                const int x0 = cx * w / sky_w_, x1 = std::max(x0 + 1, (cx + 1) * w / sky_w_);
+                float sum = 0.0f;
+                for (int y = y0; y < y1; ++y) {
+                    for (int x = x0; x < x1; ++x) sum += lum[at(x, y)];
+                }
+                const float weight = (sum / static_cast<float>((y1 - y0) * (x1 - x0)) + 1e-4f) * sin_theta;
+                const std::size_t cell = static_cast<std::size_t>(cy) * static_cast<std::size_t>(sky_w_) + static_cast<std::size_t>(cx);
+                sky_cells_[cell] = weight;
+                total += weight;
+            }
+        }
+        if (!(total > 0.0f) || !std::isfinite(total)) return;
+        sky_total_ = total;
+        // An alias table (Vose): a cell is picked in one step, with one memory read, instead of
+        // two searches through tables of megabytes. Each slot keeps its own cell with probability
+        // `keep` and otherwise gives its alias; both chances add up to each cell's share.
+        const std::size_t n = sky_cells_.size();
+        sky_alias_.assign(n, {});
+        std::vector<double> scaled(n);
+        std::vector<std::uint32_t> small, large;
+        for (std::size_t i = 0; i < n; ++i) {
+            scaled[i] = static_cast<double>(sky_cells_[i]) * static_cast<double>(n) / static_cast<double>(total);
+            (scaled[i] < 1.0 ? small : large).push_back(static_cast<std::uint32_t>(i));
+        }
+        while (!small.empty() && !large.empty()) {
+            const std::uint32_t l = small.back(), g = large.back();
+            small.pop_back();
+            sky_alias_[l].keep = static_cast<float>(scaled[l]);
+            sky_alias_[l].alias = g;
+            scaled[g] -= 1.0 - scaled[l];
+            if (scaled[g] < 1.0) {
+                large.pop_back();
+                small.push_back(g);
+            }
+        }
+        for (const std::uint32_t i : large) sky_alias_[i] = {1.0f, i, 0.0f, 0.0f};
+        for (const std::uint32_t i : small) sky_alias_[i] = {1.0f, i, 0.0f, 0.0f};  // rounding leftovers
+        for (std::size_t i = 0; i < n; ++i) {
+            sky_alias_[i].weight = sky_cells_[i];
+            sky_alias_[i].alias_weight = sky_cells_[sky_alias_[i].alias];
+        }
+    }
+
+    // Probability density, per solid angle, of sky sampling choosing `direction`.
+    float sky_pdf(const glm::vec3& direction) const {
+        const glm::vec2 uv = panorama_uv(direction, sky_rotation_);
+        const int cx = std::clamp(static_cast<int>(uv.x * static_cast<float>(sky_w_)), 0, sky_w_ - 1);
+        const int cy = std::clamp(static_cast<int>(uv.y * static_cast<float>(sky_h_)), 0, sky_h_ - 1);
+        const float sin_theta = std::sin(uv.y * kPi);
+        if (sin_theta <= 1e-6f) return 0.0f;
+        const float p = sky_cells_[static_cast<std::size_t>(cy) * static_cast<std::size_t>(sky_w_) + static_cast<std::size_t>(cx)] / sky_total_;
+        return p * static_cast<float>(sky_w_ * sky_h_) / (2.0f * kPi * kPi * sin_theta);
+    }
+
+    // A direction toward the sky chosen by its brightness, its density `p` and the light from there.
+    glm::vec3 sample_sky(Random& random, float& p, glm::vec3& light) const {
+        const auto slot = static_cast<std::size_t>((static_cast<std::uint64_t>(random.next()) * sky_alias_.size()) >> 32);
+        const SkyAlias& a = sky_alias_[slot];
+        const bool keep = random.uniform() < a.keep;
+        const std::size_t cell = keep ? slot : a.alias;
+        const float weight = keep ? a.weight : a.alias_weight;
+        const auto cx = static_cast<int>(cell % static_cast<std::size_t>(sky_w_)), cy = static_cast<int>(cell / static_cast<std::size_t>(sky_w_));
+        const glm::vec2 uv((static_cast<float>(cx) + random.uniform()) / static_cast<float>(sky_w_),
+                           (static_cast<float>(cy) + random.uniform()) / static_cast<float>(sky_h_));
+        const glm::vec3 direction = panorama_direction(uv, sky_rotation_);
+        const float sin_theta = std::sqrt(std::max(0.0f, 1.0f - direction.z * direction.z));
+        p = sin_theta > 1e-6f ? weight / sky_total_ * static_cast<float>(sky_w_ * sky_h_) / (2.0f * kPi * kPi * sin_theta) : 0.0f;
+        light = environment_.ambient > 0.0f ? sample_panorama(*panorama_, uv) * environment_.ambient : glm::vec3(0.0f);
+        return direction;
+    }
+
+    static glm::vec3 limit(const glm::vec3& light, bool clamp) {
+        if (!clamp) return light;
+        const float l = luminance(light);
+        return l > kIndirectClamp ? light * (kIndirectClamp / l) : light;
+    }
+
+    void add_lamp(const Object& o, const glm::mat4& world) {
+        const Light& l = o.light;
+        if (l.type == LightType::Area) {
+            AreaLamp a;
+            a.center = glm::vec3(world[3]);
+            a.half_x = glm::vec3(world[0]) * (0.5f * l.size_x);
+            a.half_y = glm::vec3(world[1]) * (0.5f * l.size_y);
+            const glm::vec3 across = glm::cross(a.half_x, a.half_y);
+            a.area = 4.0f * glm::length(across);
+            const glm::vec3 axis = glm::vec3(world * glm::vec4(0, 0, -1, 0));
+            a.normal = glm::length(axis) > 0.0f ? glm::normalize(axis) : glm::vec3(0, 0, -1);
+            // Its power spread evenly over the rectangle and over the half it faces, as Blender's.
+            if (a.area > 1e-12f && l.power > 0.0f) {
+                a.radiance = l.color * (l.power * kLightScale / (kPi * a.area));
+                area_lamps_.push_back(a);
+            }
+            return;
+        }
+        Lamp lamp;
+        lamp.position = glm::vec3(world[3]);
+        const glm::vec3 axis = glm::vec3(world * glm::vec4(0, 0, -1, 0));
+        lamp.axis = glm::length(axis) > 0.0f ? glm::normalize(axis) : glm::vec3(0, 0, -1);
+        lamp.intensity = l.color * (l.power * kLightScale / (4.0f * kPi));
+        lamp.spot = l.type == LightType::Spot;
+        if (lamp.spot) {
+            const float outer = glm::radians(std::clamp(l.spot_size, 1.0f, 180.0f) * 0.5f);
+            const float inner = outer * (1.0f - std::clamp(l.spot_blend, 0.0f, 1.0f));
+            lamp.cos_outer = std::cos(outer);
+            lamp.cos_inner = std::max(std::cos(inner), lamp.cos_outer + 1e-4f);
+        }
+        if (l.power > 0.0f) lamps_.push_back(lamp);
+    }
+
+    static glm::vec3 offset(const Surface& s, const glm::vec3& direction) {
+        if (s.medium) return s.position;
+        const float scale = 1e-4f * (1.0f + std::max({std::abs(s.position.x), std::abs(s.position.y), std::abs(s.position.z)}));
+        return s.position + s.geometric_normal * (glm::dot(direction, s.geometric_normal) >= 0.0f ? scale : -scale);
+    }
+
+    // How much light gets from `origin` along `direction` to `distance`: 0 behind an opaque surface,
+    // tinted and dimmed behind glass.
+    glm::vec3 visibility(const glm::vec3& origin, const glm::vec3& direction, float distance) const {
+        const glm::vec3 seen = surfaces_between(origin, direction, distance);
+        if (fog_ <= 0.0f || seen.r + seen.g + seen.b <= 0.0f) return seen;
+        float t0 = 0.0f, t1 = 0.0f;
+        return fog_span(origin, direction, distance, t0, t1) ? seen * std::exp(-fog_ * (t1 - t0)) : seen;
+    }
+
+    // The part of the ray from `origin` (start 0, end `limit`) inside the fog's box.
+    bool fog_span(const glm::vec3& origin, const glm::vec3& direction, float limit, float& t0, float& t1) const {
+        t0 = 0.0f;
+        t1 = limit;
+        for (int k = 0; k < 3; ++k) {
+            if (std::abs(direction[k]) < 1e-12f) {
+                if (origin[k] < fog_min_[k] || origin[k] > fog_max_[k]) return false;
+                continue;
+            }
+            const float inv = 1.0f / direction[k];
+            float a = (fog_min_[k] - origin[k]) * inv, b = (fog_max_[k] - origin[k]) * inv;
+            if (a > b) std::swap(a, b);
+            t0 = std::max(t0, a);
+            t1 = std::min(t1, b);
+            if (t0 >= t1) return false;
+        }
+        return true;
+    }
+
+    glm::vec3 surfaces_between(glm::vec3 origin, const glm::vec3& direction, float distance) const {
+        if (!has_glass_) return bvh_->occluded({origin, direction, distance}) ? glm::vec3(0.0f) : glm::vec3(1.0f);
+        if (opaque_bvh_ && opaque_bvh_->occluded({origin, direction, distance})) return glm::vec3(0.0f);
+        glm::vec3 through(1.0f);
+        for (int layer = 0; layer <= kMaxGlassLayers; ++layer) {
+            ops::InstanceHit hit;
+            if (!glass_bvh_->intersect({origin, direction, distance}, hit)) return through;
+            const Material& m = objects_[glass_object_[hit.instance]].object->material;
+            if (layer == kMaxGlassLayers) return glm::vec3(0.0f);
+            through *= m.transmission * glm::sqrt(glm::clamp(m.base_color, 0.0f, 1.0f));  // once per closed piece, as for paths
+            if (through.r + through.g + through.b <= 1e-4f) return glm::vec3(0.0f);
+            const float step = hit.t + 1e-4f * (1.0f + hit.t);
+            origin += direction * step;
+            distance -= step;
+            if (distance <= 0.0f) return through;
+        }
+        return through;
+    }
+
+    Surface surface(const Ray& ray, const ops::InstanceHit& hit, const glm::vec3& wo) const {
+        const SurfaceObject& so = objects_[hit.instance];
+        const Mesh& mesh = *so.mesh;
+        const std::size_t first = 3 * static_cast<std::size_t>(hit.triangle);
+        const std::uint32_t i0 = mesh.indices[first], i1 = mesh.indices[first + 1], i2 = mesh.indices[first + 2];
+        const float w = 1.0f - hit.u - hit.v;
+        const std::array<glm::vec3, 3> c = bvh_->corners(hit.instance, hit.triangle);
+
+        Surface s;
+        s.instance = hit.instance;
+        s.triangle = hit.triangle;
+        s.position = ray.origin + ray.direction * hit.t;
+        glm::vec3 ng = glm::cross(c[1] - c[0], c[2] - c[0]);
+        ng = glm::length(ng) > 0.0f ? glm::normalize(ng) : -ray.direction;
+        glm::vec3 ns = so.normal_matrix * (mesh.normals[i0] * w + mesh.normals[i1] * hit.u + mesh.normals[i2] * hit.v);
+        ns = glm::length(ns) > 0.0f ? glm::normalize(ns) : ng;
+        if (glm::dot(ns, ng) < 0.0f) ns = -ns;  // the stored normals point the same way as the winding
+
+        const Material& m = so.object->material;
+        glm::vec3 sized(0.0f), face(0.0f);
+        if (so.look != SurfaceObject::Look::Plain) {
+            const glm::vec3 local = mesh.positions[i0] * w + mesh.positions[i1] * hit.u + mesh.positions[i2] * hit.v;
+            sized = local * so.scale;
+            face = glm::cross((mesh.positions[i1] - mesh.positions[i0]) * so.scale, (mesh.positions[i2] - mesh.positions[i0]) * so.scale);
+        }
+        glm::vec2 pattern_at(0.0f);
+        if (so.look == SurfaceObject::Look::Pattern) {
+            const float pattern_scale = std::max(m.pattern_scale, 0.001f);
+            pattern_at = ops::pattern_uv(sized, face, pattern_scale, so.swap_xy);
+            if (m.bump > 0.0f) {
+                // Tilt the normal down the slope of the pattern's relief (bump mapping).
+                constexpr float e = 0.0015f;  // in pattern repeats
+                const float du = (ops::pattern_height(m, pattern_at.x + e, pattern_at.y) - ops::pattern_height(m, pattern_at.x - e, pattern_at.y)) / (2.0f * e);
+                const float dv = (ops::pattern_height(m, pattern_at.x, pattern_at.y + e) - ops::pattern_height(m, pattern_at.x, pattern_at.y - e)) / (2.0f * e);
+                glm::vec3 along_u, along_v;
+                ops::pattern_axes(face, so.swap_xy, along_u, along_v);
+                const glm::vec3 wu = so.linear * (along_u / so.scale), wv = so.linear * (along_v / so.scale);
+                const float lu = glm::dot(wu, wu), lv = glm::dot(wv, wv);
+                if (lu > 0.0f && lv > 0.0f) {
+                    // Slope per world meter: height per repeat / meters per repeat, along each axis.
+                    const glm::vec3 slope = (m.bump / pattern_scale) * (du * wu / lu + dv * wv / lv);
+                    const glm::vec3 tilted = glm::normalize(ns - (slope - ns * glm::dot(ns, slope)));
+                    if (std::isfinite(tilted.x + tilted.y + tilted.z)) ns = tilted;
+                }
+            }
+        }
+        s.front = glm::dot(ng, wo) >= 0.0f;
+        if (!s.front) {  // seen from behind (or from inside glass): light the back too, as the viewer does
+            ng = -ng;
+            ns = -ns;
+        }
+        if (glm::dot(ns, wo) <= 0.0f) ns = ng;  // smooth normal facing away from the viewer: use the face
+        s.geometric_normal = ng;
+        s.normal = ns;
+
+        s.albedo = m.base_color;
+        if (so.look != SurfaceObject::Look::Plain) {
+            if (so.look == SurfaceObject::Look::Pattern) {
+                s.albedo = ops::pattern_color(m, pattern_at.x, pattern_at.y);
+            } else {
+                const Image& image = *m.image;
+                glm::vec2 uv;
+                if (so.mapping == ImageMapping::UV) {
+                    uv = mesh.uvs[i0] * w + mesh.uvs[i1] * hit.u + mesh.uvs[i2] * hit.v;
+                } else {
+                    const float aspect = static_cast<float>(image.height) / static_cast<float>(std::max(image.width, 1));
+                    uv = ops::image_uv(sized, face, so.mapping, std::max(m.image_scale, 0.001f), aspect, so.sized_bounds);
+                }
+                if (image.width > 0 && image.height > 0) s.albedo = sample_image(image, uv, so.mapping == ImageMapping::Fit);
+            }
+        }
+        const float roughness = std::clamp(m.roughness, 0.0f, 1.0f);
+        s.alpha = std::max(roughness * roughness, kMinAlpha);
+        s.metallic = std::clamp(m.metallic, 0.0f, 1.0f);
+        s.transmission = std::clamp(m.transmission, 0.0f, 1.0f);
+        s.ior = std::clamp(m.ior, 1.0f, 3.0f);
+        s.emission = so.emission;
+        if (s.transmission <= 0.0f && m.subsurface > 0.0f) {
+            s.subsurface = std::clamp(m.subsurface, 0.0f, 1.0f);
+            s.subsurface_radius = std::max(m.subsurface_radius, 1e-4f);
+        }
+        return s;
+    }
+
+    // Metallic-roughness BRDF: Lambert diffuse plus GGX specular with Smith shadowing.
+    static glm::vec3 brdf(const Surface& s, const glm::vec3& wo, const glm::vec3& wi) {
+        if (s.medium) return glm::vec3(kIsotropic);
+        if (s.lambert) return glm::dot(s.normal, wi) > 0.0f ? s.albedo / kPi : glm::vec3(0.0f);
+        const float nl = glm::dot(s.normal, wi), nv = glm::dot(s.normal, wo);
+        if (nl <= 0.0f || nv <= 0.0f) return glm::vec3(0.0f);
+        const glm::vec3 h = glm::normalize(wo + wi);
+        const float nh = std::max(glm::dot(s.normal, h), 0.0f), vh = std::max(glm::dot(wo, h), 0.0f);
+        const float d = ggx_d(nh, s.alpha);
+        const glm::vec3 f0 = glm::mix(glm::vec3(0.04f), s.albedo, s.metallic);
+        const glm::vec3 f = f0 + (1.0f - f0) * pow5(1.0f - vh);
+        const glm::vec3 specular = f * (d * smith_g1(nl, s.alpha) * smith_g1(nv, s.alpha) / (4.0f * nl * nv));
+        const glm::vec3 diffuse = (1.0f - f) * s.albedo * ((1.0f - s.metallic) * s.diffuse_scale / kPi);
+        return diffuse + specular;
+    }
+
+    static float specular_probability(const Surface& s, const glm::vec3& wo) {
+        const float nv = std::max(glm::dot(s.normal, wo), 0.0f);
+        const glm::vec3 f0 = glm::mix(glm::vec3(0.04f), s.albedo, s.metallic);
+        const float spec = luminance(f0 + (1.0f - f0) * pow5(1.0f - nv));
+        if (s.lambert) return 0.0f;
+        const float diff = luminance(s.albedo) * (1.0f - s.metallic) * (1.0f - spec) * s.diffuse_scale;
+        if (diff <= 0.0f) return 1.0f;
+        return std::clamp(spec / (spec + diff), 0.1f, 0.9f);
+    }
+
+    static float pdf(const Surface& s, const glm::vec3& wo, const glm::vec3& wi) {
+        if (s.medium) return kIsotropic;
+        if (s.lambert) return std::max(glm::dot(s.normal, wi), 0.0f) / kPi;
+        const float nl = glm::dot(s.normal, wi);
+        if (nl <= 0.0f) return 0.0f;
+        const float p_spec = specular_probability(s, wo);
+        const glm::vec3 h = glm::normalize(wo + wi);
+        const float nh = std::max(glm::dot(s.normal, h), 0.0f), vh = std::max(glm::dot(wo, h), 1e-6f);
+        return p_spec * ggx_d(nh, s.alpha) * nh / (4.0f * vh) + (1.0f - p_spec) * nl / kPi;
+    }
+
+    static bool sample_bsdf(const Surface& s, const glm::vec3& wo, Random& random, glm::vec3& wi, glm::vec3& weight, float& p) {
+        const float p_spec = specular_probability(s, wo);
+        const float u1 = random.uniform(), u2 = random.uniform();
+        if (random.uniform() < p_spec) {
+            const glm::vec3 h = sample_ggx(s.normal, s.alpha, u1, u2);
+            wi = 2.0f * glm::dot(wo, h) * h - wo;
+        } else {
+            glm::vec3 t, b;
+            frame(s.normal, t, b);
+            const float r = std::sqrt(u1), phi = 2.0f * kPi * u2;
+            wi = t * (r * std::cos(phi)) + b * (r * std::sin(phi)) + s.normal * std::sqrt(std::max(0.0f, 1.0f - u1));
+        }
+        if (glm::dot(wi, s.geometric_normal) <= 0.0f) return false;
+        p = pdf(s, wo, wi);
+        if (!(p > 1e-8f)) return false;
+        weight = brdf(s, wo, wi) * (glm::dot(s.normal, wi) / p);
+        return weight.r + weight.g + weight.b > 0.0f && std::isfinite(weight.r + weight.g + weight.b);
+    }
+
+    // Rough or smooth glass (Walter et al. 2007): reflects or refracts through a GGX microfacet,
+    // choosing by its Fresnel reflectance. Light passing through is tinted by the base color.
+    static bool sample_glass(const Surface& s, const glm::vec3& wo, Random& random, glm::vec3& wi, glm::vec3& weight, bool& refracted) {
+        const float eta = s.front ? 1.0f / s.ior : s.ior;  // incident index / transmitted index
+        const glm::vec3 m = s.alpha <= kMinAlpha ? s.normal : sample_ggx(s.normal, s.alpha, random.uniform(), random.uniform());
+        const float cos_o = glm::dot(wo, m);
+        if (cos_o <= 0.0f) return false;
+        const float f = fresnel_dielectric(cos_o, eta);
+        if (random.uniform() < f) {
+            wi = 2.0f * cos_o * m - wo;
+            refracted = false;
+            if (glm::dot(wi, s.geometric_normal) <= 0.0f) return false;
+            weight = glm::vec3(1.0f);
+        } else {
+            const float k = 1.0f - eta * eta * (1.0f - cos_o * cos_o);
+            if (k < 0.0f) return false;  // cannot happen: f is 1 then
+            wi = glm::normalize(-eta * wo + (eta * cos_o - std::sqrt(k)) * m);
+            refracted = true;
+            if (glm::dot(wi, s.geometric_normal) >= 0.0f) return false;
+            // The square root at each surface: light through a closed piece of glass crosses two, so
+            // it comes out tinted by the color once, as in Blender.
+            weight = glm::sqrt(glm::clamp(s.albedo, 0.0f, 1.0f));
+        }
+        if (s.alpha > kMinAlpha) {
+            const float nm = std::max(glm::dot(s.normal, m), 1e-6f), nv = std::max(glm::dot(s.normal, wo), 1e-6f);
+            weight *= smith_g1(glm::dot(s.normal, wo), s.alpha) * smith_g1(glm::dot(s.normal, wi), s.alpha) * cos_o / (nv * nm);
+        }
+        return std::isfinite(weight.r + weight.g + weight.b) && weight.r + weight.g + weight.b > 0.0f;
+    }
+
+    // Probability density, per solid angle at `from`, of light sampling choosing the point `to` on
+    // the glowing triangle.
+    float emitter_pdf(std::uint32_t instance, std::uint32_t triangle, const glm::vec3& from, const glm::vec3& to) const {
+        const int first = emitter_first_[instance];
+        if (first < 0 || emitter_total_ <= 0.0f) return 0.0f;
+        const int index = emitter_slot_[static_cast<std::size_t>(first) + triangle];
+        if (index < 0) return 0.0f;
+        const Emitter& e = emitters_[static_cast<std::size_t>(index)];
+        const glm::vec3 n = glm::normalize(glm::cross(e.corners[1] - e.corners[0], e.corners[2] - e.corners[0]));
+        const glm::vec3 d = to - from;
+        const float distance2 = glm::dot(d, d);
+        const float cos_light = std::abs(glm::dot(n, d)) / std::sqrt(std::max(distance2, 1e-12f));
+        if (cos_light <= 1e-6f) return 0.0f;
+        return (e.power / emitter_total_) / e.area * distance2 / cos_light;
+    }
+
+    // Light entering at `entry` wanders inside the object (a random walk through a scattering medium
+    // made from the surface color and subsurface_radius, as Blender's random walk) until it reaches
+    // the surface again: `out` is that point, a matte surface of albedo 1, and `throughput` takes
+    // the color the walk gave it. False when the light is absorbed or lost.
+    bool subsurface_walk(const Surface& entry, const glm::vec3& wo, Random& random, glm::vec3& throughput, Surface& out) const {
+        // Blender's mapping (Van de Hulst, from d'Eon's "Hitchhiker's Guide to Multiple Scattering"):
+        // the single-scatter albedo for which a thick block comes out in the surface color, and a
+        // mean free path of subsurface_radius. Very dark channels keep a 0.2 albedo, darkened after.
+        glm::vec3 sigma_t(1.0f / std::max(entry.subsurface_radius, 1e-6f)), alpha, darken(1.0f);
+        for (int c = 0; c < 3; ++c) {
+            const float a = std::clamp(entry.albedo[c], 0.0f, 1.0f);
+            const float s = 4.20863f * a - std::sqrt(9.59217f + 41.6808f * a + 17.7126f * a * a) + 4.09712f;
+            alpha[c] = std::clamp(1.0f - s * s, 0.0f, 0.999999f);
+            if (alpha[c] < 0.2f) {
+                darken[c] = alpha[c] / 0.2f;
+                alpha[c] = 0.2f;
+            }
+        }
+        // The light enters refracted through the (rough) surface, as in Blender: mostly straight in,
+        // so it goes deeper than a diffuse bounce would and more of it is absorbed.
+        const glm::vec3 inward = -entry.geometric_normal;
+        glm::vec3 m = entry.alpha <= kMinAlpha ? entry.normal : sample_ggx(entry.normal, entry.alpha, random.uniform(), random.uniform());
+        float cos_o = glm::dot(wo, m);
+        if (cos_o <= 0.0f) {
+            m = entry.normal;
+            cos_o = std::max(glm::dot(wo, m), 0.0f);
+        }
+        const float eta = 1.0f / std::max(entry.ior, 1.01f);
+        const float k = 1.0f - eta * eta * (1.0f - cos_o * cos_o);
+        glm::vec3 direction = glm::normalize(-eta * wo + (eta * cos_o - std::sqrt(std::max(k, 0.0f))) * m);
+        if (!(glm::dot(direction, inward) > 1e-4f)) direction = inward;
+        const float scale = 1e-4f * (1.0f + std::max({std::abs(entry.position.x), std::abs(entry.position.y), std::abs(entry.position.z)}));
+        glm::vec3 position = entry.position + inward * scale;
+        glm::vec3 weight(1.0f);
+        for (int step = 0; step < 256; ++step) {
+            // One color channel picks the distance; all three are weighed by how likely each made it.
+            const int c = std::min(static_cast<int>(random.uniform() * 3.0f), 2);
+            const float distance = -std::log(1.0f - random.uniform()) / sigma_t[c];
+            ops::InstanceHit hit;
+            const Ray ray{position, direction, distance};
+            if (bvh_->intersect(ray, hit)) {
+                const glm::vec3 through = glm::exp(-sigma_t * hit.t);
+                weight *= through / ((through.r + through.g + through.b) / 3.0f);
+                const Surface at = surface(ray, hit, -direction);  // its normals face back inside
+                out = Surface{};
+                out.position = at.position;
+                out.geometric_normal = -at.geometric_normal;
+                out.normal = -at.normal;
+                out.albedo = glm::vec3(1.0f);
+                out.alpha = 1.0f;
+                out.ior = 1.45f;
+                out.lambert = true;
+                out.instance = at.instance;
+                out.triangle = at.triangle;
+                weight *= darken;
+                throughput *= weight;
+                return std::isfinite(weight.r + weight.g + weight.b);
+            }
+            const glm::vec3 through = glm::exp(-sigma_t * distance);
+            const glm::vec3 density = sigma_t * through;
+            weight *= alpha * density / ((density.r + density.g + density.b) / 3.0f);
+            const float strongest = std::max({weight.r, weight.g, weight.b});
+            if (strongest < 0.2f) {  // Russian roulette for dim walks
+                if (random.uniform() >= strongest / 0.2f) return false;
+                weight /= strongest / 0.2f;
+            }
+            position += direction * distance;
+            const float z = 1.0f - 2.0f * random.uniform(), angle = 2.0f * kPi * random.uniform();
+            const float radius = std::sqrt(std::max(0.0f, 1.0f - z * z));
+            direction = glm::vec3(radius * std::cos(angle), radius * std::sin(angle), z);
+        }
+        return false;
+    }
+
+    // Light the lamps scatter toward the ray's start from the fog between t0 and t1 (single
+    // scattering): for each lamp one point along the stretch, chosen most often where the ray passes
+    // closest to it (equiangular sampling), so beams come out smooth.
+    glm::vec3 fog_lamp_light(const Ray& ray, float t0, float t1, Random& random) const {
+        glm::vec3 total(0.0f);
+        const auto along = [&](const glm::vec3& center, float& t, float& pdf) {
+            const float delta = glm::dot(center - ray.origin, ray.direction);
+            const float d = std::max(glm::length(ray.origin + ray.direction * delta - center), 1e-4f);
+            const float a = std::atan((t0 - delta) / d), b = std::atan((t1 - delta) / d);
+            if (!(b > a)) return false;
+            t = delta + d * std::tan(a + random.uniform() * (b - a));
+            t = std::clamp(t, t0, t1);
+            pdf = d / ((b - a) * (d * d + (t - delta) * (t - delta)));
+            return pdf > 0.0f && std::isfinite(pdf);
+        };
+        const glm::vec3 scatter = fog_ * fog_albedo_ * kIsotropic;
+        for (const Lamp& lamp : lamps_) {
+            float t = 0.0f, p = 0.0f;
+            if (!along(lamp.position, t, p)) continue;
+            const glm::vec3 point = ray.origin + ray.direction * t;
+            glm::vec3 jitter;
+            do {
+                jitter = glm::vec3(random.uniform(), random.uniform(), random.uniform()) * 2.0f - 1.0f;
+            } while (glm::dot(jitter, jitter) > 1.0f);
+            const glm::vec3 to_light = lamp.position + jitter * kLampRadius - point;
+            const float distance2 = std::max(glm::dot(to_light, to_light), kLampRadius * kLampRadius);
+            const float distance = std::sqrt(glm::dot(to_light, to_light));
+            if (distance <= 1e-6f) continue;
+            const glm::vec3 wi = to_light / distance;
+            float cone = 1.0f;
+            if (lamp.spot) cone = glm::smoothstep(lamp.cos_outer, lamp.cos_inner, glm::dot(-wi, lamp.axis));
+            if (cone <= 0.0f) continue;
+            const glm::vec3 seen = visibility(point, wi, distance * 0.9999f);
+            const float to_here = std::exp(-fog_ * (t - t0));
+            total += scatter * seen * lamp.intensity * (cone * to_here / (distance2 * p));
+        }
+        for (const AreaLamp& a : area_lamps_) {
+            float t = 0.0f, p = 0.0f;
+            if (!along(a.center, t, p)) continue;
+            const glm::vec3 point = ray.origin + ray.direction * t;
+            const glm::vec3 on = a.center + a.half_x * (2.0f * random.uniform() - 1.0f) + a.half_y * (2.0f * random.uniform() - 1.0f);
+            const glm::vec3 to_light = on - point;
+            const float d2 = glm::dot(to_light, to_light);
+            if (d2 <= 1e-12f) continue;
+            const float d = std::sqrt(d2);
+            const glm::vec3 wi = to_light / d;
+            const float cos_l = -glm::dot(wi, a.normal);
+            if (cos_l <= 0.0f) continue;
+            const glm::vec3 seen = visibility(point, wi, d * 0.999f);
+            const float to_here = std::exp(-fog_ * (t - t0));
+            total += scatter * seen * a.radiance * (cos_l * a.area * to_here / (d2 * p));
+        }
+        return total;
+    }
+
+    // Whether the ray meets the area lamp's lit side before `limit`, and where (t).
+    static bool area_hit(const AreaLamp& a, const Ray& ray, float limit, float& t) {
+        const float facing = glm::dot(ray.direction, a.normal);
+        if (facing >= 0.0f) return false;  // from behind or along it
+        t = glm::dot(a.center - ray.origin, a.normal) / facing;
+        if (!(t > 1e-4f) || t >= limit) return false;
+        const glm::vec3 p = ray.origin + ray.direction * t - a.center;
+        const float x = glm::dot(p, a.half_x) / glm::dot(a.half_x, a.half_x);
+        const float y = glm::dot(p, a.half_y) / glm::dot(a.half_y, a.half_y);
+        return std::abs(x) <= 1.0f && std::abs(y) <= 1.0f;
+    }
+
+    // Light from the nearest lamp sphere the ray runs into before `limit`, or nothing. A sphere of
+    // kLampRadius whose brightness gives the lamp's intensity: I = L * pi * r^2.
+    glm::vec3 lamp_seen(const Ray& ray, float limit) const {
+        glm::vec3 seen(0.0f);
+        float nearest = limit;
+        for (const Lamp& lamp : lamps_) {
+            const glm::vec3 to_center = lamp.position - ray.origin;
+            const float along = glm::dot(to_center, ray.direction);
+            const float miss2 = glm::dot(to_center, to_center) - along * along;
+            if (miss2 > kLampRadius * kLampRadius) continue;
+            const float t = along - std::sqrt(kLampRadius * kLampRadius - miss2);
+            if (t <= 1e-4f || t >= nearest) continue;
+            float cone = 1.0f;
+            if (lamp.spot) cone = glm::smoothstep(lamp.cos_outer, lamp.cos_inner, glm::dot(-ray.direction, lamp.axis));
+            nearest = t;
+            seen = lamp.intensity * (cone / (kPi * kLampRadius * kLampRadius));
+        }
+        return seen;
+    }
+
+    // Light arriving at `s` straight from the sun, lamps, the sky and glowing surfaces, one shadow ray
+    // each. A light that could add only a little to this path (`throughput` times what it gives
+    // here, below kShadowWorth) is tested only now and then, with its light raised to make up for
+    // the times it is not: the same on average, for far fewer rays at deep bounces and faint glows.
+    glm::vec3 direct_light(const Surface& s, const glm::vec3& wo, Random& random, const glm::vec3& throughput, bool sample_lamps = true) const {
+        glm::vec3 light(0.0f);
+        const auto worth = [&](const glm::vec3& unshadowed, float& scale) {
+            scale = 1.0f;
+            const float estimate = luminance(throughput * unshadowed);
+            if (estimate >= kShadowWorth) return true;
+            const float p = estimate / kShadowWorth;
+            if (!(p > 0.0f) || random.uniform() >= p) return false;
+            scale = 1.0f / p;
+            return true;
+        };
+        float scale = 1.0f;
+        if (sun_irradiance_.r + sun_irradiance_.g + sun_irradiance_.b > 0.0f) {
+            // A direction within the sun's disk, for soft shadow edges.
+            glm::vec3 t, b;
+            frame(sun_direction_, t, b);
+            const float r = 0.5f * kSunAngle * std::sqrt(random.uniform()), phi = 2.0f * kPi * random.uniform();
+            const glm::vec3 wi = glm::normalize(sun_direction_ + t * (r * std::cos(phi)) + b * (r * std::sin(phi)));
+            if (faces(s, wi)) {
+                const glm::vec3 unshadowed = brdf(s, wo, wi) * sun_irradiance_ * cosine(s, wi);
+                if (unshadowed.r + unshadowed.g + unshadowed.b > 0.0f && worth(unshadowed, scale)) {
+                    const glm::vec3 seen = environment_.shadows ? visibility(offset(s, wi), wi, kInfinity) : glm::vec3(1.0f);
+                    light += unshadowed * seen * scale;
+                }
+            }
+        }
+        for (const Lamp& lamp : lamps_) {
+            if (!sample_lamps) break;  // a mirror: the reflected ray finds the lamp instead
+            // A point on the lamp's small sphere, for soft shadows.
+            glm::vec3 jitter;
+            do {
+                jitter = glm::vec3(random.uniform(), random.uniform(), random.uniform()) * 2.0f - 1.0f;
+            } while (glm::dot(jitter, jitter) > 1.0f);
+            const glm::vec3 on_lamp = lamp.position + jitter * kLampRadius;
+            const glm::vec3 to_light = on_lamp - s.position;
+            const float distance2 = std::max(glm::dot(to_light, to_light), kLampRadius * kLampRadius);
+            const float distance = std::sqrt(glm::dot(to_light, to_light));
+            if (distance <= 1e-6f) continue;
+            const glm::vec3 wi = to_light / distance;
+            if (!faces(s, wi)) continue;
+            float cone = 1.0f;
+            if (lamp.spot) cone = glm::smoothstep(lamp.cos_outer, lamp.cos_inner, glm::dot(-wi, lamp.axis));
+            if (cone <= 0.0f) continue;
+            const glm::vec3 unshadowed = brdf(s, wo, wi) * lamp.intensity * (cone * cosine(s, wi) / distance2);
+            if (unshadowed.r + unshadowed.g + unshadowed.b <= 0.0f || !worth(unshadowed, scale)) continue;
+            const glm::vec3 origin = offset(s, wi);
+            const glm::vec3 seen = visibility(origin, wi, glm::length(on_lamp - origin) * 0.9999f);
+            light += unshadowed * seen * scale;
+        }
+        for (const AreaLamp& a : area_lamps_) {
+            if (!sample_lamps) break;
+            // One point on the rectangle, weighed against finding it by bouncing.
+            const glm::vec3 point = a.center + a.half_x * (2.0f * random.uniform() - 1.0f) + a.half_y * (2.0f * random.uniform() - 1.0f);
+            const glm::vec3 to_light = point - s.position;
+            const float d2 = glm::dot(to_light, to_light);
+            if (d2 <= 1e-12f) continue;
+            const float d = std::sqrt(d2);
+            const glm::vec3 wi = to_light / d;
+            if (!faces(s, wi)) continue;
+            const float cos_l = -glm::dot(wi, a.normal);
+            if (cos_l <= 0.0f) continue;
+            const glm::vec3 f = brdf(s, wo, wi);
+            if (f.r + f.g + f.b <= 0.0f) continue;
+            const float light_pdf = d2 / (cos_l * a.area);
+            const float bsdf_pdf = pdf(s, wo, wi);
+            const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bsdf_pdf * bsdf_pdf);
+            const glm::vec3 unshadowed = f * a.radiance * (cosine(s, wi) * weight / light_pdf);
+            if (!worth(unshadowed, scale)) continue;
+            const glm::vec3 origin = offset(s, wi);
+            const glm::vec3 seen = visibility(origin, wi, glm::length(point - origin) * 0.999f);
+            light += unshadowed * seen * scale;
+        }
+        if (sky_total_ > 0.0f) {
+            // One direction toward the sky or picture, chosen by brightness, weighed against bouncing.
+            float light_pdf = 0.0f;
+            glm::vec3 sky_light;
+            const glm::vec3 wi = sample_sky(random, light_pdf, sky_light);
+            if (light_pdf > 0.0f && faces(s, wi)) {
+                const glm::vec3 f = brdf(s, wo, wi);
+                if (f.r + f.g + f.b > 0.0f) {
+                    const float bsdf_pdf = pdf(s, wo, wi);
+                    const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bsdf_pdf * bsdf_pdf);
+                    const glm::vec3 unshadowed = f * sky_light * (cosine(s, wi) * weight / light_pdf);
+                    if (worth(unshadowed, scale)) {
+                        light += unshadowed * visibility(offset(s, wi), wi, kInfinity) * scale;
+                    }
+                }
+            }
+        }
+        if (emitter_total_ > 0.0f) {
+            // One point on one glowing triangle, weighed against finding it by bouncing.
+            const float pick = random.uniform() * emitter_total_;
+            const auto it = std::upper_bound(emitter_cdf_.begin(), emitter_cdf_.end(), pick);
+            const Emitter& e = emitters_[std::min<std::size_t>(static_cast<std::size_t>(it - emitter_cdf_.begin()), emitters_.size() - 1)];
+            if (e.instance != s.instance || e.triangle != s.triangle) {
+                float a = random.uniform(), b = random.uniform();
+                if (a + b > 1.0f) {
+                    a = 1.0f - a;
+                    b = 1.0f - b;
+                }
+                const std::array<glm::vec3, 3>& c = e.corners;
+                const glm::vec3 point = c[0] + a * (c[1] - c[0]) + b * (c[2] - c[0]);
+                const glm::vec3 to_light = point - s.position;
+                const float distance = glm::length(to_light);
+                if (distance > 1e-5f) {
+                    const glm::vec3 wi = to_light / distance;
+                    const float light_pdf = emitter_pdf(e.instance, e.triangle, s.position, point);
+                    const glm::vec3 f = faces(s, wi) ? brdf(s, wo, wi) : glm::vec3(0.0f);
+                    if (light_pdf > 0.0f && f.r + f.g + f.b > 0.0f) {
+                        const float bsdf_pdf = pdf(s, wo, wi);
+                        const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bsdf_pdf * bsdf_pdf);
+                        const glm::vec3 unshadowed = f * objects_[e.instance].emission * (cosine(s, wi) * weight / light_pdf);
+                        if (worth(unshadowed, scale)) {
+                            const glm::vec3 origin = offset(s, wi);
+                            light += unshadowed * visibility(origin, wi, glm::length(point - origin) * 0.999f) * scale;
+                        }
+                    }
+                }
+            }
+        }
+        return light;
+    }
+
+    Environment environment_;
+    std::unique_ptr<ops::InstancedBvh> bvh_;
+    std::unique_ptr<ops::InstancedBvh> opaque_bvh_, glass_bvh_;  // with glass: for shadow rays
+    std::vector<std::uint32_t> glass_object_;                    // glass_bvh_ instance -> objects_
+    std::vector<SurfaceObject> objects_;
+    std::vector<Lamp> lamps_;
+    std::vector<AreaLamp> area_lamps_;
+    // Fog: how much it scatters per meter (0 for none), its color, and the box it fills.
+    float fog_ = 0.0f;
+    glm::vec3 fog_albedo_{1.0f};
+    glm::vec3 fog_min_{0.0f}, fog_max_{0.0f};
+    std::vector<Emitter> emitters_;
+    std::vector<float> emitter_cdf_;
+    std::vector<int> emitter_first_;  // per object: where its triangles start in emitter_slot_, or -1
+    std::vector<int> emitter_slot_;   // per triangle of a glowing object: its place in emitters_, or -1
+    float emitter_total_ = 0.0f;
+    bool has_glass_ = false;
+    glm::vec3 sun_direction_{0, 0, 1};
+    glm::vec3 sun_irradiance_{0.0f};
+    glm::vec3 background_{0.0f};
+    std::shared_ptr<const SkyImage> panorama_;  // the sky or picture around the scene; null for the studio
+    float sky_rotation_ = 0.0f;                 // radians
+    int sky_w_ = 0, sky_h_ = 0;
+    struct SkyAlias {
+        float keep = 1.0f;          // chance the slot gives its own cell
+        std::uint32_t alias = 0;    // the cell it gives otherwise
+        float weight = 0.0f;        // the shares of both, for the density
+        float alias_weight = 0.0f;
+    };
+    std::vector<float> sky_cells_;  // each cell's share of the light (times its solid angle)
+    std::vector<SkyAlias> sky_alias_;
+    float sky_total_ = 0.0f;                    // 0: the sky is not sampled directly
+    int max_bounces_ = 6;
+};
+
+}  // namespace
+
+RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
+    const auto start = std::chrono::steady_clock::now();
+    const Scene scene = posed(rest_scene, settings.time);
+    const Object* camera = settings.camera ? scene.find(*settings.camera) : scene.active_camera();
+    if (camera == nullptr || camera->type != ObjectType::Camera) {
+        throw std::invalid_argument(settings.camera ? "the render camera is not a camera in this scene"
+                                                    : "the scene has no camera; add one with create_camera");
+    }
+    const int width = std::clamp(settings.width, 16, 8192);
+    const int height = std::clamp(settings.height, 16, 8192);
+    const int samples = std::clamp(settings.samples, 1, 65536);
+
+    const Tracer tracer(scene, settings);
+
+    // The camera: its world placement without scale, looking along -Z with +Y up.
+    glm::mat4 world = scene.world_matrix(*camera);
+    for (int axis = 0; axis < 3; ++axis) {
+        const float length = glm::length(glm::vec3(world[axis]));
+        if (length > 0.0f) world[axis] /= length;
+    }
+    const glm::vec3 eye(world[3]);
+    const glm::mat3 basis(world);
+    const float aspect = static_cast<float>(width) / static_cast<float>(height);
+    const float tan_half = std::tan(vertical_fov(camera->camera, aspect) * 0.5f);
+    const float clip_start = camera->camera.clip_start, clip_end = camera->camera.clip_end;
+
+    // Depth of field: a thin lens whose opening is the focal length over the f-number, sharp at the
+    // focus distance (measured along the view axis, like the clip distances).
+    const Camera& lens = camera->camera;
+    float aperture = 0.0f, focus = 0.0f;
+    if (lens.fstop > 0.0f) {
+        aperture = 0.5f * (lens.lens / 1000.0f) / lens.fstop;
+        const Object* target = lens.focus_object != 0 ? scene.find(lens.focus_object) : nullptr;
+        if (target != nullptr && target->id != camera->id) {
+            const Bounds b = scene.world_bounds(*target);
+            const glm::vec3 center = b.empty ? glm::vec3(scene.world_matrix(*target)[3]) : b.center();
+            focus = glm::dot(center - eye, -basis[2]);
+        } else if (lens.focus_distance > 0.0f) {
+            focus = lens.focus_distance;
+        } else if (auto hit = tracer.first_hit({eye + -basis[2] * clip_start, -basis[2], clip_end - clip_start})) {
+            focus = clip_start + *hit;  // whatever is in the middle of the picture
+        } else {
+            focus = 10.0f;
+        }
+        focus = std::max(focus, std::max(clip_start, 1e-3f));
+    }
+
+    const std::size_t pixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    std::vector<glm::vec3> sum(pixels, glm::vec3(0.0f));
+    std::vector<float> sum_squares(pixels, 0.0f);  // of luminance, for the denoiser's noise estimate
+    std::vector<glm::vec3> albedo(pixels, glm::vec3(0.0f)), normal(pixels, glm::vec3(0.0f));
+    std::vector<float> depth(pixels, 0.0f);
+    std::vector<int> taken(pixels, 0);  // samples per pixel
+    // Adaptive sampling: blocks of pixels that still take samples.
+    const int blocks_x = (width + kAdaptiveBlock - 1) / kAdaptiveBlock, blocks_y = (height + kAdaptiveBlock - 1) / kAdaptiveBlock;
+    std::vector<std::uint8_t> active(static_cast<std::size_t>(blocks_x) * static_cast<std::size_t>(blocks_y), 1);
+    const int fewest = std::max(8, samples / 8);  // before any block may stop
+    const auto block_of = [&](int x, int y) {
+        return static_cast<std::size_t>(y / kAdaptiveBlock) * static_cast<std::size_t>(blocks_x) + static_cast<std::size_t>(x / kAdaptiveBlock);
+    };
+    const int tiles_x = (width + kTile - 1) / kTile, tiles_y = (height + kTile - 1) / kTile;
+    unsigned threads = settings.threads != 0 ? settings.threads : std::max(1u, std::thread::hardware_concurrency());
+    threads = std::min<unsigned>(threads, static_cast<unsigned>(tiles_x * tiles_y));
+
+    // Render in passes of a few samples each, so a time limit can stop between passes.
+    int done = 0;
+    bool out_of_time = false;
+    double seconds_per_sample = 0.0;
+    while (done < samples) {
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        // Passes of a quarter of the samples so far: blocks are checked often enough to stop near
+        // where they become smooth.
+        int pass = std::min(samples - done, std::max(1, done / 4));
+        if (done > 0) {
+            const double left = settings.max_seconds - elapsed;
+            if (left < seconds_per_sample) {
+                out_of_time = true;
+                break;
+            }
+            pass = std::max(1, std::min(pass, static_cast<int>(left / std::max(seconds_per_sample, 1e-9))));
+        }
+        const auto pass_start = std::chrono::steady_clock::now();
+        std::atomic<int> next_tile{0};
+        const auto work = [&] {
+            for (int tile; (tile = next_tile.fetch_add(1)) < tiles_x * tiles_y;) {
+                const int x0 = (tile % tiles_x) * kTile, y0 = (tile / tiles_x) * kTile;
+                for (int y = y0; y < std::min(y0 + kTile, height); ++y) {
+                    for (int x = x0; x < std::min(x0 + kTile, width); ++x) {
+                        if (!active[block_of(x, y)]) continue;
+                        const std::size_t pixel = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x);
+                        taken[pixel] += pass;
+                        for (int k = done; k < done + pass; ++k) {
+                            Random random(mix_seed(pixel, static_cast<std::uint64_t>(k)));
+                            const float px = (2.0f * (static_cast<float>(x) + random.uniform()) / static_cast<float>(width) - 1.0f) * tan_half * aspect;
+                            const float py = (1.0f - 2.0f * (static_cast<float>(y) + random.uniform()) / static_cast<float>(height)) * tan_half;
+                            glm::vec3 direction = glm::normalize(basis * glm::vec3(px, py, -1.0f));
+                            glm::vec3 origin = eye;
+                            if (aperture > 0.0f) {
+                                // A point on the lens, aimed at where this pixel's ray meets the plane in focus.
+                                const float r = aperture * std::sqrt(random.uniform()), phi = 2.0f * kPi * random.uniform();
+                                const glm::vec3 sharp = eye + direction * (focus / std::max(-glm::dot(direction, basis[2]), 1e-6f));
+                                origin = eye + basis[0] * (r * std::cos(phi)) + basis[1] * (r * std::sin(phi));
+                                direction = glm::normalize(sharp - origin);
+                            }
+                            // Clip distances are along the view axis, like the viewer's.
+                            const float along = std::max(-glm::dot(direction, basis[2]), 1e-6f);
+                            const Ray ray{origin + direction * (clip_start / along), direction, (clip_end - clip_start) / along};
+                            Feature feature;
+                            glm::vec3 c = tracer.trace(ray, random, feature);
+                            if (!std::isfinite(c.r + c.g + c.b)) c = glm::vec3(0.0f);
+                            sum[pixel] += c;
+                            const float l = luminance(c);
+                            sum_squares[pixel] += l * l;
+                            albedo[pixel] += feature.albedo;
+                            normal[pixel] += feature.normal;
+                            depth[pixel] += feature.depth;
+                        }
+                    }
+                }
+            }
+        };
+        std::vector<std::thread> pool;
+        for (unsigned i = 1; i < threads; ++i) pool.emplace_back(work);
+        work();
+        for (std::thread& t : pool) t.join();
+        done += pass;
+        seconds_per_sample = std::chrono::duration<double>(std::chrono::steady_clock::now() - pass_start).count() / pass;
+        if (settings.adaptive && done >= fewest && done < samples) {
+            // A block stops when even its noisiest pixel is smooth enough: the error of its mean
+            // brightness, relative to that brightness (dark areas count as a little bright, so
+            // their few remaining speckles do not keep them going forever).
+            bool any = false;
+            for (int by = 0; by < blocks_y; ++by) {
+                for (int bx = 0; bx < blocks_x; ++bx) {
+                    std::uint8_t& a = active[static_cast<std::size_t>(by) * static_cast<std::size_t>(blocks_x) + static_cast<std::size_t>(bx)];
+                    if (!a) continue;
+                    float worst = 0.0f;
+                    for (int y = by * kAdaptiveBlock; y < std::min((by + 1) * kAdaptiveBlock, height); ++y) {
+                        for (int x = bx * kAdaptiveBlock; x < std::min((bx + 1) * kAdaptiveBlock, width); ++x) {
+                            const std::size_t i = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x);
+                            const float n = static_cast<float>(taken[i]);
+                            const float mean = luminance(sum[i]) / n;
+                            const float error = std::sqrt(std::max(0.0f, sum_squares[i] / n - mean * mean) / n);
+                            worst = std::max(worst, error / (mean + 0.1f));
+                        }
+                    }
+                    if (worst < kAdaptiveNoise) a = 0;
+                    any = any || a;
+                }
+            }
+            if (!any) break;
+        }
+    }
+
+    // Averages, and the noise left in each pixel's average.
+    double total_samples = 0.0;
+    detail::DenoiseInput input;
+    input.width = width;
+    input.height = height;
+    input.samples = done;
+    input.color.resize(pixels);
+    input.variance.resize(pixels);
+    input.albedo.resize(pixels);
+    input.normal.resize(pixels);
+    input.depth.resize(pixels);
+    for (std::size_t i = 0; i < pixels; ++i) {
+        const float n = static_cast<float>(std::max(taken[i], 1));
+        total_samples += taken[i];
+        input.color[i] = sum[i] / n;
+        const float mean = luminance(input.color[i]);
+        input.variance[i] = std::max(0.0f, sum_squares[i] / n - mean * mean) / n;
+        input.albedo[i] = albedo[i] / n;
+        const float length = glm::length(normal[i]);
+        input.normal[i] = length > 0.0f ? normal[i] / length : glm::vec3(0.0f);
+        input.depth[i] = depth[i] / n;
+    }
+    const std::vector<glm::vec3> image = settings.denoise && done > 0 ? detail::denoise(input) : input.color;
+
+    RenderResult result;
+    result.width = width;
+    result.height = height;
+    result.samples = done;
+    result.average_samples = pixels > 0 ? total_samples / static_cast<double>(pixels) : 0.0;
+    result.out_of_time = out_of_time;
+    result.denoised = settings.denoise;
+    result.triangles = tracer.triangles();
+    result.focus_distance = focus;
+    result.rgb.resize(pixels * 3);
+    for (std::size_t i = 0; i < pixels; ++i) {
+        const glm::vec3 c = display_color(image[i], rest_scene.environment().view_transform, rest_scene.environment().exposure);
+        for (int k = 0; k < 3; ++k) {
+            result.rgb[i * 3 + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(std::lround(c[k] * 255.0f));
+        }
+    }
+    result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    return result;
+}
+
+}  // namespace shapeword::render

@@ -1,0 +1,73 @@
+// Headless tests: no window or GPU needed.
+
+#include <cstdio>
+#include <exception>
+
+#ifdef _MSC_VER
+#include <crtdbg.h>
+#include <cstdlib>
+#endif
+
+#include "check.hpp"
+
+namespace {
+void run(const char* name, void (*tests)()) {
+    std::printf("%s\n", name);
+    std::fflush(stdout);
+    tests();
+}
+}  // namespace
+
+int main() {
+#ifdef _MSC_VER
+    // A failed debug assertion prints and stops instead of waiting on a dialog nobody sees.
+    for ([[maybe_unused]] const int kind : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT}) {
+        _CrtSetReportMode(kind, _CRTDBG_MODE_FILE);
+        _CrtSetReportFile(kind, _CRTDBG_FILE_STDERR);
+    }
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+    std::set_terminate([] {
+        try {
+            if (const std::exception_ptr error = std::current_exception()) std::rethrow_exception(error);
+            std::fprintf(stderr, "terminated\n");
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "[%s] uncaught exception: %s\n", test::context, e.what());
+        } catch (...) {
+            std::fprintf(stderr, "[%s] uncaught exception\n", test::context);
+        }
+        std::fflush(stderr);
+        std::_Exit(3);
+    });
+    run("core", run_core_tests);
+    run("commands", run_command_tests);
+    run("modeling", run_modeling_tests);
+    run("modifiers", run_modifier_tests);
+    run("phase 5", run_phase5_tests);
+    run("phase 6", run_phase6_tests);
+    run("phase 7", run_phase7_tests);
+    run("phase 8", run_phase8_tests);
+    run("phase 9", run_phase9_tests);
+    run("phase 10", run_phase10_tests);
+    run("phase 11", run_phase11_tests);
+    run("phase 12", run_phase12_tests);
+    run("phase 13", run_phase13_tests);
+    run("phase 14", run_phase14_tests);
+    run("phase 15", run_phase15_tests);
+    run("phase 16", run_phase16_tests);
+    run("phase 17", run_phase17_tests);
+    run("phase 18", run_phase18_tests);
+    run("phase 19", run_phase19_tests);
+    run("phase 20", run_phase20_tests);
+    run("phase 21", run_phase21_tests);
+    run("phase 22", run_phase22_tests);
+    run("phase 23", run_phase23_tests);
+    run("mcp", run_mcp_tests);
+    run("fuzz", run_fuzz_tests);
+    if (test::failures != 0) {
+        std::fprintf(stderr, "%d check(s) failed\n", test::failures);
+        return 1;
+    }
+    std::printf("All tests passed\n");
+    return 0;
+}

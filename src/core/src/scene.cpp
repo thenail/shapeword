@@ -1,0 +1,335 @@
+#include "shapeword/core/scene.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+#include <unordered_map>
+#include <utility>
+
+#include <glm/matrix.hpp>
+#include <glm/vec4.hpp>
+
+namespace shapeword {
+
+ObjectId Scene::add(std::string_view name,
+                    std::shared_ptr<const Mesh> mesh,
+                    const Transform& transform,
+                    const Material& material) {
+    Object object;
+    object.name = std::string(name);
+    object.mesh = std::move(mesh);
+    object.transform = transform;
+    object.material = material;
+    return add(std::move(object));
+}
+
+ObjectId Scene::add(Object object) {
+    object.id = next_id_++;
+    object.name = unique_name(object.name);
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
+bool Scene::remove(ObjectId id) {
+    const auto it = std::find_if(objects_.begin(), objects_.end(), [id](const Object& o) { return o.id == id; });
+    if (it == objects_.end()) {
+        return false;
+    }
+    const ObjectId grandparent = it->parent;
+    for (const ObjectId child : children(id)) set_parent(child, grandparent, true);
+    objects_.erase(std::find_if(objects_.begin(), objects_.end(), [id](const Object& o) { return o.id == id; }));
+    return true;
+}
+
+namespace {
+constexpr int kMaxParentDepth = 1000;  // also stops a damaged loop of parents
+}
+
+glm::mat4 Scene::parent_matrix(const Object& object) const {
+    glm::mat4 m(1.0f);
+    ObjectId p = object.parent;
+    for (int depth = 0; p != 0 && depth < kMaxParentDepth; ++depth) {
+        const Object* parent = find(p);
+        if (parent == nullptr) break;
+        m = parent->transform.matrix() * m;
+        p = parent->parent;
+    }
+    return m;
+}
+
+glm::mat4 Scene::world_matrix(const Object& object) const {
+    return parent_matrix(object) * object.transform.matrix();
+}
+
+std::vector<glm::mat4> Scene::world_matrices() const {
+    std::unordered_map<ObjectId, std::size_t> index;
+    for (std::size_t i = 0; i < objects_.size(); ++i) index.emplace(objects_[i].id, i);
+    std::vector<glm::mat4> world(objects_.size());
+    std::vector<char> done(objects_.size(), 0);
+    for (std::size_t i = 0; i < objects_.size(); ++i) {
+        // Walk up to the nearest finished ancestor, then fill in on the way down.
+        std::vector<std::size_t> chain{i};
+        while (chain.size() < kMaxParentDepth && !done[chain.back()]) {
+            const auto it = index.find(objects_[chain.back()].parent);
+            if (it == index.end() || objects_[chain.back()].parent == 0) break;
+            chain.push_back(it->second);
+        }
+        glm::mat4 m(1.0f);
+        for (std::size_t k = chain.size(); k-- > 0;) {
+            const std::size_t j = chain[k];
+            if (!done[j]) {
+                world[j] = m * objects_[j].transform.matrix();
+                done[j] = 1;
+            }
+            m = world[j];
+        }
+    }
+    return world;
+}
+
+std::vector<ObjectId> Scene::children(ObjectId id) const {
+    std::vector<ObjectId> result;
+    for (const Object& o : objects_) {
+        if (o.parent == id && id != 0) result.push_back(o.id);
+    }
+    return result;
+}
+
+bool Scene::set_parent(ObjectId child_id, ObjectId parent_id, bool keep_world) {
+    Object* child = find(child_id);
+    if (child == nullptr) throw std::invalid_argument("no such object");
+    if (parent_id != 0) {
+        const Object* parent = find(parent_id);
+        if (parent == nullptr) throw std::invalid_argument("no such parent object");
+        for (ObjectId p = parent_id; p != 0;) {
+            if (p == child_id) {
+                throw std::invalid_argument("'" + parent->name + "' cannot be the parent of '" + child->name +
+                                            "': it is '" + child->name + "' itself or one of its children");
+            }
+            const Object* up = find(p);
+            p = up ? up->parent : 0;
+        }
+    }
+    bool exact = true;
+    if (keep_world) {
+        const glm::mat4 world = world_matrix(*child);
+        child->parent = parent_id;
+        child->transform = transform_from_matrix(glm::inverse(parent_matrix(*child)) * world, &exact);
+    } else {
+        child->parent = parent_id;
+    }
+    return exact;
+}
+
+Object* Scene::find(ObjectId id) {
+    return const_cast<Object*>(std::as_const(*this).find(id));
+}
+
+const Object* Scene::find(ObjectId id) const {
+    // Objects stay in the order they were added, and ids only grow: search by halves.
+    const auto it = std::lower_bound(objects_.begin(), objects_.end(), id, [](const Object& o, ObjectId value) { return o.id < value; });
+    if (it != objects_.end() && it->id == id) return &*it;
+    if (id == 0) return nullptr;
+    for (const Object& o : objects_) {  // in case the order was ever broken
+        if (o.id == id) return &o;
+    }
+    return nullptr;
+}
+
+Object* Scene::find_by_name(std::string_view name) {
+    return const_cast<Object*>(std::as_const(*this).find_by_name(name));
+}
+
+const Object* Scene::find_by_name(std::string_view name) const {
+    for (const Object& o : objects_) {
+        if (o.name == name) {
+            return &o;
+        }
+    }
+    return nullptr;
+}
+
+Bounds Scene::world_bounds(const Object& o) const {
+    Bounds result;
+    if (!o.shown_mesh()) {
+        return result;
+    }
+    const Bounds local = o.shown_mesh()->bounds();
+    if (local.empty) {
+        return result;
+    }
+    const glm::mat4 m = world_matrix(o);
+    for (int corner = 0; corner < 8; ++corner) {
+        const glm::vec3 p((corner & 1) ? local.max.x : local.min.x,
+                          (corner & 2) ? local.max.y : local.min.y,
+                          (corner & 4) ? local.max.z : local.min.z);
+        result.expand(glm::vec3(m * glm::vec4(p, 1.0f)));
+    }
+    return result;
+}
+
+float Scene::animation_end() const {
+    float end = 0.0f;
+    for (const Object& o : objects_) end = std::max(end, o.animation.end_time());
+    return end;
+}
+
+Scene posed(const Scene& scene, float time) {
+    Scene result = scene;
+    for (Object& o : result.objects_for_update()) {
+        if (!o.animation.empty()) o.transform = animated_transform(o.transform, o.animation, time);
+    }
+    result.set_time(time);
+    return result;
+}
+
+const Object* Scene::active_camera() const {
+    const Object* chosen = find(active_camera_);
+    if (chosen != nullptr && chosen->type == ObjectType::Camera) return chosen;
+    for (const Object& o : objects_) {
+        if (o.type == ObjectType::Camera) return &o;
+    }
+    return nullptr;
+}
+
+float vertical_fov(const Camera& camera, float aspect) {
+    const float half_sensor = 18.0f;  // mm: half of a 36 mm sensor
+    const float half_wide = std::atan(half_sensor / std::max(camera.lens, 0.1f));
+    return aspect >= 1.0f ? 2.0f * std::atan(std::tan(half_wide) / aspect) : 2.0f * half_wide;
+}
+
+Bounds Scene::world_bounds() const {
+    Bounds result;
+    for (const Object& o : objects_) {
+        if (!o.visible) {
+            continue;
+        }
+        const Bounds b = world_bounds(o);
+        if (!b.empty) {
+            result.expand(b.min);
+            result.expand(b.max);
+        }
+    }
+    return result;
+}
+
+std::string Scene::unique_name(std::string_view requested) const {
+    const std::string base = requested.empty() ? std::string("Object") : std::string(requested);
+    // One pass: is the name free, and which numbered versions ("Name.001", ...) are taken?
+    bool taken = false;
+    std::vector<bool> numbers;
+    for (const Object& o : objects_) {
+        const std::string& name = o.name;
+        if (name.size() < base.size() || name.compare(0, base.size(), base) != 0) continue;
+        if (name.size() == base.size()) {
+            taken = true;
+            continue;
+        }
+        if (name[base.size()] != '.' || name.size() - base.size() < 4 || name.size() - base.size() > 10) continue;
+        std::size_t n = 0;
+        bool digits = true;
+        for (std::size_t i = base.size() + 1; i < name.size(); ++i) {
+            if (name[i] < '0' || name[i] > '9') {
+                digits = false;
+                break;
+            }
+            n = n * 10 + static_cast<std::size_t>(name[i] - '0');
+        }
+        if (!digits || n == 0 || n > objects_.size() + 1) continue;
+        if (n >= 1000 && name.size() - base.size() - 1 != std::to_string(n).size()) continue;  // "Name.0001" is not 1
+        if (n < 1000 && name.size() - base.size() - 1 != 3) continue;
+        if (numbers.size() <= n) numbers.resize(n + 1, false);
+        numbers[n] = true;
+    }
+    if (!taken) return base;
+    for (std::size_t n = 1;; ++n) {
+        if (n < numbers.size() && numbers[n]) continue;
+        char suffix[24];
+        std::snprintf(suffix, sizeof suffix, ".%03zu", n);
+        return base + suffix;
+    }
+}
+
+const char* to_string(ModifierType type) {
+    switch (type) {
+        case ModifierType::Array: return "array";
+        case ModifierType::Mirror: return "mirror";
+        case ModifierType::Bevel: return "bevel";
+        case ModifierType::Boolean: return "boolean";
+        case ModifierType::Subdivision: return "subdivision";
+        case ModifierType::Bend: return "bend";
+        case ModifierType::Twist: return "twist";
+        case ModifierType::Taper: return "taper";
+        case ModifierType::Displace: return "displace";
+        case ModifierType::Solidify: return "solidify";
+        case ModifierType::UvProject: return "uv_project";
+        case ModifierType::Conform: return "conform";
+    }
+    return "unknown";
+}
+
+const char* to_string(ObjectType type) {
+    switch (type) {
+        case ObjectType::Mesh: return "mesh";
+        case ObjectType::Light: return "light";
+        case ObjectType::Camera: return "camera";
+    }
+    return "mesh";
+}
+
+const char* to_string(LightType type) {
+    switch (type) {
+        case LightType::Point: return "point";
+        case LightType::Spot: return "spot";
+        case LightType::Area: return "area";
+    }
+    return "point";
+}
+
+const char* to_string(ImageMapping mapping) {
+    switch (mapping) {
+        case ImageMapping::Tile: return "tile";
+        case ImageMapping::Fit: return "fit";
+        case ImageMapping::UV: return "uv";
+    }
+    return "tile";
+}
+
+const char* to_string(ViewTransform view) {
+    return view == ViewTransform::AgX ? "agx" : "standard";
+}
+
+const char* to_string(SkyMode mode) {
+    switch (mode) {
+        case SkyMode::Studio: return "studio";
+        case SkyMode::Sky: return "sky";
+        case SkyMode::Image: return "image";
+    }
+    return "studio";
+}
+
+const char* to_string(Pattern pattern) {
+    switch (pattern) {
+        case Pattern::None: return "none";
+        case Pattern::Checker: return "checker";
+        case Pattern::Stripes: return "stripes";
+        case Pattern::Bricks: return "bricks";
+        case Pattern::Tiles: return "tiles";
+        case Pattern::Wood: return "wood";
+        case Pattern::Marble: return "marble";
+        case Pattern::Noise: return "noise";
+    }
+    return "none";
+}
+
+const char* to_string(BooleanMode mode) {
+    switch (mode) {
+        case BooleanMode::Union: return "union";
+        case BooleanMode::Difference: return "difference";
+        case BooleanMode::Intersect: return "intersect";
+    }
+    return "unknown";
+}
+
+}  // namespace shapeword

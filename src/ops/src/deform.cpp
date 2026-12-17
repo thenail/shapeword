@@ -1,0 +1,347 @@
+#include "shapeword/ops/deform.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <stdexcept>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
+
+#include <glm/common.hpp>
+#include <glm/geometric.hpp>
+#include <glm/trigonometric.hpp>
+
+#include "shapeword/ops/bvh.hpp"
+#include "shapeword/ops/mesh_tools.hpp"
+
+namespace shapeword::ops {
+namespace {
+
+void check_axis(int axis, const char* what) {
+    if (axis < 0 || axis > 2) throw std::invalid_argument(std::string(what) + " must be x, y or z");
+}
+
+// Where each vertex is along the axis: 0 at the low end, 1 at the high end.
+struct Span {
+    float low = 0.0f, length = 0.0f;
+    glm::vec3 center{0.0f};
+};
+
+Span span_of(const Mesh& mesh, int axis) {
+    const Bounds b = mesh.bounds();
+    Span s;
+    if (b.empty) return s;
+    s.low = b.min[axis];
+    s.length = b.max[axis] - b.min[axis];
+    s.center = b.center();
+    return s;
+}
+
+// Smooth value noise in [-1, 1], several octaves, the same everywhere.
+float hash(int x, int y, int z, std::uint32_t seed) {
+    std::uint32_t h = static_cast<std::uint32_t>(x) * 0x8da6b343u ^ static_cast<std::uint32_t>(y) * 0xd8163841u ^
+                      static_cast<std::uint32_t>(z) * 0xcb1ab31fu ^ seed * 0x9e3779b9u;
+    h ^= h >> 15;
+    h *= 0x2c1b3c6du;
+    h ^= h >> 12;
+    h *= 0x297a2d39u;
+    h ^= h >> 15;
+    return static_cast<float>(h & 0xffffffu) / 8388607.5f - 1.0f;
+}
+
+float value_noise(const glm::vec3& p, std::uint32_t seed) {
+    const glm::vec3 f = glm::floor(p);
+    const glm::vec3 t = p - f;
+    const glm::vec3 w = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);  // smootherstep: no creases
+    const int x = static_cast<int>(f.x), y = static_cast<int>(f.y), z = static_cast<int>(f.z);
+    const auto lerp = [](float a, float b, float k) { return a + (b - a) * k; };
+    const float c00 = lerp(hash(x, y, z, seed), hash(x + 1, y, z, seed), w.x);
+    const float c10 = lerp(hash(x, y + 1, z, seed), hash(x + 1, y + 1, z, seed), w.x);
+    const float c01 = lerp(hash(x, y, z + 1, seed), hash(x + 1, y, z + 1, seed), w.x);
+    const float c11 = lerp(hash(x, y + 1, z + 1, seed), hash(x + 1, y + 1, z + 1, seed), w.x);
+    return lerp(lerp(c00, c10, w.y), lerp(c01, c11, w.y), w.z);
+}
+
+float fractal_noise(const glm::vec3& p, std::uint32_t seed) {
+    float sum = 0.0f, amplitude = 1.0f, total = 0.0f, frequency = 1.0f;
+    for (int octave = 0; octave < 4; ++octave) {
+        sum += amplitude * value_noise(p * frequency + glm::vec3(17.3f * static_cast<float>(octave)), seed + static_cast<std::uint32_t>(octave));
+        total += amplitude;
+        amplitude *= 0.5f;
+        frequency *= 2.0f;
+    }
+    return sum / total;
+}
+
+// Groups vertices at the same place (copies split for sharp edges or seams).
+std::vector<std::uint32_t> same_place_groups(const Mesh& mesh, std::uint32_t& group_count) {
+    const Bounds b = mesh.bounds();
+    const float cell = std::max(1e-6f, 1e-5f * glm::length(b.size()));
+    std::map<std::tuple<long long, long long, long long>, std::uint32_t> groups;
+    std::vector<std::uint32_t> group(mesh.positions.size());
+    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+        const glm::vec3 q = glm::round(mesh.positions[i] / cell);
+        const auto key = std::make_tuple(static_cast<long long>(q.x), static_cast<long long>(q.y), static_cast<long long>(q.z));
+        const auto [it, inserted] = groups.emplace(key, static_cast<std::uint32_t>(groups.size()));
+        group[i] = it->second;
+    }
+    group_count = static_cast<std::uint32_t>(groups.size());
+    return group;
+}
+
+constexpr int kSlices = 32;  // bend, twist and taper refine to about this many slices along their axis
+
+}  // namespace
+
+Mesh refine_along(const Mesh& mesh, int axis, float max_extent, std::size_t max_vertices) {
+    check_axis(axis, "the axis");
+    Mesh out = mesh;
+    if (!(max_extent > 0.0f)) return out;
+    const bool has_uvs = out.uvs.size() == out.positions.size();
+    const bool has_normals = out.normals.size() == out.positions.size();
+    for (int round = 0; round < 12; ++round) {
+        std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> middle;
+        const auto split = [&](std::uint32_t a, std::uint32_t b) -> std::int64_t {
+            if (std::abs(out.positions[a][axis] - out.positions[b][axis]) <= max_extent) return -1;
+            const auto key = std::make_pair(std::min(a, b), std::max(a, b));
+            if (const auto it = middle.find(key); it != middle.end()) return it->second;
+            const auto m = static_cast<std::uint32_t>(out.positions.size());
+            out.positions.push_back(0.5f * (out.positions[a] + out.positions[b]));
+            if (has_normals) {
+                const glm::vec3 n = out.normals[a] + out.normals[b];
+                out.normals.push_back(glm::length(n) > 1e-12f ? glm::normalize(n) : out.normals[a]);
+            }
+            if (has_uvs) out.uvs.push_back(0.5f * (out.uvs[a] + out.uvs[b]));
+            middle.emplace(key, m);
+            return m;
+        };
+        std::vector<std::uint32_t> indices;
+        indices.reserve(out.indices.size() * 2);
+        bool changed = false;
+        const std::vector<std::uint32_t> old = out.indices;
+        for (std::size_t t = 0; t + 2 < old.size(); t += 3) {
+            std::uint32_t v[3] = {old[t], old[t + 1], old[t + 2]};
+            std::int64_t m[3] = {split(v[0], v[1]), split(v[1], v[2]), split(v[2], v[0])};
+            const int count = (m[0] >= 0) + (m[1] >= 0) + (m[2] >= 0);
+            if (count == 0) {
+                indices.insert(indices.end(), {v[0], v[1], v[2]});
+                continue;
+            }
+            changed = true;
+            // Turn the triangle so the split edges come first: edge k runs from v[k] to v[k + 1].
+            int turn = 0;
+            if (count == 1) turn = m[0] >= 0 ? 0 : m[1] >= 0 ? 1 : 2;
+            if (count == 2) turn = m[2] < 0 ? 0 : m[0] < 0 ? 1 : 2;  // the unsplit edge goes last
+            std::uint32_t a = v[turn], b = v[(turn + 1) % 3], c = v[(turn + 2) % 3];
+            const auto mab = static_cast<std::uint32_t>(m[turn]), mbc = static_cast<std::uint32_t>(m[(turn + 1) % 3]);
+            if (count == 1) {
+                indices.insert(indices.end(), {a, mab, c, mab, b, c});
+            } else if (count == 2) {
+                indices.insert(indices.end(), {mab, b, mbc, a, mab, mbc, a, mbc, c});
+            } else {
+                const auto mca = static_cast<std::uint32_t>(m[(turn + 2) % 3]);
+                indices.insert(indices.end(), {a, mab, mca, mab, b, mbc, mca, mbc, c, mab, mbc, mca});
+            }
+        }
+        out.indices = std::move(indices);
+        if (!changed || out.positions.size() > max_vertices) break;
+    }
+    return out;
+}
+
+void recompute_normals(Mesh& mesh) {
+    std::vector<glm::vec3> sums(mesh.positions.size(), glm::vec3(0.0f));
+    for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        const std::uint32_t a = mesh.indices[t], b = mesh.indices[t + 1], c = mesh.indices[t + 2];
+        const glm::vec3 n = glm::cross(mesh.positions[b] - mesh.positions[a], mesh.positions[c] - mesh.positions[a]);  // length: twice the area
+        sums[a] += n;
+        sums[b] += n;
+        sums[c] += n;
+    }
+    mesh.normals.resize(mesh.positions.size());
+    for (std::size_t i = 0; i < sums.size(); ++i) {
+        const float length = glm::length(sums[i]);
+        // A vertex whose faces all collapsed (the tip of a full taper) keeps its old direction.
+        if (length > 1e-20f) mesh.normals[i] = sums[i] / length;
+        else if (glm::length(mesh.normals[i]) < 0.5f) mesh.normals[i] = glm::vec3(0, 0, 1);
+    }
+}
+
+Mesh bend(const Mesh& mesh, int axis, int toward, float angle_degrees) {
+    check_axis(axis, "the bend axis");
+    check_axis(toward, "the bend direction");
+    if (axis == toward) throw std::invalid_argument("a shape cannot bend toward the axis it bends along; pick another 'toward'");
+    const Span s = span_of(mesh, axis);
+    const float angle = glm::radians(angle_degrees);
+    if (std::abs(angle) < 1e-6f || s.length <= 0.0f) return mesh;
+    Mesh out = refine_along(mesh, axis, s.length / kSlices);
+    const float radius = s.length / angle;  // of the center line; negative bends the other way
+    for (glm::vec3& p : out.positions) {
+        const float along = p[axis] - s.low;
+        const float side = p[toward] - s.center[toward];
+        const float phi = along / radius;
+        const float r = radius - side;  // points on the inside of the bend get a smaller radius
+        p[axis] = s.low + r * std::sin(phi);
+        p[toward] = s.center[toward] + radius - r * std::cos(phi);
+    }
+    recompute_normals(out);
+    return out;
+}
+
+Mesh twist(const Mesh& mesh, int axis, float angle_degrees) {
+    check_axis(axis, "the twist axis");
+    const Span s = span_of(mesh, axis);
+    if (s.length <= 0.0f || std::abs(angle_degrees) < 1e-6f) return mesh;
+    Mesh out = refine_along(mesh, axis, s.length / kSlices);
+    const int u = (axis + 1) % 3, v = (axis + 2) % 3;
+    for (glm::vec3& p : out.positions) {
+        const float a = glm::radians(angle_degrees) * (p[axis] - s.low) / s.length;
+        const float x = p[u] - s.center[u], y = p[v] - s.center[v];
+        p[u] = s.center[u] + x * std::cos(a) - y * std::sin(a);
+        p[v] = s.center[v] + x * std::sin(a) + y * std::cos(a);
+    }
+    recompute_normals(out);
+    return out;
+}
+
+Mesh taper(const Mesh& mesh, int axis, float factor) {
+    check_axis(axis, "the taper axis");
+    if (factor < 0.0f) throw std::invalid_argument("the taper factor must be 0 or more");
+    const Span s = span_of(mesh, axis);
+    if (s.length <= 0.0f || factor == 1.0f) return mesh;
+    Mesh out = refine_along(mesh, axis, s.length / kSlices);
+    for (glm::vec3& p : out.positions) {
+        const float k = 1.0f + (factor - 1.0f) * (p[axis] - s.low) / s.length;
+        for (int c = 0; c < 3; ++c) {
+            if (c != axis) p[c] = s.center[c] + (p[c] - s.center[c]) * k;
+        }
+    }
+    recompute_normals(out);
+    return out;
+}
+
+Mesh displace(const Mesh& mesh, float strength, float size, std::uint32_t seed) {
+    if (!(size > 0.0f)) throw std::invalid_argument("the noise size must be greater than 0");
+    Mesh out = mesh;
+    if (strength == 0.0f || mesh.positions.empty()) return out;
+    // One direction per place, so split copies of a vertex move together.
+    std::uint32_t groups = 0;
+    const std::vector<std::uint32_t> group = same_place_groups(mesh, groups);
+    std::vector<glm::vec3> direction(groups, glm::vec3(0.0f));
+    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+        if (i < mesh.normals.size()) direction[group[i]] += mesh.normals[i];
+    }
+    for (std::size_t i = 0; i < out.positions.size(); ++i) {
+        const glm::vec3 d = direction[group[i]];
+        if (glm::length(d) < 1e-12f) continue;
+        out.positions[i] += glm::normalize(d) * (strength * fractal_noise(mesh.positions[i] / size, seed));
+    }
+    recompute_normals(out);
+    return out;
+}
+
+Mesh solidify(const Mesh& mesh, float thickness) {
+    const SharedVertexMesh surface = weld(mesh);
+    const std::size_t n = surface.positions.size();
+    if (n == 0 || surface.indices.empty()) throw std::invalid_argument("there is no surface to thicken");
+    // Smooth vertex normals of the welded surface.
+    std::vector<glm::vec3> normals(n, glm::vec3(0.0f));
+    for (std::size_t t = 0; t + 2 < surface.indices.size(); t += 3) {
+        const std::uint32_t a = surface.indices[t], b = surface.indices[t + 1], c = surface.indices[t + 2];
+        const glm::vec3 e1 = surface.positions[b] - surface.positions[a], e2 = surface.positions[c] - surface.positions[a];
+        const glm::vec3 face = glm::cross(e1, e2);
+        if (glm::length(face) < 1e-20f) continue;
+        // Weighted by the corner angle, so a vertex's normal does not lean toward where faces are split finely.
+        const glm::vec3 unit = glm::normalize(face);
+        const std::uint32_t corners[3] = {a, b, c};
+        for (int k = 0; k < 3; ++k) {
+            const glm::vec3 p = surface.positions[corners[k]];
+            const glm::vec3 u = surface.positions[corners[(k + 1) % 3]] - p, v = surface.positions[corners[(k + 2) % 3]] - p;
+            const float lu = glm::length(u), lv = glm::length(v);
+            if (lu <= 0.0f || lv <= 0.0f) continue;
+            normals[corners[k]] += unit * std::acos(std::clamp(glm::dot(u, v) / (lu * lv), -1.0f, 1.0f));
+        }
+    }
+    SharedVertexMesh result;
+    result.positions = surface.positions;
+    result.positions.reserve(2 * n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const float length = glm::length(normals[i]);
+        const glm::vec3 nrm = length > 0.0f ? normals[i] / length : glm::vec3(0.0f);
+        result.positions.push_back(surface.positions[i] - nrm * thickness);
+    }
+    const auto inner = [n](std::uint32_t i) { return static_cast<std::uint32_t>(i + n); };
+    result.indices = surface.indices;
+    for (std::size_t t = 0; t + 2 < surface.indices.size(); t += 3) {  // the inner surface faces the other way
+        result.indices.insert(result.indices.end(), {inner(surface.indices[t]), inner(surface.indices[t + 2]), inner(surface.indices[t + 1])});
+    }
+    // Rim along open edges: edges used once, in the direction their triangle runs them.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> uses;
+    for (std::size_t t = 0; t + 2 < surface.indices.size(); t += 3) {
+        for (int k = 0; k < 3; ++k) {
+            const std::uint32_t a = surface.indices[t + static_cast<std::size_t>(k)], b = surface.indices[t + static_cast<std::size_t>((k + 1) % 3)];
+            ++uses[{std::min(a, b), std::max(a, b)}];
+        }
+    }
+    for (std::size_t t = 0; t + 2 < surface.indices.size(); t += 3) {
+        for (int k = 0; k < 3; ++k) {
+            const std::uint32_t a = surface.indices[t + static_cast<std::size_t>(k)], b = surface.indices[t + static_cast<std::size_t>((k + 1) % 3)];
+            if (uses[{std::min(a, b), std::max(a, b)}] != 1) continue;
+            result.indices.insert(result.indices.end(), {b, a, inner(a), b, inner(a), inner(b)});
+        }
+    }
+    return with_auto_smooth_normals(result);
+}
+
+Mesh conform(const Mesh& mesh, const std::vector<glm::vec3>& target_triangles, const glm::vec3& direction, float gap) {
+    if (!(glm::length(direction) > 1e-6f)) throw std::invalid_argument("the direction must not be zero");
+    if (target_triangles.size() < 3) throw std::invalid_argument("the target has no surface");
+    const glm::vec3 d = glm::normalize(direction);
+    const Bounds bounds = mesh.bounds();
+    if (bounds.empty) return mesh;
+    // About 48 pieces across the shape's largest side, so it can follow what is under it.
+    const float largest = std::max({bounds.size().x, bounds.size().y, bounds.size().z});
+    Mesh out = mesh;
+    for (int axis = 0; axis < 3; ++axis) out = refine_along(out, axis, largest / 48.0f, 400000);
+
+    const Bvh target(target_triangles);
+    float lead = -std::numeric_limits<float>::infinity(), back = std::numeric_limits<float>::infinity();
+    for (const glm::vec3& p : out.positions) {
+        lead = std::max(lead, glm::dot(p, d));
+        back = std::min(back, glm::dot(p, d));
+    }
+    // Rays start behind both the shape and the target, so a shape sunk into the target still finds
+    // the target's near side.
+    float target_back = std::numeric_limits<float>::infinity(), target_front = -std::numeric_limits<float>::infinity();
+    for (const glm::vec3& p : target_triangles) {
+        target_back = std::min(target_back, glm::dot(p, d));
+        target_front = std::max(target_front, glm::dot(p, d));
+    }
+    const float start = std::min(back, target_back) - 1.0f;
+    const float reach = std::max(lead, target_front) - start + 1.0f;
+    std::vector<glm::vec3> moved(out.positions.size());
+    std::vector<bool> hit(out.positions.size(), false);
+    glm::vec3 total(0.0f);
+    std::size_t hits = 0;
+    for (std::size_t i = 0; i < out.positions.size(); ++i) {
+        const glm::vec3 p = out.positions[i];
+        const float depth = glm::dot(p, d);
+        const Ray ray{p + d * (start - depth), d, reach};
+        Hit h;
+        if (!target.intersect(ray, h)) continue;
+        const glm::vec3 surface = ray.origin + d * h.t;
+        moved[i] = surface - d * (lead - depth + gap) - p;
+        hit[i] = true;
+        total += moved[i];
+        ++hits;
+    }
+    if (hits == 0) throw std::invalid_argument("the target is not in that direction from this object");
+    const glm::vec3 average = total / static_cast<float>(hits);
+    for (std::size_t i = 0; i < out.positions.size(); ++i) out.positions[i] += hit[i] ? moved[i] : average;
+    recompute_normals(out);
+    return out;
+}
+
+}  // namespace shapeword::ops

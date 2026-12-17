@@ -1,0 +1,18 @@
+{
+  "description": "Still life: a wooden table with a vase, a glass and a chrome ball, lit by a warm lamp and rendered through a camera.",
+  "steps": [
+    {"tool": "create_primitive", "arguments": {"shape": "plane", "name": "Floor", "size": 12, "color": "#8c8a84", "roughness": 0.9}},
+    {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Table top", "dimensions": [2.4, 1.2, 0.08], "bevel": 0.02, "location": [0, 0, 0.76], "color": "#b07a45", "pattern": "wood", "pattern_color": "#6b4320", "pattern_scale": 0.6, "roughness": 0.45}},
+    {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Leg", "dimensions": [0.08, 0.08, 0.72], "bevel": 0.01, "location": [1.1, 0.5, 0.36], "color": "#6b4320"}},
+    {"tool": "mirror_object", "arguments": {"name": "Leg", "axis": "x"}},
+    {"tool": "mirror_object", "arguments": {"name": "Leg", "axis": "y"}},
+    {"tool": "create_lathe", "arguments": {"name": "Vase", "profile": [[0, 0], [0.12, 0], [0.16, 0.12], [0.09, 0.32], [0.08, 0.4], [0.11, 0.45], [0, 0.45]], "segments": 64, "color": "#3d6fb3", "roughness": 0.2, "location": [-0.6, 0.1, 0.8]}},
+    {"tool": "create_primitive", "arguments": {"shape": "cylinder", "name": "Glass", "radius": 0.05, "depth": 0.14, "location": [0.2, -0.2, 0.87], "transmission": 1, "ior": 1.5, "roughness": 0.05}},
+    {"tool": "create_primitive", "arguments": {"shape": "uv_sphere", "name": "Chrome ball", "radius": 0.1, "location": [0.6, 0.15, 0.9], "color": "#e6e6e6", "metallic": 1, "roughness": 0.1}},
+    {"tool": "create_light", "arguments": {"name": "Lamp", "type": "spot", "power": 800, "color": "#ffd8a8", "location": [1.5, -2, 3], "look_at": "Table top", "spot_size": 60}},
+    {"tool": "create_camera", "arguments": {"name": "Camera", "location": [2.6, -3.2, 1.8], "look_at": [0, 0, 0.85], "lens": 50, "active": true}},
+    {"tool": "capture_view", "arguments": {"view": "camera", "width": 800, "height": 500}, "save_image": "still_life_view.png"},
+    {"tool": "render_image", "arguments": {"width": 800, "height": 500, "samples": 64, "path": "still_life.png", "overwrite": true}},
+    {"tool": "save_scene", "arguments": {"path": "still_life.shapeword", "overwrite": true}}
+  ]
+}

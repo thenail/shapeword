@@ -1,0 +1,634 @@
+#include "shapeword/ops/scene_check.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <unordered_map>
+
+#include <glm/geometric.hpp>
+#include <glm/mat3x3.hpp>
+#include <glm/mat4x4.hpp>
+#include <glm/matrix.hpp>
+#include <glm/vec4.hpp>
+
+#include "shapeword/ops/bvh.hpp"
+#include "shapeword/ops/scene_query.hpp"
+
+namespace shapeword::ops {
+
+namespace {
+
+// Ray casts the whole check may spend, so a huge scene stays quick (the check then says it stopped).
+constexpr std::size_t kCastBudget = 3000000;
+
+// A visible mesh object placed in the world, with its triangles indexed in its own space.
+struct Shape {
+    const Object* object = nullptr;
+    std::shared_ptr<const Mesh> mesh;
+    std::shared_ptr<const Bvh> bvh;
+    glm::mat4 world{1.0f};
+    glm::mat4 inverse{1.0f};
+    Bounds bounds;  // world box
+};
+
+struct ShapeHit {
+    float t = 0.0f;
+    glm::vec3 normal{0.0f};  // the triangle's world normal, by its winding
+};
+
+struct Checker {
+    const Scene& scene;
+    std::vector<Shape> shapes;
+    float tol = 0.0005f;  // faces closer than this count as touching or in the same plane
+    std::size_t casts = 0;
+    bool complete = true;
+
+    bool spend(std::size_t n = 1) {
+        if (casts + n > kCastBudget) {
+            complete = false;
+            return false;
+        }
+        casts += n;
+        return true;
+    }
+
+    std::array<glm::vec3, 3> corners(const Shape& s, std::size_t t) const {
+        const Mesh& m = *s.mesh;
+        std::array<glm::vec3, 3> c;
+        for (int k = 0; k < 3; ++k) c[k] = glm::vec3(s.world * glm::vec4(m.positions[m.indices[3 * t + k]], 1.0f));
+        return c;
+    }
+
+    // Closest hit on `s` along a world ray (direction of unit length) within max_distance.
+    bool cast(const Shape& s, const glm::vec3& origin, const glm::vec3& direction, float max_distance, ShapeHit& out) const {
+        const glm::vec3 o(s.inverse * glm::vec4(origin, 1.0f));
+        const glm::vec3 d(s.inverse * glm::vec4(direction, 0.0f));  // not unit: t stays in world units
+        Hit hit;
+        if (!s.bvh->intersect({o, d, max_distance}, hit)) return false;
+        const std::array<glm::vec3, 3> c = corners(s, hit.triangle);
+        const glm::vec3 n = glm::cross(c[1] - c[0], c[2] - c[0]);
+        const float length = glm::length(n);
+        out.t = hit.t;
+        out.normal = length > 0.0f ? n / length : -direction;
+        return true;
+    }
+
+    // Whether a point is inside the closed surface of `s`: the nearest surface is met from behind
+    // in two different directions.
+    bool inside(const Shape& s, const glm::vec3& p) {
+        if (!spend(2)) return false;
+        static const glm::vec3 kDirections[2] = {glm::normalize(glm::vec3(0.13f, 0.07f, 1.0f)),
+                                                 glm::normalize(glm::vec3(-0.71f, 0.69f, -0.11f))};
+        const float reach = glm::length(s.bounds.size()) * 2.0f + 1.0f;
+        for (const glm::vec3& d : kDirections) {
+            ShapeHit hit;
+            if (!cast(s, p, d, reach, hit) || glm::dot(hit.normal, d) <= 0.0f) return false;
+        }
+        return true;
+    }
+
+};
+
+std::string name(const Shape& s) { return "'" + s.object->name + "'"; }
+
+// The thing an object is part of: its topmost parent with a shape. The parts of one generated
+// thing (a tree's trunk and crown, a sofa's frame and cushions) share it; copies gathered under an
+// empty group (a scatter) stay apart.
+ObjectId family_of(const Scene& scene, const Object& object) {
+    const Object* o = &object;
+    for (int depth = 0; depth < 64 && o->parent != 0; ++depth) {
+        const Object* up = scene.find(o->parent);
+        if (up == nullptr || up->type != ObjectType::Mesh || !up->mesh) break;  // stop at a group
+        o = up;
+    }
+    return o->id;
+}
+
+bool overlap(const Bounds& a, const Bounds& b, float margin) {
+    return !a.empty && !b.empty && a.min.x <= b.max.x + margin && b.min.x <= a.max.x + margin &&
+           a.min.y <= b.max.y + margin && b.min.y <= a.max.y + margin && a.min.z <= b.max.z + margin &&
+           b.min.z <= a.max.z + margin;
+}
+
+bool contains(const Bounds& b, const glm::vec3& p, float margin = 0.0f) {
+    return !b.empty && p.x >= b.min.x - margin && p.x <= b.max.x + margin && p.y >= b.min.y - margin &&
+           p.y <= b.max.y + margin && p.z >= b.min.z - margin && p.z <= b.max.z + margin;
+}
+
+std::string length_text(float meters) {
+    char text[32];
+    if (meters < 0.01f) std::snprintf(text, sizeof text, "%.1f mm", meters * 1000.0f);
+    else if (meters < 1.0f) std::snprintf(text, sizeof text, "%.1f cm", meters * 100.0f);
+    else std::snprintf(text, sizeof text, "%.2f m", meters);
+    return text;
+}
+
+std::string area_text(float square_meters) {
+    char text[32];
+    if (square_meters < 1.0f) std::snprintf(text, sizeof text, "%.0f cm\xc2\xb2", std::max(square_meters * 1e4f, 1.0f));
+    else std::snprintf(text, sizeof text, "%.2f m\xc2\xb2", square_meters);
+    return text;
+}
+
+// The axis a direction is closest to, as "+Z" etc., or the direction itself when it is slanted.
+std::string direction_text(const glm::vec3& n) {
+    static const char* kAxes[3] = {"X", "Y", "Z"};
+    for (int a = 0; a < 3; ++a) {
+        if (std::abs(n[a]) > 0.995f) return std::string(n[a] > 0.0f ? "+" : "-") + kAxes[a];
+    }
+    char text[64];
+    std::snprintf(text, sizeof text, "(%.2f, %.2f, %.2f)", n.x, n.y, n.z);
+    return text;
+}
+
+// A point spread evenly over a triangle for sample i of n (a fixed, well spread sequence).
+glm::vec3 triangle_point(const std::array<glm::vec3, 3>& c, int i, int n) {
+    if (n == 1) return (c[0] + c[1] + c[2]) / 3.0f;
+    const float u = (static_cast<float>(i) + 0.5f) / static_cast<float>(n);
+    const float v = std::fmod(static_cast<float>(i) * 0.618034f + 0.3f, 1.0f);
+    const float r = std::sqrt(u);
+    return c[0] * (1.0f - r) + c[1] * (r * (1.0f - v)) + c[2] * (r * v);
+}
+
+// Faces of `a` that lie in the same plane as faces of `b`, facing the same way: area, and the
+// direction they face. Opposite faces in one plane are objects touching, which is fine.
+// A face that is pressed against or buried in a third object (two boxes side by side on a floor,
+// their bottoms in or under the floor) cannot be seen, so it cannot flicker: looking back through
+// it, that object's surface is met from behind. `others` are the shapes near `a`.
+float coplanar_area(Checker& ck, const Shape& a, const Shape& b, const std::vector<const Shape*>& others, glm::vec3& normal) {
+    Bounds region = b.bounds;
+    region.min -= glm::vec3(ck.tol * 4.0f);
+    region.max += glm::vec3(ck.tol * 4.0f);
+    const Mesh& m = *a.mesh;
+    const std::size_t count = m.triangle_count();
+    // The triangles of `a` near `b`, and their total area: about 256 samples spread over it.
+    std::vector<std::size_t> near;
+    float total = 0.0f;
+    for (std::size_t t = 0; t < count; ++t) {
+        const std::array<glm::vec3, 3> c = ck.corners(a, t);
+        Bounds tb;
+        for (const glm::vec3& p : c) tb.expand(p);
+        if (!overlap(tb, region, 0.0f)) continue;
+        near.push_back(t);
+        total += 0.5f * glm::length(glm::cross(c[1] - c[0], c[2] - c[0]));
+    }
+    if (near.empty() || total <= 0.0f) return 0.0f;
+    // Very many triangles: test an even selection of them and scale up.
+    const std::size_t stride = std::max<std::size_t>(1, near.size() / 2048);
+    float found = 0.0f, weight_sum = 0.0f;
+    // Shared area per direction the faces point (two boxes can share both a top and a bottom plane).
+    std::vector<std::pair<glm::vec3, float>> directions;
+    const float offset = ck.tol * 2.0f;
+    for (std::size_t i = 0; i < near.size(); i += stride) {
+        const std::array<glm::vec3, 3> c = ck.corners(a, near[i]);
+        glm::vec3 n = glm::cross(c[1] - c[0], c[2] - c[0]);
+        const float area2 = glm::length(n);
+        if (area2 <= 0.0f) continue;
+        n /= area2;
+        if (n.z < -0.7f) continue;  // faces pointing down are seldom seen
+        const float area = 0.5f * area2;
+        const int samples = std::clamp(static_cast<int>(std::ceil(area / total * 256.0f)), 1, 16);
+        if (!ck.spend(static_cast<std::size_t>(samples))) break;
+        weight_sum += area;
+        for (int s = 0; s < samples; ++s) {
+            const glm::vec3 p = triangle_point(c, s, samples);
+            ShapeHit hit;
+            if (!ck.cast(b, p + n * offset, -n, offset * 2.0f, hit)) continue;
+            if (std::abs(hit.t - offset) > ck.tol || glm::dot(hit.normal, n) < 0.999f) continue;
+            bool covered = false;
+            for (const Shape* other : others) {
+                if (other == &b || !contains(other->bounds, p, ck.tol * 4.0f)) continue;
+                ShapeHit h;
+                const float reach = glm::length(other->bounds.size()) + offset;
+                if (ck.cast(*other, p + n * offset, -n, reach, h) && glm::dot(h.normal, n) < 0.0f) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (covered) continue;
+            found += area / static_cast<float>(samples);
+            auto group = std::find_if(directions.begin(), directions.end(), [&](const auto& d) { return glm::dot(d.first, n) > 0.99f; });
+            if (group == directions.end()) group = directions.insert(directions.end(), {n, 0.0f});
+            group->second += area / static_cast<float>(samples);
+        }
+    }
+    if (found <= 0.0f || weight_sum <= 0.0f) return 0.0f;
+    // The largest group, favoring faces that point up, which are the ones most often seen.
+    const auto best = std::max_element(directions.begin(), directions.end(), [](const auto& a, const auto& b) {
+        return a.second * (1.0f + 0.5f * a.first.z) < b.second * (1.0f + 0.5f * b.first.z);
+    });
+    normal = best->first;
+    return found * (total / weight_sum);
+}
+
+float surface_area(const Checker& ck, const Shape& s) {
+    float total = 0.0f;
+    for (std::size_t t = 0; t < s.mesh->triangle_count(); ++t) {
+        const std::array<glm::vec3, 3> c = ck.corners(s, t);
+        total += 0.5f * glm::length(glm::cross(c[1] - c[0], c[2] - c[0]));
+    }
+    return total;
+}
+
+// Whether a mesh has open edges (an edge used by only one triangle), with corners matched by
+// position since meshes split vertices at sharp edges.
+bool has_open_edges(const Mesh& m) {
+    const Bounds b = m.bounds();
+    const float cell = std::max(glm::length(b.size()), 1e-6f) * 1e-6f;
+    std::unordered_map<std::uint64_t, std::uint32_t> ids;
+    std::vector<std::uint32_t> weld(m.positions.size());
+    for (std::size_t i = 0; i < m.positions.size(); ++i) {
+        const glm::vec3 q = glm::round((m.positions[i] - b.min) / cell);
+        const std::uint64_t key = (static_cast<std::uint64_t>(q.x) * 73856093ull) ^ (static_cast<std::uint64_t>(q.y) * 19349663ull << 20) ^
+                                  (static_cast<std::uint64_t>(q.z) * 83492791ull << 40);
+        weld[i] = ids.emplace(key, static_cast<std::uint32_t>(ids.size())).first->second;
+    }
+    std::unordered_map<std::uint64_t, int> edges;  // signed: +1 one way, -1 the other
+    for (std::size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+        for (int k = 0; k < 3; ++k) {
+            const std::uint32_t a = weld[m.indices[t + k]], c = weld[m.indices[t + (k + 1) % 3]];
+            if (a == c) continue;
+            const std::uint64_t key = (static_cast<std::uint64_t>(std::min(a, c)) << 32) | std::max(a, c);
+            edges[key] += a < c ? 1 : -1;
+        }
+    }
+    for (const auto& [key, balance] : edges) {
+        if (balance != 0) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
+    Checker ck{scene, {}};
+    const std::vector<glm::mat4> world = scene.world_matrices();
+    Bounds all;
+    for (std::size_t i = 0; i < scene.objects().size(); ++i) {
+        const Object& o = scene.objects()[i];
+        const std::shared_ptr<const Mesh>& mesh = o.shown_mesh();
+        if (o.type != ObjectType::Mesh || !o.visible || !mesh || mesh->indices.size() < 3) continue;
+        if (std::abs(glm::determinant(glm::mat3(world[i]))) < 1e-12f) continue;  // flattened
+        Shape s;
+        s.object = &o;
+        s.mesh = mesh;
+        s.bvh = mesh_bvh(mesh);
+        s.world = world[i];
+        s.inverse = glm::inverse(world[i]);
+        for (const glm::vec3& p : mesh->positions) s.bounds.expand(glm::vec3(world[i] * glm::vec4(p, 1.0f)));
+        all.expand(s.bounds);
+        ck.shapes.push_back(std::move(s));
+    }
+    if (!all.empty) ck.tol = std::max(0.0005f, glm::length(all.size()) * 2e-5f);
+
+    SceneCheck result;
+    const auto add = [&](std::string kind, std::vector<ObjectId> objects, std::string message) {
+        if (result.issues.size() < max_issues) result.issues.push_back({std::move(kind), std::move(objects), std::move(message)});
+    };
+
+    // Pairs of objects whose boxes touch, found by sweeping along x.
+    std::vector<std::size_t> order(ck.shapes.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return ck.shapes[a].bounds.min.x < ck.shapes[b].bounds.min.x; });
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        const Shape& a = ck.shapes[order[i]];
+        for (std::size_t j = i + 1; j < order.size(); ++j) {
+            const Shape& b = ck.shapes[order[j]];
+            if (b.bounds.min.x > a.bounds.max.x + ck.tol * 4.0f) break;
+            if (overlap(a.bounds, b.bounds, ck.tol * 4.0f)) pairs.emplace_back(order[i], order[j]);
+        }
+    }
+
+    std::vector<std::vector<const Shape*>> neighbors(ck.shapes.size());
+    for (const auto& [i, j] : pairs) {
+        neighbors[i].push_back(&ck.shapes[j]);
+        neighbors[j].push_back(&ck.shapes[i]);
+    }
+
+    std::vector<float> areas(ck.shapes.size(), -1.0f);
+    const auto area_of = [&](std::size_t i) {
+        if (areas[i] < 0.0f) areas[i] = surface_area(ck, ck.shapes[i]);
+        return areas[i];
+    };
+
+    // 1. Faces in the same plane (z-fighting), and objects hidden inside others.
+    std::vector<bool> hidden(ck.shapes.size(), false);
+    for (const auto& [i, j] : pairs) {
+        if (result.issues.size() >= max_issues) break;
+        // Sample the smaller surface: any shared face lies on both.
+        const bool i_smaller = area_of(i) <= area_of(j);
+        const Shape& a = ck.shapes[i_smaller ? i : j];
+        const Shape& b = ck.shapes[i_smaller ? j : i];
+        glm::vec3 normal(0.0f, 0.0f, 1.0f);
+        const float shared = coplanar_area(ck, a, b, neighbors[i_smaller ? i : j], normal);
+        const float smaller = std::min(area_of(i), area_of(j));
+        if (shared > std::max(1e-4f, smaller * 0.002f)) {
+            const std::string step = length_text(std::max(0.001f, ck.tol * 2.0f));
+            const bool same_shape = a.mesh == b.mesh || (a.mesh->triangle_count() == b.mesh->triangle_count() && std::abs(area_of(i) - area_of(j)) <= 0.01f * smaller);
+            if (same_shape && glm::length(a.bounds.min - b.bounds.min) + glm::length(a.bounds.max - b.bounds.max) < ck.tol * 4.0f) {
+                add("coplanar_faces", {a.object->id, b.object->id},
+                    name(a) + " and " + name(b) + " are the same shape in the same place (a duplicate left on top?): "
+                    "their surfaces flicker (z-fighting). Delete one, or move it");
+            } else {
+                add("coplanar_faces", {a.object->id, b.object->id},
+                    name(a) + " and " + name(b) + " have faces in the same plane (about " + area_text(shared) + ", facing " +
+                    direction_text(normal) + "): they flicker where they overlap (z-fighting) in viewers and in Blender. Move " +
+                    name(a) + " about " + step + " along " + direction_text(normal) + " (or resize one) so one face is clearly in front");
+            }
+        }
+        // Hidden inside: the smaller object's box inside the other's, its points inside the other.
+        for (const bool flip : {false, true}) {
+            const std::size_t inner = flip ? j : i, outer = flip ? i : j;
+            const Shape& in = ck.shapes[inner];
+            const Shape& out = ck.shapes[outer];
+            if (hidden[inner] || out.object->material.transmission > 0.5f) continue;
+            if (!contains(out.bounds, in.bounds.min, ck.tol) || !contains(out.bounds, in.bounds.max, ck.tol)) continue;
+            bool all_inside = true;
+            const std::size_t step = std::max<std::size_t>(1, in.mesh->positions.size() / 24);
+            for (std::size_t v = 0; v < in.mesh->positions.size() && all_inside; v += step) {
+                const glm::vec3 p(in.world * glm::vec4(in.mesh->positions[v], 1.0f));
+                all_inside = ck.inside(out, p);
+            }
+            if (all_inside && ck.inside(out, in.bounds.center())) {
+                hidden[inner] = true;
+                add("hidden_inside", {in.object->id, out.object->id},
+                    name(in) + " is completely inside " + name(out) + ", so it cannot be seen: move it out, or make " +
+                    name(out) + " glass (transmission) if it should show through");
+            }
+        }
+    }
+
+    // 2. Objects floating above what is under them, touching nothing: just above it (a few
+    // millimeters short of resting on it), or clearly above something that holds up most of its
+    // underside (a roof left in the air when its house was set down).
+    const auto moves = [&](const Object& o) {
+        for (const Object* p = &o; p != nullptr; p = p->parent != 0 ? scene.find(p->parent) : nullptr) {
+            if (!p->animation.empty()) return true;
+        }
+        return false;
+    };
+    for (std::size_t i = 0; i < ck.shapes.size() && result.issues.size() < max_issues; ++i) {
+        const Shape& a = ck.shapes[i];
+        if (hidden[i]) continue;
+        // Its lowest points.
+        std::vector<glm::vec3> low;
+        const float band = std::max(ck.tol, a.bounds.size().z * 0.02f);
+        for (const glm::vec3& p : a.mesh->positions) {
+            const glm::vec3 w(a.world * glm::vec4(p, 1.0f));
+            if (w.z <= a.bounds.min.z + band) low.push_back(w);
+        }
+        if (low.size() > 48) {
+            std::vector<glm::vec3> picked;
+            for (std::size_t k = 0; k < 48; ++k) picked.push_back(low[k * low.size() / 48]);
+            low = std::move(picked);
+        }
+        const float near_reach = 0.05f;
+        // Looking further down only for things that should rest on something: not glowing (a lamp
+        // hung over a table), not moving, not part of a ready-made object.
+        const Object* parent = a.object->parent != 0 ? scene.find(a.object->parent) : nullptr;
+        const bool look_far = std::max({a.object->material.emission.r, a.object->material.emission.g, a.object->material.emission.b}) * a.object->material.emission_strength <= 0.0f &&
+                              !(parent && parent->type == ObjectType::Mesh && parent->mesh) && !moves(*a.object);
+        const glm::vec3 size = a.bounds.size();
+        const float reach = look_far ? std::clamp(std::max({size.x, size.y, size.z}), near_reach, 3.0f) : near_reach;
+        // A grid across its footprint at its lowest level too: the lowest points of a roof are its
+        // eaves, which overhang the walls under it.
+        const std::size_t corners = low.size();
+        if (look_far) {
+            for (int gx = 0; gx < 5; ++gx) {
+                for (int gy = 0; gy < 5; ++gy) {
+                    low.emplace_back(a.bounds.min.x + size.x * (static_cast<float>(gx) + 0.5f) / 5.0f,
+                                     a.bounds.min.y + size.y * (static_cast<float>(gy) + 0.5f) / 5.0f, a.bounds.min.z);
+                }
+            }
+        }
+        float gap = reach;
+        std::size_t below = ck.shapes.size();
+        int below_hits = 0;
+        bool touching = false;
+        for (std::size_t j = 0; j < ck.shapes.size() && !touching; ++j) {
+            if (j == i) continue;
+            const Shape& b = ck.shapes[j];
+            if (overlap(a.bounds, b.bounds, ck.tol)) {
+                touching = true;  // close enough to rest on or lean against
+                break;
+            }
+            if (b.bounds.max.z > a.bounds.min.z + ck.tol || b.bounds.max.z < a.bounds.min.z - reach) continue;
+            if (!overlap(Bounds{{a.bounds.min.x, a.bounds.min.y, b.bounds.min.z}, {a.bounds.max.x, a.bounds.max.y, b.bounds.max.z}, false}, b.bounds, 0.0f)) continue;
+            if (!ck.spend(low.size())) break;
+            float nearest = reach;
+            int hits = 0;  // of the grid
+            for (std::size_t k = 0; k < low.size(); ++k) {
+                ShapeHit hit;
+                if (ck.cast(b, low[k], {0.0f, 0.0f, -1.0f}, reach, hit)) {
+                    if (k >= corners) ++hits;
+                    nearest = std::min(nearest, hit.t);
+                }
+            }
+            if (nearest < gap) {
+                gap = nearest;
+                below = j;
+                below_hits = hits;
+            }
+        }
+        if (touching || below >= ck.shapes.size() || gap <= ck.tol * 2.0f) continue;
+        if (gap < near_reach) {
+            add("floating", {a.object->id, ck.shapes[below].object->id},
+                name(a) + " floats " + length_text(gap) + " above " + name(ck.shapes[below]) +
+                " without touching anything: set it down with place_on (or move it down " + length_text(gap) + ")");
+        } else if (look_far && below_hits * 2 >= static_cast<int>(low.size() - corners)) {
+            // Over something about its own size (a roof over a house) it probably belongs to that and
+            // was left behind when it moved; over a floor or the ground it was simply put too high.
+            const Shape& under = ck.shapes[below];
+            const glm::vec3 us = under.bounds.size();
+            const bool belongs = us.x * us.y < 4.0f * size.x * size.y;
+            std::string message = name(a) + " hangs " + length_text(gap) + " above " + name(under) + " without touching anything";
+            if (belongs) {
+                message += " (was " + name(under) + " moved without it?): move it down " + length_text(gap) +
+                           " or set it down with place_on, then set_parent it to " + name(under) + " so they move together";
+            } else {
+                message += ": move it down " + length_text(gap) + ", set it down with place_on, or move it against what should hold it";
+            }
+            add("floating", {a.object->id, under.object->id}, message + "; if it should float, ignore this");
+        }
+    }
+
+    // 3. Objects partly buried: much of their upper surface lies well under another object's surface
+    // (a flat path or rug laid at z = 0 on hilly terrain). Straight up from the top faces, the first
+    // surface of a neighbor is met from behind, deeper than a part merely set into it (a sink in a
+    // worktop, a roof resting on walls).
+    for (std::size_t i = 0; i < ck.shapes.size() && result.issues.size() < max_issues; ++i) {
+        const Shape& a = ck.shapes[i];
+        if (hidden[i] || neighbors[i].empty()) continue;
+        const Mesh& m = *a.mesh;
+        const std::size_t count = m.triangle_count();
+        const std::size_t stride = std::max<std::size_t>(1, count / 1024);
+        std::vector<std::size_t> faces;
+        float top = 0.0f;
+        for (std::size_t t = 0; t < count; t += stride) {
+            const std::array<glm::vec3, 3> c = ck.corners(a, t);
+            const glm::vec3 n = glm::cross(c[1] - c[0], c[2] - c[0]);
+            const float area2 = glm::length(n);
+            if (area2 <= 0.0f || n.z / area2 < 0.5f) continue;  // faces that look up
+            faces.push_back(t);
+            top += 0.5f * area2;
+        }
+        if (top <= 0.0f) continue;
+        const float depth = std::max(0.02f, 0.25f * a.bounds.size().z);
+        const ObjectId family = family_of(scene, *a.object);
+        float sampled = 0.0f, buried = 0.0f;
+        std::vector<float> under(ck.shapes.size(), 0.0f);
+        for (const std::size_t t : faces) {
+            const std::array<glm::vec3, 3> c = ck.corners(a, t);
+            const float area = 0.5f * glm::length(glm::cross(c[1] - c[0], c[2] - c[0]));
+            const int samples = std::clamp(static_cast<int>(std::ceil(area / top * 256.0f)), 1, 16);
+            for (int k = 0; k < samples; ++k) {
+                const glm::vec3 p = triangle_point(c, k, samples) + glm::vec3(0.0f, 0.0f, ck.tol * 2.0f);
+                sampled += area / static_cast<float>(samples);
+                for (const Shape* other : neighbors[i]) {
+                    if (other->object->material.transmission > 0.5f) continue;  // water over a riverbed is fine
+                    if (family_of(scene, *other->object) == family) continue;    // a trunk in its own crown
+                    if (p.x < other->bounds.min.x || p.x > other->bounds.max.x || p.y < other->bounds.min.y ||
+                        p.y > other->bounds.max.y || p.z + depth > other->bounds.max.z) {
+                        continue;
+                    }
+                    if (!ck.spend(2)) break;
+                    ShapeHit hit;
+                    // Pressed against the other's underside (a light strip under a cabinet): touching, not buried.
+                    if (ck.cast(*other, p, {0.0f, 0.0f, -1.0f}, ck.tol * 4.0f, hit) && hit.normal.z < 0.0f) continue;
+                    if (ck.cast(*other, p, {0.0f, 0.0f, 1.0f}, other->bounds.max.z - p.z + ck.tol, hit) && hit.normal.z > 0.0f && hit.t >= depth) {
+                        buried += area / static_cast<float>(samples);
+                        under[static_cast<std::size_t>(other - ck.shapes.data())] += area;
+                        break;
+                    }
+                }
+            }
+        }
+        if (sampled <= 0.0f || buried < 0.25f * sampled) continue;
+        const std::size_t over = static_cast<std::size_t>(std::max_element(under.begin(), under.end()) - under.begin());
+        const int percent = static_cast<int>(std::lround(100.0f * buried / sampled));
+        add("buried", {a.object->id, ck.shapes[over].object->id},
+            name(a) + " is about " + std::to_string(percent) + "% buried under " + name(ck.shapes[over]) +
+            ": its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above " +
+            name(ck.shapes[over]) + " and add a conform modifier with object " + name(ck.shapes[over]) + "; otherwise move it up");
+    }
+
+    // 4. Lamps and cameras inside objects.
+    for (std::size_t i = 0; i < scene.objects().size() && result.issues.size() < max_issues; ++i) {
+        const Object& o = scene.objects()[i];
+        if (o.type == ObjectType::Mesh || !o.visible) continue;
+        const glm::vec3 p(world[i][3]);
+        for (const Shape& s : ck.shapes) {
+            if (!contains(s.bounds, p) || !ck.inside(s, p)) continue;
+            if (o.type == ObjectType::Light) {
+                if (s.object->material.transmission > 0.5f) continue;  // a lamp in a glass bulb is fine
+                if (s.object->material.emits()) {  // a flame or bulb that already glows
+                    add("light_inside", {o.id, s.object->id},
+                        "light '" + o.name + "' is inside " + name(s) + ", which blocks its light: move the light just outside " +
+                        name(s) + " (a few cm above a flame), or delete the light and raise " + name(s) +
+                        "'s emission_strength, since glowing surfaces light the scene in renders");
+                } else {
+                    add("light_inside", {o.id, s.object->id},
+                        "light '" + o.name + "' is inside " + name(s) + ", which blocks its light: move the light out, make " + name(s) +
+                        " glass (transmission), or let " + name(s) + " glow with emission instead");
+                }
+            } else {
+                add("camera_inside", {o.id, s.object->id},
+                    "camera '" + o.name + "' is inside " + name(s) + ": its view shows the inside of " + name(s) + "; move the camera out");
+            }
+            break;
+        }
+    }
+
+    // 5. Glass without thickness.
+    for (const Shape& s : ck.shapes) {
+        if (result.issues.size() >= max_issues) break;
+        if (s.object->material.transmission < 0.5f || !has_open_edges(*s.mesh)) continue;
+        add("thin_glass", {s.object->id},
+            name(s) + " is glass but an open surface without thickness: light bends into it and never comes out, so what is "
+            "behind looks wrong. Give it thickness (a thin box, or a solidify modifier)");
+    }
+
+    result.complete = ck.complete;
+    return result;
+}
+
+std::optional<SceneIssue> check_view(const Scene& scene, const Object& camera, float aspect) {
+    if (camera.type != ObjectType::Camera || !(aspect > 0.0f)) return std::nullopt;
+    const SceneGeometry geometry(scene);
+    if (geometry.empty()) return std::nullopt;
+    glm::mat4 world = scene.world_matrix(camera);
+    for (int axis = 0; axis < 3; ++axis) {
+        const float length = glm::length(glm::vec3(world[axis]));
+        if (length > 0.0f) world[axis] /= length;
+    }
+    const glm::vec3 eye(world[3]);
+    const glm::mat3 basis(world);
+    const float tan_half = std::tan(vertical_fov(camera.camera, aspect) * 0.5f);
+    // A grid of rays over the picture: which object each meets first, and how far away.
+    constexpr int kAcross = 32, kDown = 24;
+    std::unordered_map<ObjectId, std::pair<int, float>> seen;  // rays, nearest distance
+    for (int y = 0; y < kDown; ++y) {
+        for (int x = 0; x < kAcross; ++x) {
+            const float px = (2.0f * (static_cast<float>(x) + 0.5f) / kAcross - 1.0f) * tan_half * aspect;
+            const float py = (1.0f - 2.0f * (static_cast<float>(y) + 0.5f) / kDown) * tan_half;
+            const glm::vec3 d = glm::normalize(basis * glm::vec3(px, py, -1.0f));
+            const std::optional<SceneHit> hit = geometry.cast(eye + d * camera.camera.clip_start, d, camera.camera.clip_end);
+            if (!hit) continue;
+            const Object* part = scene.find(hit->object);
+            if (part == nullptr) continue;
+            // Counted per thing: a tree's crown and trunk together.
+            auto& entry = seen.try_emplace(family_of(scene, *part), 0, hit->distance).first->second;
+            ++entry.first;
+            entry.second = std::min(entry.second, hit->distance + camera.camera.clip_start);
+        }
+    }
+    if (seen.empty()) return std::nullopt;
+    const auto most = std::max_element(seen.begin(), seen.end(), [](const auto& a, const auto& b) { return a.second.first < b.second.first; });
+    const float share = static_cast<float>(most->second.first) / (kAcross * kDown);
+    const float near = most->second.second;
+    const float scene_distance = glm::length(geometry.bounds().center() - eye);
+    const auto percent = [](float share) { return std::to_string(static_cast<int>(std::lround(share * 100.0f))) + "%"; };
+    // One object close in front of the camera.
+    const Object* blocker = scene.find(most->first);
+    if (blocker != nullptr && share >= 0.5f && near < 0.2f * scene_distance) {
+        const std::string who = "'" + blocker->name + "'";
+        return SceneIssue{"view_blocked", {camera.id, blocker->id},
+                          "camera '" + camera.name + "' is " + length_text(near) + " from " + who + ", which fills about " + percent(share) +
+                              " of its view and hides the scene behind it: move the camera to a clear spot (or move or delete " + who + ")"};
+    }
+    // Scattered copies (trees, rocks) crowding round the camera: never the subject.
+    struct Crowd {
+        int rays = 0;
+        std::vector<std::pair<float, ObjectId>> copies;  // distance, copy
+    };
+    std::unordered_map<ObjectId, Crowd> crowds;  // per group
+    for (const auto& [id, entry] : seen) {
+        const Object* copy = scene.find(id);
+        if (copy == nullptr || copy->parent == 0 || !(entry.second < 0.4f * scene_distance)) continue;
+        const Object* group = scene.find(copy->parent);
+        if (group == nullptr || group->type != ObjectType::Mesh || group->mesh) continue;  // a group: no shape of its own
+        Crowd& crowd = crowds[group->id];
+        crowd.rays += entry.first;
+        crowd.copies.emplace_back(entry.second, id);
+    }
+    for (auto& [group_id, crowd] : crowds) {
+        const float crowd_share = static_cast<float>(crowd.rays) / (kAcross * kDown);
+        if (crowd_share < 0.5f) continue;
+        std::sort(crowd.copies.begin(), crowd.copies.end());
+        std::string names;
+        std::vector<ObjectId> objects{camera.id};
+        for (std::size_t k = 0; k < crowd.copies.size() && k < 3; ++k) {
+            names += (k == 0 ? "" : ", ") + ("'" + scene.find(crowd.copies[k].second)->name + "'");
+            objects.push_back(crowd.copies[k].second);
+        }
+        return SceneIssue{"view_blocked", objects,
+                          "camera '" + camera.name + "' stands among the copies in '" + scene.find(group_id)->name + "': the nearest (" + names +
+                              ", from " + length_text(crowd.copies.front().first) + ") fill about " + percent(crowd_share) +
+                              " of its view and hide the scene behind them. Move the camera to a clear spot, or delete those copies"};
+    }
+    return std::nullopt;
+}
+
+}  // namespace shapeword::ops

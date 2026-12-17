@@ -1,0 +1,25 @@
+add_library(shapeword_ops
+    src/bevel.cpp
+    src/bvh.cpp
+    src/deform.cpp
+    src/generators.cpp
+    src/boolean.cpp
+    src/mesh_tools.cpp
+    src/modifiers.cpp
+    src/pattern.cpp
+    src/primitives.cpp
+    src/scene_check.cpp
+    src/scene_query.cpp
+    src/shapes.cpp
+    src/subdivide.cpp
+    src/sweep.cpp
+    src/text.cpp
+    src/uv_project.cpp)
+add_library(shapeword::ops ALIAS shapeword_ops)
+
+target_include_directories(shapeword_ops PUBLIC include)
+target_include_directories(shapeword_ops SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
+target_link_libraries(shapeword_ops
+    PUBLIC shapeword::core
+    PRIVATE manifold)
+shapeword_configure_target(shapeword_ops)

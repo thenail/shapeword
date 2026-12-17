@@ -1,0 +1,17 @@
+{
+  "description": "Forest: rolling terrain made by displacing a subdivided plane, trees and rocks scattered over it, under a late-afternoon sky.",
+  "steps": [
+    {"tool": "create_primitive", "arguments": {"shape": "plane", "name": "Terrain", "size": 40, "color": "#5a7a3a", "roughness": 0.95, "pattern": "noise", "pattern_color": "#4a6630", "pattern_scale": 3}},
+    {"tool": "add_modifier", "arguments": {"name": "Terrain", "type": "subdivision", "levels": 5}},
+    {"tool": "add_modifier", "arguments": {"name": "Terrain", "type": "displace", "strength": 1.2, "size": 8, "seed": 3}},
+    {"tool": "create_primitive", "arguments": {"shape": "cone", "name": "Tree", "radius": 0.7, "depth": 3, "location": [0, 0, 1.5], "color": "#2f5a2a", "roughness": 0.8}},
+    {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Rock", "dimensions": [0.8, 0.6, 0.45], "location": [0, 0, 0.2], "color": "#8a857c", "roughness": 0.85}},
+    {"tool": "add_modifier", "arguments": {"name": "Rock", "type": "subdivision", "levels": 2}},
+    {"tool": "add_modifier", "arguments": {"name": "Rock", "type": "displace", "strength": 0.08, "size": 0.3}},
+    {"tool": "scatter_objects", "arguments": {"source": "Tree", "target": "Terrain", "count": 150, "min_distance": 1.5, "scale_range": [0.6, 1.4], "seed": 7, "hide_source": true}},
+    {"tool": "scatter_objects", "arguments": {"source": "Rock", "target": "Terrain", "count": 60, "align_to_normal": true, "scale_range": [0.4, 1.6], "seed": 8, "hide_source": true}},
+    {"tool": "set_environment", "arguments": {"sky": "sky", "sun_direction": [-0.6, 0.5, 0.35], "sun_strength": 4}},
+    {"tool": "create_camera", "arguments": {"name": "Camera", "location": [-16, -16, 6], "look_at": [0, 0, 0.5], "lens": 35, "active": true}},
+    {"tool": "render_image", "arguments": {"width": 960, "height": 540, "samples": 48, "path": "forest.png", "overwrite": true}}
+  ]
+}

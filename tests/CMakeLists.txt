@@ -1,0 +1,57 @@
+add_executable(shapeword_tests
+    test_main.cpp
+    test_core.cpp
+    test_commands.cpp
+    test_modeling.cpp
+    test_modifiers.cpp
+    test_phase5.cpp
+    test_phase6.cpp
+    test_phase7.cpp
+    test_phase8.cpp
+    test_phase9.cpp
+    test_phase10.cpp
+    test_phase11.cpp
+    test_phase12.cpp
+    test_phase13.cpp
+    test_phase14.cpp
+    test_phase15.cpp
+    test_phase16.cpp
+    test_phase17.cpp
+    test_phase18.cpp
+    test_phase19.cpp
+    test_phase20.cpp
+    test_phase21.cpp
+    test_phase22.cpp
+    test_phase23.cpp
+    test_fuzz.cpp
+    fuzz.cpp
+    test_mcp.cpp
+    ${PROJECT_SOURCE_DIR}/app/client_setup.cpp
+    ${PROJECT_SOURCE_DIR}/app/scripts.cpp)
+target_link_libraries(shapeword_tests PRIVATE
+    shapeword::ops
+    shapeword::commands
+    shapeword::io
+    shapeword::render
+    shapeword::mcp)
+shapeword_configure_target(shapeword_tests)
+target_include_directories(shapeword_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
+target_include_directories(shapeword_tests PRIVATE ${PROJECT_SOURCE_DIR}/app)
+target_compile_definitions(shapeword_tests PRIVATE SHAPEWORD_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+add_test(NAME shapeword_tests COMMAND shapeword_tests)
+
+# Long fuzzing runs: shapeword_fuzz [target|all] --iterations N --seed S
+add_executable(shapeword_fuzz fuzz_main.cpp fuzz.cpp)
+target_link_libraries(shapeword_fuzz PRIVATE
+    shapeword::ops
+    shapeword::commands
+    shapeword::io
+    shapeword::mcp)
+shapeword_configure_target(shapeword_fuzz)
+target_include_directories(shapeword_fuzz SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
+
+# Render timing on saved scenes: shapeword_bench scene.shapeword [--samples N] [--fixed] [--raw] ...
+add_executable(shapeword_bench bench_main.cpp)
+target_link_libraries(shapeword_bench PRIVATE shapeword::ops shapeword::io shapeword::render)
+shapeword_configure_target(shapeword_bench)

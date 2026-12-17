@@ -1,0 +1,274 @@
+#include "mcp_tools.hpp"
+
+#include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "shapeword/core/exposure.hpp"
+
+namespace shapeword::app {
+namespace {
+
+using nlohmann::json;
+
+constexpr const char* kVersion = SHAPEWORD_VERSION;  // from the CMake project version
+
+constexpr const char* kInstructions =
+    "Shapeword is a 3D modeling engine with a live viewer window. Conventions: units are meters, Z is up, "
+    "and the ground is the XY plane at z = 0. Rotations are XYZ Euler angles in degrees, as in Blender. "
+    "Primitives are centered on their location and use Blender's default sizes (a default cube spans -1..1), "
+    "so to rest an object on the ground set its z location to half its height. Objects are referenced by "
+    "their unique names. Colors are sRGB hex strings such as \"#ff8800\"; set_material also sets roughness "
+    "and metallic.\n"
+    "Ready-made things: create_tree (round, pine, low_poly, bush), create_rock, create_furniture (table, "
+    "chair, stool, bench, bookcase, sofa, armchair, crate, table_lamp, floor_lamp; material sets a preset such as walnut, leather or brass) and create_backdrop (a seamless studio "
+    "sweep for product shots) build finished objects in one call, standing on the ground at their location. "
+    "Use them instead of building these from primitives; different seeds give different trees and rocks.\n"
+    "Modeling: prefer rounded edges over razor-sharp ones for manufactured things: a box with a bevel, or "
+    "a bevel modifier on anything else. Use create_extrusion for custom flat profiles, create_lathe for "
+    "round objects and create_tube for pipes, rails, cables and handles that follow a 3D path. For organic, "
+    "smooth shapes start from a rough box-like form and add a subdivision modifier. Shape objects with "
+    "add_modifier (bevel, array, mirror, boolean, subdivision, and the deformers bend, twist, taper, "
+    "displace, solidify): modifiers stay "
+    "adjustable, and a boolean's tool object stays hidden in the scene so moving or resizing it moves the "
+    "cut. Deformers turn simple blocks into finished forms: bend a cylinder into a pipe elbow or a box into "
+    "an arch, twist a column, taper a leg or a spire, displace a subdivided cube into a rock or a "
+    "subdivided plane into terrain, solidify an open lathe into a lampshade or bowl with real walls. "
+    "Order matters: put bevel after booleans to round the cut edges too. Results tell you about any "
+    "modifier that stops working. import_gltf and export_gltf read and write .glb files; patterns are "
+    "exported as textures.\n"
+    "Materials: the quickest right look is a material preset (material \"grass\", \"oak\", \"concrete\", "
+    "\"brushed_steel\", \"glass\", \"fabric\" and more, on set_material or any create tool), adjusted by color "
+    "if needed; plain colors keep roughness 0.5, which looks satiny, so give ground, stone and cloth a "
+    "preset or roughness 0.9. Besides color, roughness and metallic, set_material can give a surface a procedural "
+    "pattern (checker, stripes, bricks, tiles, wood, marble, noise) in a second color, with pattern_scale the size "
+    "of one repeat in meters. Use them instead of plain colors where real things have texture: wood for "
+    "furniture, bricks for walls, tiles for kitchens and bathrooms, marble or noise for stone. flat_shading true gives the faceted low-poly look "
+    "(low-poly trees, rocks, islands, gems): each face is lit as one flat plane. bump (meters, e.g. 0.003) "
+    "gives a pattern real relief in the light: mortar joints, wood grain, tile gaps, cracks in stone. "
+    "subsurface 1 lets light into the material, where it spreads before coming out (wax, candles, soap, "
+    "skin, jade, milk, fruit, marble); subsurface_radius is how far it travels (0.005-0.05 m).\n"
+    "Glass and glow: transmission 1 makes glass (windows, bottles, water; ior 1.5 glass, 1.33 water; keep "
+    "roughness low, raise it for frosted glass; color tints it). emission with emission_strength makes a "
+    "surface glow: 0.5-1 for screens, signs and displays that should keep their color (from about 2 they turn white), 3-6 for neon, 5-20 for lamp shades and light panels; in render_image glowing "
+    "surfaces light the scene, so a dark room can be lit by them alone.\n"
+    "Images: set_material 'image' puts a PNG or JPEG file on a surface (posters, labels, photos, logos); "
+    "'fit' stretches it once over each side, 'tile' repeats it. To wrap an image around a curved shape add "
+    "a uv_project modifier: cylinder for a label around a bottle, sphere for a globe, smart for anything else. Text: create_text makes extruded 3D letters "
+    "in an installed font (list_fonts shows them).\n"
+    "Light and camera: the sun and the surroundings (set_environment) light everything; with "
+    "view_transform \"agx\" bright light rolls off softly as in Blender instead of burning out to white "
+    "(use it for white products and bright scenes), and exposure brightens or darkens the whole picture "
+    "in stops. place_on puts a camera or lamp a height above uneven ground. sky \"studio\" "
+    "(default) suits products; sky \"sky\" is a daylight sky that follows the sun (low sun: warm sunset) "
+    "for outdoor scenes; sky \"image\" with an .hdr panorama gives realistic light and reflections. Add "
+    "point or spot lights with create_light for lamps and mood, aimed with look_at; an area light is a "
+    "glowing rectangle (softbox, ceiling panel, window light) for the softest light and shadows. "
+    "set_environment fog fills the air (0.02-0.2 for haze and depth, more for thick mist), and lights then "
+    "show beams through it. create_camera saves a "
+    "viewpoint; capture_view view \"camera\" renders through it as a final image; fstop with focus_on "
+    "gives render_image a depth of field.\n"
+    "Animation: set_keyframe records location, rotation or scale at a time in seconds (smooth, linear or "
+    "step between keys; ease_in speeds up into the next key like a fall, ease_out slows into it like a "
+    "throw; key scale separately around a contact for squash); capture_view 'time' shows a moment, set_time moves the scene there, Space in the "
+    "viewer plays it, and export_gltf exports it.\n"
+    "Layout: never compute heights by hand. place_on drops objects onto what is below them (a lamp on a "
+    "desk, plates on a table, a car on a road; 'onto' picks the surface), align_objects and "
+    "distribute_objects line things up and space them, and scatter_objects covers a surface with copies "
+    "(forests, rocks, crowds, books); build a multi-part thing (a tree from trunk and crown, a lamp) as "
+    "a parent with children (set_parent) and scatter the parent, and every copy gets all its parts. "
+    "For something that must bend to the surface under it (a path or road over hills, a rug, a label or "
+    "lettering on a curved bottle) add a conform modifier with 'object' the surface. raycast tells what is at a spot and how high; measure tells whether "
+    "two objects touch, overlap or float apart. On uneven ground (terrain, a displaced plane, rocks) never "
+    "guess z: create the objects anywhere above it, then place_on them onto it.\n"
+    "Check your work: capture_view, render_image and export_gltf warn about mistakes that are hard to see "
+    "(two faces in the same plane, which flicker as z-fighting; objects floating a few millimeters above "
+    "what they should stand on, or left hanging above what they belong on; objects hidden inside others or buried under uneven ground; a light inside an opaque bulb or shade; glass "
+    "without thickness; a camera blocked by something right in front of it), naming the objects and the fix; check_scene lists them all. Fix them before "
+    "you finish: a decal, rug or label needs a gap of about 1 mm above the surface under it. render_image, and capture_view "
+    "through a camera, also warn when most of the picture is blown out to white or lost in black: then "
+    "adjust the lights before going on.\n"
+    "Structure: set_parent attaches objects to a parent so they move, turn and animate with it (wheels on a "
+    "car, things on a table, a camera on a rig); a child's location is then relative to its parent. Parent a "
+    "roof, door or lid to its main object before you place_on or move that object, or they stay behind.\n"
+    "Saving: save_scene keeps the whole scene in a .shapeword file and open_scene loads one; get_scene shows "
+    "the file and whether there are unsaved changes. Save when a piece of work is done; export_gltf is for "
+    "other programs.\n"
+    "Final images: render_image path-traces the view through a camera (soft shadows from every light, "
+    "bounce light, real reflections, refraction in glass, light from glowing surfaces) and removes the "
+    "remaining noise. 'samples' is the most a pixel gets: smooth "
+    "areas stop early, so asking for more costs time only where the image is still noisy. It takes "
+    "seconds to minutes, so build and check with capture_view and render when "
+    "the scene is done. frame_start and frame_end render an animation to numbered PNG files and return a "
+    "contact sheet to check it; gif true also saves a looping GIF to watch or share.\n"
+    "Large scenes: group objects with set_collection (furniture, walls, trees) and hide, delete or export a "
+    "collection at once; get_scene with 'summary', 'collection' or 'parent' keeps listings short.\n"
+    "Several agents: every result reports the scene's 'revision'. When other agents may edit the same "
+    "scene, pass expected_revision (the revision your plan is based on) to changing commands; if the scene "
+    "changed meanwhile the command does nothing and fails, so call get_scene and decide again. Undo is "
+    "shared by everyone.\n"
+    "Workflow: call get_scene to see what exists. After building or changing something, call capture_view "
+    "to look at the result and fix what looks wrong; use several views (front, right, top) when alignment "
+    "matters, and focus on an object for a close look at details. Renders include sun shadows on the "
+    "ground, which show whether things rest on it or float. Every change can be reverted with undo.";
+
+std::string dump(const json& value) {
+    return value.dump(2, ' ', false, json::error_handler_t::replace);
+}
+
+}  // namespace
+
+void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
+    CommandSpec c;
+    c.name = "capture_view";
+    c.description =
+        "Render the scene to an image so you can see it. Use it after building or changing something to check "
+        "shapes, proportions, placement and colors. 'current' shows what the user sees in the viewer window; "
+        "the other views look from that side and frame the whole scene, or only the 'focus' objects. Front looks along +Y, right looks "
+        "along -X, top looks down. 'camera' renders through the scene's active camera (or the one named in "
+        "'camera') as a final image, without the grid and the markers that show lights and cameras. "
+        "'time' shows a moment of the animation (default: the scene's time, see set_time).";
+    c.input_schema = json::parse(R"({
+        "type": "object",
+        "properties": {
+            "view": {"type": "string",
+                     "enum": ["current", "perspective", "front", "back", "left", "right", "top", "bottom", "camera"],
+                     "description": "Viewpoint. Default \"current\"."},
+            "camera": {"type": "string", "description": "Render through this camera object (implies view \"camera\")."},
+            "width": {"type": "integer", "minimum": 64, "maximum": 2048, "description": "Image width in pixels. Default 1024."},
+            "height": {"type": "integer", "minimum": 64, "maximum": 2048, "description": "Image height in pixels. Default 768."},
+            "time": {"type": "number", "minimum": 0, "description": "Seconds into the animation to show. Default: the scene's time."},
+            "focus": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                      "description": "Names of objects to zoom in on (framed from the chosen view) instead of the whole scene. Use it to inspect details."}
+        },
+        "additionalProperties": false
+    })");
+    c.read_only = true;
+    c.run = [viewer](Scene& scene, const json& args) {
+        if (viewer == nullptr) {
+            return CommandResult::failure("rendering is not available: Shapeword could not create an OpenGL context");
+        }
+        CaptureOptions options;
+        if (args.contains("time")) {
+            if (!args["time"].is_number() || !(args["time"].get<double>() >= 0.0 && args["time"].get<double>() <= 3600.0)) {
+                return CommandResult::failure("'time' must be between 0 and 3600 seconds");
+            }
+            options.time = args["time"].get<float>();
+        }
+        const float time = options.time.value_or(scene.time());
+        const Scene posed_scene = posed(scene, time);  // parents move their children
+        std::string view = args.value("view", args.contains("camera") ? "camera" : "current");
+        if (view == "camera") {
+            const Object* camera = nullptr;
+            if (args.contains("camera")) {
+                if (!args["camera"].is_string()) return CommandResult::failure("'camera' must be a camera's name");
+                camera = scene.find_by_name(args["camera"].get<std::string>());
+                if (camera == nullptr || camera->type != ObjectType::Camera) {
+                    return CommandResult::failure("'camera': there is no camera named " + args["camera"].dump());
+                }
+            } else {
+                camera = scene.active_camera();
+                if (camera == nullptr) return CommandResult::failure("the scene has no camera; add one with create_camera");
+            }
+            if (args.contains("focus")) return CommandResult::failure("'focus' does not apply when rendering through a camera");
+            options.camera = camera->id;
+            view = "camera " + camera->name;
+        } else if (args.contains("camera")) {
+            return CommandResult::failure("'camera' goes with view \"camera\"");
+        } else if (!parse_view_preset(view, options.view)) {
+            return CommandResult::failure("unknown view '" + view +
+                                          "' (expected current, perspective, front, back, left, right, top, bottom or camera)");
+        }
+        if (args.contains("width")) {
+            if (!args["width"].is_number_integer()) return CommandResult::failure("'width' must be a whole number");
+            options.width = args["width"].get<int>();
+        }
+        if (args.contains("height")) {
+            if (!args["height"].is_number_integer()) return CommandResult::failure("'height' must be a whole number");
+            options.height = args["height"].get<int>();
+        }
+        if (args.contains("focus")) {
+            const json& names = args["focus"];
+            if (!names.is_array() || names.empty()) return CommandResult::failure("'focus' must be a non-empty array of object names");
+            Bounds focus;
+            for (const json& name : names) {
+                const Object* object = name.is_string() ? scene.find_by_name(name.get<std::string>()) : nullptr;
+                if (object == nullptr) {
+                    return CommandResult::failure("'focus': no object named " + name.dump());
+                }
+                const Bounds b = posed_scene.world_bounds(*posed_scene.find(object->id));
+                if (!b.empty) {
+                    focus.expand(b.min);
+                    focus.expand(b.max);
+                }
+            }
+            if (focus.empty) return CommandResult::failure("'focus': those objects have no geometry");
+            options.focus = focus;
+        }
+        std::vector<std::uint8_t> pixels;
+        ImageResult image{"image/png", viewer->capture_png(scene, options, &pixels)};
+        CommandResult result = CommandResult::success({
+            {"view", view},
+            {"width", options.width},
+            {"height", options.height},
+            {"object_count", scene.objects().size()},
+        });
+        if (scene.animation_end() > 0.0f || options.time) result.data["time"] = time;
+        // Through a camera the capture is the final picture's look: say if it is badly exposed.
+        if (options.camera) {
+            if (auto warning = exposure_warning(pixels.data(), pixels.size() / 3)) result.data["warnings"] = json::array({*warning});
+        }
+        result.images.push_back(std::move(image));
+        return result;
+    };
+    processor.add(std::move(c));
+}
+
+const char* version() {
+    return kVersion;
+}
+
+json tool_definitions(const CommandProcessor& processor) {
+    json tools = json::array();
+    for (const CommandSpec& spec : processor.commands()) {
+        tools.push_back({
+            {"name", spec.name},
+            {"description", spec.description},
+            {"inputSchema", spec.input_schema},
+            {"annotations",
+             {{"readOnlyHint", spec.read_only}, {"destructiveHint", spec.destructive}, {"openWorldHint", false}}},
+        });
+    }
+    return tools;
+}
+
+json to_call_tool_result(const CommandResult& result) {
+    json content = json::array();
+    content.push_back({{"type", "text"}, {"text", dump(result.data)}});
+    for (const ImageResult& image : result.images) {
+        content.push_back({
+            {"type", "image"},
+            {"data", mcp::base64_encode(image.bytes.data(), image.bytes.size())},
+            {"mimeType", image.mime_type},
+        });
+    }
+    return {{"content", content}, {"isError", !result.ok}};
+}
+
+mcp::Server make_mcp_server(CommandProcessor& processor) {
+    return mcp::Server(
+        {"shapeword", kVersion, kInstructions},
+        [&processor] { return tool_definitions(processor); },
+        [&processor](const std::string& name, const json& arguments) {
+            if (processor.find(name) == nullptr) {
+                throw mcp::UnknownToolError("Unknown tool: " + name);
+            }
+            const CommandResult result = processor.execute(name, arguments);
+            std::fprintf(stderr, "[shapeword] %s: %s\n", name.c_str(),
+                         result.ok ? "ok" : result.data.value("error", "failed").c_str());
+            return to_call_tool_result(result);
+        });
+}
+
+}  // namespace shapeword::app

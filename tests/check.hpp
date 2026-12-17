@@ -1,0 +1,75 @@
+#pragma once
+
+// A minimal test harness: CHECK records failures and keeps going.
+
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
+
+namespace test {
+
+inline int failures = 0;
+inline const char* context = "";
+
+inline bool approx(float a, float b, float tolerance = 1e-4f) {
+    return std::abs(a - b) <= tolerance;
+}
+
+inline bool approx(const glm::vec2& a, const glm::vec2& b, float tolerance = 1e-4f) {
+    return approx(a.x, b.x, tolerance) && approx(a.y, b.y, tolerance);
+}
+
+inline bool approx(const glm::vec3& a, const glm::vec3& b, float tolerance = 1e-4f) {
+    return approx(a.x, b.x, tolerance) && approx(a.y, b.y, tolerance) && approx(a.z, b.z, tolerance);
+}
+
+template <typename F>
+bool throws_invalid_argument(F&& f) {
+    try {
+        f();
+    } catch (const std::invalid_argument&) {
+        return true;
+    } catch (...) {
+    }
+    return false;
+}
+
+}  // namespace test
+
+#define CHECK(condition)                                                                               \
+    do {                                                                                               \
+        if (!(condition)) {                                                                            \
+            std::fprintf(stderr, "%s:%d: [%s] CHECK failed: %s\n", __FILE__, __LINE__, test::context, \
+                         #condition);                                                                  \
+            ++test::failures;                                                                          \
+        }                                                                                              \
+    } while (false)
+
+void run_core_tests();
+void run_command_tests();
+void run_modeling_tests();
+void run_modifier_tests();
+void run_phase5_tests();
+void run_phase6_tests();
+void run_phase7_tests();
+void run_phase8_tests();
+void run_phase9_tests();
+void run_phase10_tests();
+void run_phase11_tests();
+void run_phase12_tests();
+void run_phase13_tests();
+void run_phase14_tests();
+void run_phase15_tests();
+void run_phase16_tests();
+void run_phase17_tests();
+void run_phase18_tests();
+void run_phase19_tests();
+void run_phase20_tests();
+void run_phase21_tests();
+void run_phase22_tests();
+void run_phase23_tests();
+void run_fuzz_tests();
+void run_mcp_tests();

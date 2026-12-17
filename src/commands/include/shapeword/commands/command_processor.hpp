@@ -1,0 +1,100 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "shapeword/core/scene.hpp"
+
+namespace shapeword {
+
+struct ImageResult {
+    std::string mime_type;  // e.g. "image/png"
+    std::vector<std::uint8_t> bytes;
+};
+
+struct CommandResult {
+    bool ok = true;
+    nlohmann::json data;  // on success the result, on failure {"error": message}
+    std::vector<ImageResult> images;
+
+    static CommandResult success(nlohmann::json data);
+    static CommandResult failure(const std::string& message);
+};
+
+struct CommandSpec {
+    std::string name;
+    std::string description;      // shown to the AI: say what it does and when to use it
+    nlohmann::json input_schema;  // JSON Schema for the arguments object
+    bool read_only = false;       // never changes the scene
+    bool destructive = false;     // removes things (still undoable)
+    bool undoable = true;         // false for commands that manage history themselves
+    // Throwing std::exception (for example std::invalid_argument) counts as a failure.
+    std::function<CommandResult(Scene& scene, const nlohmann::json& args)> run;
+};
+
+// Runs named commands against one scene, with argument checking and undo/redo.
+// A command that changes the scene either succeeds completely or leaves it untouched.
+class CommandProcessor {
+public:
+    CommandProcessor();  // registers the built-in scene commands
+    CommandProcessor(const CommandProcessor&) = delete;
+    CommandProcessor& operator=(const CommandProcessor&) = delete;
+
+    // Registers another command. Throws std::invalid_argument if the name is taken.
+    void add(CommandSpec spec);
+
+    const std::vector<CommandSpec>& commands() const { return commands_; }
+    const CommandSpec* find(std::string_view name) const;
+
+    // Unknown names and invalid arguments are reported as failures, never thrown.
+    CommandResult execute(std::string_view name, const nlohmann::json& args = nlohmann::json::object());
+
+    Scene& scene() { return scene_; }
+    const Scene& scene() const { return scene_; }
+
+    std::size_t undo_depth() const { return undo_.size(); }
+    std::size_t redo_depth() const { return redo_.size(); }
+    // Increases every time the scene changes.
+    std::uint64_t revision() const { return revision_; }
+
+    // Relative export paths (export_gltf) are resolved against this directory. Default: the
+    // current directory when the processor was created.
+    void set_export_directory(std::filesystem::path directory) { export_directory_ = std::move(directory); }
+    const std::filesystem::path& export_directory() const { return export_directory_; }
+
+    // The scene file last saved or opened (empty if none), and whether the scene changed since.
+    const std::filesystem::path& scene_file() const { return scene_file_; }
+    bool unsaved_changes() const { return revision_ != saved_revision_; }
+    // Called by save and open commands: records `file` as the scene's file once the command succeeds.
+    void mark_saved(std::filesystem::path file) {
+        pending_file_ = std::move(file);
+        pending_saved_ = true;
+    }
+
+    static constexpr std::size_t kMaxUndo = 200;
+
+private:
+    void add_modifier_warnings(CommandResult& result) const;
+    void add_scene_warnings(CommandResult& result) const;
+    CommandResult step_history(std::vector<Scene>& from, std::vector<Scene>& to, int steps, const char* verb);
+
+    Scene scene_;
+    std::vector<CommandSpec> commands_;
+    std::vector<Scene> undo_;
+    std::vector<Scene> redo_;
+    std::uint64_t revision_ = 0;
+    std::filesystem::path export_directory_;
+    std::filesystem::path scene_file_;
+    std::uint64_t saved_revision_ = 0;
+    std::filesystem::path pending_file_;
+    bool pending_saved_ = false;
+};
+
+}  // namespace shapeword

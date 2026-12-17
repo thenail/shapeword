@@ -1,0 +1,12 @@
+{
+  "description": "Sign: glowing 3D text on a brick wall at night, exported to glTF for use in other tools.",
+  "steps": [
+    {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Wall", "dimensions": [6, 0.3, 3], "location": [0, 0.15, 1.5], "color": "#9c4a32", "pattern": "bricks", "pattern_color": "#d8d0c0", "pattern_scale": 0.25, "roughness": 0.9}},
+    {"tool": "create_primitive", "arguments": {"shape": "plane", "name": "Street", "size": 12, "color": "#3a3a3c", "roughness": 0.7}},
+    {"tool": "create_text", "arguments": {"name": "Sign", "text": "OPEN\nLATE", "size": 0.6, "depth": 0.06, "location": [0, -0.05, 1.6], "rotation": [90, 0, 0], "vertical_align": "center", "emission": "#ff3a8c", "emission_strength": 8}},
+    {"tool": "set_environment", "arguments": {"sky": "studio", "ambient": 0.05, "sun_strength": 0, "background": "#05060a"}},
+    {"tool": "create_camera", "arguments": {"name": "Camera", "location": [1.5, -5, 1.4], "look_at": [0, 0, 1.5], "active": true}},
+    {"tool": "render_image", "arguments": {"width": 800, "height": 450, "samples": 64, "path": "sign.png", "overwrite": true}},
+    {"tool": "export_gltf", "arguments": {"path": "sign.glb", "overwrite": true}}
+  ]
+}

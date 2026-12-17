@@ -1,0 +1,978 @@
+// Layout: rest objects on surfaces, line them up, spread them out, scatter copies, look and measure.
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <optional>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <map>
+#include <unordered_set>
+#include <vector>
+
+#include <glm/geometric.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/mat3x3.hpp>
+#include <glm/mat4x4.hpp>
+#include <glm/matrix.hpp>
+#include <glm/trigonometric.hpp>
+#include <glm/vec4.hpp>
+
+#include "args.hpp"
+#include "scene_commands.hpp"
+#include "shapeword/commands/command_processor.hpp"
+#include "shapeword/ops/modifiers.hpp"
+#include "shapeword/ops/scene_query.hpp"
+
+namespace shapeword::detail {
+namespace {
+
+constexpr float kInfinity = std::numeric_limits<float>::infinity();
+constexpr float kFar = 1.0e6f;            // meters: farther than anything in a scene
+constexpr std::size_t kMaxContactPoints = 60000;  // vertices tested per side when resting objects
+constexpr int kMaxScatter = 5000;
+constexpr std::size_t kMaxScatterObjects = 50000;  // copies times the parts of each
+
+json schema(const std::string& text) {
+    return json::parse(text);
+}
+
+float number_in(const json& args, const char* key, float fallback, float low, float high) {
+    const float value = optional_number(args, key).value_or(fallback);
+    if (!(value >= low && value <= high)) {
+        throw std::invalid_argument(std::string("'") + key + "' must be between " + std::to_string(low) + " and " + std::to_string(high));
+    }
+    return value;
+}
+
+bool boolean(const json& args, const char* key, bool fallback) {
+    if (!args.contains(key)) return fallback;
+    if (!args.at(key).is_boolean()) throw std::invalid_argument(std::string("'") + key + "' must be true or false");
+    return args.at(key).get<bool>();
+}
+
+int axis_index(const std::string& axis) {
+    if (axis == "x") return 0;
+    if (axis == "y") return 1;
+    if (axis == "z") return 2;
+    throw std::invalid_argument("an axis must be \"x\", \"y\" or \"z\"");
+}
+
+const char* axis_name(int axis) {
+    return axis == 0 ? "x" : axis == 1 ? "y" : "z";
+}
+
+glm::vec3 world_location(const Scene& scene, const Object& object) {
+    return glm::vec3(scene.world_matrix(object)[3]);
+}
+
+// World bounds of an object together with everything attached to it; a point at its location when
+// none of them has a shape (a light, a camera, an empty group).
+Bounds body_bounds(const Scene& scene, const Object& object) {
+    Bounds bounds;
+    for (const ObjectId id : ops::with_descendants(scene, object.id)) {
+        const Object* o = scene.find(id);
+        if (o != nullptr && o->visible) bounds.expand(scene.world_bounds(*o));
+    }
+    if (bounds.empty) bounds.expand(world_location(scene, object));
+    return bounds;
+}
+
+// Moves an object (and so everything attached to it) by `offset` in world space.
+void move_world(Scene& scene, Object& object, const glm::vec3& offset) {
+    const glm::mat3 parent(scene.parent_matrix(object));
+    if (std::abs(glm::determinant(parent)) < 1e-12f) {
+        throw std::invalid_argument("'" + object.name + "' cannot be moved: its parent is scaled to zero");
+    }
+    object.transform.translation += glm::inverse(parent) * offset;
+}
+
+// Sets an object's world placement. Returns false if it could only be matched approximately.
+bool set_world_matrix(Scene& scene, Object& object, const glm::mat4& world) {
+    const glm::mat4 parent = scene.parent_matrix(object);
+    if (std::abs(glm::determinant(parent)) < 1e-12f) {
+        throw std::invalid_argument("'" + object.name + "' cannot be turned: its parent is scaled to zero");
+    }
+    bool exact = true;
+    object.transform = transform_from_matrix(glm::inverse(parent) * world, &exact);
+    return exact;
+}
+
+// The turn that takes unit vector `from` onto unit vector `to`.
+glm::mat4 rotation_between(const glm::vec3& from, const glm::vec3& to) {
+    const float c = std::clamp(glm::dot(from, to), -1.0f, 1.0f);
+    glm::vec3 axis = glm::cross(from, to);
+    if (glm::length(axis) < 1e-6f) {
+        if (c > 0.0f) return glm::mat4(1.0f);
+        axis = glm::cross(from, std::abs(from.x) < 0.9f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0));  // opposite: any perpendicular axis
+    }
+    return glm::rotate(glm::mat4(1.0f), std::acos(c), glm::normalize(axis));
+}
+
+// Rounded to 0.1 mm, as a double so JSON shows 2.1 rather than 2.0999999046.
+double rounded(float value) {
+    const double r = std::round(static_cast<double>(value) * 1e4) / 1e4;
+    return r == 0.0 ? 0.0 : r;  // no -0
+}
+
+std::string meters(float value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.3g", static_cast<double>(value));
+    return text;
+}
+
+std::string object_name(const Scene& scene, ObjectId id) {
+    const Object* o = scene.find(id);
+    return o != nullptr ? o->name : std::string();
+}
+
+// ---- resting on surfaces ----
+
+struct Contact {
+    float move = kInfinity;  // along the direction; negative: it has to back out of something
+    ObjectId on = 0;         // 0 with `ground`: the ground plane
+    bool ground = false;
+    bool was_inside = false;
+};
+
+// How far the object and everything attached to it can move along `direction` before touching
+// another shape (or the ground plane z = 0). Shapes are tested at their vertices both ways: the
+// mover's vertices against the others' surfaces, and the others' vertices against the mover's.
+Contact find_contact(const Scene& scene, const Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground) {
+    const std::vector<ObjectId> body = ops::with_descendants(scene, object.id);
+    const std::unordered_set<ObjectId> in_body(body.begin(), body.end());
+    const ops::SceneGeometry moving(scene, [&](const Object& o) { return in_body.count(o.id) != 0; });
+    if (moving.empty()) throw std::invalid_argument("'" + object.name + "' has no visible shape to rest on anything");
+    const ops::SceneGeometry others(scene, [&](const Object& o) { return in_body.count(o.id) == 0 && (!onto || o.id == *onto); });
+
+    const Bounds mb = moving.bounds();
+    const float scale = 1.0f + std::max({std::abs(mb.min.x), std::abs(mb.min.y), std::abs(mb.min.z), std::abs(mb.max.x), std::abs(mb.max.y), std::abs(mb.max.z)});
+    const float eps = 1e-4f * scale;
+
+    // Test points move a hair toward the mover's middle, across the motion, so that rays from corners
+    // that line up exactly with another shape's corners and edges (equal boxes stacked) meet its faces
+    // instead of slipping along them.
+    const glm::vec3 middle = mb.center();
+    const auto inward = [&](const glm::vec3& point) {
+        glm::vec3 across = middle - point;
+        across -= direction * glm::dot(across, direction);
+        return point + across * 1e-3f;
+    };
+    Contact best, overlap;
+    overlap.move = 0.0f;
+    const auto consider = [&](float move, ObjectId on, bool is_ground) {
+        if (move < best.move) best = {move, on, is_ground, false};
+    };
+    const auto inside = [&](float move, ObjectId on, bool is_ground) {
+        if (move < overlap.move) overlap = {move, on, is_ground, true};
+    };
+    // A ray from `start` that first meets a surface from behind starts inside a closed shape, if going
+    // the other way also leaves that shape through its surface from behind. Otherwise it is just the
+    // back of an open surface, which counts like any other.
+    const auto test = [&](const ops::SceneGeometry& target, const glm::vec3& point, const glm::vec3& d, bool mover_is_target) {
+        std::optional<ops::SceneHit> hit = target.cast(point - d * eps, d, kFar);
+        // A surface the point lies on and moves away from does not hold it back.
+        if (hit && !hit->front && hit->distance <= 2.0f * eps) hit = target.cast(point + d * eps, d, kFar);
+        if (!hit) return;
+        const ObjectId on = mover_is_target ? 0 : hit->object;
+        if (!hit->front) {
+            const std::optional<ops::SceneHit> out = target.cast(point + d * eps, -d, kFar);
+            if (out && out->object == hit->object && !out->front) {
+                inside(-(out->distance - eps), on, false);
+                return;
+            }
+        }
+        consider(hit->distance - eps, on, false);
+    };
+    const auto stride = [](std::size_t count) { return std::max<std::size_t>(1, count / kMaxContactPoints); };
+
+    const std::vector<glm::vec3> mover_points = moving.points();
+    for (std::size_t i = 0; i < mover_points.size(); i += stride(mover_points.size())) {
+        test(others, inward(mover_points[i]), direction, false);
+    }
+    // Others' vertices reaching up into the mover's path: only those within the box it sweeps.
+    if (!others.empty()) {
+        const float reach = std::isfinite(best.move) ? std::max(best.move, 0.0f) + eps
+                                                     : glm::length(others.bounds().size()) + glm::length(others.bounds().center() - mb.center());
+        Bounds swept = mb;
+        swept.expand(mb.min + direction * reach);
+        swept.expand(mb.max + direction * reach);
+        swept.min -= glm::vec3(eps);
+        swept.max += glm::vec3(eps);
+        swept.empty = false;
+        std::vector<ObjectId> owner_of;
+        const std::vector<glm::vec3> near = others.points_in(swept, &owner_of);
+        // Rays go from the other's vertex back toward the mover; what they hit is reported as the
+        // object the vertex belongs to.
+        for (std::size_t i = 0; i < near.size(); i += stride(near.size())) {
+            const glm::vec3 q = inward(near[i]);
+            std::optional<ops::SceneHit> hit = moving.cast(q + direction * eps, -direction, kFar);
+            if (hit && !hit->front && hit->distance <= 2.0f * eps) hit = moving.cast(q - direction * eps, -direction, kFar);
+            if (!hit) continue;
+            const ObjectId on = owner_of[i];
+            if (!hit->front) {
+                const std::optional<ops::SceneHit> out = moving.cast(q - direction * eps, direction, kFar);
+                if (out && out->object == hit->object && !out->front) {
+                    inside(-(out->distance - eps), on, false);
+                    continue;
+                }
+            }
+            consider(hit->distance - eps, on, false);
+        }
+    }
+    // The ground plane z = 0 holds up only what has nothing else below it, so terrain that dips
+    // under z = 0 is still found.
+    if (ground && direction.z < -1e-6f && !std::isfinite(best.move) && !overlap.was_inside) {
+        const float move = mb.min.z / -direction.z;
+        if (move < 0.0f) {
+            inside(move, 0, true);
+        } else {
+            consider(move, 0, true);
+        }
+    }
+    if (overlap.was_inside) return overlap;
+    return best;
+}
+
+// Cameras and lights have no shape to rest with: their origin goes `height` meters short of the first
+// surface along the direction (eye height above the ground, a lamp above a table).
+json place_point(Scene& scene, Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground, float height) {
+    const glm::vec3 from = world_location(scene, object);
+    const ops::SceneGeometry others(scene, [&](const Object& o) { return o.id != object.id && (!onto || o.id == *onto); });
+    std::optional<ops::SceneHit> hit = others.cast(from, direction, kFar);
+    if (!hit && !others.empty()) {
+        // Perhaps it is below the surface (a camera under a hill): look again from beyond everything.
+        const Bounds b = others.bounds();
+        const float back = glm::length(b.size()) + glm::length(b.center() - from) + 1.0f;
+        hit = others.cast(from - direction * back, direction, kFar);
+    }
+    glm::vec3 point;
+    std::string on;
+    if (hit) {
+        point = hit->point;
+        on = object_name(scene, hit->object);
+    } else if (ground && direction.z < -1e-6f) {
+        point = from + direction * (from.z / -direction.z);
+        on = "ground";
+    } else {
+        throw std::invalid_argument("there is no surface " + std::string(direction.z < -0.99f ? "below" : "in that direction from") + " '" +
+                                    object.name + "'");
+    }
+    const glm::vec3 target = point - direction * height;
+    move_world(scene, object, target - from);
+    return {{"name", object.name}, {"moved", rounded(glm::length(target - from))}, {"location", to_json(world_location(scene, object))},
+            {"above", on}, {"height", rounded(height)}};
+}
+
+json place_on(Scene& scene, Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground, bool align,
+              float gap, json& warnings) {
+    // Over the target first, if it is not there already: above its top, and above its middle when it
+    // is beside it.
+    if (onto && direction.z < -0.99f) {
+        const Bounds target = body_bounds(scene, *scene.find(*onto));
+        const Bounds own = body_bounds(scene, object);
+        const glm::vec3 center = own.center();
+        glm::vec3 offset(0.0f);
+        if (center.x < target.min.x || center.x > target.max.x || center.y < target.min.y || center.y > target.max.y) {
+            offset = glm::vec3(target.center().x - center.x, target.center().y - center.y, 0.0f);
+        }
+        if (own.min.z < target.max.z) offset.z = target.max.z - own.min.z + 0.01f * (1.0f + own.size().z);
+        if (offset != glm::vec3(0.0f)) move_world(scene, object, offset);
+    }
+    if (align) {
+        // Tilt so the object's current up (against the direction) follows the surface below its middle.
+        const std::vector<ObjectId> body = ops::with_descendants(scene, object.id);
+        const std::unordered_set<ObjectId> in_body(body.begin(), body.end());
+        const ops::SceneGeometry others(scene, [&](const Object& o) { return in_body.count(o.id) == 0 && (!onto || o.id == *onto); });
+        const std::optional<ops::SceneHit> below = others.cast(body_bounds(scene, object).center(), direction, kFar, true);
+        glm::vec3 normal = -direction;
+        if (below) {
+            normal = below->normal;
+        } else if (ground && direction.z < -1e-6f) {
+            normal = glm::vec3(0, 0, 1);
+        }
+        const glm::mat4 world = scene.world_matrix(object);
+        const glm::vec3 pivot(world[3]);
+        const glm::mat4 turn = glm::translate(glm::mat4(1.0f), pivot) * rotation_between(-direction, normal) * glm::translate(glm::mat4(1.0f), -pivot);
+        if (!set_world_matrix(scene, object, turn * world)) {
+            warnings.push_back("'" + object.name + "' could not be tilted exactly: its parent is scaled unevenly");
+        }
+    }
+    const Contact contact = find_contact(scene, object, direction, onto, ground);
+    if (!std::isfinite(contact.move)) {
+        throw std::invalid_argument("there is nothing " + std::string(direction.z < -0.99f ? "below" : "in that direction from") + " '" +
+                                    object.name + "'" + (onto ? " on '" + object_name(scene, *onto) + "'" : std::string()) +
+                                    (ground ? "" : "; pass ground: true to rest it on the ground"));
+    }
+    const float move = contact.move - gap;
+    move_world(scene, object, direction * move);
+    const std::string on = contact.ground ? "ground" : object_name(scene, contact.on);
+    if (contact.was_inside) {
+        warnings.push_back("'" + object.name + "' was partly inside " + (contact.ground ? std::string("the ground") : "'" + on + "'") +
+                           " and was moved out of it");
+    }
+    json result = {{"name", object.name}, {"moved", rounded(move)}, {"location", to_json(world_location(scene, object))}};
+    if (!on.empty()) result["resting_on"] = on;
+    return result;
+}
+
+// ---- random numbers that are the same on every platform ----
+
+struct Random {
+    std::mt19937 engine;
+    explicit Random(std::uint32_t seed) : engine(seed) {}
+    float uniform() { return static_cast<float>(engine() >> 8) * (1.0f / 16777216.0f); }
+    float between(float a, float b) { return a + (b - a) * uniform(); }
+};
+
+}  // namespace
+
+void register_layout_commands(CommandProcessor& processor) {
+    {
+        CommandSpec c;
+        c.name = "place_on";
+        c.description =
+            "Move objects straight down until they rest on whatever is below them: another object or the "
+            "ground. Use it instead of computing heights: a cup on a table, books on a shelf, a car on a road, "
+            "a lamp on a desk. Cameras and lights go 'height' above the surface (a camera at eye height on "
+            "hilly ground; aim it afterwards with set_transform look_at). 'onto' rests them on one object only (and first moves them over it if they are "
+            "beside it). 'align' also tilts them to the surface (rocks on a slope, a sign on a ramp). "
+            "'direction' pushes another way instead, e.g. [1, 0, 0] against a wall. Objects are placed one "
+            "after another, so later ones can rest on earlier ones (stacking). Children move along with their "
+            "parent. Contact is found at vertices, so a very coarse shape resting on a single sharp edge may "
+            "sink in slightly.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Objects to move, in order."},
+                "onto": {"type": "string", "description": "Rest only on this object, ignoring everything else."},
+                "direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Direction to move in, world space. Default [0, 0, -1] (down)."},
+                "ground": {"type": "boolean", "description": "The ground plane z = 0 holds up what has nothing else below it. Default true, or false when 'onto' is given."},
+                "align": {"type": "boolean", "description": "Tilt each object so its up axis follows the surface under its middle. Default false."},
+                "gap": {"type": "number", "description": "Stop this many meters short of the surface. Default 0."},
+                "height": {"type": "number", "description": "Cameras and lights: meters above the surface to put them. Default 1.6 (eye height)."}
+            },
+            "required": ["names"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            const std::vector<std::string> names = required_names(args, "names");
+            ops::evaluate_modifiers(scene);
+            std::optional<ObjectId> onto;
+            if (auto target = optional_string(args, "onto")) onto = require_object(scene, *target).id;
+            glm::vec3 direction = optional_vec3(args, "direction").value_or(glm::vec3(0, 0, -1));
+            if (!(glm::length(direction) > 1e-6f)) throw std::invalid_argument("'direction' must not be zero");
+            direction = glm::normalize(direction);
+            const bool ground = boolean(args, "ground", !onto.has_value());
+            const bool align = boolean(args, "align", false);
+            const float gap = number_in(args, "gap", 0.0f, -1000.0f, 1000.0f);
+            json placed = json::array(), warnings = json::array();
+            for (const std::string& name : names) {
+                Object& object = require_object(scene, name);
+                if (onto && *onto == object.id) throw std::invalid_argument("'" + name + "' cannot rest on itself");
+                if (onto) {
+                    for (const ObjectId id : ops::with_descendants(scene, object.id)) {
+                        if (id == *onto) throw std::invalid_argument("'" + name + "' cannot rest on its own child");
+                    }
+                }
+                if (object.type != ObjectType::Mesh) {
+                    placed.push_back(place_point(scene, object, direction, onto, ground, number_in(args, "height", 1.6f, -1000.0f, 1000.0f)));
+                    continue;
+                }
+                // What rests on it or is fixed to it higher up (plates on a table, a roof on a house)
+                // and is not being placed: it stays behind unless it is a child.
+                const Bounds before = body_bounds(scene, object);
+                const glm::vec3 was = world_location(scene, object);
+                std::vector<const Object*> attached;
+                {
+                    const std::vector<ObjectId> body = ops::with_descendants(scene, object.id);
+                    const std::unordered_set<ObjectId> in_body(body.begin(), body.end());
+                    const glm::vec3 size = before.size();
+                    const float tol = 0.002f + 0.001f * glm::length(size);
+                    const float largest = std::max({size.x, size.y, size.z});
+                    for (const Object& o : scene.objects()) {
+                        if (in_body.count(o.id) != 0 || !o.visible || o.type != ObjectType::Mesh || !o.mesh) continue;
+                        if (std::find(names.begin(), names.end(), o.name) != names.end()) continue;
+                        const Bounds b = scene.world_bounds(o);
+                        if (b.empty || b.min.z < before.min.z + 0.1f * size.z) continue;  // beside it or under it
+                        const glm::vec3 other = b.size();
+                        if (std::max({other.x, other.y, other.z}) > largest) continue;    // what it leans on
+                        if (glm::all(glm::lessThan(b.min, before.max + tol)) && glm::all(glm::greaterThan(b.max, before.min - tol))) {
+                            attached.push_back(&o);
+                        }
+                    }
+                }
+                placed.push_back(place_on(scene, object, direction, onto, ground, align, gap, warnings));
+                ops::evaluate_modifiers(scene);  // booleans cut by this object change with it
+                if (!attached.empty() && glm::length(world_location(scene, object) - was) > 0.01f) {
+                    std::string list;
+                    for (std::size_t k = 0; k < attached.size() && k < 4; ++k) list += (k > 0 ? ", '" : "'") + attached[k]->name + "'";
+                    if (attached.size() > 4) list += " and " + std::to_string(attached.size() - 4) + " more";
+                    warnings.push_back(list + (attached.size() == 1 ? " rests on or is fixed to '" : " rest on or are fixed to '") + object.name +
+                                       "' and stayed where " + (attached.size() == 1 ? "it was" : "they were") +
+                                       ": place_on " + (attached.size() == 1 ? "it" : "them") + " again, or set_parent " +
+                                       (attached.size() == 1 ? "it" : "them") + " to '" + object.name + "' first so they move together");
+                }
+            }
+            json result = {{"placed", placed}};
+            if (!warnings.empty()) result["warnings"] = warnings;
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "align_objects";
+        c.description =
+            "Line objects up along world axes by their bounding boxes: same bottom (side 'min' on 'z'), centered "
+            "on each other ('center'), flush right edges ('max' on 'x'). They line up with 'to' (an object), with "
+            "'value' (a coordinate), or by default with the box around all of them. Each object moves as a "
+            "whole, with its children.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Objects to move."},
+                "axes": {"type": "array", "items": {"type": "string", "enum": ["x", "y", "z"]}, "minItems": 1, "description": "World axes to align along, e.g. [\"x\", \"y\"] to center in plan."},
+                "side": {"type": "string", "enum": ["min", "center", "max"], "description": "Which part of each box lines up: min (left/front/bottom), center, or max (right/back/top)."},
+                "to": {"type": "string", "description": "Line up with this object's box (it does not move)."},
+                "value": {"type": "number", "description": "Line up with this world coordinate instead."}
+            },
+            "required": ["names", "axes", "side"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            const std::vector<std::string> names = required_names(args, "names");
+            ops::evaluate_modifiers(scene);
+            std::vector<int> axes;
+            for (const json& a : args.at("axes")) {
+                if (!a.is_string()) throw std::invalid_argument("'axes' must list \"x\", \"y\" or \"z\"");
+                axes.push_back(axis_index(a.get<std::string>()));
+            }
+            const std::string side = required_string(args, "side");
+            if (side != "min" && side != "center" && side != "max") throw std::invalid_argument("'side' must be min, center or max");
+            if (args.contains("to") && args.contains("value")) throw std::invalid_argument("give 'to' or 'value', not both");
+            const auto pick = [&](const Bounds& b, int axis) {
+                return side == "min" ? b.min[axis] : side == "max" ? b.max[axis] : b.center()[axis];
+            };
+            std::vector<Object*> objects;
+            for (const std::string& name : names) objects.push_back(&require_object(scene, name));
+            Bounds reference;
+            const std::optional<float> value = optional_number(args, "value");
+            if (auto to = optional_string(args, "to")) {
+                reference = body_bounds(scene, require_object(scene, *to));
+            } else {
+                for (Object* o : objects) reference.expand(body_bounds(scene, *o));
+            }
+            json moved = json::array();
+            for (const std::string& name : names) {
+                Object& object = require_object(scene, name);
+                const Bounds b = body_bounds(scene, object);
+                glm::vec3 offset(0.0f);
+                for (const int axis : axes) offset[axis] = (value ? *value : pick(reference, axis)) - pick(b, axis);
+                move_world(scene, object, offset);
+                moved.push_back({{"name", object.name}, {"moved", to_json(offset)}, {"location", to_json(world_location(scene, object))}});
+            }
+            return CommandResult::success({{"moved", moved}});
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "distribute_objects";
+        c.description =
+            "Space objects evenly along a world axis by their bounding boxes, in their current order along it. "
+            "Without 'gap' the first and last stay put and the ones between get equal gaps (needs 3 or more). "
+            "With 'gap' they are lined up from the first one with exactly that space between neighbors (a "
+            "row of chairs 0.3 m apart; 0 makes them touch).";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 2, "description": "Objects to space out."},
+                "axis": {"type": "string", "enum": ["x", "y", "z"], "description": "World axis to space them along."},
+                "gap": {"type": "number", "description": "Meters between neighboring boxes. Default: equal gaps between the first and last."}
+            },
+            "required": ["names", "axis"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            const std::vector<std::string> names = required_names(args, "names");
+            ops::evaluate_modifiers(scene);
+            const int axis = axis_index(required_string(args, "axis"));
+            struct Item {
+                ObjectId id;
+                Bounds bounds;
+            };
+            std::vector<Item> items;
+            std::unordered_set<ObjectId> seen;
+            for (const std::string& name : names) {
+                const Object& o = require_object(scene, name);
+                if (!seen.insert(o.id).second) throw std::invalid_argument("'" + name + "' is listed twice");
+                items.push_back({o.id, body_bounds(scene, o)});
+            }
+            std::stable_sort(items.begin(), items.end(), [axis](const Item& a, const Item& b) { return a.bounds.center()[axis] < b.bounds.center()[axis]; });
+            std::optional<float> gap = optional_number(args, "gap");
+            json warnings = json::array();
+            if (!gap) {
+                if (items.size() < 3) throw std::invalid_argument("give 'gap', or at least 3 objects to spread between the first and last");
+                float sizes = 0.0f;
+                for (const Item& item : items) sizes += item.bounds.size()[axis];
+                gap = (items.back().bounds.max[axis] - items.front().bounds.min[axis] - sizes) / static_cast<float>(items.size() - 1);
+                if (*gap < 0.0f) warnings.push_back("there is not enough room between the first and last: neighbors overlap by " + meters(-*gap) + " m");
+            }
+            float cursor = items.front().bounds.min[axis];
+            json moved = json::array();
+            for (const Item& item : items) {
+                glm::vec3 offset(0.0f);
+                offset[axis] = cursor - item.bounds.min[axis];
+                Object& object = *scene.find(item.id);
+                move_world(scene, object, offset);
+                cursor += item.bounds.size()[axis] + *gap;
+                moved.push_back({{"name", object.name}, {"location", to_json(world_location(scene, object))}});
+            }
+            json result = {{"order", moved}, {"axis", axis_name(axis)}, {"gap", rounded(*gap)}};
+            if (!warnings.empty()) result["warnings"] = warnings;
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "scatter_objects";
+        c.description =
+            "Scatter copies of an object over the surface of another: trees on terrain, rocks on a beach, "
+            "flowers in a bed, books on a table, crowds on a square. Copies rest on the surface with their "
+            "bottom, get random turns about their up axis and random sizes, keep 'min_distance' apart, and by "
+            "default only go where the surface faces up within 'max_slope' and is not covered by other objects, "
+            "and only where the surface holds them up (not hanging over an edge or perched on a rim). "
+            "The same 'seed' gives the same result. Objects attached to the source (set_parent: a crown on a "
+            "trunk, a shade on a lamp) are copied with it, so build multi-part things as a parent with children "
+            "and scatter the parent. Copies share the original's meshes and are attached to a "
+            "group object ('group'), which you can move or hide (set_visibility) as one. The original stays "
+            "where it is (hide it and its parts with 'hide_source').";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "The object to copy."},
+                "target": {"type": "string", "description": "The object whose surface receives the copies."},
+                "count": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "How many copies to place."},
+                "seed": {"type": "integer", "minimum": 0, "description": "Change it for a different arrangement. Default 1."},
+                "min_distance": {"type": "number", "minimum": 0, "description": "Least distance in meters between copies' base points. Default 0. Fewer copies are placed if they do not fit."},
+                "max_slope": {"type": "number", "minimum": 0, "maximum": 180, "description": "Steepest surface in degrees from flat to use. Default 45: only ground-like parts; 90 includes walls; 180 everything."},
+                "rotation_random": {"type": "number", "minimum": 0, "maximum": 360, "description": "Random turn about the up axis, up to this many degrees. Default 360."},
+                "scale_range": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "[smallest, largest] size factor applied to the original's scale. Default [1, 1]."},
+                "align_to_normal": {"type": "boolean", "description": "Tilt copies to the surface (rocks, grass on a slope). Default false: they stand upright (trees, people)."},
+                "uncovered_only": {"type": "boolean", "description": "Skip spots with another object above them (under a house or a table). Default true."},
+                "avoid_objects": {"anyOf": [{"type": "boolean"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}], "description": "Skip spots where a copy's bounding box would run into another object's (a tree through a table or a wall): true for every object, a list of names (a path, a house) for only those, false for none. Default true."},
+                "group": {"type": "string", "description": "Name of the group object the copies are attached to. Default: '<source> scatter'. An existing empty group is reused."},
+                "hide_source": {"type": "boolean", "description": "Hide the original afterwards. Default false."}
+            },
+            "required": ["source", "target", "count"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            ops::evaluate_modifiers(scene);
+            const Object& source_object = require_object(scene, required_string(args, "source"));
+            const Object& target_object = require_object(scene, required_string(args, "target"));
+            if (source_object.id == target_object.id) throw std::invalid_argument("'source' and 'target' must be different objects");
+            // The source with everything attached to it (a trunk with its crown, a chair with its legs).
+            const std::vector<ObjectId> source_body = ops::with_descendants(scene, source_object.id);
+            const glm::mat4 source_inverse = glm::inverse(scene.world_matrix(source_object));
+            Bounds local;  // the whole body in the source's own frame
+            for (const ObjectId part_id : source_body) {
+                const Object& part = *scene.find(part_id);
+                if (part.type != ObjectType::Mesh || !part.shown_mesh()) continue;
+                const Bounds b = part.shown_mesh()->bounds();
+                if (b.empty) continue;
+                const glm::mat4 to_source = part_id == source_object.id ? glm::mat4(1.0f) : source_inverse * scene.world_matrix(part);
+                for (int k = 0; k < 8; ++k) {
+                    const glm::vec3 corner((k & 1) ? b.max.x : b.min.x, (k & 2) ? b.max.y : b.min.y, (k & 4) ? b.max.z : b.min.z);
+                    local.expand(glm::vec3(to_source * glm::vec4(corner, 1.0f)));
+                }
+            }
+            if (source_object.type != ObjectType::Mesh || local.empty) {
+                throw std::invalid_argument("'" + source_object.name + "' has no shape to copy (nor do the objects attached to it)");
+            }
+            const ObjectId source_id = source_object.id, target_id = target_object.id;
+            const int count = optional_integer(args, "count").value_or(0);
+            if (count < 1 || count > kMaxScatter) throw std::invalid_argument("'count' must be between 1 and " + std::to_string(kMaxScatter));
+            if (static_cast<std::size_t>(count) * source_body.size() > kMaxScatterObjects) {
+                throw std::invalid_argument("'" + source_object.name + "' has " + std::to_string(source_body.size()) +
+                                            " parts, so at most " + std::to_string(kMaxScatterObjects / source_body.size()) +
+                                            " copies fit in one scatter");
+            }
+            const int seed = optional_integer(args, "seed").value_or(1);
+            if (seed < 0) throw std::invalid_argument("'seed' must be 0 or more");
+            const float min_distance = number_in(args, "min_distance", 0.0f, 0.0f, 1.0e4f);
+            const float max_slope = number_in(args, "max_slope", 45.0f, 0.0f, 180.0f);
+            const float rotation_random = number_in(args, "rotation_random", 360.0f, 0.0f, 360.0f);
+            glm::vec2 scale_range(1.0f);
+            if (args.contains("scale_range")) {
+                const json& range = args.at("scale_range");
+                if (!range.is_array() || range.size() != 2 || !range[0].is_number() || !range[1].is_number()) {
+                    throw std::invalid_argument("'scale_range' must be [smallest, largest]");
+                }
+                scale_range = glm::vec2(range[0].get<float>(), range[1].get<float>());
+                if (!(scale_range.x > 0.0f && scale_range.y >= scale_range.x && scale_range.y <= 100.0f)) {
+                    throw std::invalid_argument("'scale_range' must be two factors with 0 < smallest <= largest <= 100");
+                }
+            }
+            const bool align = boolean(args, "align_to_normal", false);
+            const bool uncovered_only = boolean(args, "uncovered_only", true);
+            // true: keep clear of every other object; a list: only of these (and their parts).
+            bool avoid_objects = true;
+            std::unordered_set<ObjectId> avoid_only;
+            if (args.contains("avoid_objects") && args.at("avoid_objects").is_array()) {
+                for (const json& name : args.at("avoid_objects")) {
+                    if (!name.is_string()) throw std::invalid_argument("'avoid_objects' must be true, false or a list of object names");
+                    for (const ObjectId id : ops::with_descendants(scene, require_object(scene, name.get<std::string>()).id)) avoid_only.insert(id);
+                }
+            } else {
+                avoid_objects = boolean(args, "avoid_objects", true);
+            }
+            const bool hide_source = boolean(args, "hide_source", false);
+
+            // The target's surface, in the world, by area; only parts facing up enough.
+            const ops::SceneGeometry surface(scene, [&](const Object& o) { return o.id == target_id; });
+            if (surface.empty()) throw std::invalid_argument("'" + target_object.name + "' has no visible surface to scatter on");
+            const float min_up = std::cos(glm::radians(max_slope));
+            std::vector<std::size_t> faces;
+            std::vector<float> cdf;
+            float total = 0.0f;
+            for (std::size_t t = 0; t < surface.triangle_count(); ++t) {
+                const std::array<glm::vec3, 3> c = surface.corners(t);
+                const glm::vec3 cross = glm::cross(c[1] - c[0], c[2] - c[0]);
+                const float area = 0.5f * glm::length(cross);
+                if (!(area > 0.0f) || cross.z / (2.0f * area) < min_up - 1e-6f) continue;
+                total += area;
+                faces.push_back(t);
+                cdf.push_back(total);
+            }
+            if (faces.empty()) {
+                throw std::invalid_argument("no part of '" + target_object.name + "' faces up within max_slope " + meters(max_slope) +
+                                            " degrees; raise max_slope");
+            }
+            // Everything else, to see whether a spot is covered.
+            const std::unordered_set<ObjectId> skip(source_body.begin(), source_body.end());
+            const ops::SceneGeometry everything(scene, [&](const Object& o) { return skip.count(o.id) == 0; });
+            const float top = everything.bounds().max.z + 1.0f;
+            // Boxes of the other objects, for avoid_objects.
+            std::vector<Bounds> obstacles;
+            std::vector<ObjectId> obstacle_ids;
+            if (avoid_objects) {
+                for (const Object& o : scene.objects()) {
+                    if (o.id == target_id || skip.count(o.id) != 0 || !o.visible || o.type != ObjectType::Mesh) continue;
+                    if (!avoid_only.empty() && avoid_only.count(o.id) == 0) continue;
+                    const Bounds b = scene.world_bounds(o);
+                    if (!b.empty) {
+                        obstacles.push_back(b);
+                        obstacle_ids.push_back(o.id);
+                    }
+                }
+            }
+            // Their shapes too: the box of a road or path that follows hilly ground spans all its
+            // heights, so a copy standing on a rise beside it would clear the box but overhang it.
+            const std::unordered_set<ObjectId> obstacle_set(obstacle_ids.begin(), obstacle_ids.end());
+            const ops::SceneGeometry obstacle_shapes(scene, [&](const Object& o) { return obstacle_set.count(o.id) != 0; });
+            const float tolerance = 1e-4f * (1.0f + glm::length(everything.bounds().size()));
+            // What turned spots away, to say so when copies do not fit.
+            std::map<ObjectId, int> covered_by, blocked_by;
+            int unsupported = 0;
+
+            // The group the copies hang from.
+            const std::string group_name = optional_string(args, "group").value_or(source_object.name + " scatter");
+            if (group_name.empty()) throw std::invalid_argument("'group' must not be empty");
+            ObjectId group_id = 0;
+            if (const Object* existing = scene.find_by_name(group_name)) {
+                if (existing->type != ObjectType::Mesh || existing->mesh || existing->parent != 0 ||
+                    glm::length(world_location(scene, *existing)) > 0.0f || existing->transform.rotation != glm::vec3(0.0f) ||
+                    existing->transform.scale != glm::vec3(1.0f)) {
+                    throw std::invalid_argument("'" + group_name + "' already exists and is not an unmoved scatter group; choose another 'group'");
+                }
+                group_id = existing->id;
+            } else {
+                Object group;
+                group.name = group_name;
+                group.kind = "group";
+                group_id = scene.add(std::move(group));
+            }
+
+            // Copied: adding objects moves them. Parents come before their children.
+            std::vector<Object> body;
+            for (const ObjectId part_id : source_body) body.push_back(*scene.find(part_id));
+            const Object& source = body.front();
+            Random random(static_cast<std::uint32_t>(seed));
+            std::vector<glm::vec3> spots;
+            json created = json::array();
+            const int attempts = count * 30 + 100;
+            for (int attempt = 0; attempt < attempts && static_cast<int>(spots.size()) < count; ++attempt) {
+                const float pick = random.uniform() * total;
+                const std::size_t f = static_cast<std::size_t>(std::upper_bound(cdf.begin(), cdf.end(), pick) - cdf.begin());
+                const std::array<glm::vec3, 3> c = surface.corners(faces[std::min(f, faces.size() - 1)]);
+                float a = random.uniform(), b = random.uniform();
+                const float yaw = random.uniform() * rotation_random;
+                const float size = random.between(scale_range.x, scale_range.y);
+                if (a + b > 1.0f) {
+                    a = 1.0f - a;
+                    b = 1.0f - b;
+                }
+                const glm::vec3 point = c[0] + a * (c[1] - c[0]) + b * (c[2] - c[0]);
+                const glm::vec3 normal = glm::normalize(glm::cross(c[1] - c[0], c[2] - c[0]));
+                bool crowded = false;
+                for (const glm::vec3& s : spots) {
+                    if (glm::distance(s, point) < min_distance) {
+                        crowded = true;
+                        break;
+                    }
+                }
+                if (crowded) continue;
+                if (uncovered_only) {
+                    const glm::vec3 from(point.x, point.y, std::max(top, point.z + 1.0f));
+                    const std::optional<ops::SceneHit> first = everything.cast(from, glm::vec3(0, 0, -1), kFar);
+                    if (!first || first->object != target_id || std::abs(first->point.z - point.z) > tolerance * 10.0f) {
+                        if (first && first->object != target_id) ++covered_by[first->object];
+                        continue;
+                    }
+                }
+                // Turn and size it, then stand its bottom on the spot.
+                Transform shape;
+                shape.rotation = source.transform.rotation;
+                shape.scale = source.transform.scale * size;
+                const glm::mat4 turned = glm::rotate(glm::mat4(1.0f), glm::radians(yaw), glm::vec3(0, 0, 1)) * shape.matrix();
+                float bottom = kInfinity;
+                for (int k = 0; k < 8; ++k) {
+                    const glm::vec3 corner((k & 1) ? local.max.x : local.min.x, (k & 2) ? local.max.y : local.min.y, (k & 4) ? local.max.z : local.min.z);
+                    bottom = std::min(bottom, glm::vec3(turned * glm::vec4(corner, 1.0f)).z);
+                }
+                const glm::vec3 up = align ? normal : glm::vec3(0, 0, 1);
+                const glm::mat4 world = glm::translate(glm::mat4(1.0f), point - up * bottom) *
+                                        (align ? rotation_between(glm::vec3(0, 0, 1), normal) : glm::mat4(1.0f)) * turned;
+                Bounds box;
+                for (int k = 0; k < 8; ++k) {
+                    const glm::vec3 corner((k & 1) ? local.max.x : local.min.x, (k & 2) ? local.max.y : local.min.y, (k & 4) ? local.max.z : local.min.z);
+                    box.expand(glm::vec3(world * glm::vec4(corner, 1.0f)));
+                }
+                {
+                    // Held up under its footprint, not hanging over an edge or perched on a rim: the
+                    // surface under points around it must lie near the spot's height.
+                    const glm::vec3 extent = box.size();
+                    const float reach = 0.5f * std::max({extent.x, extent.y, extent.z});
+                    bool held = true;
+                    for (const glm::vec2 corner : {glm::vec2(-0.35f, -0.35f), glm::vec2(0.35f, -0.35f), glm::vec2(-0.35f, 0.35f), glm::vec2(0.35f, 0.35f)}) {
+                        const glm::vec3 from(point.x + corner.x * extent.x, point.y + corner.y * extent.y, point.z + reach);
+                        const std::optional<ops::SceneHit> under = everything.cast(from, glm::vec3(0, 0, -1), 2.0f * reach);
+                        if (!under) {
+                            held = false;
+                            break;
+                        }
+                    }
+                    if (!held) {
+                        ++unsupported;
+                        continue;
+                    }
+                }
+                if (avoid_objects) {
+                    // Shrunk a little, so resting on the target or touching is not running into things.
+                    const glm::vec3 margin = box.size() * 0.02f;
+                    box.min += margin;
+                    box.max -= margin;
+                    bool blocked = false;
+                    for (std::size_t k = 0; k < obstacles.size(); ++k) {
+                        const Bounds& other = obstacles[k];
+                        if (glm::all(glm::lessThan(box.min, other.max)) && glm::all(glm::greaterThan(box.max, other.min))) {
+                            blocked = true;
+                            ++blocked_by[obstacle_ids[k]];
+                            break;
+                        }
+                    }
+                    // Anything to avoid under or inside the copy's footprint, down to a little below
+                    // its base (what it would stand on or overhang), looked for with vertical rays.
+                    if (!blocked && !obstacle_shapes.empty()) {
+                        const float below = std::clamp(0.25f * box.size().z, 0.1f, 2.0f);
+                        const float bottom = box.min.z - below;
+                        for (int i = 0; i < 6 && !blocked; ++i) {  // edges included
+                            for (int j = 0; j < 6 && !blocked; ++j) {
+                                const glm::vec3 from(box.min.x + (box.max.x - box.min.x) * static_cast<float>(i) / 5.0f,
+                                                     box.min.y + (box.max.y - box.min.y) * static_cast<float>(j) / 5.0f,
+                                                     box.max.z);
+                                if (const auto hit = obstacle_shapes.cast(from, glm::vec3(0.0f, 0.0f, -1.0f), from.z - bottom)) {
+                                    blocked = true;
+                                    ++blocked_by[hit->object];
+                                }
+                            }
+                        }
+                    }
+                    if (blocked) continue;
+                }
+                std::unordered_map<ObjectId, ObjectId> copied;  // source part -> its copy
+                ObjectId id = 0;
+                for (const Object& part : body) {
+                    Object copy = part;
+                    copy.visible = true;
+                    if (part.id == source_id) {
+                        copy.parent = group_id;
+                        copy.animation = {};
+                        copy.transform = transform_from_matrix(world);
+                    } else {
+                        copy.parent = copied.at(part.parent);  // keeps its place on the copy
+                    }
+                    const ObjectId new_id = scene.add(std::move(copy));
+                    copied[part.id] = new_id;
+                    if (part.id == source_id) id = new_id;
+                }
+                spots.push_back(point);
+                if (created.size() < 20) created.push_back(scene.find(id)->name);
+            }
+            if (hide_source) {
+                for (const ObjectId part_id : source_body) scene.find(part_id)->visible = false;
+            }
+            json result = {{"group", group_name}, {"placed", spots.size()}, {"requested", count}, {"first_copies", created}};
+            if (static_cast<int>(spots.size()) < count) {
+                // Name the objects that turned the most spots away.
+                const auto most = [&](const std::map<ObjectId, int>& counts) {
+                    std::vector<std::pair<int, ObjectId>> sorted;
+                    for (const auto& [id, n] : counts) sorted.push_back({n, id});
+                    std::sort(sorted.rbegin(), sorted.rend());
+                    std::string names;
+                    for (std::size_t k = 0; k < sorted.size() && k < 3; ++k) {
+                        names += (k == 0 ? "'" : ", '") + object_name(scene, sorted[k].second) + "'";
+                    }
+                    return names;
+                };
+                std::string why;
+                if (!covered_by.empty()) {
+                    why += "; spots were covered by " + most(covered_by) + " (uncovered_only false places copies under them)";
+                }
+                if (unsupported > 0) why += "; some spots were too near an edge or rim to hold a copy";
+                if (!blocked_by.empty()) {
+                    why += "; copies would run into " + most(blocked_by) + " (avoid_objects false or a list of names allows overlaps)";
+                }
+                result["warnings"] = json::array({"only " + std::to_string(spots.size()) + " of " + std::to_string(count) +
+                                                  " copies fit: lower min_distance or count, or raise max_slope" + why});
+            }
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "raycast";
+        c.description =
+            "Find the first surface along a line: what is below a point (the default direction is straight "
+            "down), how high the ground or a table is at a spot, whether a path is clear, what a camera looks "
+            "at. Returns the object, the point, the surface normal and the distance. The ground plane z = 0 "
+            "counts where the line meets nothing else, unless 'ground' is false.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "origin": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Start point [x, y, z]."},
+                "direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Direction [x, y, z]. Default [0, 0, -1]."},
+                "to": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Instead of a direction: look toward this point, and no farther."},
+                "ignore": {"type": "array", "items": {"type": "string"}, "description": "Objects (and their children) to look through."},
+                "ground": {"type": "boolean", "description": "The ground plane z = 0 counts where the line meets nothing else. Default true."}
+            },
+            "required": ["origin"],
+            "additionalProperties": false
+        })");
+        c.read_only = true;
+        c.run = [](Scene& scene, const json& args) {
+            ops::evaluate_modifiers(scene);
+            const glm::vec3 origin = *optional_vec3(args, "origin");
+            if (args.contains("to") && args.contains("direction")) throw std::invalid_argument("give 'direction' or 'to', not both");
+            glm::vec3 direction = optional_vec3(args, "direction").value_or(glm::vec3(0, 0, -1));
+            float max_distance = kFar;
+            if (auto to = optional_vec3(args, "to")) {
+                direction = *to - origin;
+                max_distance = glm::length(direction);
+            }
+            if (!(glm::length(direction) > 1e-9f)) throw std::invalid_argument("the direction must not be zero");
+            direction = glm::normalize(direction);
+            std::unordered_set<ObjectId> skip;
+            if (args.contains("ignore")) {
+                for (const std::string& name : required_names(args, "ignore")) {
+                    for (const ObjectId id : ops::with_descendants(scene, require_object(scene, name).id)) skip.insert(id);
+                }
+            }
+            const ops::SceneGeometry geometry(scene, [&](const Object& o) { return skip.count(o.id) == 0; });
+            std::optional<ops::SceneHit> hit = geometry.cast(origin, direction, max_distance);
+            bool on_ground = false;
+            if (boolean(args, "ground", true) && std::abs(direction.z) > 1e-9f) {
+                const float t = -origin.z / direction.z;
+                // Only where nothing else is in the way, so terrain that dips below z = 0 is found.
+                if (t >= 0.0f && t <= max_distance && !hit) {
+                    hit = ops::SceneHit{0, origin + direction * t, glm::vec3(0, 0, origin.z >= 0.0f ? 1.0f : -1.0f), t, true};
+                    on_ground = true;
+                }
+            }
+            if (!hit) return CommandResult::success({{"hit", false}});
+            json result = {{"hit", true},
+                           {"point", to_json(hit->point)},
+                           {"normal", to_json(hit->normal)},
+                           {"distance", rounded(hit->distance)}};
+            if (on_ground) {
+                result["ground"] = true;
+            } else {
+                result["object"] = object_name(scene, hit->object);
+                if (!hit->front) result["from_inside"] = true;
+            }
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "measure";
+        c.description =
+            "Measure between two objects (each with its children) by their bounding boxes: the gap along each "
+            "world axis (negative where they overlap), the shortest distance between the boxes (0 when they "
+            "touch or overlap), and the distance between their centers. Use it to check clearances and "
+            "whether things touch or float.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "from": {"type": "string", "description": "First object."},
+                "to": {"type": "string", "description": "Second object."}
+            },
+            "required": ["from", "to"],
+            "additionalProperties": false
+        })");
+        c.read_only = true;
+        c.run = [](Scene& scene, const json& args) {
+            ops::evaluate_modifiers(scene);
+            const Object& a = require_object(scene, required_string(args, "from"));
+            const Object& b = require_object(scene, required_string(args, "to"));
+            const Bounds ba = body_bounds(scene, a), bb = body_bounds(scene, b);
+            glm::vec3 gap;
+            for (int axis = 0; axis < 3; ++axis) gap[axis] = std::max(ba.min[axis] - bb.max[axis], bb.min[axis] - ba.max[axis]);
+            const float distance = glm::length(glm::max(gap, glm::vec3(0.0f)));
+            const float touch = 1e-3f;
+            const bool overlap = gap.x < -touch && gap.y < -touch && gap.z < -touch;
+            json result = {{"from", a.name},
+                           {"to", b.name},
+                           {"gap", json::array({rounded(gap.x), rounded(gap.y), rounded(gap.z)})},
+                           {"distance", rounded(distance)},
+                           {"center_distance", rounded(glm::distance(ba.center(), bb.center()))},
+                           {"boxes_overlap", overlap}};
+            // A plain-words summary of how they sit vertically, the most common question.
+            if (gap.x < touch && gap.y < touch) {
+                if (std::abs(ba.min.z - bb.max.z) <= touch) {
+                    result["relation"] = "'" + a.name + "' sits on top of '" + b.name + "'";
+                } else if (std::abs(bb.min.z - ba.max.z) <= touch) {
+                    result["relation"] = "'" + b.name + "' sits on top of '" + a.name + "'";
+                } else if (ba.min.z > bb.max.z) {
+                    result["relation"] = "'" + a.name + "' floats " + meters(ba.min.z - bb.max.z) + " m above '" + b.name + "'";
+                } else if (bb.min.z > ba.max.z) {
+                    result["relation"] = "'" + b.name + "' floats " + meters(bb.min.z - ba.max.z) + " m above '" + a.name + "'";
+                }
+            }
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+}
+
+}  // namespace shapeword::detail

@@ -1,0 +1,652 @@
+#include "shapeword/io/scene_file.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include <glm/vec2.hpp>
+#include <nlohmann/json.hpp>
+
+#include "shapeword/io/image.hpp"
+#include "shapeword/io/png.hpp"
+
+namespace shapeword::io {
+namespace {
+
+using nlohmann::json;
+
+constexpr char kMagic[4] = {'S', 'W', 'S', 'C'};
+constexpr std::size_t kMaxObjects = 100'000;
+constexpr std::size_t kMaxModifiers = 64;
+constexpr std::size_t kMaxKeys = 10'000;
+constexpr std::size_t kMaxNameLength = 1024;
+
+// ---- writing ----
+
+json vec3_json(const glm::vec3& v) {
+    return json::array({v.x, v.y, v.z});
+}
+
+class BinaryWriter {
+public:
+    template <typename T>
+    json add(const std::vector<T>& values) {
+        while (bytes_.size() % 4 != 0) bytes_.push_back(0);
+        const std::size_t offset = bytes_.size();
+        const auto* data = reinterpret_cast<const std::uint8_t*>(values.data());
+        bytes_.insert(bytes_.end(), data, data + values.size() * sizeof(T));
+        return {{"offset", offset}, {"count", values.size()}};
+    }
+    std::vector<std::uint8_t>& bytes() { return bytes_; }
+
+private:
+    std::vector<std::uint8_t> bytes_;
+};
+
+json keys_json(const std::vector<Keyframe>& keys) {
+    json list = json::array();
+    for (const Keyframe& k : keys) {
+        list.push_back(json::array({k.time, k.value.x, k.value.y, k.value.z, to_string(k.interpolation)}));
+    }
+    return list;
+}
+
+json modifier_json(const Modifier& m, const std::map<ObjectId, std::size_t>& object_index) {
+    json j = {{"name", m.name}, {"type", to_string(m.type)}, {"enabled", m.enabled}};
+    switch (m.type) {
+        case ModifierType::Array:
+            j["count"] = m.count;
+            j["offset"] = vec3_json(m.offset);
+            break;
+        case ModifierType::Mirror:
+            j["axes"] = json::array({m.axes[0], m.axes[1], m.axes[2]});
+            j["center"] = vec3_json(m.center);
+            break;
+        case ModifierType::Bevel:
+            j["width"] = m.width;
+            j["segments"] = m.segments;
+            j["angle"] = m.angle;
+            break;
+        case ModifierType::Subdivision:
+            j["levels"] = m.levels;
+            break;
+        case ModifierType::Bend:
+        case ModifierType::Twist:
+        case ModifierType::Taper:
+            j["axis"] = m.deform_axis;
+            j["angle"] = m.deform_angle;
+            j["toward"] = m.bend_toward;
+            j["factor"] = m.taper;
+            break;
+        case ModifierType::Displace:
+            j["strength"] = m.strength;
+            j["size"] = m.noise_size;
+            j["seed"] = m.seed;
+            break;
+        case ModifierType::Solidify:
+            j["thickness"] = m.thickness;
+            break;
+        case ModifierType::UvProject:
+            j["projection"] = m.uv_projection;
+            j["axis"] = m.deform_axis;
+            j["tile_size"] = m.uv_tile;
+            break;
+        case ModifierType::Conform:
+            j["direction"] = vec3_json(m.direction);
+            j["gap"] = m.gap;
+            [[fallthrough]];
+        case ModifierType::Boolean: {
+            j["operation"] = to_string(m.operation);
+            const auto it = object_index.find(m.tool);
+            j["tool"] = it == object_index.end() ? json(nullptr) : json(it->second);
+            break;
+        }
+    }
+    return j;
+}
+
+void put_u32(std::vector<std::uint8_t>& out, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+}
+
+void put_u64(std::vector<std::uint8_t>& out, std::uint64_t v) {
+    for (int i = 0; i < 8; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+}
+
+// ---- reading ----
+
+[[noreturn]] void bad(const std::string& message) {
+    throw std::invalid_argument("not a valid Shapeword scene file: " + message);
+}
+
+const json& field(const json& object, const char* key) {
+    if (!object.is_object() || !object.contains(key)) bad(std::string("'") + key + "' is missing");
+    return object.at(key);
+}
+
+float number(const json& value, const std::string& what, float low = -1e30f, float high = 1e30f) {
+    if (!value.is_number()) bad(what + " must be a number");
+    const double v = value.get<double>();
+    if (!std::isfinite(v) || v < low || v > high) bad(what + " is out of range");
+    return static_cast<float>(v);
+}
+
+float number_field(const json& object, const char* key, float low = -1e30f, float high = 1e30f) {
+    return number(field(object, key), key, low, high);
+}
+
+int integer_field(const json& object, const char* key, int low, int high) {
+    const json& value = field(object, key);
+    if (!value.is_number_integer()) bad(std::string("'") + key + "' must be a whole number");
+    const auto v = value.get<std::int64_t>();
+    if (v < low || v > high) bad(std::string("'") + key + "' is out of range");
+    return static_cast<int>(v);
+}
+
+bool bool_field(const json& object, const char* key) {
+    const json& value = field(object, key);
+    if (!value.is_boolean()) bad(std::string("'") + key + "' must be true or false");
+    return value.get<bool>();
+}
+
+std::string string_field(const json& object, const char* key) {
+    const json& value = field(object, key);
+    if (!value.is_string()) bad(std::string("'") + key + "' must be text");
+    std::string text = value.get<std::string>();
+    if (text.size() > kMaxNameLength) bad(std::string("'") + key + "' is too long");
+    return text;
+}
+
+glm::vec3 vec3_field(const json& object, const char* key) {
+    const json& value = field(object, key);
+    if (!value.is_array() || value.size() != 3) bad(std::string("'") + key + "' must be [x, y, z]");
+    return {number(value[0], key), number(value[1], key), number(value[2], key)};
+}
+
+std::size_t index_field(const json& value, std::size_t count, const char* what) {
+    if (!value.is_number_unsigned() || value.get<std::uint64_t>() >= count) bad(std::string(what) + " index is out of range");
+    return static_cast<std::size_t>(value.get<std::uint64_t>());
+}
+
+// Reads a name given by to_string() for one of `values`.
+template <typename E, std::size_t N>
+E enum_field(const json& object, const char* key, const E (&values)[N]) {
+    const std::string text = string_field(object, key);
+    for (const E value : values) {
+        if (text == to_string(value)) return value;
+    }
+    bad(std::string("'") + key + "' has an unknown value \"" + text + "\"");
+}
+
+class BinaryReader {
+public:
+    explicit BinaryReader(const std::uint8_t* data, std::size_t size) : data_(data), size_(size) {}
+
+    template <typename T>
+    std::vector<T> read(const json& range, const char* what) const {
+        const std::uint64_t offset = field(range, "offset").is_number_unsigned() ? range.at("offset").get<std::uint64_t>() : ~0ull;
+        const std::uint64_t count = field(range, "count").is_number_unsigned() ? range.at("count").get<std::uint64_t>() : ~0ull;
+        if (offset > size_ || count > (size_ - offset) / sizeof(T)) bad(std::string(what) + " lies outside the file");
+        std::vector<T> values(static_cast<std::size_t>(count));
+        if (count > 0) std::memcpy(values.data(), data_ + offset, static_cast<std::size_t>(count) * sizeof(T));
+        return values;
+    }
+
+private:
+    const std::uint8_t* data_;
+    std::size_t size_;
+};
+
+std::vector<Keyframe> read_keys(const json& list, const char* channel) {
+    if (!list.is_array()) bad(std::string("animation '") + channel + "' must be a list");
+    if (list.size() > kMaxKeys) bad(std::string("animation '") + channel + "' has too many keys");
+    constexpr Interpolation kInterpolations[] = {Interpolation::Smooth, Interpolation::Linear, Interpolation::Step,
+                                                  Interpolation::EaseIn, Interpolation::EaseOut};
+    std::vector<Keyframe> keys;
+    for (const json& k : list) {
+        if (!k.is_array() || k.size() != 5 || !k[4].is_string()) bad("a keyframe must be [time, x, y, z, interpolation]");
+        Keyframe key;
+        key.time = number(k[0], "keyframe time", 0.0f, 3600.0f);
+        key.value = {number(k[1], "keyframe value"), number(k[2], "keyframe value"), number(k[3], "keyframe value")};
+        key.interpolation = enum_field(json{{"interpolation", k[4]}}, "interpolation", kInterpolations);
+        set_keyframe(keys, key);
+    }
+    return keys;
+}
+
+}  // namespace
+
+std::vector<std::uint8_t> save_scene(const Scene& scene, const std::string& generator) {
+    BinaryWriter binary;
+    std::map<const Mesh*, std::size_t> mesh_index;
+    std::map<const Image*, std::size_t> image_index;
+    std::map<ObjectId, std::size_t> object_index;
+    json meshes = json::array();
+    json images = json::array();
+    json objects = json::array();
+
+    for (std::size_t i = 0; i < scene.objects().size(); ++i) object_index.emplace(scene.objects()[i].id, i);
+
+    for (const Object& o : scene.objects()) {
+        json object = {{"name", o.name},
+                       {"kind", o.kind},
+                       {"type", to_string(o.type)},
+                       {"visible", o.visible},
+                       {"collection", o.collection},
+                       {"location", vec3_json(o.transform.translation)},
+                       {"rotation", vec3_json(o.transform.rotation)},
+                       {"scale", vec3_json(o.transform.scale)}};
+        if (const auto parent = object_index.find(o.parent); o.parent != 0 && parent != object_index.end()) {
+            object["parent"] = parent->second;
+        }
+        if (o.mesh) {
+            auto it = mesh_index.find(o.mesh.get());
+            if (it == mesh_index.end()) {
+                json mesh = {{"positions", binary.add(o.mesh->positions)},
+                             {"normals", binary.add(o.mesh->normals)},
+                             {"indices", binary.add(o.mesh->indices)}};
+                if (!o.mesh->uvs.empty()) mesh["uvs"] = binary.add(o.mesh->uvs);
+                meshes.push_back(std::move(mesh));
+                it = mesh_index.emplace(o.mesh.get(), meshes.size() - 1).first;
+            }
+            object["mesh"] = it->second;
+        }
+        const Material& m = o.material;
+        json material = {{"base_color", vec3_json(m.base_color)},
+                         {"roughness", m.roughness},
+                         {"metallic", m.metallic},
+                         {"pattern", to_string(m.pattern)},
+                         {"pattern_color", vec3_json(m.pattern_color)},
+                         {"pattern_scale", m.pattern_scale},
+                         {"image_mapping", to_string(m.image_mapping)},
+                         {"image_scale", m.image_scale},
+                         {"emission", vec3_json(m.emission)},
+                         {"emission_strength", m.emission_strength},
+                         {"transmission", m.transmission},
+                         {"ior", m.ior},
+                         {"flat_shading", m.flat_shading},
+                         {"bump", m.bump},
+                         {"subsurface", m.subsurface},
+                         {"subsurface_radius", m.subsurface_radius}};
+        if (m.image) {
+            auto it = image_index.find(m.image.get());
+            if (it == image_index.end()) {
+                // The original file when there is one, so nothing is lost to re-encoding.
+                const std::vector<std::uint8_t> file =
+                    m.image->encoded.empty() ? encode_png_rgba(m.image->width, m.image->height, m.image->rgba.data())
+                                             : m.image->encoded;
+                images.push_back({{"file", binary.add(file)}, {"source", m.image->source}});
+                it = image_index.emplace(m.image.get(), images.size() - 1).first;
+            }
+            material["image"] = it->second;
+        }
+        object["material"] = std::move(material);
+        if (o.type == ObjectType::Light) {
+            object["light"] = {{"type", to_string(o.light.type)},
+                               {"color", vec3_json(o.light.color)},
+                               {"power", o.light.power},
+                               {"spot_size", o.light.spot_size},
+                               {"spot_blend", o.light.spot_blend},
+                               {"size_x", o.light.size_x},
+                               {"size_y", o.light.size_y}};
+        } else if (o.type == ObjectType::Camera) {
+            object["camera"] = {{"lens", o.camera.lens}, {"clip_start", o.camera.clip_start}, {"clip_end", o.camera.clip_end},
+                                {"fstop", o.camera.fstop}, {"focus_distance", o.camera.focus_distance}};
+            if (auto it = object_index.find(o.camera.focus_object); o.camera.focus_object != 0 && it != object_index.end()) {
+                object["camera"]["focus_object"] = it->second;
+            }
+        }
+        json modifiers = json::array();
+        for (const Modifier& modifier : o.modifiers) modifiers.push_back(modifier_json(modifier, object_index));
+        object["modifiers"] = std::move(modifiers);
+        object["animation"] = {{"location", keys_json(o.animation.location)},
+                               {"rotation", keys_json(o.animation.rotation)},
+                               {"scale", keys_json(o.animation.scale)}};
+        objects.push_back(std::move(object));
+    }
+
+    const Environment& e = scene.environment();
+    json document = {
+        {"format", "shapeword-scene"},
+        {"generator", generator},
+        {"time", scene.time()},
+        {"environment",
+         {{"background", vec3_json(e.background)},
+          {"sun_direction", vec3_json(e.sun_direction)},
+          {"sun_color", vec3_json(e.sun_color)},
+          {"sun_strength", e.sun_strength},
+          {"ambient", e.ambient},
+          {"shadows", e.shadows},
+          {"sky", to_string(e.sky)},
+          {"sky_rotation", e.sky_rotation},
+          {"show_sky", e.show_sky},
+          {"fog", e.fog},
+          {"fog_color", vec3_json(e.fog_color)},
+          {"exposure", e.exposure},
+          {"view_transform", to_string(e.view_transform)}}},
+        {"meshes", meshes},
+        {"images", images},
+        {"objects", objects},
+    };
+    if (const Object* camera = scene.active_camera()) document["active_camera"] = object_index.at(camera->id);
+    if (e.sky_image && !e.sky_image->encoded.empty()) {
+        document["environment"]["sky_image"] = {{"file", binary.add(e.sky_image->encoded)}, {"source", e.sky_image->source}};
+    }
+
+    const std::string text = document.dump(-1, ' ', false, json::error_handler_t::replace);
+    std::vector<std::uint8_t> out(kMagic, kMagic + 4);
+    put_u32(out, kSceneFormatVersion);
+    put_u64(out, text.size());
+    out.insert(out.end(), text.begin(), text.end());
+    put_u64(out, binary.bytes().size());
+    out.insert(out.end(), binary.bytes().begin(), binary.bytes().end());
+    return out;
+}
+
+namespace {
+
+LoadedScene read_scene(const std::vector<std::uint8_t>& file) {
+    const auto u32_at = [&file](std::size_t at) {
+        std::uint32_t v = 0;
+        for (int i = 0; i < 4; ++i) v |= static_cast<std::uint32_t>(file[at + i]) << (8 * i);
+        return v;
+    };
+    const auto u64_at = [&file](std::size_t at) {
+        std::uint64_t v = 0;
+        for (int i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(file[at + i]) << (8 * i);
+        return v;
+    };
+    if (file.size() > kMaxSceneFileBytes) bad("it is larger than 1 GB");
+    if (file.size() < 16 || std::memcmp(file.data(), kMagic, 4) != 0) {
+        throw std::invalid_argument("not a Shapeword scene file (.shapeword)");
+    }
+    const std::uint32_t version = u32_at(4);
+    if (version > kSceneFormatVersion) {
+        throw std::invalid_argument("this scene file was saved by a newer Shapeword (format " + std::to_string(version) +
+                                    "); update Shapeword to open it");
+    }
+    if (version == 0) bad("unknown format version 0");
+    const std::uint64_t json_length = u64_at(8);
+    if (json_length > file.size() - 16) bad("the description is cut off");
+    const std::size_t binary_header = 16 + static_cast<std::size_t>(json_length);
+    if (file.size() - binary_header < 8) bad("the data part is missing");
+    const std::uint64_t binary_length = u64_at(binary_header);
+    if (binary_length != file.size() - binary_header - 8) bad("the data part has the wrong length");
+    const BinaryReader binary(file.data() + binary_header + 8, static_cast<std::size_t>(binary_length));
+
+    json document;
+    try {
+        document = json::parse(file.begin() + 16, file.begin() + static_cast<std::ptrdiff_t>(binary_header));
+    } catch (const json::exception&) {
+        bad("the description is not valid JSON");
+    }
+    if (!document.is_object() || document.value("format", std::string()) != "shapeword-scene") bad("wrong format name");
+
+    LoadedScene result;
+    Scene& scene = result.scene;
+
+    // Meshes.
+    std::vector<std::shared_ptr<const Mesh>> meshes;
+    const json& mesh_list = field(document, "meshes");
+    if (!mesh_list.is_array()) bad("'meshes' must be a list");
+    for (const json& m : mesh_list) {
+        auto mesh = std::make_shared<Mesh>();
+        mesh->positions = binary.read<glm::vec3>(field(m, "positions"), "mesh positions");
+        mesh->normals = binary.read<glm::vec3>(field(m, "normals"), "mesh normals");
+        mesh->indices = binary.read<std::uint32_t>(field(m, "indices"), "mesh indices");
+        if (m.contains("uvs")) mesh->uvs = binary.read<glm::vec2>(m.at("uvs"), "mesh uvs");
+        for (const glm::vec3& p : mesh->positions) {
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) bad("a mesh has an invalid position");
+        }
+        if (const std::string problem = mesh->validate(); !problem.empty()) bad("a mesh is broken: " + problem);
+        meshes.push_back(std::move(mesh));
+    }
+
+    // Images: decoded with the same checks as image files.
+    std::vector<std::shared_ptr<const Image>> images;
+    const json& image_list = field(document, "images");
+    if (!image_list.is_array()) bad("'images' must be a list");
+    for (const json& i : image_list) {
+        const std::string source = string_field(i, "source");
+        try {
+            images.push_back(decode_image(binary.read<std::uint8_t>(field(i, "file"), "image"), source));
+        } catch (const std::invalid_argument& e) {
+            images.push_back(nullptr);
+            result.warnings.push_back("image '" + source + "' was left out: " + e.what());
+        }
+    }
+
+    // Objects.
+    const json& object_list = field(document, "objects");
+    if (!object_list.is_array()) bad("'objects' must be a list");
+    if (object_list.size() > kMaxObjects) bad("it has too many objects");
+    constexpr ObjectType kObjectTypes[] = {ObjectType::Mesh, ObjectType::Light, ObjectType::Camera};
+    constexpr LightType kLightTypes[] = {LightType::Point, LightType::Spot, LightType::Area};
+    constexpr Pattern kPatterns[] = {Pattern::None,   Pattern::Checker, Pattern::Stripes, Pattern::Bricks,
+                                     Pattern::Wood,   Pattern::Marble,  Pattern::Noise,   Pattern::Tiles};
+    constexpr ImageMapping kMappings[] = {ImageMapping::Tile, ImageMapping::Fit, ImageMapping::UV};
+    constexpr ModifierType kModifierTypes[] = {ModifierType::Array, ModifierType::Mirror, ModifierType::Bevel,
+                                               ModifierType::Boolean, ModifierType::Subdivision, ModifierType::Bend,
+                                               ModifierType::Twist,   ModifierType::Taper,       ModifierType::Displace,
+                                               ModifierType::Solidify, ModifierType::UvProject, ModifierType::Conform};
+    constexpr BooleanMode kBooleanModes[] = {BooleanMode::Union, BooleanMode::Difference, BooleanMode::Intersect};
+
+    std::vector<ObjectId> ids;
+    std::vector<std::size_t> parent_indices;  // SIZE_MAX for none
+    std::vector<std::vector<std::size_t>> tool_indices;  // per object, per modifier; SIZE_MAX for none
+    std::vector<std::size_t> focus_indices;              // per object: what a camera focuses on; SIZE_MAX for none
+    for (const json& j : object_list) {
+        Object o;
+        o.name = string_field(j, "name");
+        if (o.name.empty()) bad("an object has no name");
+        o.kind = string_field(j, "kind");
+        o.type = enum_field(j, "type", kObjectTypes);
+        o.visible = bool_field(j, "visible");
+        if (j.contains("collection")) o.collection = string_field(j, "collection");  // added later: optional
+        o.transform.translation = vec3_field(j, "location");
+        o.transform.rotation = vec3_field(j, "rotation");
+        o.transform.scale = vec3_field(j, "scale");
+        if (j.contains("mesh")) o.mesh = meshes[index_field(j.at("mesh"), meshes.size(), "mesh")];
+        // A mesh object without a mesh is an empty that groups others (a scatter group).
+
+        const json& m = field(j, "material");
+        o.material.base_color = vec3_field(m, "base_color");
+        o.material.roughness = number_field(m, "roughness", 0.0f, 1.0f);
+        o.material.metallic = number_field(m, "metallic", 0.0f, 1.0f);
+        o.material.pattern = enum_field(m, "pattern", kPatterns);
+        o.material.pattern_color = vec3_field(m, "pattern_color");
+        o.material.pattern_scale = number_field(m, "pattern_scale", 1e-6f, 1e6f);
+        o.material.image_mapping = enum_field(m, "image_mapping", kMappings);
+        o.material.image_scale = number_field(m, "image_scale", 1e-6f, 1e6f);
+        // Added after the first files were written: optional.
+        if (m.contains("emission")) o.material.emission = vec3_field(m, "emission");
+        if (m.contains("emission_strength")) o.material.emission_strength = number_field(m, "emission_strength", 0.0f, 1000.0f);
+        if (m.contains("transmission")) o.material.transmission = number_field(m, "transmission", 0.0f, 1.0f);
+        if (m.contains("ior")) o.material.ior = number_field(m, "ior", 1.0f, 3.0f);
+        if (m.contains("flat_shading")) {
+            if (!m.at("flat_shading").is_boolean()) bad("'flat_shading' must be true or false");
+            o.material.flat_shading = m.at("flat_shading").get<bool>();
+        }
+        if (m.contains("bump")) o.material.bump = number_field(m, "bump", 0.0f, 0.1f);
+        if (m.contains("subsurface")) o.material.subsurface = number_field(m, "subsurface", 0.0f, 1.0f);
+        if (m.contains("subsurface_radius")) o.material.subsurface_radius = number_field(m, "subsurface_radius", 0.0001f, 10.0f);
+        if (m.contains("image")) o.material.image = images[index_field(m.at("image"), images.size(), "image")];
+
+        std::size_t focus = SIZE_MAX;  // what a camera focuses on
+        if (o.type == ObjectType::Light) {
+            const json& l = field(j, "light");
+            o.light.type = enum_field(l, "type", kLightTypes);
+            o.light.color = vec3_field(l, "color");
+            o.light.power = number_field(l, "power", 0.0f, 1e7f);
+            o.light.spot_size = number_field(l, "spot_size", 1.0f, 180.0f);
+            o.light.spot_blend = number_field(l, "spot_blend", 0.0f, 1.0f);
+            if (l.contains("size_x")) o.light.size_x = number_field(l, "size_x", 0.001f, 1000.0f);  // added later: optional
+            if (l.contains("size_y")) o.light.size_y = number_field(l, "size_y", 0.001f, 1000.0f);
+        } else if (o.type == ObjectType::Camera) {
+            const json& c = field(j, "camera");
+            o.camera.lens = number_field(c, "lens", 1.0f, 5000.0f);
+            o.camera.clip_start = number_field(c, "clip_start", 0.0001f, 1e6f);
+            o.camera.clip_end = number_field(c, "clip_end", 0.001f, 1e7f);
+            if (o.camera.clip_start >= o.camera.clip_end) bad("a camera's clip_start is not below clip_end");
+            // Added after the first files were written: optional.
+            if (c.contains("fstop")) o.camera.fstop = number_field(c, "fstop", 0.0f, 128.0f);
+            if (c.contains("focus_distance")) o.camera.focus_distance = number_field(c, "focus_distance", 0.0f, 1e7f);
+            focus = c.contains("focus_object") ? index_field(c.at("focus_object"), object_list.size(), "focus object") : SIZE_MAX;
+        }
+        focus_indices.push_back(focus);
+
+        const json& modifier_list = field(j, "modifiers");
+        if (!modifier_list.is_array() || modifier_list.size() > kMaxModifiers) bad("'modifiers' must be a short list");
+        std::vector<std::size_t> tools;
+        for (const json& mj : modifier_list) {
+            Modifier mod;
+            mod.name = string_field(mj, "name");
+            mod.type = enum_field(mj, "type", kModifierTypes);
+            mod.enabled = bool_field(mj, "enabled");
+            std::size_t tool = SIZE_MAX;
+            switch (mod.type) {
+                case ModifierType::Array:
+                    mod.count = integer_field(mj, "count", 2, 1000);
+                    mod.offset = vec3_field(mj, "offset");
+                    break;
+                case ModifierType::Mirror: {
+                    const json& axes = field(mj, "axes");
+                    if (!axes.is_array() || axes.size() != 3) bad("mirror 'axes' must be three true/false values");
+                    for (std::size_t a = 0; a < 3; ++a) {
+                        if (!axes[a].is_boolean()) bad("mirror 'axes' must be three true/false values");
+                        mod.axes[a] = axes[a].get<bool>();
+                    }
+                    mod.center = vec3_field(mj, "center");
+                    break;
+                }
+                case ModifierType::Bevel:
+                    mod.width = number_field(mj, "width", 1e-6f, 1e6f);
+                    mod.segments = integer_field(mj, "segments", 1, 32);
+                    mod.angle = number_field(mj, "angle", 1.0f, 179.0f);
+                    break;
+                case ModifierType::Subdivision:
+                    mod.levels = integer_field(mj, "levels", 1, 5);
+                    break;
+                case ModifierType::Bend:
+                case ModifierType::Twist:
+                case ModifierType::Taper:
+                    mod.deform_axis = integer_field(mj, "axis", 0, 2);
+                    mod.deform_angle = number_field(mj, "angle", -3600.0f, 3600.0f);
+                    mod.bend_toward = integer_field(mj, "toward", 0, 2);
+                    mod.taper = number_field(mj, "factor", 0.0f, 100.0f);
+                    if (mod.type == ModifierType::Bend && mod.bend_toward == mod.deform_axis) bad("a bend modifier bends toward its own axis");
+                    break;
+                case ModifierType::Displace:
+                    mod.strength = number_field(mj, "strength", -1e4f, 1e4f);
+                    mod.noise_size = number_field(mj, "size", 1e-6f, 1e6f);
+                    mod.seed = integer_field(mj, "seed", 0, 1000000000);
+                    break;
+                case ModifierType::Solidify:
+                    mod.thickness = number_field(mj, "thickness", 1e-6f, 1e6f);
+                    break;
+                case ModifierType::UvProject:
+                    mod.uv_projection = integer_field(mj, "projection", 0, 4);
+                    mod.deform_axis = integer_field(mj, "axis", 0, 2);
+                    mod.uv_tile = number_field(mj, "tile_size", 0.0f, 1e6f);
+                    break;
+                case ModifierType::Conform:
+                    mod.direction = vec3_field(mj, "direction");
+                    if (!(glm::length(mod.direction) > 1e-6f)) bad("a conform modifier has no direction");
+                    mod.gap = number_field(mj, "gap", -1e4f, 1e4f);
+                    [[fallthrough]];
+                case ModifierType::Boolean:
+                    mod.operation = enum_field(mj, "operation", kBooleanModes);
+                    if (!field(mj, "tool").is_null()) tool = index_field(mj.at("tool"), object_list.size(), "boolean tool");
+                    break;
+            }
+            o.modifiers.push_back(std::move(mod));
+            tools.push_back(tool);
+        }
+
+        const json& a = field(j, "animation");
+        o.animation.location = read_keys(field(a, "location"), "location");
+        o.animation.rotation = read_keys(field(a, "rotation"), "rotation");
+        o.animation.scale = read_keys(field(a, "scale"), "scale");
+
+        parent_indices.push_back(j.contains("parent") ? index_field(j.at("parent"), object_list.size(), "parent") : SIZE_MAX);
+        ids.push_back(scene.add(std::move(o)));
+        tool_indices.push_back(std::move(tools));
+    }
+    // Parents and boolean tools refer to objects by their place in the file; ids are new.
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (parent_indices[i] == SIZE_MAX) continue;
+        try {
+            scene.set_parent(ids[i], ids[parent_indices[i]], false);
+        } catch (const std::invalid_argument&) {
+            bad("its objects' parents form a loop");
+        }
+    }
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        Object& o = *scene.find(ids[i]);
+        for (std::size_t k = 0; k < o.modifiers.size(); ++k) {
+            const std::size_t tool = tool_indices[i][k];
+            o.modifiers[k].tool = tool == SIZE_MAX || tool == i ? 0 : ids[tool];
+        }
+        if (focus_indices[i] != SIZE_MAX && focus_indices[i] != i) o.camera.focus_object = ids[focus_indices[i]];
+    }
+
+    const json& e = field(document, "environment");
+    Environment& environment = scene.environment();
+    environment.background = vec3_field(e, "background");
+    environment.sun_direction = vec3_field(e, "sun_direction");
+    if (!(std::abs(environment.sun_direction.x) + std::abs(environment.sun_direction.y) + std::abs(environment.sun_direction.z) > 1e-6f)) {
+        bad("'sun_direction' must not be [0, 0, 0]");
+    }
+    environment.sun_color = vec3_field(e, "sun_color");
+    environment.sun_strength = number_field(e, "sun_strength", 0.0f, 100.0f);
+    environment.ambient = number_field(e, "ambient", 0.0f, 10.0f);
+    environment.shadows = bool_field(e, "shadows");
+    // The sky settings were added after the first files were written: optional.
+    if (e.contains("sky")) {
+        constexpr SkyMode kSkyModes[] = {SkyMode::Studio, SkyMode::Sky, SkyMode::Image};
+        environment.sky = enum_field(e, "sky", kSkyModes);
+    }
+    if (e.contains("sky_rotation")) environment.sky_rotation = number_field(e, "sky_rotation", -360.0f, 360.0f);
+    if (e.contains("show_sky")) environment.show_sky = bool_field(e, "show_sky");
+    if (e.contains("fog")) environment.fog = number_field(e, "fog", 0.0f, 10.0f);
+    if (e.contains("fog_color")) environment.fog_color = vec3_field(e, "fog_color");
+    if (e.contains("exposure")) environment.exposure = number_field(e, "exposure", -10.0f, 10.0f);
+    if (e.contains("view_transform")) {
+        constexpr ViewTransform kViews[] = {ViewTransform::Standard, ViewTransform::AgX};
+        environment.view_transform = enum_field(e, "view_transform", kViews);
+    }
+    if (e.contains("sky_image")) {
+        const json& i = e.at("sky_image");
+        const std::string source = string_field(i, "source");
+        try {
+            environment.sky_image = decode_sky_image(binary.read<std::uint8_t>(field(i, "file"), "sky image"), source);
+        } catch (const std::invalid_argument& error) {
+            result.warnings.push_back("sky picture '" + source + "' was left out: " + error.what());
+        }
+    }
+    if (environment.sky == SkyMode::Image && !environment.sky_image) environment.sky = SkyMode::Studio;
+    scene.set_time(number_field(document, "time", 0.0f, 3600.0f));
+    if (document.contains("active_camera")) {
+        const ObjectId camera = ids[index_field(document.at("active_camera"), ids.size(), "active camera")];
+        if (scene.find(camera)->type != ObjectType::Camera) bad("the active camera is not a camera");
+        scene.set_active_camera(camera);
+    }
+    return result;
+}
+
+}  // namespace
+
+LoadedScene load_scene(const std::vector<std::uint8_t>& file) {
+    try {
+        return read_scene(file);
+    } catch (const json::exception& e) {
+        // A field of the wrong JSON type somewhere the checks above did not look.
+        bad(std::string("a value has the wrong type (") + e.what() + ")");
+    }
+}
+
+}  // namespace shapeword::io

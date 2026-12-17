@@ -1,0 +1,21 @@
+add_library(shapeword_commands
+    src/animation_commands.cpp
+    src/args.cpp
+    src/command_processor.cpp
+    src/file_commands.cpp
+    src/generator_commands.cpp
+    src/layout_commands.cpp
+    src/render_commands.cpp
+    src/modeling_commands.cpp
+    src/lighting_commands.cpp
+    src/modifier_commands.cpp
+    src/scene_commands.cpp)
+add_library(shapeword::commands ALIAS shapeword_commands)
+
+target_include_directories(shapeword_commands
+    PUBLIC include
+    PRIVATE src)
+target_link_libraries(shapeword_commands
+    PUBLIC shapeword::core nlohmann_json::nlohmann_json
+    PRIVATE shapeword::ops shapeword::io shapeword::render)
+shapeword_configure_target(shapeword_commands)

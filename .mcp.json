@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "shapeword": {
+      "type": "stdio",
+      "command": "C:/Dev/ProjectB/build/release/app/shapeword.exe",
+      "args": ["--mcp"]
+    }
+  }
+}

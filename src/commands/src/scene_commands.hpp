@@ -1,0 +1,37 @@
+#pragma once
+
+namespace shapeword {
+class CommandProcessor;
+}
+
+namespace shapeword::detail {
+
+// Registers get_scene, create_primitive, set_transform, set_material, rename_object,
+// duplicate_object, delete_objects and clear_scene.
+void register_scene_commands(CommandProcessor& processor);
+
+// Registers create_extrusion, create_lathe, boolean, array_object, mirror_object, import_gltf and export_gltf.
+void register_modeling_commands(CommandProcessor& processor);
+
+// Registers add_modifier, set_modifier, remove_modifier, move_modifier, apply_modifiers and set_visibility.
+void register_modifier_commands(CommandProcessor& processor);
+
+// Registers create_light, set_light, create_camera, set_camera and set_environment.
+void register_lighting_commands(CommandProcessor& processor);
+
+// Registers set_keyframe, delete_keyframes and set_time.
+void register_animation_commands(CommandProcessor& processor);
+
+// Registers create_tree, create_rock, create_furniture and create_backdrop.
+void register_generator_commands(CommandProcessor& processor);
+
+// Registers save_scene and open_scene.
+void register_file_commands(CommandProcessor& processor);
+
+// Registers render_image.
+void register_render_commands(CommandProcessor& processor);
+
+// Registers place_on, align_objects, distribute_objects, scatter_objects, raycast and measure.
+void register_layout_commands(CommandProcessor& processor);
+
+}  // namespace shapeword::detail

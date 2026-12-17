@@ -1,0 +1,617 @@
+#include <cctype>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/mat3x3.hpp>
+#include <glm/mat4x4.hpp>
+
+#include "args.hpp"
+#include "scene_commands.hpp"
+#include "shapeword/commands/command_processor.hpp"
+#include "shapeword/io/fonts.hpp"
+#include "shapeword/io/gltf.hpp"
+#include "shapeword/ops/boolean.hpp"
+#include "shapeword/ops/mesh_tools.hpp"
+#include "shapeword/ops/primitives.hpp"
+#include "shapeword/ops/sweep.hpp"
+#include "shapeword/ops/text.hpp"
+
+namespace shapeword::detail {
+namespace {
+
+constexpr std::size_t kMaxVertices = 4'000'000;  // keeps one command from exhausting memory
+const glm::vec3 kDefaultColor(0.6038f);          // sRGB #cccccc, same as create_primitive
+
+json schema(const std::string& text) {
+    return json::parse(text);
+}
+
+// Object properties shared by commands that create an object.
+std::string creation_properties() {
+    return std::string(R"("name": {"type": "string", "description": "Object name."},)") + kMaterialProperties + "," +
+           kTransformProperties;
+}
+
+// centered: the shape was built at given points (a tube's path); its origin moves to the middle of
+// its bounds and the location makes up for it, so it stays where the points put it but turns,
+// scales and reports its location around its own middle rather than the world origin.
+CommandResult add_created(Scene& scene, Mesh mesh, const std::string& kind, const json& args, const char* fallback_name,
+                          bool centered = false) {
+    glm::vec3 center(0.0f);
+    if (centered) {
+        const Bounds bounds = mesh.bounds();
+        if (!bounds.empty) center = (bounds.min + bounds.max) * 0.5f;
+        for (glm::vec3& p : mesh.positions) p -= center;
+    }
+    Object object;
+    object.mesh = std::make_shared<const Mesh>(std::move(mesh));
+    object.kind = kind;
+    object.name = optional_string(args, "name").value_or(fallback_name);
+    if (object.name.empty()) {
+        throw std::invalid_argument("'name' must not be empty");
+    }
+    object.material.base_color = kDefaultColor;
+    apply_material_args(object.material, args);
+    apply_transform_args(object.transform, args);
+    object.transform.translation += glm::mat3(object.transform.matrix()) * center;
+    const ObjectId id = scene.add(std::move(object));
+    return CommandResult::success({{"created", describe(scene, *scene.find(id))}});
+}
+
+// The object's world matrix, refusing transforms that flatten it (scale 0), which cannot be inverted.
+glm::mat4 invertible_matrix(const Scene& scene, const Object& object) {
+    const glm::mat4 m = scene.world_matrix(object);
+    if (std::abs(glm::determinant(glm::mat3(m))) < 1e-12f) {
+        throw std::invalid_argument("'" + object.name + "' has a zero scale on some axis; give it a non-zero scale first");
+    }
+    return m;
+}
+
+int axis_index(const std::string& axis) {
+    if (axis == "x" || axis == "X") return 0;
+    if (axis == "y" || axis == "Y") return 1;
+    if (axis == "z" || axis == "Z") return 2;
+    throw std::invalid_argument("'axis' must be \"x\", \"y\" or \"z\"");
+}
+
+void replace_mesh(Object& object, Mesh mesh) {
+    if (mesh.vertex_count() > kMaxVertices) {
+        throw std::invalid_argument("the result would have " + std::to_string(mesh.vertex_count()) +
+                                    " vertices, more than the limit of " + std::to_string(kMaxVertices));
+    }
+    object.mesh = std::make_shared<const Mesh>(std::move(mesh));
+    object.kind = "mesh";
+}
+
+ops::BooleanOp boolean_op(const std::string& name) {
+    if (name == "union") return ops::BooleanOp::Union;
+    if (name == "difference") return ops::BooleanOp::Difference;
+    if (name == "intersect") return ops::BooleanOp::Intersection;
+    throw std::invalid_argument("'operation' must be \"union\", \"difference\" or \"intersect\"");
+}
+
+std::string utf8(const std::filesystem::path& path) {
+    const std::u8string text = path.u8string();
+    return std::string(text.begin(), text.end());
+}
+
+constexpr std::uintmax_t kMaxImportBytes = 512ull * 1024 * 1024;
+
+std::vector<std::uint8_t> read_file(const std::filesystem::path& path) {
+    std::error_code error;
+    const std::uintmax_t size = std::filesystem::file_size(path, error);
+    if (error) throw std::invalid_argument("cannot read '" + utf8(path) + "': " + error.message());
+    if (size > kMaxImportBytes) throw std::invalid_argument("'" + utf8(path) + "' is larger than 512 MB");
+    std::ifstream in(path, std::ios::binary);
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
+    if (!in) throw std::invalid_argument("cannot read '" + utf8(path) + "'");
+    return bytes;
+}
+
+std::string lower_extension(const std::filesystem::path& path) {
+    std::string extension = path.extension().string();
+    for (char& ch : extension) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return extension;
+}
+
+// Buffers a .gltf names must be plain relative files next to it (or in a subfolder): no absolute
+// paths, no "..", no URL schemes.
+std::filesystem::path buffer_path(const std::filesystem::path& folder, const std::string& uri) {
+    std::string decoded;
+    for (std::size_t i = 0; i < uri.size(); ++i) {
+        if (uri[i] == '%' && i + 2 < uri.size() && std::isxdigit(static_cast<unsigned char>(uri[i + 1])) &&
+            std::isxdigit(static_cast<unsigned char>(uri[i + 2]))) {
+            decoded.push_back(static_cast<char>(std::stoi(uri.substr(i + 1, 2), nullptr, 16)));
+            i += 2;
+        } else {
+            decoded.push_back(uri[i]);
+        }
+    }
+    const std::filesystem::path relative(std::u8string(decoded.begin(), decoded.end()));
+    bool safe = !decoded.empty() && decoded.find(':') == std::string::npos && relative.is_relative() && !relative.has_root_path();
+    for (const auto& part : relative) safe = safe && part != "..";
+    if (!safe) throw std::invalid_argument("the glTF file refers to '" + uri + "', which is outside its folder; only files next to it can be read");
+    return folder / relative;
+}
+
+std::filesystem::path export_path(const std::filesystem::path& directory, const std::string& text) {
+    if (text.empty()) {
+        throw std::invalid_argument("'path' must not be empty");
+    }
+    std::filesystem::path path(std::u8string(text.begin(), text.end()));
+    if (lower_extension(path) != ".glb") {
+        throw std::invalid_argument("'path' must end in .glb (binary glTF)");
+    }
+    if (path.is_relative()) {
+        path = directory / path;
+    }
+    return path.lexically_normal();
+}
+
+}  // namespace
+
+void register_modeling_commands(CommandProcessor& processor) {
+    {
+        CommandSpec c;
+        c.name = "create_extrusion";
+        c.description =
+            "Create a solid by extruding a flat outline straight up along Z, like a cookie cutter: use it for "
+            "custom profiles such as L-shaped walls, letters, gears, brackets or floor plans. The outline is a "
+            "list of [x, y] points in meters forming a simple polygon (it must not cross itself; either winding "
+            "works; do not repeat the first point at the end). The solid is centered on z = 0 in its own space, "
+            "so set the z location to half the height to rest it on the ground. Sharp corners stay crisp.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "points": {"type": "array", "minItems": 3,
+                           "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                           "description": "Outline as [[x, y], ...] in meters."},
+                "height": {"type": "number", "description": "Extrusion height along Z in meters."},)" +
+                                creation_properties() + R"(
+            },
+            "required": ["points", "height"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            const std::vector<glm::vec2> points = required_points(args, "points", 3);
+            const float height = *optional_number(args, "height");
+            return add_created(scene, ops::make_extrusion(points, height), "extrusion", args, "Extrusion");
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "create_lathe";
+        c.description =
+            "Create a round solid by spinning a profile 360 degrees around the Z axis, like a potter's wheel: use "
+            "it for vases, bottles, bowls, cups, lamp shades, chess pieces, columns and wheels. The profile is a "
+            "list of [radius, z] points in meters, ordered from bottom to top. Start and end on the axis "
+            "(radius 0) for a closed solid; to give a cup a wall thickness, go up the outside and back down the "
+            "inside. The Z values are used as given (not centered).";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "profile": {"type": "array", "minItems": 2,
+                            "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                            "description": "Profile as [[radius, z], ...] in meters, radius >= 0."},
+                "segments": {"type": "integer", "description": "Divisions around Z. Default 48."},)" +
+                                creation_properties() + R"(
+            },
+            "required": ["profile"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            const std::vector<glm::vec2> profile = required_points(args, "profile", 2);
+            const int segments = optional_integer(args, "segments").value_or(48);
+            return add_created(scene, ops::make_lathe(profile, segments), "lathe", args, "Lathe");
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "create_tube";
+        c.description =
+            "Create a tube that follows a path through 3D points: pipes, cables, wires, mug and drawer handles, "
+            "chair frames, railings, bent rods, rings (closed: true). The path is a smooth curve through the "
+            "points unless smooth is false, which gives straight runs with mitred corners. Leave location out "
+            "and the points are world positions; give one and the path is moved by it. The tube's origin "
+            "(its reported location, and the point it turns and scales around) is the middle of the tube. Give 'profile' to "
+            "sweep a custom cross-section (e.g. a flat bar) instead of a round one. Keep the bend radius larger "
+            "than the tube radius or the surface folds into itself.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "points": {"type": "array", "minItems": 2,
+                           "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                           "description": "Path as [[x, y, z], ...] in meters."},
+                "radius": {"type": "number", "description": "Round tube radius in meters. Default 0.05."},
+                "sides": {"type": "integer", "description": "Divisions around a round tube. Default 16."},
+                "profile": {"type": "array", "minItems": 3,
+                            "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                            "description": "Custom cross-section as [[x, y], ...] in meters around the path: x sideways, y up."},
+                "smooth": {"type": "boolean", "description": "Curve through the points. Default true."},
+                "closed": {"type": "boolean", "description": "Join the end back to the start (a ring). Default false."},)" +
+                                creation_properties() + R"(
+            },
+            "required": ["points"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            const std::vector<glm::vec3> points = required_points3(args, "points", 2);
+            std::vector<glm::vec2> profile;
+            if (args.contains("profile")) {
+                if (args.contains("radius") || args.contains("sides")) {
+                    throw std::invalid_argument("give either 'profile' or 'radius'/'sides', not both");
+                }
+                profile = required_points(args, "profile", 3);
+            } else {
+                const int sides = optional_integer(args, "sides").value_or(16);
+                profile = ops::circle_profile(optional_number(args, "radius").value_or(0.05f), sides);
+            }
+            auto flag = [&](const char* key, bool fallback) {
+                if (!args.contains(key)) return fallback;
+                if (!args.at(key).is_boolean()) throw std::invalid_argument(std::string("'") + key + "' must be true or false");
+                return args.at(key).get<bool>();
+            };
+            Mesh mesh = ops::make_sweep(points, profile, flag("smooth", true), flag("closed", false));
+            return add_created(scene, std::move(mesh), "tube", args, "Tube", true);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "create_text";
+        c.description =
+            "Create solid 3D text in an installed font: signs, labels, logos, house numbers, engraved or "
+            "raised lettering (combine with a boolean). The text lies flat in the XY plane reading along +X, "
+            "extruded upward by 'depth', like Blender's text. To stand it up facing the front view, use "
+            "rotation [90, 0, 0]; its baseline then runs along X at the location's height. Use list_fonts to "
+            "see which fonts are installed.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "The text; \\n starts a new line."},
+                "font": {"type": "string", "description": "Installed font by name, e.g. \"Arial\", \"Arial Bold\", \"Georgia Italic\". Default: a common sans-serif font."},
+                "size": {"type": "number", "description": "Font size (em height) in meters; capital letters are about 0.7 of it. Default 1."},
+                "depth": {"type": "number", "description": "Thickness in meters. Default 0.1 times the size."},
+                "align": {"type": "string", "enum": ["left", "center", "right"], "description": "Where x = 0 is on each line. Default center."},
+                "vertical_align": {"type": "string", "enum": ["baseline", "bottom", "center", "top"], "description": "Where y = 0 is: the first line's baseline (default) or the text's bottom, center or top."},
+                "line_spacing": {"type": "number", "description": "Line distance as a multiple of the font's normal one. Default 1."},
+                "letter_spacing": {"type": "number", "description": "Extra space between letters, as a fraction of the size. Default 0."},)" +
+                                creation_properties() + R"(
+            },
+            "required": ["text"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            ops::TextOptions options;
+            options.text = required_string(args, "text");
+            options.size = optional_number(args, "size").value_or(1.0f);
+            options.depth = optional_number(args, "depth").value_or(options.size * 0.1f);
+            options.line_spacing = optional_number(args, "line_spacing").value_or(1.0f);
+            options.letter_spacing = optional_number(args, "letter_spacing").value_or(0.0f);
+            const std::string align = optional_string(args, "align").value_or("center");
+            options.align = align == "left" ? ops::TextAlign::Left : align == "right" ? ops::TextAlign::Right : ops::TextAlign::Center;
+            const std::string vertical = optional_string(args, "vertical_align").value_or("baseline");
+            options.vertical_align = vertical == "bottom"   ? ops::TextVerticalAlign::Bottom
+                                     : vertical == "center" ? ops::TextVerticalAlign::Center
+                                     : vertical == "top"    ? ops::TextVerticalAlign::Top
+                                                            : ops::TextVerticalAlign::Baseline;
+
+            const std::string font_name = optional_string(args, "font").value_or("");
+            const io::FontFace* face = io::find_font(io::installed_fonts(), font_name);
+            if (face == nullptr) {
+                throw std::invalid_argument(font_name.empty()
+                                                ? "no fonts are installed on this computer"
+                                                : "no installed font is called '" + font_name + "'; call list_fonts to see the installed ones");
+            }
+            const std::vector<std::uint8_t> font_file = read_file(face->file);
+            ops::TextResult text = ops::make_text(font_file, face->index, options);
+            CommandResult result = add_created(scene, std::move(text.mesh), "text", args, "Text");
+            result.data["font"] = face->full_name;
+            if (!text.missing.empty()) {
+                std::string list;
+                for (const std::string& m : text.missing) list += (list.empty() ? "" : " ") + m;
+                result.data["warnings"] = json::array({"the font has no letters for: " + list + "; they were left out"});
+            }
+            return result;
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "list_fonts";
+        c.description = "List the fonts installed on this computer that create_text can use, by family with their styles.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "filter": {"type": "string", "description": "Only families whose name contains this text (any case)."}
+            },
+            "additionalProperties": false
+        })");
+        c.read_only = true;
+        c.run = [](Scene&, const json& args) {
+            std::string filter = optional_string(args, "filter").value_or("");
+            for (char& ch : filter) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            json families = json::array();
+            std::size_t total = 0;
+            const std::vector<io::FontFace>& fonts = io::installed_fonts();
+            for (std::size_t i = 0; i < fonts.size();) {
+                const std::string& family = fonts[i].family;
+                std::set<std::string> styles;
+                for (; i < fonts.size() && fonts[i].family == family; ++i) styles.insert(fonts[i].style);
+                std::string lower = family;
+                for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (!filter.empty() && lower.find(filter) == std::string::npos) continue;
+                ++total;
+                if (families.size() < 300) families.push_back({{"family", family}, {"styles", styles}});
+            }
+            json result = {{"families", families}, {"family_count", total}};
+            if (total > families.size()) result["note"] = "only the first 300 are listed; use 'filter' to narrow the list";
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "boolean";
+        c.description =
+            "Combine solids, using their current positions in the scene. 'difference' cuts the tools out of the "
+            "target (holes, slots, hollowing a box into a drawer); 'union' merges the tools into the target into "
+            "one seamless object; 'intersect' keeps only the volume shared by all of them. The target keeps its "
+            "name, transform and material and gets the new shape; the tools are deleted unless keep_tools is "
+            "true. Every object must be a closed solid: planes and open lathe profiles do not work. To cut a "
+            "hole all the way through, make the tool longer than the target is thick.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Object that receives the result."},
+                "tools": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                          "description": "Objects to cut away, merge in or intersect with."},
+                "operation": {"type": "string", "enum": ["difference", "union", "intersect"]},
+                "keep_tools": {"type": "boolean", "description": "Keep the tool objects. Default false."}
+            },
+            "required": ["target", "tools", "operation"],
+            "additionalProperties": false
+        })");
+        c.destructive = true;
+        c.run = [](Scene& scene, const json& args) {
+            Object& target = require_object(scene, required_string(args, "target"));
+            const ops::BooleanOp op = boolean_op(required_string(args, "operation"));
+            bool keep_tools = false;
+            if (args.contains("keep_tools")) {
+                if (!args.at("keep_tools").is_boolean()) throw std::invalid_argument("'keep_tools' must be true or false");
+                keep_tools = args.at("keep_tools").get<bool>();
+            }
+            if (!target.mesh) throw std::invalid_argument("'" + target.name + "' has no geometry");
+
+            const glm::mat4 target_matrix = invertible_matrix(scene, target);
+            Mesh result = ops::transformed(*target.mesh, target_matrix);
+            std::vector<ObjectId> tool_ids;
+            std::set<ObjectId> seen;
+            for (const std::string& name : required_names(args, "tools")) {
+                const Object& tool = require_object(scene, name);
+                if (tool.id == target.id) throw std::invalid_argument("'" + name + "' cannot be both the target and a tool");
+                if (!seen.insert(tool.id).second) continue;
+                if (!tool.shown_mesh()) throw std::invalid_argument("'" + name + "' has no geometry");
+                const Mesh tool_world = ops::transformed(*tool.shown_mesh(), scene.world_matrix(tool));
+                try {
+                    result = ops::boolean(result, tool_world, op);
+                } catch (const std::invalid_argument& e) {
+                    std::string message = e.what();
+                    // Name the objects instead of "first"/"second".
+                    for (auto [word, who] : {std::pair<std::string, std::string>{"the first object", target.name},
+                                             std::pair<std::string, std::string>{"the second object", name}}) {
+                        const auto at = message.find(word);
+                        if (at != std::string::npos) message.replace(at, word.size(), "'" + who + "'");
+                    }
+                    throw std::invalid_argument(message);
+                }
+                tool_ids.push_back(tool.id);
+            }
+
+            const std::string target_name = target.name;
+            replace_mesh(target, ops::transformed(result, glm::inverse(target_matrix)));
+            json removed = json::array();
+            if (!keep_tools) {
+                for (ObjectId id : tool_ids) {
+                    removed.push_back(scene.find(id)->name);
+                    scene.remove(id);
+                }
+            }
+            // `target` may have moved when tools were removed; look it up again.
+            return CommandResult::success(
+                {{"updated", describe(scene, *scene.find_by_name(target_name))}, {"deleted_tools", removed}});
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "array_object";
+        c.description =
+            "Turn an object into a row of evenly spaced copies that stay one object: fence posts, shelves, "
+            "stairs, keyboard keys, windows. 'offset' is the world-space step in meters from one copy to the "
+            "next; the first copy stays where the object is. Nest calls for a grid (array along X, then along Y).";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Object to repeat."},
+                "count": {"type": "integer", "minimum": 2, "maximum": 1000, "description": "Total number of copies, including the original."},
+                "offset": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+                           "description": "[x, y, z] world-space distance between neighbouring copies in meters."}
+            },
+            "required": ["name", "count", "offset"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            Object& object = require_object(scene, required_string(args, "name"));
+            const int count = *optional_integer(args, "count");
+            if (count < 2 || count > 1000) throw std::invalid_argument("'count' must be between 2 and 1000");
+            if (!object.mesh) throw std::invalid_argument("'" + object.name + "' has no geometry");
+            if (object.mesh->vertex_count() * static_cast<std::size_t>(count) > kMaxVertices) {
+                throw std::invalid_argument("the result would have more than " + std::to_string(kMaxVertices) + " vertices");
+            }
+            const glm::mat3 linear(invertible_matrix(scene, object));
+            const glm::vec3 local_offset = glm::inverse(linear) * *optional_vec3(args, "offset");
+            replace_mesh(object, ops::array(*object.mesh, count, local_offset));
+            return CommandResult::success({{"updated", describe(scene, object)}});
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "mirror_object";
+        c.description =
+            "Add a mirror image to an object, so the object becomes both halves: model one side of a symmetric "
+            "thing (a chair's left legs, a car's left wheel) and mirror it. The mirror plane is perpendicular "
+            "to the world axis and passes through 'center' (default the world origin): mirroring a leg at "
+            "x = 0.8 across x gives legs at x = 0.8 and x = -0.8. An object that already crosses the plane "
+            "overlaps its mirror image.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Object to mirror."},
+                "axis": {"type": "string", "enum": ["x", "y", "z"], "description": "World axis to mirror along."},
+                "center": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+                           "description": "[x, y, z] point the mirror plane passes through. Default [0, 0, 0]."}
+            },
+            "required": ["name", "axis"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            Object& object = require_object(scene, required_string(args, "name"));
+            const int axis = axis_index(required_string(args, "axis"));
+            const glm::vec3 center = optional_vec3(args, "center").value_or(glm::vec3(0.0f));
+            if (!object.mesh) throw std::invalid_argument("'" + object.name + "' has no geometry");
+            const glm::mat4 m = invertible_matrix(scene, object);
+            // Into a space where the plane passes through the origin, mirror there, then back to local space.
+            const Mesh around_center = ops::transformed(*object.mesh, glm::translate(glm::mat4(1.0f), -center) * m);
+            const Mesh both = ops::mirrored(around_center, axis);
+            replace_mesh(object, ops::transformed(both, glm::inverse(m) * glm::translate(glm::mat4(1.0f), center)));
+            return CommandResult::success({{"updated", describe(scene, object)}});
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "import_gltf";
+        c.description =
+            "Load the meshes of a glTF file (.glb or .gltf) as new objects, converted to Z-up. Colors, metallic "
+            "and roughness are kept, and base color textures with the model's own texture coordinates; other texture "
+            "maps, animation, lights and cameras are not. A relative path is read from "
+            "Shapeword's working directory. Use 'scale' for files made in other units (0.01 for centimeters). "
+            "Returns the created objects; check their dimensions with get_scene.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "File ending in .glb or .gltf."},
+                "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+                             "description": "[x, y, z] offset added to every imported object. Default [0, 0, 0]."},
+                "scale": {"type": "number", "description": "Uniform size factor for the whole import. Default 1."}
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        })");
+        c.run = [&processor](Scene& scene, const json& args) {
+            const std::string text = required_string(args, "path");
+            std::filesystem::path path(std::u8string(text.begin(), text.end()));
+            if (path.is_relative()) path = processor.export_directory() / path;
+            path = path.lexically_normal();
+            const std::string extension = lower_extension(path);
+            if (extension != ".glb" && extension != ".gltf") throw std::invalid_argument("'path' must end in .glb or .gltf");
+            const glm::vec3 offset = optional_vec3(args, "location").value_or(glm::vec3(0.0f));
+            const float factor = optional_number(args, "scale").value_or(1.0f);
+            if (!(factor > 0.0f)) throw std::invalid_argument("'scale' must be greater than 0");
+
+            const std::filesystem::path folder = path.parent_path();
+            std::uintmax_t loaded = 0;
+            const io::ImportResult imported = io::import_gltf(read_file(path), [&](const std::string& uri) {
+                std::vector<std::uint8_t> bytes = read_file(buffer_path(folder, uri));
+                loaded += bytes.size();
+                if (loaded > kMaxImportBytes) throw std::invalid_argument("the glTF buffers are larger than 512 MB");
+                return bytes;
+            });
+
+            json created = json::array();
+            for (const io::ImportedObject& source : imported.objects) {
+                Object object;
+                object.name = source.name;
+                object.kind = "imported";
+                object.mesh = source.mesh;
+                object.material = source.material;
+                object.transform = source.transform;
+                object.transform.translation = object.transform.translation * factor + offset;
+                object.transform.scale *= factor;
+                const ObjectId id = scene.add(std::move(object));
+                created.push_back(scene.find(id)->name);
+            }
+            json result = {{"created", created}, {"object_count", created.size()}};
+            if (!imported.warnings.empty()) result["warnings"] = imported.warnings;
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "export_gltf";
+        c.description =
+            "Save the scene, or some objects, as a binary glTF file (.glb) that Blender, three.js, Unity, Unreal, "
+            "Windows 3D Viewer and web pages can open. Colors, roughness and metallic are kept; the file is "
+            "converted to glTF's Y-up convention. A relative path is saved in Shapeword's export directory. "
+            "An existing file is only replaced when overwrite is true.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "File path ending in .glb, e.g. \"chair.glb\"."},
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                          "description": "Objects to export. Default: all objects."},
+                "collection": {"type": "string", "description": "Export this collection (with or instead of 'names')."},
+                "overwrite": {"type": "boolean", "description": "Replace an existing file. Default false."},
+                "aspect_ratio": {"type": "number", "minimum": 0.1, "maximum": 10, "description": "Width / height of the pictures the cameras are for, so other programs frame them as render_image does: 1.5 for 1200x800, 0.8 for a 600x750 portrait. glTF keeps only a vertical angle of view. Default 1.7778 (16:9)."}
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        })");
+        c.read_only = true;
+        c.run = [&processor](Scene& scene, const json& args) {
+            const std::filesystem::path path = export_path(processor.export_directory(), required_string(args, "path"));
+            bool overwrite = false;
+            if (args.contains("overwrite")) {
+                if (!args.at("overwrite").is_boolean()) throw std::invalid_argument("'overwrite' must be true or false");
+                overwrite = args.at("overwrite").get<bool>();
+            }
+            const std::vector<ObjectId> ids = target_objects(scene, args, false);
+
+            std::error_code error;
+            if (!overwrite && std::filesystem::exists(path, error)) {
+                throw std::invalid_argument("'" + utf8(path) + "' already exists; pass overwrite: true to replace it");
+            }
+            if (!path.has_parent_path() || !std::filesystem::is_directory(path.parent_path(), error)) {
+                throw std::invalid_argument("the folder '" + utf8(path.parent_path()) + "' does not exist");
+            }
+            const float aspect = optional_number(args, "aspect_ratio").value_or(16.0f / 9.0f);
+            if (!(aspect >= 0.1f && aspect <= 10.0f)) throw std::invalid_argument("'aspect_ratio' must be between 0.1 and 10");
+            const std::vector<std::uint8_t> bytes = io::export_glb(scene, ids, aspect);
+            {
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                if (!out) throw std::runtime_error("could not write '" + utf8(path) + "'");
+            }
+            return CommandResult::success({{"path", utf8(path)},
+                                           {"bytes", bytes.size()},
+                                           {"object_count", ids.empty() ? scene.objects().size() : ids.size()}});
+        };
+        processor.add(std::move(c));
+    }
+}
+
+}  // namespace shapeword::detail
