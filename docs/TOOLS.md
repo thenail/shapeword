@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.14.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.15.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -49,6 +49,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [save_scene](#save_scene)
 - [open_scene](#open_scene)
 - [render_image](#render_image)
+- [drop_objects](#drop_objects)
 - [place_on](#place_on)
 - [align_objects](#align_objects)
 - [distribute_objects](#distribute_objects)
@@ -841,6 +842,23 @@ Read-only: it does not change the scene.
 | `samples` | integer (1 to 4096) |  | Samples per pixel at most: 16 for a quick look, 64 (default) for a good image, 256+ for a clean final one. Smooth parts of the picture (walls, sky) stop early, so the time goes where the noise is. |
 | `time` | number (at least 0) |  | Seconds into the animation. Default: the scene's time. |
 | `width` | integer (16 to 4096) |  | Image width in pixels. Default 1024. |
+
+## drop_objects
+
+Let objects fall under gravity and settle where they come to rest, tumbling, sliding and piling onto each other and onto everything else: fruit into a bowl, a heap of rocks or crates, books tipped over on a shelf, pillows on a sofa, dice thrown on a table. Raise or turn them first (set_transform, scatter_objects) so they fall from where you want; they start at rest. Each one (with everything attached to it) collides as its convex outline, as Blender's rigid bodies do by default, so a cup cannot catch anything inside it; everything else that is visible stays put and collides as its exact shape, so things can land inside a bowl or under a table. animate: true also records the fall as keyframes from 'start', to play or render. For neat placement on one surface place_on is quicker.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `animate` | boolean |  | Record the fall as location and rotation keys (replacing those they have), from 'start'. Default false: they just end up settled. |
+| `bounce` | number (0 to 1) |  | How much speed a hit gives back: 0 (default) lands dead, 0.5 a lively ball. |
+| `collection` | string |  | Every object in this collection (with or instead of 'names'). |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `fps` | number (1 to 60) |  | With animate: keys per second. Default 24. |
+| `friction` | number (0 to 2) |  | How much they grip what they touch: 0 ice, 0.5 (default) wood or plastic, 1 rubber. |
+| `ground` | boolean |  | The ground plane z = 0 catches them. Default true. |
+| `names` | string[] |  | Objects by name. |
+| `start` | number (at least 0) |  | With animate: when the fall begins, in seconds. Default 0. |
+| `time` | number (0.1 to 60) |  | Seconds of falling at most; it stops sooner once everything is still. Default 10. |
 
 ## place_on
 

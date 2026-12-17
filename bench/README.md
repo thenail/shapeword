@@ -26,6 +26,7 @@ median time and the triangle count of the result, so you can check that both sid
 | `decimate_sphere` | A 64x32 sphere subdivided 3 levels (262k triangles) decimated to a tenth |
 | `weld_array` | 1,000 touching cubes in a row, welded at 0.1 mm into one bar |
 | `remesh_boolean` | The 40-hole result rebuilt from 2 cm voxels (Blender's voxel remesh) |
+| `drop_pile` | 100 cubes and balls in a loose block dropped onto the ground: `drop_objects` with 5 s at most, against Blender rigid bodies (convex hull, passive ground) stepped through 120 frames at 24 fps |
 | `subdivision_torus` | A 48x12 torus subdivided 4 levels (295k triangles) |
 | `array_1000` | A 32x16 sphere repeated 1,000 times (960k triangles) |
 | `terrain` | A 200 m plane subdivided 5 levels and displaced |

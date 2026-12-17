@@ -37,6 +37,12 @@ HOLES = [(tuple(0.9 * c for c in d), euler_to(d)) for d in ray_directions(40)]
 WORK = os.path.join(tempfile.gettempdir(), "shapeword_bench")
 
 
+# 100 things for drop_pile: cubes and balls in a loose 5 x 5 x 4 block, turned every which way.
+PILE = [{"cube": i % 3 != 0,
+         "location": [(i % 5) * 0.8 - 1.6, ((i // 5) % 5) * 0.8 - 1.6, 1.0 + (i // 25) * 0.8],
+         "rotation": [i * 37 % 90, i * 53 % 90, i * 71 % 90]} for i in range(100)]
+
+
 # ---------------------------------------------------------------- Shapeword over MCP
 class Shapeword:
     name = "shapeword"
@@ -129,6 +135,21 @@ class Shapeword:
         self.boolean_40()
         dt = self.timed("add_modifier", name="Ball", type="remesh", voxel_size=0.02)
         return dt, self.triangles("Ball")
+
+    def drop_pile(self):
+        """100 cubes and balls dropped onto the ground and each other, five seconds at most."""
+        names = []
+        for i, thing in enumerate(PILE):
+            names.append(f"Thing{i}")
+            if thing["cube"]:
+                self.tool("create_primitive", shape="cube", name=names[-1], size=0.5, location=thing["location"], rotation=thing["rotation"])
+            else:
+                self.tool("create_primitive", shape="uv_sphere", name=names[-1], radius=0.25, segments=24, rings=12,
+                          location=thing["location"], rotation=thing["rotation"])
+        t = time.perf_counter()
+        r = self.tool("drop_objects", names=names, time=5)
+        dt = time.perf_counter() - t
+        return dt, sum(1 for o in r["dropped"] if "still_moving" not in o)
 
     def subdivision_torus(self):
         self.tool("create_primitive", shape="torus", name="Ring", major_segments=48, minor_segments=12)
@@ -287,6 +308,33 @@ class Blender:
         w.merge_threshold = 0.0001
         return self.evaluate(bar)
 
+    def drop_pile(self):
+        """The same 100 things as rigid bodies (convex hulls, Blender's default) over 120 frames at 24 fps."""
+        bpy = self.bpy
+        bpy.ops.mesh.primitive_plane_add(size=40)
+        ground = bpy.context.object
+        bpy.ops.rigidbody.world_add()
+        scene = bpy.context.scene
+        scene.frame_start, scene.frame_end = 1, 121
+        scene.rigidbody_world.point_cache.frame_start, scene.rigidbody_world.point_cache.frame_end = 1, 121
+        with bpy.context.temp_override(object=ground, active_object=ground, selected_objects=[ground]):
+            bpy.ops.rigidbody.object_add(type="PASSIVE")
+        for thing in PILE:
+            rot = [math.radians(a) for a in thing["rotation"]]
+            if thing["cube"]:
+                bpy.ops.mesh.primitive_cube_add(size=0.5, location=thing["location"], rotation=rot)
+            else:
+                bpy.ops.mesh.primitive_uv_sphere_add(radius=0.25, segments=24, ring_count=12, location=thing["location"], rotation=rot)
+            o = bpy.context.object
+            with bpy.context.temp_override(object=o, active_object=o, selected_objects=[o]):
+                bpy.ops.rigidbody.object_add(type="ACTIVE")
+        scene.frame_set(1)
+        t = time.perf_counter()
+        for f in range(2, 122):
+            scene.frame_set(f)
+        dt = time.perf_counter() - t
+        return dt, 0
+
     def remesh_boolean(self):
         ball = self.boolean_setup()
         self.evaluate(ball)
@@ -345,7 +393,7 @@ class Blender:
         return export + (time.perf_counter() - t), 0
 
 
-CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
+CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
          "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
 
 

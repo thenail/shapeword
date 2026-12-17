@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <random>
@@ -27,6 +28,7 @@
 #include "scene_commands.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/ops/modifiers.hpp"
+#include "shapeword/ops/physics.hpp"
 #include "shapeword/ops/scene_query.hpp"
 
 namespace shapeword::detail {
@@ -330,9 +332,187 @@ struct Random {
     float between(float a, float b) { return a + (b - a) * uniform(); }
 };
 
+// ---- falling ----
+
+constexpr std::size_t kMaxFalling = 500;
+constexpr std::size_t kMaxStaticTriangles = 4'000'000;
+
+// The Euler angles for `rotation` (the same turn) closest to `previous`, so keys sampled from a
+// tumbling object do not swing the long way round between them.
+glm::vec3 nearest_euler(const glm::vec3& rotation, const glm::vec3& previous) {
+    const auto wrap = [](glm::vec3 e, const glm::vec3& near) {
+        for (int i = 0; i < 3; ++i) e[i] += 360.0f * std::round((near[i] - e[i]) / 360.0f);
+        return e;
+    };
+    const glm::vec3 a = wrap(rotation, previous);
+    const glm::vec3 b = wrap(glm::vec3(rotation.x + 180.0f, 180.0f - rotation.y, rotation.z + 180.0f), previous);
+    const auto distance = [&](const glm::vec3& e) { return std::abs(e.x - previous.x) + std::abs(e.y - previous.y) + std::abs(e.z - previous.z); };
+    return distance(a) <= distance(b) ? a : b;
+}
+
 }  // namespace
 
 void register_layout_commands(CommandProcessor& processor) {
+    {
+        CommandSpec c;
+        c.name = "drop_objects";
+        c.description =
+            "Let objects fall under gravity and settle where they come to rest, tumbling, sliding and piling "
+            "onto each other and onto everything else: fruit into a bowl, a heap of rocks or crates, books "
+            "tipped over on a shelf, pillows on a sofa, dice thrown on a table. Raise or turn them first "
+            "(set_transform, scatter_objects) so they fall from where you want; they start at rest. Each one "
+            "(with everything attached to it) collides as its convex outline, as Blender's rigid bodies do by "
+            "default, so a cup cannot catch anything inside it; everything else that is visible stays put and "
+            "collides as its exact shape, so things can land inside a bowl or under a table. animate: true "
+            "also records the fall as keyframes from 'start', to play or render. For neat placement on one "
+            "surface place_on is quicker.";
+        c.input_schema = schema(std::string(R"({
+            "type": "object",
+            "properties": {)") + kTargetProperties + R"(,
+                "friction": {"type": "number", "minimum": 0, "maximum": 2, "description": "How much they grip what they touch: 0 ice, 0.5 (default) wood or plastic, 1 rubber."},
+                "bounce": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much speed a hit gives back: 0 (default) lands dead, 0.5 a lively ball."},
+                "time": {"type": "number", "minimum": 0.1, "maximum": 60, "description": "Seconds of falling at most; it stops sooner once everything is still. Default 10."},
+                "ground": {"type": "boolean", "description": "The ground plane z = 0 catches them. Default true."},
+                "animate": {"type": "boolean", "description": "Record the fall as location and rotation keys (replacing those they have), from 'start'. Default false: they just end up settled."},
+                "start": {"type": "number", "minimum": 0, "description": "With animate: when the fall begins, in seconds. Default 0."},
+                "fps": {"type": "number", "minimum": 1, "maximum": 60, "description": "With animate: keys per second. Default 24."}
+            },
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            ops::DropSettings settings;
+            settings.friction = number_in(args, "friction", 0.5f, 0.0f, 2.0f);
+            settings.bounce = number_in(args, "bounce", 0.0f, 0.0f, 1.0f);
+            settings.max_time = number_in(args, "time", 10.0f, 0.1f, 60.0f);
+            settings.ground = boolean(args, "ground", true);
+            const bool animate = boolean(args, "animate", false);
+            const float start = number_in(args, "start", 0.0f, 0.0f, 3600.0f - 60.0f);
+            const float fps = number_in(args, "fps", 24.0f, 1.0f, 60.0f);
+            if (!animate && (args.contains("start") || args.contains("fps"))) {
+                throw std::invalid_argument("'start' and 'fps' go with animate: true");
+            }
+            if (animate) settings.record_rate = fps;
+
+            // What falls: the named objects, without those already riding on another named one.
+            std::vector<ObjectId> ids = target_objects(scene, args);
+            const std::unordered_set<ObjectId> named(ids.begin(), ids.end());
+            json warnings = json::array();
+            std::vector<Object*> falling;
+            std::unordered_set<ObjectId> moving;
+            ops::evaluate_modifiers(scene);
+            std::vector<std::vector<glm::vec3>> shapes;
+            for (const ObjectId id : ids) {
+                Object& o = *scene.find(id);
+                bool riding = false;
+                for (const Object* p = o.parent != 0 ? scene.find(o.parent) : nullptr; p != nullptr; p = p->parent != 0 ? scene.find(p->parent) : nullptr) {
+                    riding = riding || named.count(p->id) > 0;
+                }
+                if (riding) continue;
+                if (o.animation.has_path() || o.animation.track != 0) {
+                    throw std::invalid_argument("'" + o.name + "' follows a path or tracks an object: remove that first (follow_path remove, track_object stop)");
+                }
+                std::vector<glm::vec3> points;
+                for (const ObjectId part : ops::with_descendants(scene, id)) {
+                    const Object* d = scene.find(part);
+                    if (d == nullptr || !d->visible || d->type != ObjectType::Mesh || !d->shown_mesh()) continue;
+                    const glm::mat4 world = scene.world_matrix(*d);
+                    for (const glm::vec3& v : d->shown_mesh()->positions) points.emplace_back(world * glm::vec4(v, 1.0f));
+                }
+                if (points.empty()) {
+                    warnings.push_back("'" + o.name + "' has no shape to fall with, so it stays where it is");
+                    continue;
+                }
+                for (const ObjectId part : ops::with_descendants(scene, id)) moving.insert(part);
+                falling.push_back(&o);
+                shapes.push_back(std::move(points));
+            }
+            if (falling.empty()) throw std::invalid_argument("none of them has a shape that can fall");
+            if (falling.size() > kMaxFalling) {
+                throw std::invalid_argument("at most " + std::to_string(kMaxFalling) + " objects can fall at once");
+            }
+
+            // Everything else that is visible holds them up, as its exact triangles.
+            const ops::SceneGeometry rest(scene, [&](const Object& o) { return moving.count(o.id) == 0; });
+            if (rest.triangle_count() > kMaxStaticTriangles) {
+                throw std::invalid_argument("the scene has too many triangles (" + std::to_string(rest.triangle_count()) + ") for objects to fall onto");
+            }
+            std::vector<glm::vec3> corners;
+            corners.reserve(rest.triangle_count() * 3);
+            for (std::size_t t = 0; t < rest.triangle_count(); ++t) {
+                const std::array<glm::vec3, 3> tri = rest.corners(t);
+                corners.insert(corners.end(), tri.begin(), tri.end());
+            }
+            const ops::Bvh statics(std::move(corners));
+
+            ops::DropResult result;
+            try {
+                result = ops::simulate_drop(shapes, &statics, settings);
+            } catch (const std::invalid_argument& e) {
+                // "body N ..." names an object instead.
+                const std::string text = e.what();
+                std::size_t index = SIZE_MAX;
+                if (text.rfind("body ", 0) == 0) index = static_cast<std::size_t>(std::strtoull(text.c_str() + 5, nullptr, 10));
+                if (index < falling.size()) {
+                    throw std::invalid_argument("'" + falling[index]->name + "' cannot fall: it is too thin to have an inside");
+                }
+                throw;
+            }
+
+            json dropped = json::array();
+            std::size_t still_moving = 0;
+            for (std::size_t i = 0; i < falling.size(); ++i) {
+                Object& o = *falling[i];
+                const glm::mat4 before = scene.world_matrix(o);
+                const glm::mat4 parent_inverse = glm::inverse(scene.parent_matrix(o));
+                if (animate) {
+                    const bool had = !o.animation.location.empty() || !o.animation.rotation.empty();
+                    o.animation.location.clear();
+                    o.animation.rotation.clear();
+                    glm::vec3 previous = o.transform.rotation;
+                    for (std::size_t f = 0; f < result.frame_times.size(); ++f) {
+                        const Transform t = transform_from_matrix(parent_inverse * result.frames[i][f] * before);
+                        previous = f == 0 ? o.transform.rotation : nearest_euler(t.rotation, previous);
+                        const float time = start + result.frame_times[f];
+                        set_keyframe(o.animation.location, Keyframe{time, f == 0 ? o.transform.translation : t.translation, Interpolation::Linear});
+                        set_keyframe(o.animation.rotation, Keyframe{time, previous, Interpolation::Linear});
+                    }
+                    if (had) warnings.push_back("'" + o.name + "' had location or rotation keys; the fall replaced them");
+                } else if (o.animation.keyed()) {
+                    warnings.push_back("'" + o.name + "' has keyframes, which override where it settled");
+                }
+                const glm::vec3 rotation = o.transform.rotation;
+                if (!set_world_matrix(scene, o, result.motion[i] * before)) {
+                    warnings.push_back("'" + o.name + "' could not keep its exact shape: its parent is scaled unevenly");
+                }
+                o.transform.rotation = nearest_euler(o.transform.rotation, animate && !o.animation.rotation.empty() ? o.animation.rotation.back().value : rotation);
+                json entry = {{"name", o.name},
+                              {"location", to_json(o.transform.translation)},
+                              {"rotation", to_json(o.transform.rotation)},
+                              {"moved", rounded(glm::length(glm::vec3(scene.world_matrix(o)[3]) - glm::vec3(before[3])))}};
+                if (result.fell_away[i]) {
+                    entry["fell_away"] = true;
+                    warnings.push_back("'" + o.name + "' fell with nothing below to land on; it is far below the scene now");
+                } else if (!result.settled[i]) {
+                    entry["still_moving"] = true;
+                    ++still_moving;
+                }
+                dropped.push_back(entry);
+            }
+            if (still_moving > 0) {
+                warnings.push_back(std::to_string(still_moving) + " of them were still moving after " + meters(result.time) +
+                                   " s; give a longer 'time' to let them settle");
+            }
+            ops::evaluate_modifiers(scene);
+            json out = {{"dropped", dropped}, {"seconds", rounded(result.time)}};
+            if (animate) {
+                out["keys"] = result.frame_times.size();
+                out["animation_end"] = scene.animation_end();
+            }
+            if (!warnings.empty()) out["warnings"] = warnings;
+            return CommandResult::success(out);
+        };
+        processor.add(std::move(c));
+    }
     {
         CommandSpec c;
         c.name = "place_on";

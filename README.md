@@ -33,14 +33,14 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 ## What it can do
 
-**Status: 1.14.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
+**Status: 1.15.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
 bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
 flat shading for low-poly looks, bump from patterns, subsurface scattering (wax, skin, jade),
 glass and glowing materials, point, spot and area lights, fog, cameras with depth of field, a sun with shadows,
-a studio, daylight sky or HDRI panorama around the scene, exposure and an AgX view transform, keyframe animation,
-parenting, layout tools (rest objects on surfaces, align, distribute, scatter, raycast, measure), scene
+a studio, daylight sky or HDRI panorama around the scene, exposure and an AgX view transform, keyframe animation, paths and tracking,
+parenting, layout tools (rest objects on surfaces, drop them to fall and settle, align, distribute, scatter, raycast, measure), scene
 files, a denoised CPU path tracer for final images and animation frames, glTF import and export, STL and OBJ
 for 3D printing and other tools, undo/redo,
 a scene check that warns about z-fighting, floating objects and other easy-to-miss mistakes,
@@ -49,7 +49,7 @@ and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.14.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.15.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -91,6 +91,7 @@ shapeword --run examples/still_life.json --out renders
 | `still_life.json` | A wooden table (bevels, wood pattern, mirrored legs) with a lathed vase, glass and chrome, a spot lamp, `capture_view` and `render_image` |
 | `forest.json` | Terrain from a displaced, subdivided plane, 150 trees and 60 rocks scattered over it, a daylight sky |
 | `turntable.json` | A drilled, beveled block turning in two seconds, rendered as 48 numbered frames |
+| `pile.json` | Apples dropped into a bowl, dice thrown and books dropped on a table, rocks heaped beside it, all settled by `drop_objects` |
 | `race.json` | A car lapping a closed track on a path while a camera on a pole tracks it, rendered as a GIF |
 | `sign.json` | Glowing 3D text on a brick wall at night, exported to glTF |
 
@@ -126,6 +127,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `set_transform` | Sets location, rotation (XYZ Euler degrees) and/or scale, relative to the parent if there is one |
 | `set_parent` | Attaches objects to a parent (or detaches them) so they move, turn and animate with it |
 | `place_on` | Drops objects onto whatever is below (or onto one object, or against a wall), optionally tilted to the surface; puts cameras and lights a `height` above it; warns when something resting on or fixed to a moved object stays behind |
+| `drop_objects` | Lets things fall and settle on everything else and each other (fruit into a bowl, a heap of rocks), optionally keyed |
 | `align_objects` / `distribute_objects` | Lines objects up by their bounding boxes and spaces them evenly or by an exact gap |
 | `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, kept clear of other objects (also of a road or path that follows hilly ground) |
 | `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
@@ -422,6 +424,14 @@ Agents place things best when they do not have to compute heights and spacings t
   them (`avoid_objects`: every object, or only the ones named, such as a path or a house), and only where the surface holds them up, not over an edge or on a rim (fruit lands in a crate, not on its walls). When copies do not fit, the warning names what covered or blocked the spots. Objects attached to the source (its children) are copied with it, so a tree
   built from a trunk and a crown scatters whole. The copies share the original's meshes and hang from
   one group object, so a thousand trees are cheap and move as one. The same `seed` always gives the same layout.
+- `drop_objects` lets things fall under gravity and settle on everything else and on each other:
+  fruit into a bowl, a heap of rocks, dice on a table, books tipping over. Each falling object (with its
+  children) collides as its convex hull, as Blender's rigid bodies do by default; everything else that
+  is visible collides as its exact triangles, so things land inside bowls and under tables. Friction
+  and bounce follow Blender's defaults (0.5 and 0), with its damping, 240 steps a second and ten solver
+  passes. It stops once everything has been still for half a second, then nudges touching faces a
+  fraction of a millimeter apart so they do not show through each other. `animate: true` records the
+  fall as keys (Euler angles kept continuous, so tumbling plays back smoothly).
 - `raycast` and `measure` answer "what is under this point" and "do these touch or float".
 
 ## Several agents on one scene
@@ -536,7 +546,7 @@ both levels are 4-wide trees whose boxes are tested four at a time with SSE.
 (through bpy, timing the evaluated result); see [bench/README.md](bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.13 | Blender 5.2 |
+| Work | Shapeword 1.15 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -548,6 +558,7 @@ to five runs on one desktop CPU:
 | Decimate a subdivided ball (262k triangles) to a tenth | 0.58 s | 1.9 s |
 | Weld 1,000 touching cubes into one bar | 14 ms | 15 ms |
 | Remesh the 40-hole ball from 2 cm voxels (181k triangles) | 0.16 s | 0.12 s |
+| Drop 100 cubes and balls onto the ground and each other (5 s of falling) | 1.1 s | 6.3 s |
 
 The bevel of the holes is the one clear loss: its rounds are finer than Blender's (105k triangles
 against 27k), and making them leaner is next. Things Blender has no single step for: scattering 5,000 stones
@@ -669,7 +680,9 @@ packaging      install.ps1, the per-user installer packed into the ZIP; the icon
 28. **Curves and paths**: `follow_path` sends objects and cameras along smooth curves facing the way
     they go, and `track_object` keeps a camera, light or anything else facing an object as both move,
     saved in scene files and baked into glTF *(done)*
-29. **Physics drop**: let objects fall and settle on each other
+29. **Physics drop**: `drop_objects` lets things fall and settle on each other and on everything else
+    (convex hull bodies against exact scenery, Blender's defaults), 6x faster than Blender's rigid
+    body bake, optionally recorded as keyframes *(done)*
 30. **Face editing**: pick faces and extrude, inset or move them
 
 ## License

@@ -1,0 +1,778 @@
+{
+ "description": "Pile: apples dropped into a bowl, dice thrown and books dropped on a table, a heap of rocks beside it: everything falls and settles on the others with drop_objects.",
+ "steps": [
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "plane",
+    "name": "Floor",
+    "size": 12,
+    "color": "#c8b8a0",
+    "roughness": 0.7
+   }
+  },
+  {
+   "tool": "create_furniture",
+   "arguments": {
+    "kind": "table",
+    "name": "Table",
+    "color": "#8a5a32"
+   }
+  },
+  {
+   "tool": "create_lathe",
+   "arguments": {
+    "name": "Bowl",
+    "profile": [
+     [
+      0,
+      0
+     ],
+     [
+      0.08,
+      0.005
+     ],
+     [
+      0.16,
+      0.04
+     ],
+     [
+      0.2,
+      0.11
+     ]
+    ],
+    "location": [
+     -0.35,
+     0,
+     0.75
+    ],
+    "color": "#e8e4dc",
+    "roughness": 0.3
+   }
+  },
+  {
+   "tool": "add_modifier",
+   "arguments": {
+    "name": "Bowl",
+    "type": "solidify",
+    "thickness": 0.008
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Apple0",
+    "radius": 0.045,
+    "location": [
+     -0.31999999999999995,
+     0.0,
+     0.95
+    ],
+    "color": "#b8261c",
+    "roughness": 0.4
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Apple1",
+    "radius": 0.045,
+    "location": [
+     -0.3809705360527323,
+     0.028369453583148338,
+     1.05
+    ],
+    "color": "#7fae2a",
+    "roughness": 0.4
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Apple2",
+    "radius": 0.045,
+    "location": [
+     -0.34527505489426985,
+     -0.053792888877135396,
+     1.15
+    ],
+    "color": "#d9a020",
+    "roughness": 0.4
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Apple3",
+    "radius": 0.045,
+    "location": [
+     -0.3098488132408711,
+     0.052382079014044076,
+     1.25
+    ],
+    "color": "#b8261c",
+    "roughness": 0.4
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Apple4",
+    "radius": 0.045,
+    "location": [
+     -0.4268056527519419,
+     -0.013597488935392412,
+     1.35
+    ],
+    "color": "#7fae2a",
+    "roughness": 0.4
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Apple5",
+    "radius": 0.045,
+    "location": [
+     -0.2740531437140757,
+     -0.04829156262003914,
+     1.45
+    ],
+    "color": "#d9a020",
+    "roughness": 0.4
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Apple6",
+    "radius": 0.045,
+    "location": [
+     -0.3765013703338029,
+     0.09849709320802637,
+     1.55
+    ],
+    "color": "#b8261c",
+    "roughness": 0.4
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Apple7",
+    "radius": 0.045,
+    "location": [
+     -0.4025173589648953,
+     -0.10118264182829152,
+     1.65
+    ],
+    "color": "#7fae2a",
+    "roughness": 0.4
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Apple8",
+    "radius": 0.045,
+    "location": [
+     -0.23165823631619425,
+     0.04325768103130682,
+     1.75
+    ],
+    "color": "#d9a020",
+    "roughness": 0.4
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Die0",
+    "dimensions": [
+     0.05,
+     0.05,
+     0.05
+    ],
+    "bevel": 0.006,
+    "location": [
+     0.25,
+     -0.15,
+     1.0
+    ],
+    "rotation": [
+     0,
+     11,
+     0
+    ],
+    "color": "#f4f1ea",
+    "roughness": 0.3
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Die1",
+    "dimensions": [
+     0.05,
+     0.05,
+     0.05
+    ],
+    "bevel": 0.006,
+    "location": [
+     0.33,
+     -0.15,
+     1.07
+    ],
+    "rotation": [
+     37,
+     34,
+     51
+    ],
+    "color": "#f4f1ea",
+    "roughness": 0.3
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Die2",
+    "dimensions": [
+     0.05,
+     0.05,
+     0.05
+    ],
+    "bevel": 0.006,
+    "location": [
+     0.41000000000000003,
+     -0.15,
+     1.1400000000000001
+    ],
+    "rotation": [
+     74,
+     57,
+     102
+    ],
+    "color": "#f4f1ea",
+    "roughness": 0.3
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Die3",
+    "dimensions": [
+     0.05,
+     0.05,
+     0.05
+    ],
+    "bevel": 0.006,
+    "location": [
+     0.25,
+     -0.03,
+     1.21
+    ],
+    "rotation": [
+     111,
+     80,
+     153
+    ],
+    "color": "#f4f1ea",
+    "roughness": 0.3
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Die4",
+    "dimensions": [
+     0.05,
+     0.05,
+     0.05
+    ],
+    "bevel": 0.006,
+    "location": [
+     0.33,
+     -0.03,
+     1.28
+    ],
+    "rotation": [
+     148,
+     103,
+     204
+    ],
+    "color": "#f4f1ea",
+    "roughness": 0.3
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Die5",
+    "dimensions": [
+     0.05,
+     0.05,
+     0.05
+    ],
+    "bevel": 0.006,
+    "location": [
+     0.41000000000000003,
+     -0.03,
+     1.35
+    ],
+    "rotation": [
+     185,
+     126,
+     255
+    ],
+    "color": "#f4f1ea",
+    "roughness": 0.3
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Book0",
+    "dimensions": [
+     0.17,
+     0.24,
+     0.035
+    ],
+    "bevel": 0.003,
+    "location": [
+     0.45,
+     0.2,
+     0.85
+    ],
+    "rotation": [
+     0,
+     0,
+     -20
+    ],
+    "color": "#2c4a7a",
+    "roughness": 0.6
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Book1",
+    "dimensions": [
+     0.17,
+     0.24,
+     0.035
+    ],
+    "bevel": 0.003,
+    "location": [
+     0.45,
+     0.2,
+     0.97
+    ],
+    "rotation": [
+     4,
+     -6,
+     -5
+    ],
+    "color": "#7a2c2c",
+    "roughness": 0.6
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Book2",
+    "dimensions": [
+     0.17,
+     0.24,
+     0.035
+    ],
+    "bevel": 0.003,
+    "location": [
+     0.45,
+     0.2,
+     1.0899999999999999
+    ],
+    "rotation": [
+     8,
+     -12,
+     10
+    ],
+    "color": "#2c6a4a",
+    "roughness": 0.6
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Book3",
+    "dimensions": [
+     0.17,
+     0.24,
+     0.035
+    ],
+    "bevel": 0.003,
+    "location": [
+     0.45,
+     0.2,
+     1.21
+    ],
+    "rotation": [
+     12,
+     -18,
+     25
+    ],
+    "color": "#c8a040",
+    "roughness": 0.6
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock0",
+    "seed": 1,
+    "size": 0.22,
+    "location": [
+     1.7,
+     0.9,
+     0.3
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock1",
+    "seed": 2,
+    "size": 0.26,
+    "location": [
+     1.656,
+     0.941,
+     0.52
+    ],
+    "rotation": [
+     13,
+     29,
+     41
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock2",
+    "seed": 3,
+    "size": 0.3,
+    "location": [
+     1.707,
+     0.815,
+     0.74
+    ],
+    "rotation": [
+     26,
+     58,
+     82
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock3",
+    "seed": 4,
+    "size": 0.33999999999999997,
+    "location": [
+     1.763,
+     0.982,
+     0.96
+    ],
+    "rotation": [
+     39,
+     87,
+     123
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock4",
+    "seed": 5,
+    "size": 0.22,
+    "location": [
+     1.582,
+     0.879,
+     1.18
+    ],
+    "rotation": [
+     52,
+     116,
+     164
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock5",
+    "seed": 6,
+    "size": 0.26,
+    "location": [
+     1.813,
+     0.828,
+     1.4
+    ],
+    "rotation": [
+     65,
+     145,
+     205
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock6",
+    "seed": 7,
+    "size": 0.3,
+    "location": [
+     1.662,
+     1.042,
+     1.62
+    ],
+    "rotation": [
+     78,
+     174,
+     246
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock7",
+    "seed": 8,
+    "size": 0.33999999999999997,
+    "location": [
+     1.627,
+     0.759,
+     1.84
+    ],
+    "rotation": [
+     91,
+     203,
+     287
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock8",
+    "seed": 9,
+    "size": 0.22,
+    "location": [
+     1.859,
+     0.958,
+     2.06
+    ],
+    "rotation": [
+     104,
+     232,
+     328
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock9",
+    "seed": 10,
+    "size": 0.26,
+    "location": [
+     1.534,
+     0.969,
+     2.28
+    ],
+    "rotation": [
+     117,
+     261,
+     369
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock10",
+    "seed": 11,
+    "size": 0.3,
+    "location": [
+     1.78,
+     0.728,
+     2.5
+    ],
+    "rotation": [
+     130,
+     290,
+     410
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock11",
+    "seed": 12,
+    "size": 0.33999999999999997,
+    "location": [
+     1.759,
+     1.09,
+     2.72
+    ],
+    "rotation": [
+     143,
+     319,
+     451
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock12",
+    "seed": 13,
+    "size": 0.22,
+    "location": [
+     1.52,
+     0.796,
+     2.94
+    ],
+    "rotation": [
+     156,
+     348,
+     492
+    ]
+   }
+  },
+  {
+   "tool": "create_rock",
+   "arguments": {
+    "name": "Rock13",
+    "seed": 14,
+    "size": 0.26,
+    "location": [
+     1.911,
+     0.854,
+     3.16
+    ],
+    "rotation": [
+     169,
+     377,
+     533
+    ]
+   }
+  },
+  {
+   "tool": "drop_objects",
+   "arguments": {
+    "names": [
+     "Apple0",
+     "Apple1",
+     "Apple2",
+     "Apple3",
+     "Apple4",
+     "Apple5",
+     "Apple6",
+     "Apple7",
+     "Apple8",
+     "Die0",
+     "Die1",
+     "Die2",
+     "Die3",
+     "Die4",
+     "Die5",
+     "Book0",
+     "Book1",
+     "Book2",
+     "Book3",
+     "Rock0",
+     "Rock1",
+     "Rock2",
+     "Rock3",
+     "Rock4",
+     "Rock5",
+     "Rock6",
+     "Rock7",
+     "Rock8",
+     "Rock9",
+     "Rock10",
+     "Rock11",
+     "Rock12",
+     "Rock13"
+    ]
+   }
+  },
+  {
+   "tool": "create_camera",
+   "arguments": {
+    "name": "Camera",
+    "location": [
+     1.0,
+     -2.4,
+     1.7
+    ],
+    "look_at": [
+     0.7,
+     0.35,
+     0.55
+    ],
+    "lens": 30,
+    "active": true
+   }
+  },
+  {
+   "tool": "set_environment",
+   "arguments": {
+    "sky": "sky",
+    "sun_direction": [
+     0.5,
+     -0.4,
+     0.75
+    ]
+   }
+  },
+  {
+   "tool": "render_image",
+   "arguments": {
+    "width": 900,
+    "height": 600,
+    "samples": 48,
+    "path": "pile.png",
+    "overwrite": true
+   }
+  }
+ ]
+}
