@@ -91,6 +91,7 @@ shapeword --run examples/still_life.json --out renders
 | `still_life.json` | A wooden table (bevels, wood pattern, mirrored legs) with a lathed vase, glass and chrome, a spot lamp, `capture_view` and `render_image` |
 | `forest.json` | Terrain from a displaced, subdivided plane, 150 trees and 60 rocks scattered over it, a daylight sky |
 | `turntable.json` | A drilled, beveled block turning in two seconds, rendered as 48 numbered frames |
+| `race.json` | A car lapping a closed track on a path while a camera on a pole tracks it, rendered as a GIF |
 | `sign.json` | Glowing 3D text on a brick wall at night, exported to glTF |
 
 A script is `{"description": "...", "steps": [{"tool": "...", "arguments": {...}}]}`; a step with
