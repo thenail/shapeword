@@ -1,10 +1,34 @@
 # Shapeword
 
-A 3D modeling engine in C++20 that AI assistants drive through the **Model Context Protocol (MCP)**.
-You describe a shape to your AI client (Claude Code, Claude Desktop, ...), and it builds it in Shapeword
-while you watch in the viewer window. Shapeword itself needs no API key: the AI client brings its own.
+**A 3D engine your AI drives.** Describe a scene to Claude (or any MCP client) and it builds it in
+Shapeword while you watch: modeling, materials, lights, layout, and a path-traced final render.
+One small Windows executable, written in C++20: no Python, no Blender, no API key.
 
-One small executable, no Python, no runtime dependencies.
+![An AI building a desk scene step by step, ending in the final render](docs/images/build.gif)
+
+| | |
+|---|---|
+| ![Desk with a neon sign, lamp and potted tree](docs/images/desk.jpg) | ![Glass bottle and ceramic jar on a marble plinth](docs/images/product.jpg) |
+| ![Living room at dusk lit by two lamps](docs/images/evening.jpg) | ![Village at sunset with houses, a road over hills and trees](docs/images/village.jpg) |
+
+*Every image above was built and rendered by an AI through Shapeword's MCP tools.*
+
+**Why it suits an AI:**
+- **It sees its work:** `capture_view` returns an image of the scene, and `render_image` renders a denoised final picture.
+- **It is told about mistakes:** after a capture or render, Shapeword warns about things that are hard to
+  spot in a picture, such as flickering faces, objects floating or buried, a camera stuck behind
+  something, or a roof left hanging above its house. Each warning names the objects and the fix.
+- **It never computes heights by hand:** `place_on`, `scatter_objects` and ready-made trees, rocks and
+  furniture put things where they belong.
+
+## Quick start
+
+1. Download the zip from the [latest release](https://github.com/thenail/shapeword/releases/latest) and unpack it.
+2. Run `powershell -ExecutionPolicy Bypass -File install.ps1` in that folder. It registers Shapeword
+   with Claude Desktop and Claude Code (details below).
+3. Ask your AI: *"Build a cozy reading corner with an armchair, a floor lamp and a bookcase, and render it."*
+
+## What it can do
 
 **Status: 1.9.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
@@ -20,7 +44,8 @@ and an MCP server whose `capture_view` tool lets the AI look at what it built.
 
 ## Install
 
-1. Download `Shapeword-1.9.0-windows-x64.zip` (or build it: `./build.ps1 release -Package`) and unpack it.
+1. Download `Shapeword-1.9.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+   (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
    ```powershell
@@ -521,3 +546,9 @@ packaging      install.ps1, the per-user installer packed into the ZIP.
 23. **Test drive 6 fixes**: scattered copies kept off roads laid over hills, check_scene finds objects
     left hanging above what they belong on, place_on says what it left behind, and the emission advice
     keeps screens and signs in their color (0.5-1) *(done)*
+
+## License
+
+Shapeword is released under the [MIT license](LICENSE). The executable includes code from GLM,
+nlohmann/json, Manifold, Clipper2, GLFW and stb, under their own licenses: see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
