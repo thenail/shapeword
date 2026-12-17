@@ -33,7 +33,7 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 ## What it can do
 
-**Status: 1.13.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
+**Status: 1.14.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
 bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
@@ -49,7 +49,7 @@ and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.13.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.14.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -134,6 +134,8 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `create_camera` / `set_camera` | Cameras with lens in mm and depth of field (`fstop`, `focus_on` an object or `focus_distance`); the active one is used by `capture_view` view `camera` |
 | `set_environment` | What surrounds the scene (`sky`: studio, a daylight sky that follows the sun, or an HDRI `image`), sun direction, color and strength, ambient strength, background or visible sky, shadows on or off, `fog` density and color |
 | `set_keyframe` / `delete_keyframes` | Animates location, rotation and scale over time (smooth, linear or step) |
+| `follow_path` | Sends an object or camera along a curve through points, facing the way it goes |
+| `track_object` | Keeps objects facing another one wherever either moves (a camera on a moving car) |
 | `set_time` | Moves the scene to a moment of its animation |
 | `rename_object` | Renames an object |
 | `duplicate_object` | Copies an object, optionally placing the copy |
@@ -273,6 +275,18 @@ Blender reads).
   keyed around a contact on its own. An object's own transform is its rest
   pose; keyed channels override it, and modifiers use the rest pose. Export bakes smooth curves at
   30 fps; imported files keep only their rest pose.
+- **Paths** (`follow_path`) send an object along a smooth curve through points (or straight from point
+  to point) between two times: a car on a road, a train on a track, a camera fly-through, a bird
+  circling (`closed: true` makes laps). It moves at an even speed along the curve, easing in and out
+  unless `timing` is `linear`, and turns to face the way it goes while staying upright, tilting up and
+  down slopes. Its front is -Z for cameras and lights and -Y for anything else (what Blender's front
+  view sees); `facing` names another axis for models built pointing elsewhere. The path is in the
+  parent's space, so a path on a moving parent rides along with it.
+- **Tracking** (`track_object`) keeps objects facing another one: a camera that keeps a moving car in
+  the frame, a spot following a dancer, a turret watching a target. It aims at the middle of the
+  target's shape and stays upright, from any parent; combined with a path it makes a tracking shot.
+  Paths replace location keys and tracking replaces rotation keys while they last. Scene files keep
+  both; glTF export samples them at 30 fps, so other programs play the same motion.
 
 ## Scene files and parents
 
@@ -651,7 +665,9 @@ packaging      install.ps1, the per-user installer packed into the ZIP; the icon
 27. **Bevel anywhere and mesh repair**: bevel on curved surfaces (holes drilled into balls and through
     cans), `weld`, `decimate` and `remesh` modifiers timed against Blender's (decimate 3x faster),
     `export_mesh` `repair: true` that makes every part watertight, and auto-smooth normals 3x faster *(done)*
-28. **Curves and paths**: objects and cameras that follow a path, a camera that keeps an object in view
+28. **Curves and paths**: `follow_path` sends objects and cameras along smooth curves facing the way
+    they go, and `track_object` keeps a camera, light or anything else facing an object as both move,
+    saved in scene files and baked into glTF *(done)*
 29. **Physics drop**: let objects fall and settle on each other
 30. **Face editing**: pick faces and extrude, inset or move them
 

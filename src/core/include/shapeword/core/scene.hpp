@@ -258,6 +258,16 @@ private:
     ObjectId next_id_ = 1;
 };
 
+// The object's front, for following a path and tracking: the one it was given, or -Z for cameras
+// and lights (the way they look) and -Y for anything else (the side Blender's front view sees).
+Facing facing_of(const Object& object);
+
+// Where a tracker looks at `target`: the middle of its shape, or its origin if it has none.
+glm::vec3 aim_point(const Scene& scene, const Object& target);
+
+// One object's transform (relative to its parent) at `time`: its keys, its path and its tracking.
+Transform posed_transform(const Scene& scene, const Object& object, float time);
+
 // A copy of the scene with every animated object moved to where it is at `time` (seconds).
 // Returns a plain copy when nothing is animated. Meshes are shared, so this is cheap.
 Scene posed(const Scene& scene, float time);

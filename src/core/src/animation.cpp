@@ -36,7 +36,16 @@ float Animation::end_time() const {
     for (const std::vector<Keyframe>* keys : {&location, &rotation, &scale}) {
         if (!keys->empty()) end = std::max(end, keys->back().time);
     }
+    if (has_path()) end = std::max(end, path.end);
     return end;
+}
+
+float path_distance(const PathMotion& path, float length, float time) {
+    const float span = path.end - path.start;
+    float t = span > 0.0f ? (time - path.start) / span : (time >= path.start ? 1.0f : 0.0f);
+    t = std::clamp(t, 0.0f, 1.0f);
+    if (path.ease) t = t * t * (3.0f - 2.0f * t);
+    return t * length;
 }
 
 void set_keyframe(std::vector<Keyframe>& keys, const Keyframe& key) {

@@ -29,6 +29,49 @@ glm::vec3 look_at_rotation(const glm::vec3& from, const glm::vec3& target) {
     return glm::degrees(glm::eulerAngles(glm::quat_cast(basis)));
 }
 
+const char* to_string(Facing facing) {
+    switch (facing) {
+        case Facing::PosX: return "x";
+        case Facing::NegX: return "-x";
+        case Facing::PosY: return "y";
+        case Facing::NegY: return "-y";
+        case Facing::PosZ: return "z";
+        case Facing::NegZ: return "-z";
+    }
+    return "-y";
+}
+
+glm::vec3 axis_of(Facing facing) {
+    switch (facing) {
+        case Facing::PosX: return {1, 0, 0};
+        case Facing::NegX: return {-1, 0, 0};
+        case Facing::PosY: return {0, 1, 0};
+        case Facing::NegY: return {0, -1, 0};
+        case Facing::PosZ: return {0, 0, 1};
+        case Facing::NegZ: return {0, 0, -1};
+    }
+    return {0, -1, 0};
+}
+
+glm::mat3 aim_basis(const glm::vec3& direction, Facing facing) {
+    const float length = glm::length(direction);
+    if (!(length > 1e-9f)) return glm::mat3(1.0f);
+    const glm::vec3 f = direction / length;
+    const glm::vec3 up = std::abs(f.z) > 0.9999f ? glm::vec3(0, f.z > 0 ? -1 : 1, 0) : glm::vec3(0, 0, 1);
+    const glm::vec3 side = glm::normalize(glm::cross(f, up));
+    const glm::vec3 u = glm::cross(side, f);
+    // The local axes that go to f and u, and the third one, which goes to f x u.
+    const glm::vec3 local_f = axis_of(facing);
+    const glm::vec3 local_u = (facing == Facing::PosZ || facing == Facing::NegZ) ? glm::vec3(0, 1, 0) : glm::vec3(0, 0, 1);
+    const glm::mat3 world(f, u, glm::cross(f, u));
+    const glm::mat3 local(local_f, local_u, glm::cross(local_f, local_u));
+    return world * glm::transpose(local);
+}
+
+glm::vec3 aim_rotation(const glm::vec3& direction, Facing facing) {
+    return transform_from_matrix(glm::mat4(aim_basis(direction, facing))).rotation;
+}
+
 Transform transform_from_matrix(const glm::mat4& matrix, bool* exact) {
     Transform t;
     t.translation = glm::vec3(matrix[3]);

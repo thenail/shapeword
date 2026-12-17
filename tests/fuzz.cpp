@@ -124,6 +124,8 @@ std::unique_ptr<shapeword::CommandProcessor> rich_scene(const std::filesystem::p
         ["create_camera", {"name": "Cam", "location": [3, -4, 2.5], "look_at": "Table", "fstop": 2.8, "focus_on": "Ball"}],
         ["set_keyframe", {"name": "Ring", "time": 0, "location": [0, 0.4, 1.2]}],
         ["set_keyframe", {"name": "Ring", "time": 1, "location": [0, 0.4, 2.0], "rotation": [0, 0, 90], "interpolation": "linear"}],
+        ["follow_path", {"name": "Lamp", "points": [[2, -2, 3], [0, -3, 3], [-2, -2, 3]], "end": 2, "facing": "-z"}],
+        ["track_object", {"names": ["Cam"], "target": "Ring"}],
         ["set_environment", {"image": "seed.hdr", "sky_rotation": 45}],
         ["create_primitive", {"shape": "plane", "name": "Ground", "size": 6}],
         ["create_primitive", {"shape": "cone", "name": "Tree", "radius": 0.2, "depth": 0.6, "location": [0, 0, 5]}],

@@ -53,6 +53,7 @@ constexpr char kMagic[4] = {'S', 'W', 'S', 'C'};
 constexpr std::size_t kMaxObjects = 100'000;
 constexpr std::size_t kMaxModifiers = 64;
 constexpr std::size_t kMaxKeys = 10'000;
+constexpr std::size_t kMaxPathPoints = 10'000;
 constexpr std::size_t kMaxNameLength = 1024;
 
 // ---- writing ----
@@ -360,6 +361,17 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         object["animation"] = {{"location", keys_json(o.animation.location)},
                                {"rotation", keys_json(o.animation.rotation)},
                                {"scale", keys_json(o.animation.scale)}};
+        if (o.animation.has_path()) {
+            const PathMotion& p = o.animation.path;
+            json points = json::array();
+            for (const glm::vec3& point : p.points) points.push_back(vec3_json(point));
+            object["animation"]["path"] = {{"points", std::move(points)}, {"smooth", p.smooth}, {"closed", p.closed},
+                                           {"start", p.start}, {"end", p.end}, {"ease", p.ease}, {"orient", p.orient}};
+        }
+        if (auto it = object_index.find(o.animation.track); o.animation.track != 0 && it != object_index.end()) {
+            object["animation"]["track"] = it->second;
+        }
+        if (o.animation.facing_set) object["animation"]["facing"] = to_string(o.animation.facing);
         objects.push_back(std::move(object));
     }
 
@@ -539,6 +551,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     std::vector<std::size_t> parent_indices;  // SIZE_MAX for none
     std::vector<std::vector<std::size_t>> tool_indices;  // per object, per modifier; SIZE_MAX for none
     std::vector<std::size_t> focus_indices;              // per object: what a camera focuses on; SIZE_MAX for none
+    std::vector<std::size_t> track_indices;              // per object: what it keeps facing; SIZE_MAX for none
     for (const json& j : object_list) {
         Object o;
         o.name = string_field(j, "name");
@@ -680,6 +693,30 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         o.animation.location = read_keys(field(a, "location"), "location");
         o.animation.rotation = read_keys(field(a, "rotation"), "rotation");
         o.animation.scale = read_keys(field(a, "scale"), "scale");
+        // Paths, tracking and facing were added later: optional.
+        if (a.contains("path")) {
+            const json& p = a.at("path");
+            const json& points = field(p, "points");
+            if (!points.is_array() || points.size() < 2 || points.size() > kMaxPathPoints) bad("a path must have 2 to 10000 points");
+            PathMotion& path = o.animation.path;
+            for (const json& point : points) {
+                if (!point.is_array() || point.size() != 3) bad("a path point must be [x, y, z]");
+                path.points.emplace_back(number(point[0], "path point"), number(point[1], "path point"), number(point[2], "path point"));
+            }
+            path.smooth = bool_field(p, "smooth");
+            path.closed = bool_field(p, "closed");
+            path.start = number_field(p, "start", 0.0f, 3600.0f);
+            path.end = number_field(p, "end", 0.0f, 3600.0f);
+            if (!(path.end > path.start)) bad("a path ends before it starts");
+            path.ease = bool_field(p, "ease");
+            path.orient = bool_field(p, "orient");
+        }
+        track_indices.push_back(a.contains("track") ? index_field(a.at("track"), object_list.size(), "tracked object") : SIZE_MAX);
+        if (a.contains("facing")) {
+            constexpr Facing kFacings[] = {Facing::PosX, Facing::NegX, Facing::PosY, Facing::NegY, Facing::PosZ, Facing::NegZ};
+            o.animation.facing = enum_field(a, "facing", kFacings);
+            o.animation.facing_set = true;
+        }
 
         parent_indices.push_back(j.contains("parent") ? index_field(j.at("parent"), object_list.size(), "parent") : SIZE_MAX);
         ids.push_back(scene.add(std::move(o)));
@@ -701,6 +738,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             o.modifiers[k].tool = tool == SIZE_MAX || tool == i ? 0 : ids[tool];
         }
         if (focus_indices[i] != SIZE_MAX && focus_indices[i] != i) o.camera.focus_object = ids[focus_indices[i]];
+        if (track_indices[i] != SIZE_MAX && track_indices[i] != i) o.animation.track = ids[track_indices[i]];
     }
 
     const json& e = field(document, "environment");

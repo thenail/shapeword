@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.13.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.14.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -43,6 +43,8 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [set_environment](#set_environment)
 - [set_keyframe](#set_keyframe)
 - [delete_keyframes](#delete_keyframes)
+- [follow_path](#follow_path)
+- [track_object](#track_object)
 - [set_time](#set_time)
 - [save_scene](#save_scene)
 - [open_scene](#open_scene)
@@ -757,6 +759,37 @@ Remove keyframes from an object: all of them, one channel's, or only those at on
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `name` | string | yes | The animated object. |
 | `time` | number (at least 0) |  | Only keys at this time (within a millisecond). Default all times. |
+
+## follow_path
+
+Animate an object along a path: from 'start' to 'end' seconds it travels once along a curve through the points (a car on a road, a train on its track, a bird circling, a camera fly-through) and turns to face the way it goes, banking neither left nor right. Before 'start' it waits at the first point, after 'end' it stays at the last; closed: true makes one lap back to the start. Points are in the parent's space if the object has a parent, else in the world. The path replaces the object's location keys, and while it faces along the path its rotation keys; scale keys still apply. Point a camera that follows a path at something with track_object. remove: true takes the path away.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `closed` | boolean |  | Come back to the first point at the end: a lap. Default false. |
+| `end` | number (at least 0) |  | When it arrives, in seconds. Default 'start' + 5. |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `facing` | `x`, `-x`, `y`, `-y`, `z`, `-z` |  | Which of the object's own axes is its front. Default -z for cameras and lights (the way they look) and -y for anything else (the side the front view sees, as in Blender): a car or a character modeled facing -y needs nothing. A model built facing +x takes "x". |
+| `name` | string | yes | The object that moves. |
+| `orient` | boolean |  | Turn to face the way it travels. false keeps its own rotation (or its rotation keys). Default true. |
+| `points` | number[3][] |  | Where the path goes, [[x, y, z], ...] in meters, at least two. |
+| `remove` | boolean |  | Take the path away instead; the object goes back to its own location (or its location keys). |
+| `smooth` | boolean |  | A smooth curve through the points. false goes straight from point to point and turns at each. Default true. |
+| `start` | number (at least 0) |  | When it sets off, in seconds. Default 0. |
+| `timing` | `smooth`, `linear` |  | smooth speeds up from the start and slows into the end; linear keeps one speed all the way (a lap that loops). Default smooth, or linear for a closed path. |
+
+## track_object
+
+Keep objects facing another object all the time, wherever either of them moves: a camera that keeps a moving car in the frame, a spotlight following a dancer, heads or turrets turning to watch something. They aim at the middle of the target's shape and stay upright. This replaces their rotation (and rotation keys) while it lasts; combine it with follow_path or location keys for a moving camera that keeps looking at its subject. stop: true ends it.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `collection` | string |  | Every object in this collection (with or instead of 'names'). |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `facing` | `x`, `-x`, `y`, `-y`, `z`, `-z` |  | Which of the object's own axes is its front. Default -z for cameras and lights (the way they look) and -y for anything else (the side the front view sees, as in Blender): a car or a character modeled facing -y needs nothing. A model built facing +x takes "x". |
+| `names` | string[] |  | Objects by name. |
+| `stop` | boolean |  | Stop tracking instead; they keep their own rotation (or rotation keys) again. |
+| `target` | string |  | The object to keep facing. |
 
 ## set_time
 

@@ -3,6 +3,7 @@ add_library(shapeword_core
     src/display.cpp
     src/exposure.cpp
     src/mesh.cpp
+    src/path.cpp
     src/transform.cpp
     src/scene.cpp
     src/sky.cpp)

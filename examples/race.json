@@ -1,0 +1,15 @@
+{
+  "description": "Race: a car laps a closed track, facing the way it goes, while a camera on a pole keeps it in the frame. Renders a short GIF.",
+  "steps": [
+    {"tool": "create_primitive", "arguments": {"shape": "plane", "name": "Ground", "size": 40, "color": "#5f7f45", "roughness": 0.95}},
+    {"tool": "create_tube", "arguments": {"name": "Track", "points": [[8, 0, 0], [5, 6, 0], [-3, 7, 0], [-9, 2, 0], [-6, -5, 0], [2, -6, 0]], "closed": true, "profile": [[-1.2, 0], [1.2, 0], [1.2, 0.03], [-1.2, 0.03]], "color": "#3a3a3e", "roughness": 0.8}},
+    {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Car", "dimensions": [0.9, 1.8, 0.5], "bevel": 0.08, "color": "#d03020", "roughness": 0.3}},
+    {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Cabin", "location": [0, 0.15, 0.4], "dimensions": [0.7, 0.8, 0.36], "bevel": 0.05, "color": "#222833", "roughness": 0.1}},
+    {"tool": "set_parent", "arguments": {"names": ["Cabin"], "parent": "Car", "keep_transform": false}},
+    {"tool": "follow_path", "arguments": {"name": "Car", "points": [[8, 0, 0.3], [5, 6, 0.3], [-3, 7, 0.3], [-9, 2, 0.3], [-6, -5, 0.3], [2, -6, 0.3]], "closed": true, "end": 6}},
+    {"tool": "create_camera", "arguments": {"name": "Camera", "location": [0, -14, 7], "lens": 45, "active": true}},
+    {"tool": "track_object", "arguments": {"names": ["Camera"], "target": "Car"}},
+    {"tool": "set_environment", "arguments": {"sky": "sky", "sun_direction": [0.4, -0.6, 0.7]}},
+    {"tool": "render_image", "arguments": {"width": 480, "height": 270, "samples": 16, "fps": 12, "frame_start": 0, "frame_end": 71, "path": "race_##.png", "gif": true, "overwrite": true}}
+  ]
+}

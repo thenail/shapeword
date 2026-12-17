@@ -1,5 +1,7 @@
 #include "shapeword/core/scene.hpp"
 
+#include "shapeword/core/path.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -7,6 +9,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include <glm/mat3x3.hpp>
 #include <glm/matrix.hpp>
 #include <glm/vec4.hpp>
 
@@ -175,10 +178,72 @@ float Scene::animation_end() const {
     return end;
 }
 
+Facing facing_of(const Object& object) {
+    if (object.animation.facing_set) return object.animation.facing;
+    return object.type == ObjectType::Mesh ? Facing::NegY : Facing::NegZ;
+}
+
+glm::vec3 aim_point(const Scene& scene, const Object& target) {
+    const Bounds bounds = scene.world_bounds(target);
+    if (!bounds.empty) return (bounds.min + bounds.max) * 0.5f;
+    return glm::vec3(scene.world_matrix(target)[3]);
+}
+
+namespace {
+
+// Turns `object` so its front faces the object it tracks, in the scene as posed so far.
+void aim_tracker(Scene& scene, Object& object) {
+    const Object* target = scene.find(object.animation.track);
+    if (target == nullptr || target == &object) return;
+    const glm::vec3 from(scene.world_matrix(object)[3]);
+    const glm::mat3 world = aim_basis(aim_point(scene, *target) - from, facing_of(object));
+    // Into the parent's space: undo the parent's turn (its scale and any shear are left alone).
+    glm::mat3 parent(scene.parent_matrix(object));
+    for (int i = 0; i < 3; ++i) {
+        const float length = glm::length(parent[i]);
+        parent[i] = length > 1e-12f ? parent[i] / length : glm::vec3(0.0f);
+    }
+    const glm::mat3 local = glm::transpose(parent) * world;
+    object.transform.rotation = transform_from_matrix(glm::mat4(local)).rotation;
+}
+
+// Keys and path, without tracking.
+Transform own_pose(const Object& o, float time) {
+    const Animation& a = o.animation;
+    Transform t = a.keyed() ? animated_transform(o.transform, a, time) : o.transform;
+    if (a.has_path()) {
+        const PathCurve curve(a.path.points, a.path.smooth, a.path.closed);
+        const float distance = path_distance(a.path, curve.length(), time);
+        t.translation = curve.point_at(distance);
+        if (a.path.orient) t.rotation = aim_rotation(curve.direction_at(distance), facing_of(o));
+    }
+    return t;
+}
+
+}  // namespace
+
+Transform posed_transform(const Scene& scene, const Object& object, float time) {
+    if (object.animation.track != 0) {
+        const Scene pose = posed(scene, time);
+        if (const Object* o = pose.find(object.id)) return o->transform;
+    }
+    return object.animation.empty() ? object.transform : own_pose(object, time);
+}
+
 Scene posed(const Scene& scene, float time) {
     Scene result = scene;
+    bool tracking = false;
     for (Object& o : result.objects_for_update()) {
-        if (!o.animation.empty()) o.transform = animated_transform(o.transform, o.animation, time);
+        if (o.animation.empty()) continue;
+        o.transform = own_pose(o, time);
+        tracking = tracking || o.animation.track != 0;
+    }
+    // Trackers last, as they look at where everything else is. Twice, so one that looks at another
+    // tracker's child (or rides on a tracker) settles.
+    for (int pass = 0; tracking && pass < 2; ++pass) {
+        for (Object& o : result.objects_for_update()) {
+            if (o.animation.track != 0) aim_tracker(result, o);
+        }
     }
     result.set_time(time);
     return result;

@@ -324,6 +324,16 @@ void register_scene_commands(CommandProcessor& processor) {
                                        " keyframes, which override this value; use set_keyframe to change the animation");
                 }
             }
+            const Animation& a = object.animation;
+            if (args.contains("location") && a.has_path()) {
+                warnings.push_back("'" + object.name + "' follows a path, which sets its location; change the path with follow_path");
+            }
+            const bool turned = args.contains("rotation") || args.contains("look_at");
+            if (turned && a.track != 0) {
+                warnings.push_back("'" + object.name + "' tracks an object, which sets its rotation; stop it with track_object stop: true");
+            } else if (turned && a.has_path() && a.path.orient) {
+                warnings.push_back("'" + object.name + "' faces along its path, which sets its rotation; follow_path orient: false keeps its own");
+            }
             if (!warnings.empty()) result.data["warnings"] = warnings;
             return result;
         };
@@ -511,8 +521,10 @@ void register_scene_commands(CommandProcessor& processor) {
                     warnings.push_back("'" + scene.find(id)->name + "' could not keep its exact shape: its new parent is scaled "
                                        "unevenly and turned relative to it, which a child's transform cannot express");
                 }
-                if (!scene.find(id)->animation.empty() && keep) {
-                    warnings.push_back("'" + scene.find(id)->name + "' has keyframes, which are now relative to its new parent");
+                const Animation& animation = scene.find(id)->animation;
+                if ((animation.keyed() || animation.has_path()) && keep) {
+                    warnings.push_back("'" + scene.find(id)->name + "' has " + (animation.has_path() ? "a path" : "keyframes") +
+                                       ", which " + (animation.has_path() ? "is" : "are") + " now relative to its new parent");
                 }
             }
             json updated = json::array();

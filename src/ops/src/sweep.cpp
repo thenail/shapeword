@@ -10,41 +10,13 @@
 #include <glm/gtc/quaternion.hpp>
 #include <manifold/polygon.h>
 
+#include "shapeword/core/path.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 
 namespace shapeword::ops {
 namespace {
 
 constexpr int kStepsPerSegment = 12;
-
-// Centripetal Catmull-Rom through the points: no cusps or overshoot loops.
-std::vector<glm::vec3> smooth_path(const std::vector<glm::vec3>& p, bool closed) {
-    const std::size_t n = p.size();
-    auto at = [&](long i) -> glm::vec3 {
-        if (closed) return p[static_cast<std::size_t>((i % static_cast<long>(n) + static_cast<long>(n)) % static_cast<long>(n))];
-        if (i < 0) return 2.0f * p[0] - p[1];  // mirrored end points
-        if (i >= static_cast<long>(n)) return 2.0f * p[n - 1] - p[n - 2];
-        return p[static_cast<std::size_t>(i)];
-    };
-    std::vector<glm::vec3> out;
-    const long segments = closed ? static_cast<long>(n) : static_cast<long>(n) - 1;
-    for (long s = 0; s < segments; ++s) {
-        const glm::vec3 p0 = at(s - 1), p1 = at(s), p2 = at(s + 1), p3 = at(s + 2);
-        auto knot = [](const glm::vec3& a, const glm::vec3& b) { return std::sqrt(std::max(glm::length(b - a), 1e-6f)); };
-        const float t0 = 0.0f, t1 = t0 + knot(p0, p1), t2 = t1 + knot(p1, p2), t3 = t2 + knot(p2, p3);
-        for (int k = 0; k < kStepsPerSegment; ++k) {
-            const float t = t1 + (t2 - t1) * static_cast<float>(k) / kStepsPerSegment;
-            const glm::vec3 a1 = ((t1 - t) * p0 + (t - t0) * p1) / (t1 - t0);
-            const glm::vec3 a2 = ((t2 - t) * p1 + (t - t1) * p2) / (t2 - t1);
-            const glm::vec3 a3 = ((t3 - t) * p2 + (t - t2) * p3) / (t3 - t2);
-            const glm::vec3 b1 = ((t2 - t) * a1 + (t - t0) * a2) / (t2 - t0);
-            const glm::vec3 b2 = ((t3 - t) * a2 + (t - t1) * a3) / (t3 - t1);
-            out.push_back(((t2 - t) * b1 + (t - t1) * b2) / (t2 - t1));
-        }
-    }
-    if (!closed) out.push_back(p[n - 1]);
-    return out;
-}
 
 // Rotates `v` by the smallest rotation taking unit vector `from` to unit vector `to`.
 glm::vec3 transport(const glm::vec3& v, const glm::vec3& from, const glm::vec3& to) {
@@ -85,7 +57,7 @@ Mesh make_sweep(const std::vector<glm::vec3>& input, const std::vector<glm::vec2
         throw std::invalid_argument(closed_path ? "a closed path needs at least 3 distinct points" : "the path needs at least 2 distinct points");
     }
 
-    const std::vector<glm::vec3> path = smooth && points.size() > 2 ? smooth_path(points, closed_path) : points;
+    const std::vector<glm::vec3> path = smooth && points.size() > 2 ? smooth_path(points, closed_path, kStepsPerSegment) : points;
     const std::size_t n = path.size();
 
     // Tangents: segment directions, averaged at interior points.

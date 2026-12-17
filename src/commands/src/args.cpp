@@ -15,6 +15,7 @@
 #include <glm/trigonometric.hpp>
 #include <glm/vec4.hpp>
 
+#include "shapeword/core/path.hpp"
 #include "shapeword/io/image.hpp"
 #include "shapeword/ops/modifiers.hpp"
 
@@ -843,7 +844,23 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
             animation[name] = keys_json(*keys);
             if (keys->size() > 30) animation[std::string(name) + "_keys_not_listed"] = keys->size() - 30;
         }
-        const Transform now = animated_transform(object.transform, object.animation, scene_of_object.time());
+        const Animation& a = object.animation;
+        if (a.has_path()) {
+            json points = json::array();
+            for (std::size_t i = 0; i < a.path.points.size() && i < 30; ++i) points.push_back(to_json(a.path.points[i]));
+            json path = {{"points", points}, {"smooth", a.path.smooth}, {"closed", a.path.closed},
+                         {"start", round4(a.path.start)}, {"end", round4(a.path.end)},
+                         {"timing", a.path.ease ? "smooth" : "linear"}, {"orient", a.path.orient},
+                         {"length", round4(PathCurve(a.path.points, a.path.smooth, a.path.closed).length())}};
+            if (a.path.points.size() > 30) path["points_not_listed"] = a.path.points.size() - 30;
+            animation["path"] = path;
+        }
+        if (a.track != 0) {
+            const Object* target = scene_of_object.find(a.track);
+            animation["track"] = target != nullptr ? json(target->name) : json(nullptr);
+        }
+        if (a.has_path() || a.track != 0 || a.facing_set) animation["facing"] = to_string(facing_of(object));
+        const Transform now = posed_transform(scene_of_object, object, scene_of_object.time());
         animation["at_scene_time"] = {{"location", to_json(now.translation)},
                                       {"rotation", to_json(now.rotation)},
                                       {"scale", to_json(now.scale)}};

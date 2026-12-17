@@ -1,5 +1,6 @@
 #pragma once
 
+#include <glm/mat3x3.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 
@@ -20,6 +21,18 @@ struct Transform {
 // with its local +Y axis as close to world +Z as possible: how cameras and lamps are aimed.
 // Returns zeros if the points coincide.
 glm::vec3 look_at_rotation(const glm::vec3& from, const glm::vec3& target);
+
+// One of an object's own axes, for which way it faces: +X, -X, +Y, -Y, +Z, -Z.
+enum class Facing { PosX, NegX, PosY, NegY, PosZ, NegZ };
+
+const char* to_string(Facing facing);
+glm::vec3 axis_of(Facing facing);
+
+// The rotation that turns an object's `facing` axis along `direction` and keeps it upright: its
+// local +Z (local +Y when it faces along Z, as cameras do) as close to world +Z as possible. Facing
+// straight up or down, its top turns toward world +Y instead. Identity for a zero direction.
+glm::mat3 aim_basis(const glm::vec3& direction, Facing facing);
+glm::vec3 aim_rotation(const glm::vec3& direction, Facing facing);  // the same as XYZ Euler degrees
 
 // Splits a matrix into location, XYZ Euler rotation and scale. A matrix with shear (a non-uniformly
 // scaled parent turned relative to its child) has no exact split: the closest one is returned and
