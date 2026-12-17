@@ -205,11 +205,15 @@ std::shared_ptr<const Mesh> flat_shaded(const std::shared_ptr<const Mesh>& mesh)
     return faceted;
 }
 
-Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_angle_degrees) {
+Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_angle_degrees, bool by_corner_angle,
+                              const std::function<bool(std::uint32_t, std::uint32_t)>& ignore) {
     const std::size_t triangle_count = geometry.indices.size() / 3;
+    const std::size_t vertex_count = geometry.positions.size();
     std::vector<glm::vec3> area_normals(triangle_count);  // length = 2 * area
     std::vector<glm::vec3> unit_normals(triangle_count);
-    std::vector<std::vector<std::uint32_t>> faces_of_vertex(geometry.positions.size());
+    std::vector<float> corner_angles(by_corner_angle ? triangle_count * 3 : 0);
+    // Faces around each vertex, as one list cut into runs (first_face[v] .. first_face[v + 1]).
+    std::vector<std::uint32_t> first_face(vertex_count + 1, 0);
     for (std::size_t t = 0; t < triangle_count; ++t) {
         const glm::vec3& a = geometry.positions[geometry.indices[3 * t]];
         const glm::vec3& b = geometry.positions[geometry.indices[3 * t + 1]];
@@ -217,14 +221,32 @@ Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_ang
         area_normals[t] = glm::cross(b - a, c - a);
         const float length = glm::length(area_normals[t]);
         unit_normals[t] = length > 0.0f ? area_normals[t] / length : glm::vec3(0.0f);
-        for (int k = 0; k < 3; ++k) {
-            faces_of_vertex[geometry.indices[3 * t + static_cast<std::size_t>(k)]].push_back(static_cast<std::uint32_t>(t));
+        for (int k = 0; k < 3; ++k) ++first_face[geometry.indices[3 * t + static_cast<std::size_t>(k)] + 1];
+        if (by_corner_angle) {
+            const glm::vec3* corner[3] = {&a, &b, &c};
+            for (int k = 0; k < 3; ++k) {
+                const glm::vec3 e1 = *corner[(k + 1) % 3] - *corner[k];
+                const glm::vec3 e2 = *corner[(k + 2) % 3] - *corner[k];
+                const float l = glm::length(e1) * glm::length(e2);
+                corner_angles[3 * t + static_cast<std::size_t>(k)] = l > 0.0f ? std::acos(std::clamp(glm::dot(e1, e2) / l, -1.0f, 1.0f)) : 0.0f;
+            }
         }
+    }
+    for (std::size_t v = 0; v < vertex_count; ++v) first_face[v + 1] += first_face[v];
+    std::vector<std::uint32_t> faces(first_face[vertex_count]);  // 3 * face + corner
+    {
+        std::vector<std::uint32_t> fill(first_face.begin(), first_face.end() - 1);
+        for (std::size_t i = 0; i < triangle_count * 3; ++i) faces[fill[geometry.indices[i]]++] = static_cast<std::uint32_t>(i);
     }
 
     const float cos_limit = std::cos(glm::radians(smooth_angle_degrees));
     Mesh mesh;
-    std::map<std::pair<std::uint32_t, std::array<std::int32_t, 3>>, std::uint32_t> vertex_of;
+    // The output vertices made so far for each input vertex, one per distinct normal.
+    struct Made {
+        std::array<std::int32_t, 3> key;
+        std::uint32_t index;
+    };
+    std::vector<std::vector<Made>> made(vertex_count);
     for (std::size_t t = 0; t < triangle_count; ++t) {
         if (unit_normals[t] == glm::vec3(0.0f)) {
             continue;  // zero-area triangle: nothing to draw
@@ -232,20 +254,28 @@ Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_ang
         for (int k = 0; k < 3; ++k) {
             const std::uint32_t v = geometry.indices[3 * t + static_cast<std::size_t>(k)];
             glm::vec3 normal(0.0f);
-            for (std::uint32_t f : faces_of_vertex[v]) {
-                if (glm::dot(unit_normals[t], unit_normals[f]) >= cos_limit) {
-                    normal += area_normals[f];
-                }
+            for (std::uint32_t i = first_face[v]; i < first_face[v + 1]; ++i) {
+                const std::uint32_t f = faces[i] / 3;
+                if (glm::dot(unit_normals[t], unit_normals[f]) < cos_limit) continue;
+                if (ignore && ignore(f, v)) continue;
+                normal += by_corner_angle ? unit_normals[f] * corner_angles[faces[i]] : area_normals[f];
             }
             normal = glm::length(normal) > 0.0f ? glm::normalize(normal) : unit_normals[t];
-            const auto key = std::make_pair(v, normal_key(normal));
-            auto it = vertex_of.find(key);
-            if (it == vertex_of.end()) {
-                it = vertex_of.emplace(key, static_cast<std::uint32_t>(mesh.positions.size())).first;
+            const std::array<std::int32_t, 3> key = normal_key(normal);
+            std::uint32_t index = UINT32_MAX;
+            for (const Made& m : made[v]) {
+                if (m.key == key) {
+                    index = m.index;
+                    break;
+                }
+            }
+            if (index == UINT32_MAX) {
+                index = static_cast<std::uint32_t>(mesh.positions.size());
+                made[v].push_back({key, index});
                 mesh.positions.push_back(geometry.positions[v]);
                 mesh.normals.push_back(normal);
             }
-            mesh.indices.push_back(it->second);
+            mesh.indices.push_back(index);
         }
     }
     return mesh;

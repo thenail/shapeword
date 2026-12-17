@@ -22,7 +22,10 @@ median time and the triangle count of the result, so you can check that both sid
 |---|---|
 | `boolean_40` | 40 thin cylinders (spread evenly over directions) cut out of a 64x32 sphere; in Blender one Boolean modifier with a collection operand, exact solver |
 | `boolean_live_edit` | The same 40 holes kept as modifiers, then one hole moved: the time to cut again |
-| `bevel_after_boolean` | A 1 cm, 3-segment bevel on the result |
+| `bevel_after_boolean` | A 1 cm, 3-segment bevel on the result (in Blender the boolean is applied first) |
+| `decimate_sphere` | A 64x32 sphere subdivided 3 levels (262k triangles) decimated to a tenth |
+| `weld_array` | 1,000 touching cubes in a row, welded at 0.1 mm into one bar |
+| `remesh_boolean` | The 40-hole result rebuilt from 2 cm voxels (Blender's voxel remesh) |
 | `subdivision_torus` | A 48x12 torus subdivided 4 levels (295k triangles) |
 | `array_1000` | A 32x16 sphere repeated 1,000 times (960k triangles) |
 | `terrain` | A 200 m plane subdivided 5 levels and displaced |

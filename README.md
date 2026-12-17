@@ -33,9 +33,9 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 ## What it can do
 
-**Status: 1.12.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
+**Status: 1.13.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
-bend, twist, taper, displace, solidify, uv_project),
+bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
 flat shading for low-poly looks, bump from patterns, subsurface scattering (wax, skin, jade),
 glass and glowing materials, point, spot and area lights, fog, cameras with depth of field, a sun with shadows,
@@ -49,7 +49,7 @@ and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.12.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.13.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -117,7 +117,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `boolean` | Difference, union or intersect of closed solids (Manifold); the target keeps its name |
 | `array_object` | Repeats an object's shape along a world-space offset |
 | `mirror_object` | Adds the mirror image across a world plane |
-| `add_modifier` | Adds a bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify or uv_project modifier; stays adjustable |
+| `add_modifier` | Adds a bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate or remesh modifier; stays adjustable |
 | `set_collection` | Puts objects (and their children) into a named collection; `set_visibility`, `delete_objects`, `export_gltf` and `get_scene` take `collection` |
 | `set_modifier` / `move_modifier` / `remove_modifier` | Adjusts, reorders, enables/disables or removes a modifier |
 | `apply_modifiers` | Bakes the modified shape into the object and clears its stack |
@@ -162,8 +162,18 @@ outward moves its twin too. A modifier that stops working (its tool was deleted,
 fits) is skipped, and every command result lists it under `warnings`.
 
 The bevel rounds (or with one segment, chamfers) every edge sharper than an angle, convex and
-concave, on any closed solid made of flat faces, including boolean results. If the width does not fit,
-it is reduced until it does and the used width is reported.
+concave, on any closed solid made of flat faces, including boolean results, and on curved ones whose
+sharp edges form loops: holes drilled into a ball or through the side of a can, a cylinder's rims. On a
+curved surface the round runs at a constant distance from the edge across the surface's facets, and the
+surface stays smooth right up to it. If the width does not fit, it is reduced until it does and the used
+width is reported.
+
+Three modifiers clean up meshes rather than shape them: `weld` merges vertices closer than `distance`
+(an STL made of loose triangles becomes one surface; Blender's merge by distance), `decimate` keeps a
+`ratio` of the triangles with the least change of shape (quadric edge collapse; borders and creases
+hold), and `remesh` rebuilds the surface from cells `voxel_size` across (default 1% of the object) into
+one closed, even shell: overlapping parts merge, inner walls and cracks narrower than a cell disappear,
+and holes close, so the result always prints.
 
 Subdivision is Catmull-Clark (1 to 5 levels). Triangulated flat faces are first merged back into quads,
 so a box subdivides into a smooth rounded shape rather than a lumpy one; open borders stay in place and
@@ -285,7 +295,9 @@ world, so moving a cutter's parent moves the cut.
 `export_mesh` with a `.stl` path writes a binary STL with Z up in millimeters (`units` cm or m if the
 slicer wants them), the posed shapes of the named objects, a collection or everything visible, each
 with its modifiers applied. The result gives the printed size and warns about each part that is not
-watertight (an open plane, a lathe without a bottom), since slicers cannot fill those. With a `.obj`
+watertight (an open plane, a lathe without a bottom), since slicers cannot fill those. With
+`repair: true` those parts are mended in the file (the scene stays as it is): hairline gaps are welded
+shut, and a part with real holes is rebuilt as one closed shell from cells 1/200 of its size. With a `.obj`
 path it writes Y-up OBJ in meters with a `.mtl` file: colors, roughness, metallic, glass and glow as
 Blender reads them, and image textures next to it.
 
@@ -507,9 +519,9 @@ both levels are 4-wide trees whose boxes are tested four at a time with SSE.
 
 `bench/` runs the same work in Shapeword (driven over MCP, as an AI drives it) and in Blender 5.2
 (through bpy, timing the evaluated result); see [bench/README.md](bench/README.md). Medians of three
-runs on one desktop CPU:
+to five runs on one desktop CPU:
 
-| Work | Shapeword 1.12 | Blender 5.2 |
+| Work | Shapeword 1.13 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -517,10 +529,13 @@ runs on one desktop CPU:
 | Array of 1,000 spheres (960k triangles) | 29 ms | 29 ms |
 | Terrain: subdivide a plane 5 levels and displace | 1.4 ms | 2.3 ms |
 | Export and import those 960k triangles as glTF | 0.9 s | 7.4 s |
-| Bevel the cut edges of the 40 holes | fails | 95 ms |
+| Bevel the cut edges of the 40 holes (3 segments) | 0.34 s | 68 ms |
+| Decimate a subdivided ball (262k triangles) to a tenth | 0.58 s | 1.9 s |
+| Weld 1,000 touching cubes into one bar | 14 ms | 15 ms |
+| Remesh the 40-hole ball from 2 cm voxels (181k triangles) | 0.16 s | 0.12 s |
 
-Bevel works on flat-faced shapes (a box with a hole is fine) but not yet on holes cut into a curved
-surface; that is on the roadmap. Things Blender has no single step for: scattering 5,000 stones
+The bevel of the holes is the one clear loss: its rounds are finer than Blender's (105k triangles
+against 27k), and making them leaner is next. Things Blender has no single step for: scattering 5,000 stones
 0.5 s, the full scene check over them 0.1 s, a `capture_view` of them 0.25 s, and a small edit in that
 scene about 3 ms per command.
 
@@ -633,10 +648,12 @@ packaging      install.ps1, the per-user installer packed into the ZIP; the icon
     named) and import, a benchmark suite that runs the same work in Blender, and the slow parts made
     fast: subdivision 12x, boolean with many tools 5x (also as modifiers), the scene check 4x and
     captures of big scenes 3x, arrays 2x, glTF, OBJ and STL export of big meshes 3-7x *(done)*
-27. **Curves and paths**: objects and cameras that follow a path, a camera that keeps an object in view
-28. **Physics drop**: let objects fall and settle on each other
-29. **Face editing**: pick faces and extrude, inset or move them
-30. **Bevel on curved surfaces**: round the edges of holes cut into spheres and cylinders
+27. **Bevel anywhere and mesh repair**: bevel on curved surfaces (holes drilled into balls and through
+    cans), `weld`, `decimate` and `remesh` modifiers timed against Blender's (decimate 3x faster),
+    `export_mesh` `repair: true` that makes every part watertight, and auto-smooth normals 3x faster *(done)*
+28. **Curves and paths**: objects and cameras that follow a path, a camera that keeps an object in view
+29. **Physics drop**: let objects fall and settle on each other
+30. **Face editing**: pick faces and extrude, inset or move them
 
 ## License
 

@@ -8,6 +8,7 @@ add_library(shapeword_ops
     src/modifiers.cpp
     src/pattern.cpp
     src/primitives.cpp
+    src/remesh.cpp
     src/scene_check.cpp
     src/scene_query.cpp
     src/shapes.cpp

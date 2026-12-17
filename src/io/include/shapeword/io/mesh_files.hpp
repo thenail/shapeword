@@ -19,6 +19,11 @@ struct MeshExportStats {
     std::vector<std::string> open_parts;  // objects whose surface has holes (not watertight)
 };
 
+// The objects an STL or OBJ export of `objects` writes: those with a surface among them and their
+// visible children (all visible mesh objects if `objects` is empty). Throws std::invalid_argument if
+// there are none.
+std::vector<ObjectId> exported_parts(const Scene& scene, const std::vector<ObjectId>& objects);
+
 // Binary STL of the given objects (all visible mesh objects if empty), as shown (modifiers applied)
 // and placed in the world, Z up, every coordinate multiplied by `scale` (1000 writes millimeters).
 // Throws std::invalid_argument if there is nothing to export.

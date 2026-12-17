@@ -110,6 +110,26 @@ class Shapeword:
         dt = self.timed("add_modifier", name="Ball", type="bevel", width=0.01, segments=3)
         return dt, self.triangles("Ball")
 
+    def decimate_sphere(self):
+        """A subdivided ball (131k triangles) cut to a tenth of its triangles."""
+        self.tool("create_primitive", shape="uv_sphere", name="Ball", radius=1, segments=64, rings=32)
+        self.tool("add_modifier", name="Ball", type="subdivision", levels=3)
+        dt = self.timed("add_modifier", name="Ball", type="decimate", ratio=0.1)
+        return dt, self.triangles("Ball")
+
+    def weld_array(self):
+        """1000 cubes in a row, touching: welding joins them into one bar."""
+        self.tool("create_primitive", shape="cube", name="Bar")
+        self.tool("add_modifier", name="Bar", type="array", count=1000, offset=[2, 0, 0])
+        dt = self.timed("add_modifier", name="Bar", type="weld", distance=0.0001)
+        return dt, self.triangles("Bar")
+
+    def remesh_boolean(self):
+        """The 40-hole ball rebuilt from 2 cm voxels into one watertight shell."""
+        self.boolean_40()
+        dt = self.timed("add_modifier", name="Ball", type="remesh", voxel_size=0.02)
+        return dt, self.triangles("Ball")
+
     def subdivision_torus(self):
         self.tool("create_primitive", shape="torus", name="Ring", major_segments=48, minor_segments=12)
         dt = self.timed("add_modifier", name="Ring", type="subdivision", levels=4)
@@ -244,6 +264,40 @@ class Blender:
         b.limit_method = "ANGLE"
         return self.evaluate(ball)
 
+    def decimate_sphere(self):
+        bpy = self.bpy
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=1, segments=64, ring_count=32)
+        ball = bpy.context.object
+        m = ball.modifiers.new("Subdivision", "SUBSURF")
+        m.levels = 3
+        m.render_levels = 3
+        self.evaluate(ball)
+        d = ball.modifiers.new("Decimate", "DECIMATE")
+        d.ratio = 0.1
+        return self.evaluate(ball)
+
+    def weld_array(self):
+        bpy = self.bpy
+        bpy.ops.mesh.primitive_cube_add()
+        bar = bpy.context.object
+        a = bar.modifiers.new("Array", "ARRAY")
+        a.count = 1000
+        self.evaluate(bar)
+        w = bar.modifiers.new("Weld", "WELD")
+        w.merge_threshold = 0.0001
+        return self.evaluate(bar)
+
+    def remesh_boolean(self):
+        ball = self.boolean_setup()
+        self.evaluate(ball)
+        bpy = self.bpy
+        with bpy.context.temp_override(object=ball):
+            bpy.ops.object.modifier_apply(modifier="Boolean")
+        r = ball.modifiers.new("Remesh", "REMESH")
+        r.mode = "VOXEL"
+        r.voxel_size = 0.02
+        return self.evaluate(ball)
+
     def subdivision_torus(self):
         bpy = self.bpy
         bpy.ops.mesh.primitive_torus_add(major_segments=48, minor_segments=12)
@@ -291,7 +345,7 @@ class Blender:
         return export + (time.perf_counter() - t), 0
 
 
-CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
+CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
          "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
 
 

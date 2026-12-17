@@ -33,6 +33,9 @@ const std::map<std::string, std::set<std::string>>& modifier_parameters() {
         {"solidify", {"thickness"}},
         {"uv_project", {"projection", "axis", "tile_size"}},
         {"conform", {"object", "direction", "gap"}},
+        {"weld", {"distance"}},
+        {"decimate", {"ratio"}},
+        {"remesh", {"voxel_size"}},
     };
     return parameters;
 }
@@ -50,8 +53,12 @@ ModifierType parse_type(const std::string& type) {
     if (type == "solidify") return ModifierType::Solidify;
     if (type == "uv_project") return ModifierType::UvProject;
     if (type == "conform") return ModifierType::Conform;
+    if (type == "weld") return ModifierType::Weld;
+    if (type == "decimate") return ModifierType::Decimate;
+    if (type == "remesh") return ModifierType::Remesh;
     throw std::invalid_argument("unknown modifier type '" + type +
-                                "' (expected bevel, subdivision, array, mirror, boolean, bend, twist, taper, displace, solidify, uv_project or conform)");
+                                "' (expected bevel, subdivision, array, mirror, boolean, bend, twist, taper, displace, solidify, "
+                                "uv_project, conform, weld, decimate or remesh)");
 }
 
 void check_parameters_apply(const std::string& type, const json& args) {
@@ -209,6 +216,27 @@ bool read_parameters(Modifier& m, const json& args, Scene& scene, const Object& 
                 changed = true;
             }
             break;
+        case ModifierType::Weld:
+            if (auto distance = optional_number(args, "distance")) {
+                if (!(*distance >= 0.0f && *distance <= 1e6f)) throw std::invalid_argument("'distance' must be 0 or more");
+                m.merge_distance = *distance;
+                changed = true;
+            }
+            break;
+        case ModifierType::Decimate:
+            if (auto ratio = optional_number(args, "ratio")) {
+                if (!(*ratio >= 1e-4f && *ratio <= 1.0f)) throw std::invalid_argument("'ratio' must be between 0.0001 and 1");
+                m.ratio = *ratio;
+                changed = true;
+            }
+            break;
+        case ModifierType::Remesh:
+            if (auto voxel = optional_number(args, "voxel_size")) {
+                if (!(*voxel > 0.0f && *voxel <= 1e6f)) throw std::invalid_argument("'voxel_size' must be greater than 0");
+                m.voxel_size = *voxel;
+                changed = true;
+            }
+            break;
         case ModifierType::Conform:
             if (auto name = optional_string(args, "object")) {
                 Object& target = require_object(scene, *name);
@@ -302,6 +330,9 @@ std::string modifier_properties() {
         "tile_size": {"type": "number", "minimum": 0, "description": "uv_project box and plane: repeat the image every this many meters. Default 0: stretched once over the object."},
         "thickness": {"type": "number", "description": "solidify: wall thickness in meters, growing inward from the surface. Default 2% of the object's largest dimension."},
         "levels": {"type": "integer", "minimum": 1, "maximum": 5, "description": "subdivision: smoothing steps; each multiplies the face count by 4. Default 2."},
+        "distance": {"type": "number", "minimum": 0, "description": "weld: vertices closer than this many meters become one. Default 0.0001."},
+        "ratio": {"type": "number", "minimum": 0.0001, "maximum": 1, "description": "decimate: share of the triangles to keep, e.g. 0.1 for a tenth. Default 0.5."},
+        "voxel_size": {"type": "number", "description": "remesh: size of the cells the surface is rebuilt from, in meters; detail smaller than this is lost. Default 1% of the object's largest dimension."},
         "operation": {"type": "string", "enum": ["difference", "union", "intersect"], "description": "boolean: default \"difference\"."},
         "object": {"type": "string", "description": "boolean: name of the tool object (a closed solid). conform: the object to lay this one onto (terrain, a table, a bottle). It stays a normal object you can move, resize or edit; the result follows."},
         "direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "conform: world direction from this object toward the surface. Default [0, 0, -1] (down onto what is below)."},
@@ -339,12 +370,16 @@ void register_modifier_commands(CommandProcessor& processor) {
             "they need by themselves, so a plain box bends smoothly. 'uv_project' gives the shape texture "
             "coordinates (put it last) so an image set with image_mapping 'uv' wraps around it: a label "
             "around a bottle (cylinder), a map on a globe (sphere), any texture on any shape (smart); it is "
-            "switched to 'uv' mapping for you. Pass only the arguments of the chosen type.";
+            "switched to 'uv' mapping for you. Mesh cleanup: 'weld' merges vertices that lie on top of each other (an "
+            "imported STL made of loose triangles becomes one surface), 'decimate' keeps a share of the triangles "
+            "for a lighter model of nearly the same shape, 'remesh' rebuilds the surface from a grid of small "
+            "cells into one closed, watertight shell (overlapping parts merge, holes and cracks close: ready for "
+            "3D printing; detail smaller than voxel_size is lost). Pass only the arguments of the chosen type.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "Object to modify."},
-                "type": {"type": "string", "enum": ["bevel", "subdivision", "array", "mirror", "boolean", "bend", "twist", "taper", "displace", "solidify", "uv_project", "conform"]},
+                "type": {"type": "string", "enum": ["bevel", "subdivision", "array", "mirror", "boolean", "bend", "twist", "taper", "displace", "solidify", "uv_project", "conform", "weld", "decimate", "remesh"]},
                 "modifier_name": {"type": "string", "description": "Name for the modifier. Defaults to the type, e.g. \"Bevel\"."},)" +
                                 modifier_properties() + R"(,
                 "hide_object": {"type": "boolean", "description": "boolean: hide the tool object. Default true."}
@@ -376,6 +411,7 @@ void register_modifier_commands(CommandProcessor& processor) {
                 m.noise_size = 0.3f * largest;
             }
             if (m.type == ModifierType::Solidify) m.thickness = 0.02f * largest;
+            if (m.type == ModifierType::Remesh) m.voxel_size = 0.01f * largest;
             read_parameters(m, args, scene, object);
             if (m.type == ModifierType::Boolean && m.tool == 0) {
                 throw std::invalid_argument("a boolean modifier needs 'object': the name of the tool object");

@@ -10,7 +10,7 @@ namespace shapeword {
 
 using ObjectId = std::uint64_t;
 
-enum class ModifierType { Array, Mirror, Bevel, Boolean, Subdivision, Bend, Twist, Taper, Displace, Solidify, UvProject, Conform };
+enum class ModifierType { Array, Mirror, Bevel, Boolean, Subdivision, Bend, Twist, Taper, Displace, Solidify, UvProject, Conform, Weld, Decimate, Remesh };
 enum class BooleanMode { Union, Difference, Intersect };
 
 // One step of an object's non-destructive modifier stack. The object's own mesh is never
@@ -65,6 +65,13 @@ struct Modifier {
 
     // Solidify: gives the surface `thickness` meters, growing against its normals.
     float thickness = 0.02f;
+
+    // Weld: merges vertices closer than `merge_distance` meters.
+    float merge_distance = 0.0001f;
+    // Decimate: keeps `ratio` of the triangles.
+    float ratio = 0.5f;
+    // Remesh: rebuilds the surface from cells `voxel_size` meters across.
+    float voxel_size = 0.05f;
 
     // UV project: texture coordinates by `uv_projection` (0 box, 1 plane, 2 cylinder, 3 sphere,
     // 4 smart) around or along `deform_axis`; box and plane repeat every `uv_tile` meters when it is > 0.

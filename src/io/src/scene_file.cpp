@@ -120,6 +120,15 @@ json modifier_json(const Modifier& m, const std::map<ObjectId, std::size_t>& obj
         case ModifierType::Solidify:
             j["thickness"] = m.thickness;
             break;
+        case ModifierType::Weld:
+            j["distance"] = m.merge_distance;
+            break;
+        case ModifierType::Decimate:
+            j["ratio"] = m.ratio;
+            break;
+        case ModifierType::Remesh:
+            j["voxel_size"] = m.voxel_size;
+            break;
         case ModifierType::UvProject:
             j["projection"] = m.uv_projection;
             j["axis"] = m.deform_axis;
@@ -522,7 +531,8 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     constexpr ModifierType kModifierTypes[] = {ModifierType::Array, ModifierType::Mirror, ModifierType::Bevel,
                                                ModifierType::Boolean, ModifierType::Subdivision, ModifierType::Bend,
                                                ModifierType::Twist,   ModifierType::Taper,       ModifierType::Displace,
-                                               ModifierType::Solidify, ModifierType::UvProject, ModifierType::Conform};
+                                               ModifierType::Solidify, ModifierType::UvProject, ModifierType::Conform,
+                                               ModifierType::Weld,     ModifierType::Decimate,  ModifierType::Remesh};
     constexpr BooleanMode kBooleanModes[] = {BooleanMode::Union, BooleanMode::Difference, BooleanMode::Intersect};
 
     std::vector<ObjectId> ids;
@@ -637,6 +647,15 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                     break;
                 case ModifierType::Solidify:
                     mod.thickness = number_field(mj, "thickness", 1e-6f, 1e6f);
+                    break;
+                case ModifierType::Weld:
+                    mod.merge_distance = number_field(mj, "distance", 0.0f, 1e6f);
+                    break;
+                case ModifierType::Decimate:
+                    mod.ratio = number_field(mj, "ratio", 1e-4f, 1.0f);
+                    break;
+                case ModifierType::Remesh:
+                    mod.voxel_size = number_field(mj, "voxel_size", 1e-6f, 1e6f);
                     break;
                 case ModifierType::UvProject:
                     mod.uv_projection = integer_field(mj, "projection", 0, 4);

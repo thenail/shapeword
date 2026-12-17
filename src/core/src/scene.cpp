@@ -265,6 +265,9 @@ const char* to_string(ModifierType type) {
         case ModifierType::Solidify: return "solidify";
         case ModifierType::UvProject: return "uv_project";
         case ModifierType::Conform: return "conform";
+        case ModifierType::Weld: return "weld";
+        case ModifierType::Decimate: return "decimate";
+        case ModifierType::Remesh: return "remesh";
     }
     return "unknown";
 }

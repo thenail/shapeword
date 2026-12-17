@@ -667,6 +667,15 @@ json modifier_to_json(const Modifier& m, const Scene& scene) {
         case ModifierType::Solidify:
             result["thickness"] = round4(m.thickness);
             break;
+        case ModifierType::Weld:
+            result["distance"] = m.merge_distance;
+            break;
+        case ModifierType::Decimate:
+            result["ratio"] = round4(m.ratio);
+            break;
+        case ModifierType::Remesh:
+            result["voxel_size"] = m.voxel_size;
+            break;
         case ModifierType::UvProject: {
             static const char* const names[] = {"box", "plane", "cylinder", "sphere", "smart"};
             result["projection"] = names[m.uv_projection];

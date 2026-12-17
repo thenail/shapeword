@@ -16,6 +16,7 @@
 #include "shapeword/ops/boolean.hpp"
 #include "shapeword/ops/deform.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
+#include "shapeword/ops/remesh.hpp"
 #include "shapeword/ops/subdivide.hpp"
 #include "shapeword/ops/uv_project.hpp"
 
@@ -135,6 +136,15 @@ private:
                 case ModifierType::Solidify:
                     key << m.thickness;
                     break;
+                case ModifierType::Weld:
+                    key << m.merge_distance;
+                    break;
+                case ModifierType::Decimate:
+                    key << m.ratio;
+                    break;
+                case ModifierType::Remesh:
+                    key << m.voxel_size;
+                    break;
                 case ModifierType::UvProject:
                     key << m.uv_projection << ';' << m.deform_axis << ';' << m.uv_tile;
                     break;
@@ -251,6 +261,16 @@ private:
                         break;
                     case ModifierType::Solidify:
                         sized = solidify(sized, m.thickness);
+                        check_size(sized);
+                        break;
+                    case ModifierType::Weld:
+                        sized = merge_by_distance(sized, m.merge_distance).mesh;
+                        break;
+                    case ModifierType::Decimate:
+                        sized = decimate(sized, m.ratio);
+                        break;
+                    case ModifierType::Remesh:
+                        sized = voxel_remesh(sized, m.voxel_size);
                         check_size(sized);
                         break;
                     case ModifierType::UvProject:

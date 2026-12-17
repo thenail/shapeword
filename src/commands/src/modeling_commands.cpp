@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -22,6 +24,7 @@
 #include "shapeword/ops/boolean.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
+#include "shapeword/ops/remesh.hpp"
 #include "shapeword/ops/sweep.hpp"
 #include "shapeword/ops/text.hpp"
 
@@ -658,14 +661,17 @@ void register_modeling_commands(CommandProcessor& processor) {
             "with modifiers applied and placed in the world (at the scene's current time if animated); named objects "
             "bring their visible children (a sofa its cushions). STL keeps only the shape, Z up, in millimeters by "
             "default as slicers expect; the result says which parts are not watertight (holes make prints fail: close "
-            "them, or build the part from closed solids). OBJ is Y up like Blender's, in meters, with colors, roughness, "
+            "them, build the part from closed solids, or pass repair: true). OBJ is Y up like Blender's, in meters, with colors, roughness, "
             "metallic, glow, glass and image textures (patterns are written as their main color; use export_gltf to "
             "keep them). A relative path is saved in Shapeword's export directory; existing files are only replaced "
-            "with overwrite: true.";
+            "with overwrite: true. repair: true mends parts that are not watertight in the file (the scene is left as it "
+            "is): small gaps are welded shut, and a part with real holes, overlaps or inner walls is rebuilt as one closed "
+            "shell (a remesh with cells of 1/200 of its size).";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "File path ending in .stl or .obj, e.g. \"vase.stl\"."},
+                "repair": {"type": "boolean", "description": "Make every part watertight in the file: weld gaps, or rebuild the part as a closed shell. Default false."},
                 "names": {"type": "array", "items": {"type": "string"}, "minItems": 1,
                           "description": "Objects to export, with their visible children. Default: all visible objects."},
                 "collection": {"type": "string", "description": "Export this collection (with or instead of 'names')."},
@@ -698,7 +704,43 @@ void register_modeling_commands(CommandProcessor& processor) {
                 throw std::invalid_argument("the folder '" + utf8(path.parent_path()) + "' does not exist");
             }
             const std::vector<ObjectId> ids = target_objects(scene, args, false);
-            const Scene shown = posed(scene, scene.time());
+            Scene shown = posed(scene, scene.time());
+            bool repair = false;
+            if (args.contains("repair")) {
+                if (!args.at("repair").is_boolean()) throw std::invalid_argument("'repair' must be true or false");
+                repair = args.at("repair").get<bool>();
+            }
+            json repaired = json::array();
+            if (repair) {
+                for (const ObjectId id : io::exported_parts(shown, ids)) {
+                    Object& o = *shown.find(id);
+                    const Mesh& surface = *o.shown_mesh();
+                    if (ops::is_closed(surface)) continue;
+                    const glm::vec3 local = surface.bounds().size();
+                    const float largest = std::max({local.x, local.y, local.z});
+                    // Gaps a hair wide first: welding keeps the part exactly as it is.
+                    ops::WeldResult welded = ops::merge_by_distance(surface, 1e-4f * largest);
+                    if (ops::is_closed(welded.mesh) && welded.mesh.triangle_count() > 0) {
+                        o.evaluated = std::make_shared<const Mesh>(std::move(welded.mesh));
+                        repaired.push_back("'" + o.name + "': gaps welded shut");
+                        continue;
+                    }
+                    const float voxel = std::max(largest / 200.0f, ops::smallest_voxel_size(surface));
+                    try {
+                        Mesh shell = ops::voxel_remesh(surface, voxel);
+                        const Bounds world = ops::transformed(surface, shown.world_matrix(o)).bounds();
+                        const glm::vec3 world_size = world.size();
+                        const float cell = voxel * std::max({world_size.x, world_size.y, world_size.z}) / std::max(largest, 1e-12f) * scale;
+                        char how[200];
+                        std::snprintf(how, sizeof how, "': rebuilt as one closed shell from %.3g %s cells (finer detail is smoothed away)", cell,
+                                      unit.c_str());
+                        o.evaluated = std::make_shared<const Mesh>(std::move(shell));
+                        repaired.push_back("'" + o.name + how);
+                    } catch (const std::invalid_argument&) {
+                        // An open sheet with nothing inside: nothing to rebuild; the warning names it.
+                    }
+                }
+            }
 
             io::MeshExportStats stats;
             std::vector<std::pair<std::filesystem::path, std::vector<std::uint8_t>>> files;
@@ -740,14 +782,16 @@ void register_modeling_commands(CommandProcessor& processor) {
                            {"units", unit},
                            {"size", {std::round(size.x * 1000.0f) / 1000.0f, std::round(size.y * 1000.0f) / 1000.0f,
                                      std::round(size.z * 1000.0f) / 1000.0f}}};
+            if (!repaired.empty()) result["repaired"] = repaired;
             if (!stats.open_parts.empty()) {
                 std::string names;
                 for (std::size_t i = 0; i < stats.open_parts.size() && i < 8; ++i) names += (i ? ", '" : "'") + stats.open_parts[i] + "'";
                 if (stats.open_parts.size() > 8) names += " and " + std::to_string(stats.open_parts.size() - 8) + " more";
                 result["warnings"] = json::array({names + (stats.open_parts.size() == 1 ? " is" : " are") +
                                                   " not watertight (the surface has holes or open edges)" +
-                                                  (stl ? ": slicers may refuse it or fill it wrongly. Close it, or build it from closed solids "
-                                                         "(boxes, cylinders, lathes with the profile reaching the axis, solidify on open surfaces)"
+                                                  (stl ? ": slicers may refuse it or fill it wrongly. Close it, build it from closed solids "
+                                                         "(boxes, cylinders, lathes with the profile reaching the axis, solidify on open surfaces), "
+                                                         "or export again with repair: true"
                                                        : "")});
             }
             return CommandResult::success(result);

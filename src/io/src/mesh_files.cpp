@@ -202,6 +202,12 @@ void add_normals(Mesh& mesh) {
 
 }  // namespace
 
+std::vector<ObjectId> exported_parts(const Scene& scene, const std::vector<ObjectId>& objects) {
+    std::vector<ObjectId> ids;
+    for (const Object* o : objects_to_write(scene, objects)) ids.push_back(o->id);
+    return ids;
+}
+
 // ---------------------------------------------------------------- STL
 std::vector<std::uint8_t> export_stl(const Scene& scene, const std::vector<ObjectId>& objects, float scale,
                                      MeshExportStats* stats) {

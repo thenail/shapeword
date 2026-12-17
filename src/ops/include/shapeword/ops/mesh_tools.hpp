@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -21,8 +22,13 @@ struct SharedVertexMesh {
 SharedVertexMesh weld(const Mesh& mesh);
 
 // Builds a renderable mesh: faces meeting at less than `smooth_angle_degrees` share smooth normals,
-// sharper edges stay crisp (like Blender's auto smooth).
-Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_angle_degrees = 40.0f);
+// sharper edges stay crisp (like Blender's auto smooth). Each face counts by its area, or with
+// `by_corner_angle` by its angle at the vertex, which does not depend on how a surface happens to be
+// cut into triangles (thin slivers left by booleans then count as little as they show).
+// `ignore(face, vertex)`, if given, leaves a face out of the normal at one of its corners (a bevel's
+// strip at the line where it meets the surface, so that line keeps the surface's own normal).
+Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_angle_degrees = 40.0f, bool by_corner_angle = false,
+                              const std::function<bool(std::uint32_t face, std::uint32_t vertex)>& ignore = {});
 
 // Every triangle with its own three corners and its face's normal: the faceted look of low-poly
 // models (Blender's "shade flat"). Texture coordinates are kept.

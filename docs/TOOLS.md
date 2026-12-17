@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.12.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.13.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -433,7 +433,7 @@ Read-only: it does not change the scene.
 
 ## export_mesh
 
-Save objects as an STL file for 3D printing (slicers such as PrusaSlicer, Cura and Bambu Studio) or as a Wavefront OBJ with its .mtl materials, which nearly every 3D program opens. Objects are written as shown, with modifiers applied and placed in the world (at the scene's current time if animated); named objects bring their visible children (a sofa its cushions). STL keeps only the shape, Z up, in millimeters by default as slicers expect; the result says which parts are not watertight (holes make prints fail: close them, or build the part from closed solids). OBJ is Y up like Blender's, in meters, with colors, roughness, metallic, glow, glass and image textures (patterns are written as their main color; use export_gltf to keep them). A relative path is saved in Shapeword's export directory; existing files are only replaced with overwrite: true.
+Save objects as an STL file for 3D printing (slicers such as PrusaSlicer, Cura and Bambu Studio) or as a Wavefront OBJ with its .mtl materials, which nearly every 3D program opens. Objects are written as shown, with modifiers applied and placed in the world (at the scene's current time if animated); named objects bring their visible children (a sofa its cushions). STL keeps only the shape, Z up, in millimeters by default as slicers expect; the result says which parts are not watertight (holes make prints fail: close them, build the part from closed solids, or pass repair: true). OBJ is Y up like Blender's, in meters, with colors, roughness, metallic, glow, glass and image textures (patterns are written as their main color; use export_gltf to keep them). A relative path is saved in Shapeword's export directory; existing files are only replaced with overwrite: true. repair: true mends parts that are not watertight in the file (the scene is left as it is): small gaps are welded shut, and a part with real holes, overlaps or inner walls is rebuilt as one closed shell (a remesh with cells of 1/200 of its size).
 
 Read-only: it does not change the scene.
 
@@ -443,6 +443,7 @@ Read-only: it does not change the scene.
 | `names` | string[] |  | Objects to export, with their visible children. Default: all visible objects. |
 | `overwrite` | boolean |  | Replace existing files. Default false. |
 | `path` | string | yes | File path ending in .stl or .obj, e.g. "vase.stl". |
+| `repair` | boolean |  | Make every part watertight in the file: weld gaps, or rebuild the part as a closed shell. Default false. |
 | `units` | `mm`, `cm`, `m` |  | Units of the numbers in the file. Default: mm for STL (what slicers assume), m for OBJ. |
 
 ## import_mesh
@@ -526,7 +527,7 @@ Add a seamless photo-studio backdrop: a floor that curves up into a wall at the 
 
 ## add_modifier
 
-Add a non-destructive modifier to the end of an object's modifier stack. The object's own shape is kept; modifiers are re-applied automatically whenever anything they depend on changes, and can be adjusted (set_modifier), reordered, removed or applied later. Prefer this over the one-off boolean, array_object and mirror_object commands when the design may still change. Types: 'bevel' rounds the sharp edges of any solid (after booleans too: put bevel last); 'array' repeats the shape; 'mirror' adds the mirror image across world planes; 'subdivision' smooths a blocky shape into an organic one (start from a box, then subdivide: a cube becomes a rounded pebble; add a bevel or more geometry first to keep parts tighter); 'boolean' cuts, merges or intersects with another object, which is hidden by default and can still be moved to move the hole. Deformers: 'bend' curves a shape along an axis (a bent pipe, a horn, an arch, a ring with angle 360), 'twist' turns it (twisted columns, drill bits, candy), 'taper' narrows or flares one end (table legs, vases, spires), 'displace' roughens the surface with noise (rocks, terrain, bark; subdivide first so there are vertices to move), 'solidify' gives open surfaces a wall thickness (a lampshade from an open cylinder, a bowl from a half sphere, a slab from a plane), 'conform' lays a shape onto another object's surface like a sheet (a path or road following hills, a rug over steps, a label or lettering hugging a curved bottle: put it in front and give 'direction' toward the bottle); it keeps the shape's thickness. Bend, twist and taper add the slices they need by themselves, so a plain box bends smoothly. 'uv_project' gives the shape texture coordinates (put it last) so an image set with image_mapping 'uv' wraps around it: a label around a bottle (cylinder), a map on a globe (sphere), any texture on any shape (smart); it is switched to 'uv' mapping for you. Pass only the arguments of the chosen type.
+Add a non-destructive modifier to the end of an object's modifier stack. The object's own shape is kept; modifiers are re-applied automatically whenever anything they depend on changes, and can be adjusted (set_modifier), reordered, removed or applied later. Prefer this over the one-off boolean, array_object and mirror_object commands when the design may still change. Types: 'bevel' rounds the sharp edges of any solid (after booleans too: put bevel last); 'array' repeats the shape; 'mirror' adds the mirror image across world planes; 'subdivision' smooths a blocky shape into an organic one (start from a box, then subdivide: a cube becomes a rounded pebble; add a bevel or more geometry first to keep parts tighter); 'boolean' cuts, merges or intersects with another object, which is hidden by default and can still be moved to move the hole. Deformers: 'bend' curves a shape along an axis (a bent pipe, a horn, an arch, a ring with angle 360), 'twist' turns it (twisted columns, drill bits, candy), 'taper' narrows or flares one end (table legs, vases, spires), 'displace' roughens the surface with noise (rocks, terrain, bark; subdivide first so there are vertices to move), 'solidify' gives open surfaces a wall thickness (a lampshade from an open cylinder, a bowl from a half sphere, a slab from a plane), 'conform' lays a shape onto another object's surface like a sheet (a path or road following hills, a rug over steps, a label or lettering hugging a curved bottle: put it in front and give 'direction' toward the bottle); it keeps the shape's thickness. Bend, twist and taper add the slices they need by themselves, so a plain box bends smoothly. 'uv_project' gives the shape texture coordinates (put it last) so an image set with image_mapping 'uv' wraps around it: a label around a bottle (cylinder), a map on a globe (sphere), any texture on any shape (smart); it is switched to 'uv' mapping for you. Mesh cleanup: 'weld' merges vertices that lie on top of each other (an imported STL made of loose triangles becomes one surface), 'decimate' keeps a share of the triangles for a lighter model of nearly the same shape, 'remesh' rebuilds the surface from a grid of small cells into one closed, watertight shell (overlapping parts merge, holes and cracks close: ready for 3D printing; detail smaller than voxel_size is lost). Pass only the arguments of the chosen type.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -536,6 +537,7 @@ Add a non-destructive modifier to the end of an object's modifier stack. The obj
 | `center` | number[3] |  | mirror: world point the mirror planes pass through. Default [0, 0, 0]. |
 | `count` | integer (2 to 1000) |  | array: total number of copies. Default 2. |
 | `direction` | number[3] |  | conform: world direction from this object toward the surface. Default [0, 0, -1] (down onto what is below). |
+| `distance` | number (at least 0) |  | weld: vertices closer than this many meters become one. Default 0.0001. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `factor` | number (0 to 100) |  | taper: width at the high end compared with the low end: 0.5 halves it, 0 comes to a point, 2 flares out. Default 0.5. |
 | `gap` | number |  | conform: meters to stay off the surface (a few millimeters keeps a label from flickering into it). Default 0. |
@@ -547,6 +549,7 @@ Add a non-destructive modifier to the end of an object's modifier stack. The obj
 | `offset` | number[3] |  | array: step between copies in meters along the object's own axes (it turns with the object; its scale does not change it). Default: the object's width along X, so copies touch. |
 | `operation` | `difference`, `union`, `intersect` |  | boolean: default "difference". |
 | `projection` | `smart`, `box`, `plane`, `cylinder`, `sphere` |  | uv_project: smart (default) lays the surface flat in patches without stretching, for any shape; box projects each face from its side; plane one image along 'axis'; cylinder wraps around 'axis' (labels on bottles and cans); sphere wraps like a globe. |
+| `ratio` | number (0.0001 to 1) |  | decimate: share of the triangles to keep, e.g. 0.1 for a tenth. Default 0.5. |
 | `seed` | integer (at least 0) |  | displace: picks another bump pattern. Default 0. |
 | `segments` | integer (1 to 32) |  | bevel: smoothness of the rounding; 1 gives a flat chamfer. Default 3. |
 | `size` | number |  | displace: size of the bumps in meters. Default 30% of the object's largest dimension. |
@@ -554,7 +557,8 @@ Add a non-destructive modifier to the end of an object's modifier stack. The obj
 | `thickness` | number |  | solidify: wall thickness in meters, growing inward from the surface. Default 2% of the object's largest dimension. |
 | `tile_size` | number (at least 0) |  | uv_project box and plane: repeat the image every this many meters. Default 0: stretched once over the object. |
 | `toward` | `x`, `y`, `z` |  | bend: the axis the shape curves toward (positive side for a positive angle). Default "x" ("z" when axis is x). |
-| `type` | `bevel`, `subdivision`, `array`, `mirror`, `boolean`, `bend`, `twist`, `taper`, `displace`, `solidify`, `uv_project`, `conform` | yes |  |
+| `type` | `bevel`, `subdivision`, `array`, `mirror`, `boolean`, `bend`, `twist`, `taper`, `displace`, `solidify`, `uv_project`, `conform`, `weld`, `decimate`, `remesh` | yes |  |
+| `voxel_size` | number |  | remesh: size of the cells the surface is rebuilt from, in meters; detail smaller than this is lost. Default 1% of the object's largest dimension. |
 | `width` | number |  | bevel: rounding radius in meters. Default 5% of the object's smallest dimension. Reduced automatically if it does not fit. |
 
 ## set_modifier
@@ -569,6 +573,7 @@ Change settings of an existing modifier: any of its type's arguments, 'enabled' 
 | `center` | number[3] |  | mirror: world point the mirror planes pass through. Default [0, 0, 0]. |
 | `count` | integer (2 to 1000) |  | array: total number of copies. Default 2. |
 | `direction` | number[3] |  | conform: world direction from this object toward the surface. Default [0, 0, -1] (down onto what is below). |
+| `distance` | number (at least 0) |  | weld: vertices closer than this many meters become one. Default 0.0001. |
 | `enabled` | boolean |  |  |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `factor` | number (0 to 100) |  | taper: width at the high end compared with the low end: 0.5 halves it, 0 comes to a point, 2 flares out. Default 0.5. |
@@ -581,6 +586,7 @@ Change settings of an existing modifier: any of its type's arguments, 'enabled' 
 | `offset` | number[3] |  | array: step between copies in meters along the object's own axes (it turns with the object; its scale does not change it). Default: the object's width along X, so copies touch. |
 | `operation` | `difference`, `union`, `intersect` |  | boolean: default "difference". |
 | `projection` | `smart`, `box`, `plane`, `cylinder`, `sphere` |  | uv_project: smart (default) lays the surface flat in patches without stretching, for any shape; box projects each face from its side; plane one image along 'axis'; cylinder wraps around 'axis' (labels on bottles and cans); sphere wraps like a globe. |
+| `ratio` | number (0.0001 to 1) |  | decimate: share of the triangles to keep, e.g. 0.1 for a tenth. Default 0.5. |
 | `seed` | integer (at least 0) |  | displace: picks another bump pattern. Default 0. |
 | `segments` | integer (1 to 32) |  | bevel: smoothness of the rounding; 1 gives a flat chamfer. Default 3. |
 | `size` | number |  | displace: size of the bumps in meters. Default 30% of the object's largest dimension. |
@@ -588,6 +594,7 @@ Change settings of an existing modifier: any of its type's arguments, 'enabled' 
 | `thickness` | number |  | solidify: wall thickness in meters, growing inward from the surface. Default 2% of the object's largest dimension. |
 | `tile_size` | number (at least 0) |  | uv_project box and plane: repeat the image every this many meters. Default 0: stretched once over the object. |
 | `toward` | `x`, `y`, `z` |  | bend: the axis the shape curves toward (positive side for a positive angle). Default "x" ("z" when axis is x). |
+| `voxel_size` | number |  | remesh: size of the cells the surface is rebuilt from, in meters; detail smaller than this is lost. Default 1% of the object's largest dimension. |
 | `width` | number |  | bevel: rounding radius in meters. Default 5% of the object's smallest dimension. Reduced automatically if it does not fit. |
 
 ## remove_modifier
