@@ -55,6 +55,9 @@ public:
     // C toggles looking through the scene's active camera, Space plays the animation in a loop.
     void update(const Scene& scene);
 
+    // Whether Tab was pressed since the last call (the watch window switches sessions with it).
+    bool take_switch_request();
+
     // Renders the scene off-screen and returns PNG file bytes. Sizes are clamped to 64..2048.
     // `rgb`, if given, also receives the picture's pixels (8-bit sRGB rows, top row first).
     std::vector<std::uint8_t> capture_png(const Scene& scene, const CaptureOptions& options = {}, std::vector<std::uint8_t>* rgb = nullptr);

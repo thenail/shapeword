@@ -25,6 +25,7 @@ struct InputState {
     bool frame_requested = false;
     bool camera_toggled = false;
     bool play_toggled = false;
+    bool switch_requested = false;
 };
 
 class GlfwSession {
@@ -78,6 +79,8 @@ void on_key(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mod
         input_of(window).camera_toggled = true;
     } else if (key == GLFW_KEY_SPACE) {
         input_of(window).play_toggled = true;
+    } else if (key == GLFW_KEY_TAB) {
+        input_of(window).switch_requested = true;
     }
 }
 
@@ -260,6 +263,10 @@ std::string Viewer::renderer_name() const {
     const auto* version = reinterpret_cast<const char*>(gl::GetString(gl::VERSION));
     const auto* renderer = reinterpret_cast<const char*>(gl::GetString(gl::RENDERER));
     return std::string("OpenGL ") + (version ? version : "?") + " on " + (renderer ? renderer : "?");
+}
+
+bool Viewer::take_switch_request() {
+    return std::exchange(impl_->input.switch_requested, false);
 }
 
 void Viewer::update(const Scene& scene) {

@@ -3,10 +3,28 @@ add_executable(shapeword
     main.cpp
     mcp_tools.cpp
     scripts.cpp
+    live_link.cpp
     stdio_channel.cpp)
+if(WIN32)
+    target_sources(shapeword PRIVATE shapeword.rc)
+    string(REPLACE "." "," _version_commas "${PROJECT_VERSION}")
+    set_source_files_properties(shapeword.rc PROPERTIES COMPILE_DEFINITIONS
+        "SHAPEWORD_VERSION_COMMAS=${_version_commas},0;SHAPEWORD_DESCRIPTION=\"Shapeword 3D engine\"")
+endif()
 target_compile_definitions(shapeword PRIVATE SHAPEWORD_VERSION="${PROJECT_VERSION}")
 target_link_libraries(shapeword PRIVATE
     shapeword::commands
     shapeword::mcp
-    shapeword::viewer)
+    shapeword::viewer
+    shapeword::io)
+if(WIN32)
+    target_link_libraries(shapeword PRIVATE advapi32)
+endif()
 shapeword_configure_target(shapeword)
+
+# What the Start menu entry runs: starts "shapeword --watch" without a console window.
+if(WIN32)
+    add_executable(shapeword_launcher WIN32 launcher.cpp launcher.rc)
+    set_target_properties(shapeword_launcher PROPERTIES OUTPUT_NAME shapeword-viewer)
+    shapeword_configure_target(shapeword_launcher)
+endif()

@@ -331,6 +331,12 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                 add("coplanar_faces", {a.object->id, b.object->id},
                     name(a) + " and " + name(b) + " are the same shape in the same place (a duplicate left on top?): "
                     "their surfaces flicker (z-fighting). Delete one, or move it");
+            } else if (a.mesh == b.mesh) {
+                add("coplanar_faces", {a.object->id, b.object->id},
+                    name(a) + " and " + name(b) + " are copies of one shape that overlap with faces in the same plane "
+                    "(about " + area_text(shared) + "): they flicker there (z-fighting). If they come from "
+                    "scatter_objects, scatter again with a larger min_distance or another seed; otherwise move " +
+                    name(a) + " about " + step + " along " + direction_text(normal));
             } else {
                 add("coplanar_faces", {a.object->id, b.object->id},
                     name(a) + " and " + name(b) + " have faces in the same plane (about " + area_text(shared) + ", facing " +

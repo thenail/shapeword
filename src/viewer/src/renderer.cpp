@@ -317,10 +317,12 @@ constexpr const char* kLineVertexShader = R"(#version 330 core
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec3 a_color;
 uniform mat4 u_view_proj;
+uniform float u_depth_push;  // the grid: a step back in depth, so a floor lying on it hides it
 out vec3 v_color;
 void main() {
     v_color = a_color;
     gl_Position = u_view_proj * vec4(a_position, 1.0);
+    gl_Position.z += u_depth_push * gl_Position.w;
 }
 )";
 
@@ -534,6 +536,7 @@ Renderer::Renderer() {
 
         line_program_ = link_program(kLineVertexShader, kLineFragmentShader);
         line_view_proj_ = gl::GetUniformLocation(line_program_, "u_view_proj");
+        line_depth_push_ = gl::GetUniformLocation(line_program_, "u_depth_push");
 
         build_grid();
         gl::GenVertexArrays(1, &helper_vao_);
@@ -1049,6 +1052,7 @@ void Renderer::draw_helpers(const Scene& scene, const glm::mat4& view_proj, floa
     if (data.empty()) return;
     gl::UseProgram(line_program_);
     gl::UniformMatrix4fv(line_view_proj_, 1, 0, glm::value_ptr(view_proj));
+    gl::Uniform1f(line_depth_push_, 0.0f);
     gl::BindVertexArray(helper_vao_);
     gl::BindBuffer(gl::ARRAY_BUFFER, helper_buffer_);
     gl::BufferData(gl::ARRAY_BUFFER, byte_size(data), data.data(), gl::DYNAMIC_DRAW);
@@ -1244,6 +1248,9 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     if (options.grid) {
         gl::UseProgram(line_program_);
         gl::UniformMatrix4fv(line_view_proj_, 1, 0, glm::value_ptr(view_proj));
+        // Lines and triangles at the same depth fight (a floor at z = 0 shows the grid dotted); a fixed
+        // step in depth-buffer terms grows with distance just as depth precision shrinks.
+        gl::Uniform1f(line_depth_push_, 1e-4f);  // about 0.5% of the view distance back: more than a pixel of a grazing floor
         gl::BindVertexArray(grid_vao_);
         gl::DrawArrays(gl::LINES, 0, grid_vertex_count_);
         gl::BindVertexArray(0);

@@ -62,6 +62,8 @@ int main() {
     run("phase 21", run_phase21_tests);
     run("phase 22", run_phase22_tests);
     run("phase 23", run_phase23_tests);
+    run("phase 24", run_phase24_tests);
+    run("phase 25", run_phase25_tests);
     run("mcp", run_mcp_tests);
     run("fuzz", run_fuzz_tests);
     if (test::failures != 0) {

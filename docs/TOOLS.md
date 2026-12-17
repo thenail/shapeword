@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.9.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.11.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -880,7 +880,7 @@ Redo changes that were undone. Only possible until a new change is made.
 
 ## capture_view
 
-Render the scene to an image so you can see it. Use it after building or changing something to check shapes, proportions, placement and colors. 'current' shows what the user sees in the viewer window; the other views look from that side and frame the whole scene, or only the 'focus' objects. Front looks along +Y, right looks along -X, top looks down. 'camera' renders through the scene's active camera (or the one named in 'camera') as a final image, without the grid and the markers that show lights and cameras. 'time' shows a moment of the animation (default: the scene's time, see set_time).
+Render the scene to an image so you can see it. Use it after building or changing something to check shapes, proportions, placement and colors. 'current' shows the scene from a three-quarter view above (or, when Shapeword was started with its own window, what that window shows); the other views look from that side and frame the whole scene, or only the 'focus' objects. Front looks along +Y, right looks along -X, top looks down. 'camera' renders through the scene's active camera (or the one named in 'camera') as a final image, without the grid and the markers that show lights and cameras. 'time' shows a moment of the animation (default: the scene's time, see set_time).
 
 Read-only: it does not change the scene.
 

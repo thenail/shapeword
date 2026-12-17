@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -28,5 +29,42 @@ struct LoadedScene {
 // Reads a file written by save_scene. The file is untrusted: sizes, ranges, indices and values are
 // all checked, and meshes are validated. Throws std::invalid_argument describing the problem.
 LoadedScene load_scene(const std::vector<std::uint8_t>& file);
+
+// Mirrors a scene to another process, such as the live viewer. Each update describes the scene as
+// shown: modifier results take the place of the meshes and their modifiers. Meshes, images and the
+// sky picture that the reader already has from the previous update are referred to by number instead
+// of being sent again, so an update after a small change is small. Updates must be read in the order
+// they were written, by one LiveSceneReader per writer.
+class LiveSceneWriter {
+public:
+    LiveSceneWriter();
+    ~LiveSceneWriter();
+    LiveSceneWriter(const LiveSceneWriter&) = delete;
+    LiveSceneWriter& operator=(const LiveSceneWriter&) = delete;
+
+    std::vector<std::uint8_t> write(const Scene& scene);
+
+    struct State;
+
+private:
+    std::unique_ptr<State> state_;
+};
+
+class LiveSceneReader {
+public:
+    LiveSceneReader();
+    ~LiveSceneReader();
+    LiveSceneReader(const LiveSceneReader&) = delete;
+    LiveSceneReader& operator=(const LiveSceneReader&) = delete;
+
+    // The update is untrusted and checked like a scene file. Throws std::invalid_argument; after
+    // that the reader no longer matches its writer and both must start again.
+    LoadedScene read(const std::vector<std::uint8_t>& update);
+
+    struct State;
+
+private:
+    std::unique_ptr<State> state_;
+};
 
 }  // namespace shapeword::io

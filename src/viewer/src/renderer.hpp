@@ -169,6 +169,7 @@ private:
 
     gl::GLuint line_program_ = 0;
     gl::GLint line_view_proj_ = -1;
+    gl::GLint line_depth_push_ = -1;
     gl::GLuint grid_vao_ = 0;
     gl::GLuint grid_buffer_ = 0;
     gl::GLsizei grid_vertex_count_ = 0;

@@ -15,6 +15,36 @@
 #include "shapeword/io/png.hpp"
 
 namespace shapeword::io {
+
+// What the reader of live updates has: everything the previous update referred to.
+struct LiveSceneWriter::State {
+    struct Sent {
+        std::shared_ptr<const void> keep;  // keeps the key's address from being reused
+        std::uint64_t id = 0;
+    };
+    std::map<const void*, Sent> sent;  // after the previous update
+    std::map<const void*, Sent> used;  // in the update being written
+    std::uint64_t next_id = 1;
+
+    // The number for `item` in this update, and whether the reader already has it.
+    std::pair<std::uint64_t, bool> use(const std::shared_ptr<const void>& item) {
+        if (auto it = used.find(item.get()); it != used.end()) return {it->second.id, true};
+        if (auto it = sent.find(item.get()); it != sent.end()) {
+            used.emplace(item.get(), it->second);
+            return {it->second.id, true};
+        }
+        const std::uint64_t id = next_id++;
+        used.emplace(item.get(), Sent{item, id});
+        return {id, false};
+    }
+};
+
+struct LiveSceneReader::State {
+    std::map<std::uint64_t, std::shared_ptr<const Mesh>> meshes;
+    std::map<std::uint64_t, std::shared_ptr<const Image>> images;
+    std::map<std::uint64_t, std::shared_ptr<const SkyImage>> skies;
+};
+
 namespace {
 
 using nlohmann::json;
@@ -220,7 +250,7 @@ std::vector<Keyframe> read_keys(const json& list, const char* channel) {
 
 }  // namespace
 
-std::vector<std::uint8_t> save_scene(const Scene& scene, const std::string& generator) {
+static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::string& generator, LiveSceneWriter::State* live) {
     BinaryWriter binary;
     std::map<const Mesh*, std::size_t> mesh_index;
     std::map<const Image*, std::size_t> image_index;
@@ -243,15 +273,22 @@ std::vector<std::uint8_t> save_scene(const Scene& scene, const std::string& gene
         if (const auto parent = object_index.find(o.parent); o.parent != 0 && parent != object_index.end()) {
             object["parent"] = parent->second;
         }
-        if (o.mesh) {
-            auto it = mesh_index.find(o.mesh.get());
+        // Live updates show modifier results; files keep the original mesh and its modifiers.
+        const std::shared_ptr<const Mesh>& stored = live ? o.shown_mesh() : o.mesh;
+        if (stored) {
+            auto it = mesh_index.find(stored.get());
             if (it == mesh_index.end()) {
-                json mesh = {{"positions", binary.add(o.mesh->positions)},
-                             {"normals", binary.add(o.mesh->normals)},
-                             {"indices", binary.add(o.mesh->indices)}};
-                if (!o.mesh->uvs.empty()) mesh["uvs"] = binary.add(o.mesh->uvs);
+                json mesh = json::object();
+                const auto [id, known] = live ? live->use(stored) : std::pair<std::uint64_t, bool>{0, false};
+                if (live) mesh["id"] = id;
+                if (!known) {
+                    mesh["positions"] = binary.add(stored->positions);
+                    mesh["normals"] = binary.add(stored->normals);
+                    mesh["indices"] = binary.add(stored->indices);
+                    if (!stored->uvs.empty()) mesh["uvs"] = binary.add(stored->uvs);
+                }
                 meshes.push_back(std::move(mesh));
-                it = mesh_index.emplace(o.mesh.get(), meshes.size() - 1).first;
+                it = mesh_index.emplace(stored.get(), meshes.size() - 1).first;
             }
             object["mesh"] = it->second;
         }
@@ -275,11 +312,17 @@ std::vector<std::uint8_t> save_scene(const Scene& scene, const std::string& gene
         if (m.image) {
             auto it = image_index.find(m.image.get());
             if (it == image_index.end()) {
-                // The original file when there is one, so nothing is lost to re-encoding.
-                const std::vector<std::uint8_t> file =
-                    m.image->encoded.empty() ? encode_png_rgba(m.image->width, m.image->height, m.image->rgba.data())
-                                             : m.image->encoded;
-                images.push_back({{"file", binary.add(file)}, {"source", m.image->source}});
+                json image = {{"source", m.image->source}};
+                const auto [id, known] = live ? live->use(m.image) : std::pair<std::uint64_t, bool>{0, false};
+                if (live) image["id"] = id;
+                if (!known) {
+                    // The original file when there is one, so nothing is lost to re-encoding.
+                    const std::vector<std::uint8_t> file =
+                        m.image->encoded.empty() ? encode_png_rgba(m.image->width, m.image->height, m.image->rgba.data())
+                                                 : m.image->encoded;
+                    image["file"] = binary.add(file);
+                }
+                images.push_back(std::move(image));
                 it = image_index.emplace(m.image.get(), images.size() - 1).first;
             }
             material["image"] = it->second;
@@ -301,7 +344,9 @@ std::vector<std::uint8_t> save_scene(const Scene& scene, const std::string& gene
             }
         }
         json modifiers = json::array();
-        for (const Modifier& modifier : o.modifiers) modifiers.push_back(modifier_json(modifier, object_index));
+        if (!live) {
+            for (const Modifier& modifier : o.modifiers) modifiers.push_back(modifier_json(modifier, object_index));
+        }
         object["modifiers"] = std::move(modifiers);
         object["animation"] = {{"location", keys_json(o.animation.location)},
                                {"rotation", keys_json(o.animation.rotation)},
@@ -311,7 +356,7 @@ std::vector<std::uint8_t> save_scene(const Scene& scene, const std::string& gene
 
     const Environment& e = scene.environment();
     json document = {
-        {"format", "shapeword-scene"},
+        {"format", live ? "shapeword-live" : "shapeword-scene"},
         {"generator", generator},
         {"time", scene.time()},
         {"environment",
@@ -334,7 +379,15 @@ std::vector<std::uint8_t> save_scene(const Scene& scene, const std::string& gene
     };
     if (const Object* camera = scene.active_camera()) document["active_camera"] = object_index.at(camera->id);
     if (e.sky_image && !e.sky_image->encoded.empty()) {
-        document["environment"]["sky_image"] = {{"file", binary.add(e.sky_image->encoded)}, {"source", e.sky_image->source}};
+        json sky = {{"source", e.sky_image->source}};
+        const auto [id, known] = live ? live->use(e.sky_image) : std::pair<std::uint64_t, bool>{0, false};
+        if (live) sky["id"] = id;
+        if (!known) sky["file"] = binary.add(e.sky_image->encoded);
+        document["environment"]["sky_image"] = std::move(sky);
+    }
+    if (live) {
+        live->sent = std::move(live->used);
+        live->used.clear();
     }
 
     const std::string text = document.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -349,7 +402,7 @@ std::vector<std::uint8_t> save_scene(const Scene& scene, const std::string& gene
 
 namespace {
 
-LoadedScene read_scene(const std::vector<std::uint8_t>& file) {
+LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::State* live) {
     const auto u32_at = [&file](std::size_t at) {
         std::uint32_t v = 0;
         for (int i = 0; i < 4; ++i) v |= static_cast<std::uint32_t>(file[at + i]) << (8 * i);
@@ -384,7 +437,21 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file) {
     } catch (const json::exception&) {
         bad("the description is not valid JSON");
     }
-    if (!document.is_object() || document.value("format", std::string()) != "shapeword-scene") bad("wrong format name");
+    if (!document.is_object() || document.value("format", std::string()) != (live ? "shapeword-live" : "shapeword-scene")) {
+        bad("wrong format name");
+    }
+    // Live updates: what this one refers to, which is all the reader keeps afterwards.
+    LiveSceneReader::State next;
+    // The number of a mesh, image or sky picture in a live update, and the copy the reader already
+    // has under it (null when the update brings it).
+    const auto live_id = [&](const json& entry, const auto& have, const auto& now, const char* what) {
+        const json& id = field(entry, "id");
+        if (!id.is_number_unsigned()) bad(std::string("a ") + what + " has no number");
+        const std::uint64_t n = id.get<std::uint64_t>();
+        if (now.count(n)) bad(std::string("two ") + what + "s have the same number");
+        const auto it = have.find(n);
+        return std::pair{n, it == have.end() ? nullptr : it->second};
+    };
 
     LoadedScene result;
     Scene& scene = result.scene;
@@ -394,6 +461,16 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file) {
     const json& mesh_list = field(document, "meshes");
     if (!mesh_list.is_array()) bad("'meshes' must be a list");
     for (const json& m : mesh_list) {
+        if (live) {
+            const auto [id, known] = live_id(m, live->meshes, next.meshes, "mesh");
+            if (!m.contains("positions")) {
+                if (!known) bad("a mesh refers to one it does not have");
+                next.meshes.emplace(id, known);
+                meshes.push_back(known);
+                continue;
+            }
+            next.meshes.emplace(id, nullptr);  // filled in below
+        }
         auto mesh = std::make_shared<Mesh>();
         mesh->positions = binary.read<glm::vec3>(field(m, "positions"), "mesh positions");
         mesh->normals = binary.read<glm::vec3>(field(m, "normals"), "mesh normals");
@@ -403,6 +480,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file) {
             if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) bad("a mesh has an invalid position");
         }
         if (const std::string problem = mesh->validate(); !problem.empty()) bad("a mesh is broken: " + problem);
+        if (live) next.meshes[field(m, "id").get<std::uint64_t>()] = mesh;
         meshes.push_back(std::move(mesh));
     }
 
@@ -412,12 +490,24 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file) {
     if (!image_list.is_array()) bad("'images' must be a list");
     for (const json& i : image_list) {
         const std::string source = string_field(i, "source");
+        std::uint64_t id = 0;
+        if (live) {
+            const auto [n, known] = live_id(i, live->images, next.images, "image");
+            id = n;
+            if (!i.contains("file")) {
+                if (!known) bad("an image refers to one it does not have");
+                next.images.emplace(id, known);
+                images.push_back(known);
+                continue;
+            }
+        }
         try {
             images.push_back(decode_image(binary.read<std::uint8_t>(field(i, "file"), "image"), source));
         } catch (const std::invalid_argument& e) {
             images.push_back(nullptr);
             result.warnings.push_back("image '" + source + "' was left out: " + e.what());
         }
+        if (live) next.images.emplace(id, images.back());
     }
 
     // Objects.
@@ -622,11 +712,25 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file) {
     if (e.contains("sky_image")) {
         const json& i = e.at("sky_image");
         const std::string source = string_field(i, "source");
-        try {
-            environment.sky_image = decode_sky_image(binary.read<std::uint8_t>(field(i, "file"), "sky image"), source);
-        } catch (const std::invalid_argument& error) {
-            result.warnings.push_back("sky picture '" + source + "' was left out: " + error.what());
+        std::uint64_t id = 0;
+        bool have = false;
+        if (live) {
+            const auto [n, known] = live_id(i, live->skies, next.skies, "sky picture");
+            id = n;
+            if (!i.contains("file")) {
+                if (!known) bad("the sky picture refers to one it does not have");
+                environment.sky_image = known;
+                have = true;
+            }
         }
+        if (!have) {
+            try {
+                environment.sky_image = decode_sky_image(binary.read<std::uint8_t>(field(i, "file"), "sky image"), source);
+            } catch (const std::invalid_argument& error) {
+                result.warnings.push_back("sky picture '" + source + "' was left out: " + error.what());
+            }
+        }
+        if (live) next.skies.emplace(id, environment.sky_image);
     }
     if (environment.sky == SkyMode::Image && !environment.sky_image) environment.sky = SkyMode::Studio;
     scene.set_time(number_field(document, "time", 0.0f, 3600.0f));
@@ -635,16 +739,39 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file) {
         if (scene.find(camera)->type != ObjectType::Camera) bad("the active camera is not a camera");
         scene.set_active_camera(camera);
     }
+    if (live) *live = std::move(next);
     return result;
 }
 
 }  // namespace
 
+std::vector<std::uint8_t> save_scene(const Scene& scene, const std::string& generator) {
+    return write_scene(scene, generator, nullptr);
+}
+
 LoadedScene load_scene(const std::vector<std::uint8_t>& file) {
     try {
-        return read_scene(file);
+        return read_scene(file, nullptr);
     } catch (const json::exception& e) {
         // A field of the wrong JSON type somewhere the checks above did not look.
+        bad(std::string("a value has the wrong type (") + e.what() + ")");
+    }
+}
+
+LiveSceneWriter::LiveSceneWriter() : state_(std::make_unique<State>()) {}
+LiveSceneWriter::~LiveSceneWriter() = default;
+
+std::vector<std::uint8_t> LiveSceneWriter::write(const Scene& scene) {
+    return write_scene(scene, "live", state_.get());
+}
+
+LiveSceneReader::LiveSceneReader() : state_(std::make_unique<State>()) {}
+LiveSceneReader::~LiveSceneReader() = default;
+
+LoadedScene LiveSceneReader::read(const std::vector<std::uint8_t>& update) {
+    try {
+        return read_scene(update, state_.get());
+    } catch (const json::exception& e) {
         bad(std::string("a value has the wrong type (") + e.what() + ")");
     }
 }

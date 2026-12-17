@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -11,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "client_setup.hpp"
+#include "live_link.hpp"
 #include "mcp_tools.hpp"
 #include "scripts.hpp"
 #include "shapeword/commands/command_processor.hpp"
@@ -25,6 +28,8 @@ namespace {
 struct Options {
     bool mcp = false;
     bool headless = false;
+    bool window = false;  // --setup --window: register the server with its own window
+    bool watch = false;
     bool demo = false;
     std::string screenshot_path;
     std::string scene_path;  // a .shapeword file to open
@@ -45,11 +50,12 @@ void print_usage() {
                  "Shapeword %s, a 3D modeling engine for AI assistants\n"
                  "\n"
                  "Usage:\n"
-                 "  shapeword [scene.shapeword]       open the viewer with a saved scene, or a demo scene\n"
+                 "  shapeword [--watch]               watch the AI build: shows the scene of a running AI session\n"
+                 "  shapeword <scene.shapeword>       open the viewer with a saved scene (--demo: the demo scene)\n"
                  "  shapeword --screenshot <file.png> render the scene to a PNG and exit\n"
                  "  shapeword --mcp [--headless] [scene.shapeword]\n"
                  "                                    run as an MCP server on stdin/stdout\n"
-                 "  shapeword --setup [--client desktop|code|all] [--headless] [--remove] [--dry-run]\n"
+                 "  shapeword --setup [--client desktop|code|all] [--window] [--remove] [--dry-run]\n"
                  "                                    register Shapeword with Claude Desktop and Claude Code\n"
                  "  shapeword --run <script.json> [--out <folder>]\n"
                  "                                    run a list of tool calls (see examples/)\n"
@@ -57,9 +63,12 @@ void print_usage() {
                  "\n"
                  "Options:\n"
                  "  --mcp        serve the Model Context Protocol over stdio; an AI client launches this\n"
-                 "  --headless   with --mcp: no window on screen (capture_view still renders);\n"
-                 "               with --setup: register Shapeword to start without a window\n"
-                 "  --demo       with --mcp: start with the demo scene instead of an empty one\n"
+                 "  --watch      show the scene of a running AI session live (the Start menu entry does this);\n"
+                 "               with several sessions it follows the busy one (Tab picks one to stay on)\n"
+                 "  --headless   with --mcp: no window on screen (capture_view still renders)\n"
+                 "  --window     with --setup: register Shapeword to open its own window when the AI starts it\n"
+                 "               (by default it starts without one; watch it with shapeword --watch)\n"
+                 "  --demo       start with the demo scene\n"
                  "  --client     with --setup: which client to set up (default all)\n"
                  "  --config     with --setup: the Claude Desktop config file to change\n"
                  "  --remove     with --setup: take Shapeword out of the clients again\n"
@@ -165,6 +174,100 @@ int run_viewer_app(const Options& options) {
     return 0;
 }
 
+// What the watch window shows before any session has a scene: a sign saying it is waiting, turned
+// toward the viewer's starting view (from +X -Y).
+Scene waiting_scene() {
+    CommandProcessor processor;
+    const std::pair<const char*, json> steps[] = {
+        {"create_text", {{"name", "Waiting"}, {"text", "Waiting for an AI to build"}, {"size", 0.5}, {"depth", 0.06},
+                         {"location", {0, 0, 0.55}}, {"rotation", {90, 0, 45}}, {"color", "#3f6fb5"}, {"roughness", 0.4}}},
+        {"create_text", {{"name", "Hint"}, {"text", "Ask Claude to make something with Shapeword"}, {"size", 0.2}, {"depth", 0.03},
+                         {"location", {0, 0, 0.12}}, {"rotation", {90, 0, 45}}, {"color", "#6b6b6b"}, {"roughness", 0.6}}},
+        {"set_environment", {{"shadows", false}}},  // the sign's shadow would run through the hint
+    };
+    for (const auto& [command, args] : steps) {
+        if (!processor.execute(command, args).ok) break;  // no font: an empty scene still works
+    }
+    return processor.scene();
+}
+
+std::string session_title(const app::LiveSession& session) {
+    const json& s = session.status;
+    std::string title = "Shapeword - " + s.value("client", std::string("an AI session"));
+    const std::string scene = s.value("scene", std::string());
+    if (!scene.empty()) title += " - " + scene + (s.value("unsaved", false) ? "*" : "");
+    const std::uint64_t n = s.value("objects", std::uint64_t{0});
+    title += " - " + std::to_string(n) + (n == 1 ? " object" : " objects");
+    if (session.ended) title += " (session ended)";
+    return title;
+}
+
+// shapeword --watch: follows the AI session whose scene changed last, or the one picked with Tab.
+int run_watch_app() {
+    if (!app::claim_watch_window()) {
+        std::fprintf(stderr, "shapeword: a watch window is already open; brought it to the front\n");
+        return 0;
+    }
+    Viewer viewer;
+    std::fprintf(stderr, "%s\n", viewer.renderer_name().c_str());
+    std::fprintf(stderr,
+                 "Watching for AI sessions. Controls: left/middle drag = orbit, right or Shift+drag = pan,\n"
+                 "          scroll = zoom, F = frame scene, C = camera view, Space = play animation,\n"
+                 "          Tab = next session, Esc = quit\n");
+    app::LiveWatcher watcher;
+    const Scene waiting = waiting_scene();
+    std::optional<Scene> shown;
+    std::string picked;  // chosen with Tab; empty: follow the latest change
+    std::string title;
+    while (!viewer.should_close()) {
+        watcher.poll();
+        const std::vector<app::LiveSession> sessions = watcher.sessions();
+        const auto running = [&](const std::string& id) {
+            return std::any_of(sessions.begin(), sessions.end(), [&](const auto& s) { return s.id == id && !s.ended; });
+        };
+        if (!picked.empty() && !running(picked)) picked.clear();
+        if (viewer.take_switch_request()) {
+            // Tab: the next running session, and after the last one back to following the latest.
+            std::vector<std::string> ids;
+            for (const auto& s : sessions) {
+                if (!s.ended) ids.push_back(s.id);
+            }
+            const std::string& from = picked.empty() ? watcher.watching() : picked;
+            const auto at = std::find(ids.begin(), ids.end(), from);
+            if (ids.size() > 1) {
+                picked = (at == ids.end() || at + 1 == ids.end()) ? (picked.empty() ? ids.front() : std::string()) : *(at + 1);
+            }
+        }
+        const std::string target = picked.empty() ? app::follow_session(sessions, watcher.watching(), app::now_ms()) : picked;
+        if (target != watcher.watching()) watcher.watch(target);
+        if (std::optional<Scene> scene = watcher.take_scene()) shown = std::move(scene);
+        for (const std::string& warning : watcher.take_warnings()) std::fprintf(stderr, "shapeword: %s\n", warning.c_str());
+
+        std::string next = "Shapeword - waiting for an AI session";
+        for (const auto& s : sessions) {
+            if (s.id == watcher.watching() && shown) next = session_title(s);
+        }
+        std::size_t running_count = 0;
+        std::size_t picked_at = 0;
+        for (const auto& s : sessions) {
+            if (s.ended) continue;
+            ++running_count;
+            if (s.id == picked) picked_at = running_count;
+        }
+        if (running_count > 1) {
+            const std::string n = std::to_string(running_count);
+            next += picked.empty() ? " - " + n + " sessions, switching automatically (Tab: pick one)"
+                                   : " - session " + std::to_string(picked_at) + " of " + n + " (Tab: next)";
+        }
+        if (next != title) {
+            title = next;
+            viewer.set_title(title);
+        }
+        viewer.update(shown ? *shown : waiting);
+    }
+    return 0;
+}
+
 int run_mcp_server(const Options& options) {
     app::use_binary_stdio();
     CommandProcessor processor;
@@ -188,20 +291,58 @@ int run_mcp_server(const Options& options) {
 
     mcp::Server server = app::make_mcp_server(processor);
     app::StdinLines input;
+
+    // Viewers (shapeword --watch) can follow this session.
+    std::unique_ptr<app::LiveShare> live;
+    try {
+        live = std::make_unique<app::LiveShare>();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "[shapeword] the scene cannot be watched live (%s)\n", e.what());
+    }
+    std::string folder;
+    {
+        std::error_code error;
+        const std::u8string name = std::filesystem::current_path(error).filename().u8string();
+        folder = std::string(name.begin(), name.end());
+    }
+    const std::uint64_t started = app::now_ms();
+    std::uint64_t changed = 0;
+    std::uint64_t seen_revision = processor.revision();
     std::fprintf(stderr, "[shapeword] MCP server ready on stdio\n");
 
     std::uint64_t titled_revision = ~std::uint64_t{0};
     bool titled_unsaved = false;
     for (;;) {
         const bool interactive = viewer && viewer->visible();
-        // With a window, drawing paces the loop (vsync); without one, wait for input.
-        for (const std::string& line : input.take(std::chrono::milliseconds(interactive ? 0 : 200))) {
+        // With a window, drawing paces the loop (vsync); without one, wait for input, but not long
+        // while someone watches, so their next update goes out soon after they took the last one.
+        const int wait_ms = interactive ? 0 : (live && live->viewers() > 0 ? 30 : 200);
+        for (const std::string& line : input.take(std::chrono::milliseconds(wait_ms))) {
             if (line.empty()) {
                 continue;
             }
             if (auto reply = server.handle_message(line)) {
                 app::write_stdout_line(*reply);
             }
+        }
+        if (live) {
+            if (processor.revision() != seen_revision) {
+                seen_revision = processor.revision();
+                changed = app::now_ms();
+            }
+            std::string scene_name;
+            if (!processor.scene_file().empty()) {
+                const std::u8string name = processor.scene_file().filename().u8string();
+                scene_name = std::string(name.begin(), name.end());
+            }
+            live->publish(processor.scene(), processor.revision(),
+                          {{"client", app::client_label(server.client_name(), folder)},
+                           {"version", app::version()},
+                           {"scene", scene_name},
+                           {"unsaved", processor.unsaved_changes()},
+                           {"objects", processor.scene().objects().size()},
+                           {"started", started},
+                           {"changed", changed}});
         }
         if (input.finished()) {
             std::fprintf(stderr, "[shapeword] client disconnected\n");
@@ -278,7 +419,8 @@ int run_setup(const Options& options) {
     }
     app::ServerEntry entry;
     entry.command = app::executable_path();
-    if (options.headless) entry.args.push_back("--headless");
+    // Without a window by default: the user watches through shapeword --watch when they want to.
+    if (!options.window) entry.args.push_back("--headless");
     int status = 0;
 
     if (options.client != "code") {
@@ -341,6 +483,10 @@ int main(int argc, char** argv) {
             options.mcp = true;
         } else if (arg == "--headless") {
             options.headless = true;
+        } else if (arg == "--window") {
+            options.window = true;
+        } else if (arg == "--watch") {
+            options.watch = true;
         } else if (arg == "--demo") {
             options.demo = true;
         } else if (arg == "--screenshot" && i + 1 < argc) {
@@ -380,7 +526,12 @@ int main(int argc, char** argv) {
         if (options.setup) return run_setup(options);
         if (options.tool_docs) return print_tool_docs();
         if (!options.script_path.empty()) return run_script_file(options);
-        return options.mcp ? run_mcp_server(options) : run_viewer_app(options);
+        if (options.mcp) return run_mcp_server(options);
+        // Plain "shapeword" (and the Start menu entry) watches; a scene file, --demo or --screenshot opens a viewer.
+        if (options.watch || (options.scene_path.empty() && !options.demo && options.screenshot_path.empty())) {
+            return run_watch_app();
+        }
+        return run_viewer_app(options);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "shapeword: %s\n", e.what());
         return 1;

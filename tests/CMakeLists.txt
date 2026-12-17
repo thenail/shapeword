@@ -23,11 +23,14 @@ add_executable(shapeword_tests
     test_phase21.cpp
     test_phase22.cpp
     test_phase23.cpp
+    test_phase24.cpp
+    test_phase25.cpp
     test_fuzz.cpp
     fuzz.cpp
     test_mcp.cpp
     ${PROJECT_SOURCE_DIR}/app/client_setup.cpp
-    ${PROJECT_SOURCE_DIR}/app/scripts.cpp)
+    ${PROJECT_SOURCE_DIR}/app/scripts.cpp
+    ${PROJECT_SOURCE_DIR}/app/live_link.cpp)
 target_link_libraries(shapeword_tests PRIVATE
     shapeword::ops
     shapeword::commands
@@ -38,6 +41,10 @@ shapeword_configure_target(shapeword_tests)
 target_include_directories(shapeword_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
 target_include_directories(shapeword_tests PRIVATE ${PROJECT_SOURCE_DIR}/app)
 target_compile_definitions(shapeword_tests PRIVATE SHAPEWORD_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+if(WIN32)
+    target_link_libraries(shapeword_tests PRIVATE advapi32)
+endif()
 
 add_test(NAME shapeword_tests COMMAND shapeword_tests)
 

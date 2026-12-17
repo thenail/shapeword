@@ -1,5 +1,7 @@
 # Shapeword
 
+[![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
+
 **A 3D engine your AI drives.** Describe a scene to Claude (or any MCP client) and it builds it in
 Shapeword while you watch: modeling, materials, lights, layout, and a path-traced final render.
 One small Windows executable, written in C++20: no Python, no Blender, no API key.
@@ -25,12 +27,13 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 1. Download the zip from the [latest release](https://github.com/thenail/shapeword/releases/latest) and unpack it.
 2. Run `powershell -ExecutionPolicy Bypass -File install.ps1` in that folder. It registers Shapeword
-   with Claude Desktop and Claude Code (details below).
-3. Ask your AI: *"Build a cozy reading corner with an armchair, a floor lamp and a bookcase, and render it."*
+   with Claude Desktop and Claude Code (details below) and adds it to the Start menu.
+3. Open **Shapeword** from the Start menu to watch, and ask your AI: *"Build a cozy reading corner with
+   an armchair, a floor lamp and a bookcase, and render it."*
 
 ## What it can do
 
-**Status: 1.9.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
+**Status: 1.11.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
 bend, twist, taper, displace, solidify, uv_project),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
@@ -40,11 +43,12 @@ a studio, daylight sky or HDRI panorama around the scene, exposure and an AgX vi
 parenting, layout tools (rest objects on surfaces, align, distribute, scatter, raycast, measure), scene
 files, a denoised CPU path tracer for final images and animation frames, glTF import and export, undo/redo,
 a scene check that warns about z-fighting, floating objects and other easy-to-miss mistakes,
-and an MCP server whose `capture_view` tool lets the AI look at what it built.
+an MCP server whose `capture_view` tool lets the AI look at what it built,
+and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.9.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.11.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -52,16 +56,18 @@ and an MCP server whose `capture_view` tool lets the AI look at what it built.
    powershell -ExecutionPolicy Bypass -File install.ps1
    ```
 
-   This needs no administrator rights. It copies Shapeword to `%LOCALAPPDATA%\Programs\Shapeword` and runs
-   `shapeword --setup`, which registers it with:
+   This needs no administrator rights. It copies Shapeword to `%LOCALAPPDATA%\Programs\Shapeword`,
+   adds **Shapeword** to the Start menu and runs `shapeword --setup`, which registers it with:
    - **Claude Desktop**: adds a `shapeword` entry to `claude_desktop_config.json`, keeping your other
      settings (the previous file is kept as `.bak`). Restart Claude Desktop from its tray icon afterwards.
-   - **Claude Code**: runs `claude mcp add --scope user shapeword -- <path>\shapeword.exe --mcp` if the
-     `claude` command is installed, so Shapeword is available in every project; otherwise it prints that command.
+   - **Claude Code**: runs `claude mcp add --scope user shapeword -- <path>\shapeword.exe --mcp --headless`
+     if the `claude` command is installed, so Shapeword is available in every project; otherwise it prints
+     that command.
 
-   Options: `-Headless` (no viewer window), `-AddToPath`, `-NoSetup` (copy only), `-Uninstall`.
-3. Ask for something: *"Build a small wooden table with a red ball on it."* A Shapeword window opens and
-   fills in as the AI works.
+   Options: `-Window` (Shapeword opens its own window whenever the AI starts it, instead of you opening
+   it from the Start menu), `-AddToPath`, `-NoSetup` (copy only), `-Uninstall`.
+3. Open **Shapeword** from the Start menu and ask for something: *"Build a small wooden table with a red
+   ball on it."* The window fills in as the AI works (see [Watching the AI build](#watching-the-ai-build)).
 
 `shapeword --setup --dry-run` shows what setup would change without changing it, and
 `shapeword --setup --remove` takes Shapeword out of both clients again. For another MCP client,
@@ -385,18 +391,45 @@ another agent's work. Undo history and the animation time are shared by all agen
 Every command checks its arguments and either succeeds completely or changes nothing.
 Error messages are written for the AI: they name the bad argument and what was expected.
 
+## Watching the AI build
+
+The **Shapeword** entry in the Start menu (or `shapeword --watch`, or just `shapeword`) opens a window
+that shows the scene of a running AI session and follows it as it changes. Open it before or after the
+AI starts; close and reopen it at any time, the session goes on without it.
+
+- Until a session has a scene, the window says it is waiting.
+- With several sessions (say Claude Desktop and two Claude Code projects) it stays on the one it shows
+  while that one keeps changing, and moves to another once the shown one has been quiet for 10 seconds
+  and the other changes. **Tab** picks one to stay on; after the last one it goes back to following
+  automatically. The title names the session, its scene file and its object count.
+- Several agents working on one scene (such as Claude Code subagents, which share their session's
+  Shapeword) show up as one session: the window shows every change, whoever made it.
+- When the AI client stops, the last scene stays with *(session ended)* in the title until another
+  session starts building.
+- The window only watches: orbit, zoom, look through the camera (C) and play the animation (Space) as in
+  any viewer, while the AI's commands stay the only changes to the scene.
+- Opening it a second time brings the open window to the front.
+
+The session shares its scene over a local named pipe that only your Windows account can open; nothing
+goes over the network. The first update carries the scene as shown (modifier results included), later
+ones only what changed: moving an object sends a few kilobytes, however large the scene. A window that
+falls behind gets the latest state, not a backlog. Every update is checked like a scene file before it
+is shown.
+
 ## Command line
 
 ```
-shapeword                          viewer with a demo scene
+shapeword                          watch the AI build (the Start menu entry; same as --watch)
 shapeword scene.shapeword          viewer with a saved scene
+shapeword --demo                   viewer with the demo scene
 shapeword --screenshot out.png     render the demo scene to a PNG and exit
-shapeword --mcp                    MCP server on stdin/stdout, with a viewer window
-shapeword --mcp --headless         MCP server without a window (capture_view still works)
+shapeword --mcp                    MCP server on stdin/stdout, with its own viewer window
+shapeword --mcp --headless         MCP server without a window (capture_view still works); what
+                                   --setup registers, so you watch through the Start menu entry
 shapeword --mcp --demo             MCP server starting from the demo scene
 shapeword --mcp scene.shapeword    MCP server starting from a saved scene
 shapeword --setup                  register with Claude Desktop and Claude Code
-          [--client desktop|code|all] [--headless] [--remove] [--dry-run] [--config <file>]
+          [--client desktop|code|all] [--window] [--remove] [--dry-run] [--config <file>]
 shapeword --run script.json        run a list of tool calls, saving files in the current folder
           [--out <folder>]
 shapeword --tool-docs              print the tool reference as Markdown
@@ -416,6 +449,7 @@ disconnects or the window is closed.
 | F / Home | Frame the scene and follow it again |
 | C | Look through the active camera (any orbit or zoom leaves it) |
 | Space | Play or pause the animation in a loop |
+| Tab | Watch window: switch between AI sessions |
 | Esc | Quit |
 
 The camera follows the scene as the AI adds things, until you move it yourself.
@@ -467,11 +501,13 @@ src/commands   Named commands with JSON arguments, validation and undo/redo.
 src/mcp        MCP (JSON-RPC 2.0) protocol handling, independent of transport.
 src/viewer     GLFW window, orbit camera, OpenGL 3.3 renderer with sun shadows, lamps and textures,
                animation playback, off-screen PNG capture.
-app            The shapeword executable: viewer app, MCP stdio server, client setup, scripts, tool docs.
+app            The shapeword executable: viewer and watch window, MCP stdio server, live sharing over a
+               local pipe, client setup, scripts, tool docs; shapeword-viewer.exe, the Start menu launcher.
 tests          Headless tests for core, ops, commands, export and MCP; the fuzzer (shapeword_fuzz).
 examples       Scripts run with shapeword --run (and by the tests).
 docs           TOOLS.md, the generated tool reference.
-packaging      install.ps1, the per-user installer packed into the ZIP.
+packaging      install.ps1, the per-user installer packed into the ZIP; the icon (icon/make_icon.py draws it).
+.github        The GitHub Actions workflow: release and debug builds with tests, and the ZIP, on every push.
 ```
 
 ## Conventions
@@ -546,6 +582,14 @@ packaging      install.ps1, the per-user installer packed into the ZIP.
 23. **Test drive 6 fixes**: scattered copies kept off roads laid over hills, check_scene finds objects
     left hanging above what they belong on, place_on says what it left behind, and the emission advice
     keeps screens and signs in their color (0.5-1) *(done)*
+24. **Watch the AI build**: a Start menu entry opens a window that follows a running AI session live
+    (several sessions: the busy one, or Tab to pick), over a local pipe only your account can open, sending
+    only what changed; Shapeword now starts without its own window by default, and has an icon *(done)*
+25. **Test drive 7 fixes** (watching as a new user would): the window shows `set_time`, watching no
+    longer slows the AI's commands on huge meshes (the update is encoded off the main thread), the grid
+    no longer shows through floors at z = 0 in the window and in `capture_view`, a single `name` is
+    accepted where a command takes `names`, overlapping scattered copies get advice that fits them, and
+    every push is built and tested on GitHub Actions *(done)*
 
 ## License
 

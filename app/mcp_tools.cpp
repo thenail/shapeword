@@ -15,7 +15,9 @@ using nlohmann::json;
 constexpr const char* kVersion = SHAPEWORD_VERSION;  // from the CMake project version
 
 constexpr const char* kInstructions =
-    "Shapeword is a 3D modeling engine with a live viewer window. Conventions: units are meters, Z is up, "
+    "Shapeword is a 3D modeling engine. The user can watch what you build, live, by opening Shapeword from the "
+    "Windows Start menu (or running shapeword --watch); tell them so if they want to see it as you work. "
+    "Conventions: units are meters, Z is up, "
     "and the ground is the XY plane at z = 0. Rotations are XYZ Euler angles in degrees, as in Blender. "
     "Primitives are centered on their location and use Blender's default sizes (a default cube spans -1..1), "
     "so to rest an object on the ground set its z location to half its height. Objects are referenced by "
@@ -124,7 +126,8 @@ void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
     c.name = "capture_view";
     c.description =
         "Render the scene to an image so you can see it. Use it after building or changing something to check "
-        "shapes, proportions, placement and colors. 'current' shows what the user sees in the viewer window; "
+        "shapes, proportions, placement and colors. 'current' shows the scene from a three-quarter view above (or, "
+        "when Shapeword was started with its own window, what that window shows); "
         "the other views look from that side and frame the whole scene, or only the 'focus' objects. Front looks along +Y, right looks "
         "along -X, top looks down. 'camera' renders through the scene's active camera (or the one named in "
         "'camera') as a final image, without the grid and the markers that show lights and cameras. "

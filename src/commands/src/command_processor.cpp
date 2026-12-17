@@ -109,6 +109,14 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
     if (!arguments.is_object()) {
         return CommandResult::failure("arguments must be a JSON object");
     }
+    // A single object given as 'name' to a command that takes a list of 'names' (set_material, place_on, ...):
+    // the commands differ, and this slip only costs the model a turn.
+    if (const json& properties = spec->input_schema.value("properties", json::object());
+        properties.contains("names") && !properties.contains("name") && arguments.contains("name") &&
+        !arguments.contains("names") && arguments.at("name").is_string()) {
+        arguments["names"] = json::array({arguments.at("name")});
+        arguments.erase("name");
+    }
     if (const std::string problem = detail::check_arguments(spec->input_schema, arguments); !problem.empty()) {
         return CommandResult::failure(problem);
     }
@@ -153,6 +161,8 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
             redo_.clear();
             ++revision_;
         }
+    } else if (result.ok && !spec->read_only) {
+        ++revision_;  // undo, redo and set_time change the scene without an undo step of their own
     }
     if (result.ok && !spec->read_only) {
         ops::evaluate_modifiers(scene_);
@@ -229,7 +239,6 @@ CommandResult CommandProcessor::step_history(std::vector<Scene>& from, std::vect
     if (done == 0) {
         return CommandResult::failure(std::string("nothing to ") + (&from == &undo_ ? "undo" : "redo"));
     }
-    ++revision_;
     ops::evaluate_modifiers(scene_);  // snapshots carry their results; this only fills gaps
     return CommandResult::success({
         {"message", std::string(verb) + " " + std::to_string(done) + " change" + (done == 1 ? "" : "s")},

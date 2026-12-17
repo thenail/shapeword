@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Shapeword
-    VERSION 1.9.0
+    VERSION 1.11.0
     DESCRIPTION "AI-driven 3D modeling core with a minimal viewer"
     LANGUAGES C CXX)
 
@@ -57,6 +57,9 @@ endif()
 # Only the Shapeword component is packed, not the libraries the dependencies would install.
 if(SHAPEWORD_BUILD_VIEWER)
     install(TARGETS shapeword RUNTIME DESTINATION . COMPONENT Shapeword)
+    if(WIN32)
+        install(TARGETS shapeword_launcher RUNTIME DESTINATION . COMPONENT Shapeword)
+    endif()
     install(FILES README.md LICENSE THIRD_PARTY_NOTICES.md packaging/install.ps1 DESTINATION . COMPONENT Shapeword)
     install(DIRECTORY docs examples DESTINATION . COMPONENT Shapeword PATTERN images EXCLUDE)
     set(CPACK_GENERATOR ZIP)
