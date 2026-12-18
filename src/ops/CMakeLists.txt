@@ -14,6 +14,7 @@ add_library(shapeword_ops
     src/scene_check.cpp
     src/scene_query.cpp
     src/shapes.cpp
+    src/skin.cpp
     src/subdivide.cpp
     src/sweep.cpp
     src/text.cpp

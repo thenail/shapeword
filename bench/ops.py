@@ -33,6 +33,11 @@ def euler_to(d):
     return [0.0, pitch, yaw]
 
 
+# A chain of 16 bones up the middle of a 4 m capsule, for skin_bind and skin_pose.
+SPINE = [{"name": f"Bone{i}", "head": [0, 0, -2 + i * 0.25], "tail": [0, 0, -2 + (i + 1) * 0.25]} for i in range(16)]
+for _i in range(1, 16):
+    SPINE[_i]["parent"] = f"Bone{_i - 1}"
+
 HOLES = [(tuple(0.9 * c for c in d), euler_to(d)) for d in ray_directions(40)]
 WORK = os.path.join(tempfile.gettempdir(), "shapeword_bench")
 
@@ -141,6 +146,23 @@ class Shapeword:
         self.tool("create_primitive", shape="uv_sphere", name="Ball", radius=1, segments=256, rings=128)
         dt = self.timed("edit_faces", name="Ball", facing="up", angle=40, inset=0.02, extrude=0.1)
         return dt, self.triangles("Ball")
+
+    def skin_setup(self):
+        self.tool("create_primitive", shape="uv_sphere", name="Body", radius=1, segments=256, rings=128, scale=[0.3, 0.3, 2])
+        self.tool("create_bones", bones=SPINE)
+
+    def skin_bind(self):
+        """A 4 m capsule of 32k vertices bound to a chain of 16 bones with automatic weights."""
+        self.skin_setup()
+        dt = self.timed("bind_skin", names=["Body"])
+        return dt, self.triangles("Body")
+
+    def skin_pose(self):
+        """Then every joint of the chain bent by 10 degrees: the capsule bent with them."""
+        self.skin_setup()
+        self.tool("bind_skin", names=["Body"])
+        dt = self.timed("pose_bones", pose={b["name"]: [10, 0, 0] for b in SPINE})
+        return dt, self.triangles("Body")
 
     def drop_pile(self):
         """100 cubes and balls dropped onto the ground and each other, five seconds at most."""
@@ -335,6 +357,53 @@ class Blender:
         dt = time.perf_counter() - t
         return dt, self.evaluated_triangles(ball)
 
+    def skin_setup(self):
+        bpy = self.bpy
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=1, segments=256, ring_count=128, scale=(0.3, 0.3, 2))
+        body = bpy.context.object
+        bpy.ops.object.armature_add(enter_editmode=True)
+        rig = bpy.context.object
+        bones = rig.data.edit_bones
+        bones.remove(bones[0])
+        made = {}
+        for b in SPINE:
+            e = bones.new(b["name"])
+            e.head, e.tail = b["head"], b["tail"]
+            if "parent" in b:
+                e.parent = made[b["parent"]]
+                e.use_connect = True
+            made[b["name"]] = e
+        bpy.ops.object.mode_set(mode="OBJECT")
+        return body, rig
+
+    def bind(self, body, rig):
+        bpy = self.bpy
+        bpy.ops.object.select_all(action="DESELECT")
+        body.select_set(True)
+        rig.select_set(True)
+        bpy.context.view_layer.objects.active = rig
+        bpy.ops.object.parent_set(type="ARMATURE_AUTO")
+
+    def skin_bind(self):
+        """Parent with automatic weights (bone heat), as Ctrl+P does."""
+        body, rig = self.skin_setup()
+        t = time.perf_counter()
+        self.bind(body, rig)
+        dt = time.perf_counter() - t
+        return dt, self.evaluated_triangles(body)
+
+    def skin_pose(self):
+        """Pose every bone 10 degrees about X and evaluate the bent mesh (the armature modifier)."""
+        body, rig = self.skin_setup()
+        self.bind(body, rig)
+        self.evaluated_triangles(body)
+        t = time.perf_counter()
+        for b in rig.pose.bones:
+            b.rotation_mode = "XYZ"
+            b.rotation_euler = (math.radians(10), 0, 0)
+        dt, n = self.evaluate(body)
+        return time.perf_counter() - t, n
+
     def drop_pile(self):
         """The same 100 things as rigid bodies (convex hulls, Blender's default) over 120 frames at 24 fps."""
         bpy = self.bpy
@@ -420,7 +489,7 @@ class Blender:
         return export + (time.perf_counter() - t), 0
 
 
-CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
+CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "skin_bind", "skin_pose", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
          "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
 
 

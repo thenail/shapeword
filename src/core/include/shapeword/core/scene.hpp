@@ -11,6 +11,7 @@
 #include "shapeword/core/animation.hpp"
 #include "shapeword/core/mesh.hpp"
 #include "shapeword/core/modifier.hpp"
+#include "shapeword/core/skin.hpp"
 #include "shapeword/core/transform.hpp"
 
 namespace shapeword {
@@ -76,7 +77,7 @@ struct Material {
     bool emits() const { return emission_strength > 0.0f && (emission.r > 0.0f || emission.g > 0.0f || emission.b > 0.0f); }
 };
 
-enum class ObjectType { Mesh, Light, Camera };
+enum class ObjectType { Mesh, Light, Camera, Bone };
 enum class LightType { Point, Spot, Area };
 
 const char* to_string(ObjectType type);
@@ -170,6 +171,7 @@ struct Object {
     std::shared_ptr<const Mesh> mesh;  // the object's own geometry (meshes only); shared and immutable, replace it to change
     Light light;                       // used when type is Light
     Camera camera;                     // used when type is Camera
+    Bone bone;                         // used when type is Bone
     Transform transform;               // relative to the parent, if there is one
     ObjectId parent = 0;               // 0: none. The object follows its parent's placement and animation.
     Material material;
@@ -186,8 +188,17 @@ struct Object {
     std::string evaluation_key;
     std::vector<std::shared_ptr<const Mesh>> evaluation_inputs;
 
-    // The geometry to show and export: the evaluated mesh if there is one.
-    const std::shared_ptr<const Mesh>& shown_mesh() const { return evaluated ? evaluated : mesh; }
+    // Bones the shape bends with, applied after the modifiers. `skinned` is the bent shape, kept
+    // up to date with the bones by ops::evaluate_modifiers (and by posed() for animated bones);
+    // `skinned_for` records the bone placements it was made for.
+    Skin skin;
+    std::shared_ptr<const Mesh> skinned;
+    std::vector<glm::mat4> skinned_for;
+
+    // The shape before the bones bend it: the evaluated mesh if there is one.
+    const std::shared_ptr<const Mesh>& unskinned_mesh() const { return evaluated ? evaluated : mesh; }
+    // The geometry to show and export: bent by its bones, else the evaluated mesh, else its own.
+    const std::shared_ptr<const Mesh>& shown_mesh() const { return skinned ? skinned : evaluated ? evaluated : mesh; }
 };
 
 // A flat list of objects with unique ids and unique names.
@@ -268,8 +279,13 @@ glm::vec3 aim_point(const Scene& scene, const Object& target);
 // One object's transform (relative to its parent) at `time`: its keys, its path and its tracking.
 Transform posed_transform(const Scene& scene, const Object& object, float time);
 
-// A copy of the scene with every animated object moved to where it is at `time` (seconds).
-// Returns a plain copy when nothing is animated. Meshes are shared, so this is cheap.
+// A copy of the scene with every animated object moved to where it is at `time` (seconds), and
+// skinned meshes bent by their bones there. Returns a plain copy when nothing is animated. Meshes
+// are shared, so this is cheap.
 Scene posed(const Scene& scene, float time);
+
+// Bends each skinned mesh whose weights are ready to its bones' current placement, skipping those
+// already bent for it. Returns the number bent.
+std::size_t update_skins(Scene& scene);
 
 }  // namespace shapeword

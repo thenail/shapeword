@@ -1,0 +1,743 @@
+// Bones: making skeletons, binding meshes to them and posing them.
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include <glm/geometric.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/mat3x3.hpp>
+#include <glm/matrix.hpp>
+#include <glm/vec4.hpp>
+
+#include "args.hpp"
+#include "scene_commands.hpp"
+#include "shapeword/commands/command_processor.hpp"
+#include "shapeword/ops/modifiers.hpp"
+
+namespace shapeword::detail {
+namespace {
+
+constexpr std::size_t kMaxBones = 1000;  // in one call, and per skin
+constexpr int kMaxChain = 10;
+
+[[noreturn]] void fail(const std::string& message) {
+    throw std::invalid_argument(message);
+}
+
+glm::vec3 vec3_of(const json& value, const std::string& what) {
+    if (!value.is_array() || value.size() != 3) fail(what + " must be [x, y, z]");
+    glm::vec3 v(0.0f);
+    for (int i = 0; i < 3; ++i) {
+        if (!value[static_cast<std::size_t>(i)].is_number()) fail(what + " must be [x, y, z]");
+        v[i] = value[static_cast<std::size_t>(i)].get<float>();
+        if (!std::isfinite(v[i]) || std::abs(v[i]) > 1e6f) fail(what + " must hold finite numbers");
+    }
+    return v;
+}
+
+std::string bone_list(const Scene& scene) {
+    std::string names;
+    int shown = 0;
+    for (const Object& o : scene.objects()) {
+        if (o.type != ObjectType::Bone) continue;
+        if (shown == 20) {
+            names += ", ...";
+            break;
+        }
+        names += (shown++ ? ", " : "") + o.name;
+    }
+    return names.empty() ? std::string("there are no bones; make them with create_bones") : "bones: " + names;
+}
+
+Object& require_bone(Scene& scene, const std::string& name) {
+    Object* o = scene.find_by_name(name);
+    if (o == nullptr) fail("there is no bone called '" + name + "' (" + bone_list(scene) + ")");
+    if (o->type != ObjectType::Bone) fail("'" + name + "' is not a bone (" + bone_list(scene) + ")");
+    return *o;
+}
+
+// The turn of a matrix, without its scale.
+glm::mat3 turn_of(const glm::mat4& m) {
+    glm::mat3 r(m);
+    for (int i = 0; i < 3; ++i) {
+        const float length = glm::length(r[i]);
+        r[i] = length > 1e-12f ? r[i] / length : glm::vec3(0.0f);
+    }
+    return r;
+}
+
+// The shortest turn taking direction `from` to direction `to`.
+glm::quat turn_between(const glm::vec3& from, const glm::vec3& to) {
+    const glm::vec3 a = glm::normalize(from), b = glm::normalize(to);
+    const float c = glm::dot(a, b);
+    if (c > 0.999999f) return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    if (c < -0.999999f) {
+        glm::vec3 axis = glm::cross(a, glm::vec3(1.0f, 0.0f, 0.0f));
+        if (glm::length(axis) < 1e-3f) axis = glm::cross(a, glm::vec3(0.0f, 1.0f, 0.0f));
+        return glm::angleAxis(glm::pi<float>(), glm::normalize(axis));
+    }
+    return glm::angleAxis(std::acos(std::clamp(c, -1.0f, 1.0f)), glm::normalize(glm::cross(a, b)));
+}
+
+glm::vec3 head_of(const Scene& scene, const Object& bone) {
+    return glm::vec3(scene.world_matrix(bone)[3]);
+}
+
+glm::vec3 tail_of(const Scene& scene, const Object& bone) {
+    return glm::vec3(scene.world_matrix(bone) * glm::vec4(bone.bone.tail, 1.0f));
+}
+
+// Turns a bone in the world by `turn` about its head: its rotation relative to its parent changes.
+void turn_bone(Scene& scene, Object& bone, const glm::quat& turn) {
+    const glm::mat3 world = turn_of(scene.world_matrix(bone));
+    const glm::mat3 parent = turn_of(scene.parent_matrix(bone));
+    const glm::mat3 local = glm::transpose(parent) * glm::mat3_cast(turn) * world;
+    bone.transform.rotation = transform_from_matrix(glm::mat4(local)).rotation;
+}
+
+// Points a bone's tail at `target`, turning it about its head the shortest way.
+void aim_bone(Scene& scene, Object& bone, const glm::vec3& target) {
+    const glm::vec3 head = head_of(scene, bone);
+    const glm::vec3 now = tail_of(scene, bone) - head;
+    const glm::vec3 wanted = target - head;
+    if (glm::length(now) < 1e-6f || glm::length(wanted) < 1e-6f) return;
+    turn_bone(scene, bone, turn_between(now, wanted));
+}
+
+std::string swap_side(const std::string& name) {
+    const std::pair<const char*, const char*> words[] = {{"Left", "Right"}, {"left", "right"}, {"LEFT", "RIGHT"}};
+    for (const auto& [a, b] : words) {
+        for (const auto& [from, to] : {std::pair{a, b}, std::pair{b, a}}) {
+            const std::size_t at = name.find(from);
+            if (at != std::string::npos) return name.substr(0, at) + to + name.substr(at + std::string(from).size());
+        }
+    }
+    const std::pair<const char*, const char*> ends[] = {{".L", ".R"}, {"_L", "_R"}, {".l", ".r"}, {"_l", "_r"}};
+    for (const auto& [a, b] : ends) {
+        for (const auto& [from, to] : {std::pair{a, b}, std::pair{b, a}}) {
+            const std::string f(from);
+            if (name.size() > f.size() && name.compare(name.size() - f.size(), f.size(), f) == 0) {
+                return name.substr(0, name.size() - f.size()) + to;
+            }
+        }
+    }
+    return name + ".R";
+}
+
+json bone_json(const Scene& scene, const Object& bone) {
+    json b = {{"name", bone.name}, {"head", to_json(head_of(scene, bone))}, {"tail", to_json(tail_of(scene, bone))}};
+    if (const Object* parent = scene.find(bone.parent)) b["parent"] = parent->name;
+    const glm::vec3 r = bone.transform.rotation;
+    if (r != glm::vec3(0.0f)) b["rotation"] = to_json(r);
+    return b;
+}
+
+// A bone and every bone below it.
+std::vector<ObjectId> bones_under(const Scene& scene, ObjectId root) {
+    std::vector<ObjectId> result{root};
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        for (const ObjectId child : scene.children(result[i])) {
+            const Object* c = scene.find(child);
+            if (c != nullptr && c->type == ObjectType::Bone) result.push_back(child);
+        }
+    }
+    return result;
+}
+
+struct Reach {
+    std::string bone;
+    std::optional<glm::vec3> point;
+    std::string object;
+    int chain = 2;
+    std::optional<glm::vec3> bend;
+};
+
+std::vector<Reach> read_reaches(const json& args) {
+    std::vector<Reach> result;
+    if (!args.contains("reach")) return result;
+    const json& value = args.at("reach");
+    const json list = value.is_array() ? value : json::array({value});
+    if (list.empty() || list.size() > 8) fail("'reach' must be one goal or a list of up to 8");
+    for (const json& r : list) {
+        if (!r.is_object()) fail("each 'reach' goal must be an object such as {\"bone\": \"Hand.L\", \"target\": [0.3, -0.2, 1.1]}");
+        for (const auto& [key, _] : r.items()) {
+            if (key != "bone" && key != "target" && key != "chain" && key != "bend") {
+                fail("unknown key '" + key + "' in 'reach' (expected bone, target, chain, bend)");
+            }
+        }
+        Reach goal;
+        if (!r.contains("bone") || !r.at("bone").is_string()) fail("each 'reach' goal needs 'bone': the bone whose tail reaches the target");
+        goal.bone = r.at("bone").get<std::string>();
+        if (!r.contains("target")) fail("each 'reach' goal needs 'target': [x, y, z] or an object name");
+        if (r.at("target").is_string()) {
+            goal.object = r.at("target").get<std::string>();
+        } else {
+            goal.point = vec3_of(r.at("target"), "'reach' target");
+        }
+        if (r.contains("chain")) {
+            if (!r.at("chain").is_number_integer()) fail("'chain' must be a whole number of bones, 1 to 10");
+            goal.chain = r.at("chain").get<int>();
+            if (goal.chain < 1 || goal.chain > kMaxChain) fail("'chain' must be 1 to 10 bones");
+        }
+        if (r.contains("bend")) {
+            goal.bend = vec3_of(r.at("bend"), "'bend'");
+            if (glm::length(*goal.bend) < 1e-6f) fail("'bend' must be a direction, not [0, 0, 0]");
+        }
+        result.push_back(std::move(goal));
+    }
+    return result;
+}
+
+// Poses the chain ending at goal.bone so its tail reaches the target; returns the distance left.
+float solve_reach(Scene& work, const Reach& goal, const glm::vec3& target, std::vector<ObjectId>& touched) {
+    std::vector<Object*> chain;  // tip first
+    Object* tip = &require_bone(work, goal.bone);
+    for (Object* b = tip; b != nullptr && static_cast<int>(chain.size()) < goal.chain; b = work.find(b->parent)) {
+        if (b->type != ObjectType::Bone) break;
+        chain.push_back(b);
+    }
+    for (const Object* b : chain) touched.push_back(b->id);
+
+    if (chain.size() == 1) {
+        aim_bone(work, *chain[0], target);
+    } else if (chain.size() == 2) {
+        // Two bones (an arm, a leg): the middle joint goes where both lengths fit, bending toward
+        // `bend`, or the way it already bends.
+        Object& upper = *chain[1];
+        Object& lower = *chain[0];
+        const glm::vec3 root = head_of(work, upper);
+        const glm::vec3 joint = head_of(work, lower);
+        const float a = glm::length(joint - root);
+        const float b = glm::length(tail_of(work, lower) - joint);
+        glm::vec3 to_target = target - root;
+        float d = glm::length(to_target);
+        if (d < 1e-6f || a < 1e-6f || b < 1e-6f) {
+            aim_bone(work, upper, target);
+        } else {
+            const glm::vec3 u = to_target / d;
+            d = std::clamp(d, std::abs(a - b) + 1e-4f, a + b - 1e-4f);
+            glm::vec3 pole = goal.bend ? *goal.bend : glm::vec3(0.0f);
+            if (!goal.bend) {
+                // The way it bends now: the joint's offset from the root-to-tip line.
+                const glm::vec3 tip_now = tail_of(work, lower);
+                const glm::vec3 line = tip_now - root;
+                const float length = glm::length(line);
+                if (length > 1e-6f) {
+                    const glm::vec3 along = line / length;
+                    pole = (joint - root) - glm::dot(joint - root, along) * along;
+                }
+                if (glm::length(pole) < 1e-4f * a) pole = glm::vec3(0.0f, 1.0f, 0.0f);  // straight: bend back
+            }
+            glm::vec3 side = pole - glm::dot(pole, u) * u;
+            if (glm::length(side) < 1e-6f) {
+                side = glm::cross(u, glm::vec3(1.0f, 0.0f, 0.0f));
+                if (glm::length(side) < 1e-3f) side = glm::cross(u, glm::vec3(0.0f, 1.0f, 0.0f));
+            }
+            side = glm::normalize(side);
+            const float cos_a = std::clamp((a * a + d * d - b * b) / (2.0f * a * d), -1.0f, 1.0f);
+            const glm::vec3 elbow = root + a * (cos_a * u + std::sqrt(std::max(0.0f, 1.0f - cos_a * cos_a)) * side);
+            // Aim the upper bone at the elbow (its tail is the lower bone's head when they join).
+            const glm::vec3 upper_now = joint - root;
+            turn_bone(work, upper, turn_between(upper_now, elbow - root));
+            aim_bone(work, lower, target);
+        }
+    } else {
+        // Longer chains (a spine, a tail, a tentacle): FABRIK on the joint points, which spreads the
+        // bend along the chain, then each bone is aimed at its next joint from the root out.
+        const std::size_t n = chain.size();
+        std::vector<glm::vec3> p(n + 1);
+        std::vector<float> length(n);
+        for (std::size_t k = 0; k < n; ++k) {
+            const Object& b = *chain[n - 1 - k];  // root first
+            p[k] = head_of(work, b);
+            length[k] = glm::length(tail_of(work, b) - p[k]);
+        }
+        p[n] = tail_of(work, *tip);
+        const glm::vec3 root = p[0];
+        float total = 0.0f;
+        for (const float l : length) total += l;
+        if (glm::length(target - root) >= total) {
+            const glm::vec3 u = glm::normalize(target - root);
+            for (std::size_t k = 0; k < n; ++k) p[k + 1] = p[k] + u * length[k];
+        } else {
+            if (goal.bend) {
+                // Start bowed toward 'bend', so the chain curls that way.
+                const glm::vec3 side = *goal.bend;
+                for (std::size_t k = 1; k < n; ++k) {
+                    const float t = static_cast<float>(k) / static_cast<float>(n);
+                    p[k] += side * (0.25f * total * std::sin(t * glm::pi<float>()) / glm::length(side));
+                }
+            }
+            for (int pass = 0; pass < 64; ++pass) {
+                p[n] = target;
+                for (std::size_t k = n; k-- > 0;) {
+                    const glm::vec3 d = p[k] - p[k + 1];
+                    const float l = glm::length(d);
+                    p[k] = p[k + 1] + (l > 1e-9f ? d / l : glm::vec3(0.0f, 0.0f, -1.0f)) * length[k];
+                }
+                p[0] = root;
+                for (std::size_t k = 0; k < n; ++k) {
+                    const glm::vec3 d = p[k + 1] - p[k];
+                    const float l = glm::length(d);
+                    p[k + 1] = p[k] + (l > 1e-9f ? d / l : glm::vec3(0.0f, 0.0f, 1.0f)) * length[k];
+                }
+                if (glm::length(p[n] - target) < 1e-5f) break;
+            }
+        }
+        for (std::size_t k = 0; k < n; ++k) {
+            Object& b = *chain[n - 1 - k];
+            const glm::vec3 head = head_of(work, b);
+            const glm::vec3 now = tail_of(work, b) - head;
+            const glm::vec3 wanted = p[k + 1] - head;
+            if (glm::length(now) > 1e-6f && glm::length(wanted) > 1e-6f) turn_bone(work, b, turn_between(now, wanted));
+        }
+    }
+    return glm::length(tail_of(work, *tip) - target);
+}
+
+}  // namespace
+
+void register_rig_commands(CommandProcessor& processor) {
+    {
+        CommandSpec c;
+        c.name = "create_bones";
+        c.description =
+            "Make a skeleton for posing and animating: bones from a head point to a tail point, in world "
+            "meters, each joined to a parent bone so it turns with it (a forearm with the upper arm). Then "
+            "bind one smooth mesh (a subdivided body, a tail, a snake, a tentacle) to them with bind_skin so "
+            "it bends with them, or hang rigid parts on a bone with 'parts' (a head ball on the head bone, a "
+            "wheel arm on a crane bone): parts are parented and turn with the bone. Pose with pose_bones. "
+            "Bones are made with no rotation, so a pose of [0, 0, 45] means 45 degrees from how they were "
+            "made, about the axes of their parent bone. Put joints where things bend: a bone runs from one "
+            "joint to the next (upper arm from shoulder to elbow, forearm from elbow to wrist), inside the "
+            "mesh. 'mirror' makes the other side too: give the left limbs (+x, names with Left, .L or _L) and "
+            "the right ones are made with the names swapped. Bones are not drawn in renders.";
+        c.input_schema = json::parse(R"({
+            "type": "object",
+            "properties": {
+                "bones": {"type": "array", "minItems": 1, "maxItems": 1000,
+                          "description": "Parents before their children.",
+                          "items": {"type": "object",
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "head": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Where the bone starts (its joint with the parent), world meters."},
+                                        "tail": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Where it ends (the next joint)."},
+                                        "parent": {"type": "string", "description": "The bone (or any object) it hangs from; it turns with it."},
+                                        "parts": {"type": "array", "items": {"type": "string"}, "description": "Rigid objects that move with this bone (parented, keeping their place)."}
+                                    },
+                                    "required": ["name", "head", "tail"],
+                                    "additionalProperties": false}},
+                "mirror": {"type": "boolean", "description": "Also make the mirror image across x = 0 of every bone off the middle, named with Left/Right, .L/.R or _L/_R swapped. Its parts are the objects with the swapped names, if they exist."}
+            },
+            "required": ["bones"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            const json& list = args.at("bones");
+            if (!list.is_array() || list.empty()) fail("'bones' must be a non-empty list");
+            if (list.size() > kMaxBones) fail("at most 1000 bones at once");
+            bool mirror = false;
+            if (args.contains("mirror")) {
+                if (!args.at("mirror").is_boolean()) fail("'mirror' must be true or false");
+                mirror = args.at("mirror").get<bool>();
+            }
+            struct Made {
+                ObjectId id;
+                std::string given;
+                glm::vec3 head, tail;
+                std::string parent;
+                std::vector<std::string> parts;
+            };
+            std::vector<Made> made;
+            std::unordered_map<std::string, ObjectId> by_given;  // names in this call come first
+            json warnings = json::array();
+
+            const auto parent_id = [&](const std::string& name, const std::string& of) -> ObjectId {
+                if (name.empty()) return 0;
+                if (const auto it = by_given.find(name); it != by_given.end()) return it->second;
+                const Object* p = scene.find_by_name(name);
+                if (p == nullptr) fail("bone '" + of + "': there is no parent called '" + name + "' (list parents before their children)");
+                return p->id;
+            };
+            const auto make = [&](const std::string& name, const glm::vec3& head, const glm::vec3& tail, ObjectId parent) {
+                if (glm::length(tail - head) < 1e-4f) fail("bone '" + name + "' has its head and tail at the same point");
+                Object bone;
+                bone.type = ObjectType::Bone;
+                bone.name = name;
+                bone.kind = "bone";
+                bone.parent = parent;
+                const Object* p = scene.find(parent);
+                const glm::mat4 parent_world = p ? scene.world_matrix(*p) : glm::mat4(1.0f);
+                bone.transform.translation = glm::vec3(glm::inverse(parent_world) * glm::vec4(head, 1.0f));
+                const glm::mat4 world = parent_world * bone.transform.matrix();
+                bone.bone.tail = glm::vec3(glm::inverse(world) * glm::vec4(tail, 1.0f));
+                return scene.add(std::move(bone));
+            };
+
+            for (const json& entry : list) {
+                if (!entry.is_object()) fail("each bone must be an object with name, head and tail");
+                for (const auto& [key, _] : entry.items()) {
+                    if (key != "name" && key != "head" && key != "tail" && key != "parent" && key != "parts") {
+                        fail("unknown key '" + key + "' in a bone (expected name, head, tail, parent, parts)");
+                    }
+                }
+                if (!entry.contains("name") || !entry.at("name").is_string() || entry.at("name").get<std::string>().empty()) {
+                    fail("each bone needs a 'name'");
+                }
+                Made m;
+                m.given = entry.at("name").get<std::string>();
+                if (by_given.count(m.given)) fail("two bones are called '" + m.given + "'");
+                if (!entry.contains("head") || !entry.contains("tail")) fail("bone '" + m.given + "' needs 'head' and 'tail'");
+                m.head = vec3_of(entry.at("head"), "bone '" + m.given + "' head");
+                m.tail = vec3_of(entry.at("tail"), "bone '" + m.given + "' tail");
+                if (entry.contains("parent")) {
+                    if (!entry.at("parent").is_string()) fail("bone '" + m.given + "': 'parent' must be a name");
+                    m.parent = entry.at("parent").get<std::string>();
+                }
+                if (entry.contains("parts")) {
+                    const json& parts = entry.at("parts");
+                    if (!parts.is_array()) fail("bone '" + m.given + "': 'parts' must be a list of object names");
+                    for (const json& p : parts) {
+                        if (!p.is_string()) fail("bone '" + m.given + "': 'parts' must be a list of object names");
+                        m.parts.push_back(p.get<std::string>());
+                    }
+                }
+                m.id = make(m.given, m.head, m.tail, parent_id(m.parent, m.given));
+                by_given[m.given] = m.id;
+                made.push_back(std::move(m));
+            }
+
+            if (mirror) {
+                const float eps = 1e-4f;
+                std::unordered_map<std::string, std::string> mirrored;  // given name -> mirrored given name
+                const std::size_t originals = made.size();
+                for (std::size_t i = 0; i < originals; ++i) {
+                    const Made m = made[i];
+                    if (std::abs(m.head.x) <= eps && std::abs(m.tail.x) <= eps) continue;  // in the middle
+                    Made copy;
+                    copy.given = swap_side(m.given);
+                    if (by_given.count(copy.given)) fail("mirroring '" + m.given + "' gives '" + copy.given + "', which is also in the list");
+                    copy.head = glm::vec3(-m.head.x, m.head.y, m.head.z);
+                    copy.tail = glm::vec3(-m.tail.x, m.tail.y, m.tail.z);
+                    const auto parent = mirrored.find(m.parent);
+                    copy.parent = parent != mirrored.end() ? parent->second : m.parent;
+                    for (const std::string& part : m.parts) {
+                        const std::string other = swap_side(part);
+                        if (scene.find_by_name(other)) copy.parts.push_back(other);
+                    }
+                    copy.id = make(copy.given, copy.head, copy.tail, parent_id(copy.parent, copy.given));
+                    by_given[copy.given] = copy.id;
+                    mirrored[m.given] = copy.given;
+                    made.push_back(std::move(copy));
+                }
+            }
+
+            for (const Made& m : made) {
+                for (const std::string& part : m.parts) {
+                    Object& object = require_object(scene, part);
+                    if (object.type == ObjectType::Bone) fail("'" + part + "' is a bone; give bones a 'parent' instead");
+                    if (!scene.set_parent(object.id, m.id, true)) {
+                        warnings.push_back("'" + part + "' could not keep its exact shape on bone '" + scene.find(m.id)->name + "'");
+                    }
+                }
+            }
+
+            json bones = json::array();
+            for (const Made& m : made) {
+                const Object& bone = *scene.find(m.id);
+                json b = bone_json(scene, bone);
+                if (!m.parts.empty()) b["parts"] = m.parts;
+                if (bone.name != m.given) b["renamed_from"] = m.given;
+                bones.push_back(std::move(b));
+            }
+            json result = {{"bones", std::move(bones)},
+                           {"next", "bind_skin binds a mesh to these bones; pose_bones turns them or reaches for a point"}};
+            if (!warnings.empty()) result["warnings"] = std::move(warnings);
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "bind_skin";
+        c.description =
+            "Bind meshes to bones so they bend with them, with automatic weights as Blender's: each part "
+            "follows the bones nearest to it that it can reach without leaving the mesh (one leg does not "
+            "pull the other), blending smoothly at the joints. The shape after its modifiers is what bends, "
+            "so subdivision and bevels bend too. The mesh then follows only its bones: move the root bone to "
+            "move the character. Bind with the bones in their rest pose (as made). The result counts the "
+            "vertices each bone moves; a bone that moves none is outside the mesh or hidden by nearer ones. "
+            "'unbind' frees the meshes again.";
+        c.input_schema = json::parse(std::string(R"({
+            "type": "object",
+            "properties": {)") + kTargetProperties + R"(,
+                "bones": {"type": "array", "items": {"type": "string"}, "description": "The bones to follow. Default every bone under 'root', or every bone in the scene."},
+                "root": {"type": "string", "description": "A bone: it and every bone below it."},
+                "unbind": {"type": "boolean", "description": "Free the meshes from their bones; they keep their unbent shape."}
+            },
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            const std::vector<ObjectId> targets = target_objects(scene, args);
+            const bool unbind = args.contains("unbind") && args.at("unbind").is_boolean() && args.at("unbind").get<bool>();
+            if (unbind) {
+                if (args.contains("bones") || args.contains("root")) fail("'unbind' takes no 'bones' or 'root'");
+                json freed = json::array();
+                for (const ObjectId id : targets) {
+                    Object& o = *scene.find(id);
+                    if (!o.skin.bound()) fail("'" + o.name + "' is not bound to bones");
+                    o.skin = Skin{};
+                    o.skinned.reset();
+                    o.skinned_for.clear();
+                    freed.push_back(o.name);
+                }
+                return CommandResult::success({{"unbound", freed}});
+            }
+            std::vector<ObjectId> bones;
+            if (args.contains("bones") && args.contains("root")) fail("give 'bones' or 'root', not both");
+            if (args.contains("bones")) {
+                for (const std::string& name : required_names(args, "bones")) bones.push_back(require_bone(scene, name).id);
+            } else if (args.contains("root")) {
+                bones = bones_under(scene, require_bone(scene, required_string(args, "root")).id);
+            } else {
+                for (const Object& o : scene.objects()) {
+                    if (o.type == ObjectType::Bone) bones.push_back(o.id);
+                }
+                if (bones.empty()) fail("there are no bones; make them with create_bones first");
+            }
+            std::sort(bones.begin(), bones.end());
+            bones.erase(std::unique(bones.begin(), bones.end()), bones.end());
+            if (bones.size() > kMaxBones) fail("at most 1000 bones per skin");
+            // Stable order: as the bones appear in the scene.
+            std::unordered_set<ObjectId> wanted(bones.begin(), bones.end());
+            bones.clear();
+            for (const Object& o : scene.objects()) {
+                if (wanted.count(o.id)) bones.push_back(o.id);
+            }
+
+            json warnings = json::array();
+            bool posed_now = false;
+            for (const ObjectId id : bones) posed_now = posed_now || scene.find(id)->transform.rotation != glm::vec3(0.0f);
+            if (posed_now) warnings.push_back("some bones are turned: their pose now is taken as the rest pose");
+
+            for (const ObjectId id : targets) {
+                Object& o = *scene.find(id);
+                if (o.type != ObjectType::Mesh || !o.mesh) fail("'" + o.name + "' is not a mesh with a shape; only meshes bend with bones");
+                if (std::find(bones.begin(), bones.end(), o.parent) != bones.end()) {
+                    fail("'" + o.name + "' is a part of bone '" + scene.find(o.parent)->name + "' (parented); unparent it before binding it");
+                }
+                o.skin = Skin{};
+                o.skin.bones = bones;
+                for (const ObjectId b : bones) o.skin.bind_bones.push_back(scene.world_matrix(*scene.find(b)));
+                o.skin.bind_mesh = scene.world_matrix(o);
+                o.skinned.reset();
+                o.skinned_for.clear();
+            }
+            ops::evaluate_modifiers(scene);
+
+            json meshes = json::array();
+            for (const ObjectId id : targets) {
+                const Object& o = *scene.find(id);
+                json m = {{"name", o.name}};
+                if (!o.skin.error.empty()) {
+                    m["error"] = o.skin.error;
+                } else if (o.skin.weights) {
+                    std::vector<std::size_t> most(bones.size(), 0);
+                    for (std::size_t i = 0; i < o.skin.weights->joints.size(); ++i) {
+                        const glm::vec4& w = o.skin.weights->weights[i];
+                        int top = 0;
+                        for (int k = 1; k < 4; ++k) {
+                            if (w[k] > w[top]) top = k;
+                        }
+                        ++most[o.skin.weights->joints[i][static_cast<std::size_t>(top)]];
+                    }
+                    json per_bone = json::object();
+                    json idle = json::array();
+                    for (std::size_t j = 0; j < bones.size(); ++j) {
+                        const std::string& name = scene.find(bones[j])->name;
+                        if (most[j] == 0) {
+                            idle.push_back(name);
+                        } else if (per_bone.size() < 40) {
+                            per_bone[name] = most[j];
+                        }
+                    }
+                    // Triangles that reach from one bone well into another cannot bend at the joint
+                    // between them: they stay flat and stretch like a sheet.
+                    {
+                        const SkinWeights& w = *o.skin.weights;
+                        const Mesh& base = *w.base;
+                        const glm::mat4 world = o.skin.bind_mesh;
+                        std::vector<float> length(bones.size());
+                        for (std::size_t j = 0; j < bones.size(); ++j) {
+                            const Object& bone = *scene.find(bones[j]);
+                            length[j] = glm::length(glm::vec3(o.skin.bind_bones[j] * glm::vec4(bone.bone.tail, 0.0f)));
+                        }
+                        const auto dominant = [&](std::uint32_t v) {
+                            int top = 0;
+                            for (int k = 1; k < 4; ++k) {
+                                if (w.weights[v][k] > w.weights[v][top]) top = k;
+                            }
+                            return w.joints[v][static_cast<std::size_t>(top)];
+                        };
+                        std::size_t stiff = 0;
+                        for (std::size_t t = 0; t + 2 < base.indices.size(); t += 3) {
+                            for (int e = 0; e < 3; ++e) {
+                                const std::uint32_t a = base.indices[t + static_cast<std::size_t>(e)];
+                                const std::uint32_t b = base.indices[t + static_cast<std::size_t>((e + 1) % 3)];
+                                const std::uint16_t ja = dominant(a), jb = dominant(b);
+                                if (ja == jb) continue;
+                                const float edge = glm::length(glm::vec3(world * glm::vec4(base.positions[a] - base.positions[b], 0.0f)));
+                                if (edge > 0.5f * std::min(length[ja], length[jb])) {
+                                    ++stiff;
+                                    break;
+                                }
+                            }
+                        }
+                        if (stiff > 0) {
+                            m["triangles_across_joints"] = stiff;
+                            warnings.push_back("'" + o.name + "' has " + std::to_string(stiff) +
+                                               " long triangles reaching across joints: they cannot bend and stretch like sheets. "
+                                               "Give it more rows where it bends (a subdivision or remesh modifier, not decimate)");
+                        }
+                    }
+                    m["vertices"] = o.skin.weights->joints.size();
+                    m["vertices_per_bone"] = std::move(per_bone);
+                    if (!idle.empty()) {
+                        m["bones_moving_nothing"] = idle;
+                        if (idle.size() < bones.size()) {
+                            warnings.push_back("in '" + o.name + "' some bones move no vertex most: they are outside it or nearer bones cover them");
+                        }
+                    }
+                }
+                meshes.push_back(std::move(m));
+            }
+            json result = {{"bound", std::move(meshes)}, {"bones", bones.size()}};
+            if (!warnings.empty()) result["warnings"] = std::move(warnings);
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "pose_bones";
+        c.description =
+            "Pose a skeleton: turn bones by XYZ Euler degrees from their rest pose (about their parent bone's "
+            "axes, so a forearm bends the same way however the upper arm is turned), and/or let a hand or foot "
+            "reach for a point or an object ('reach': the chain of bones above it turns so its tail gets there; "
+            "an arm or leg is 2 bones, 'bend' says which way the elbow or knee points). Bound meshes bend and "
+            "parts follow. With 'time' the pose is keyframed (as set_keyframe rotation keys) to make an "
+            "animation; keys hold before the first and after the last, so key the starting pose too. Without "
+            "'time' the pose is the bones' still pose. 'rest' first puts every bone back as it was made.";
+        c.input_schema = json::parse(R"({
+            "type": "object",
+            "properties": {
+                "pose": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                         "description": "Bone name -> rotation [x, y, z] in degrees from rest, e.g. {\"Forearm.L\": [-90, 0, 0], \"Head\": [0, 0, 30]}."},
+                "reach": {"description": "A goal or a list of up to 8: {\"bone\": the last bone of the chain (a hand, a foot), \"target\": [x, y, z] or an object name, \"chain\": bones that turn (default 2: an arm or leg; 1 aims just this bone), \"bend\": [x, y, z] a direction for the middle joint (default: the way it bends now; a straight limb bends toward +y, backward for a figure facing -y: give [0, -1, 0] for knees)}."},
+                "rest": {"type": "boolean", "description": "First put every bone in the scene back to its rest pose (rotation [0, 0, 0])."},
+                "time": {"type": "number", "minimum": 0, "description": "Keyframe the pose at this time in seconds instead of setting the still pose."},
+                "interpolation": {"type": "string", "enum": ["smooth", "linear", "step", "ease_in", "ease_out"], "description": "With 'time': how the keys move to the next one. Default smooth."}
+            },
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            const std::optional<float> time = optional_number(args, "time");
+            if (time && !(*time >= 0.0f && *time <= 3600.0f)) fail("'time' must be between 0 and 3600 seconds");
+            Interpolation interpolation = Interpolation::Smooth;
+            if (const std::optional<std::string> value = optional_string(args, "interpolation")) {
+                if (!time) fail("'interpolation' needs 'time'");
+                if (*value == "smooth") interpolation = Interpolation::Smooth;
+                else if (*value == "linear") interpolation = Interpolation::Linear;
+                else if (*value == "step") interpolation = Interpolation::Step;
+                else if (*value == "ease_in") interpolation = Interpolation::EaseIn;
+                else if (*value == "ease_out") interpolation = Interpolation::EaseOut;
+                else fail("'interpolation' must be \"smooth\", \"linear\", \"step\", \"ease_in\" or \"ease_out\"");
+            }
+            const bool rest = args.contains("rest") && args.at("rest").is_boolean() && args.at("rest").get<bool>();
+            std::vector<std::pair<ObjectId, glm::vec3>> pose;
+            if (args.contains("pose")) {
+                const json& map = args.at("pose");
+                if (!map.is_object()) fail("'pose' must map bone names to rotations, e.g. {\"Head\": [0, 0, 30]}");
+                for (const auto& [name, value] : map.items()) {
+                    pose.emplace_back(require_bone(scene, name).id, vec3_of(value, "the rotation of '" + name + "'"));
+                }
+            }
+            const std::vector<Reach> reaches = read_reaches(args);
+            if (pose.empty() && reaches.empty() && !rest) fail("give 'pose', 'reach' or 'rest'");
+            for (const Reach& r : reaches) require_bone(scene, r.bone);
+
+            // Work out the pose on a copy as it is at `time`, then write rotations or keys.
+            Scene work = time ? posed(scene, *time) : scene;
+            std::vector<ObjectId> touched;
+            if (rest) {
+                for (Object& o : work.objects_for_update()) {
+                    if (o.type != ObjectType::Bone) continue;
+                    o.transform.rotation = glm::vec3(0.0f);
+                    touched.push_back(o.id);
+                }
+            }
+            for (const auto& [id, rotation] : pose) {
+                work.find(id)->transform.rotation = rotation;
+                touched.push_back(id);
+            }
+            json reached = json::array();
+            for (const Reach& r : reaches) {
+                glm::vec3 target(0.0f);
+                if (r.point) {
+                    target = *r.point;
+                } else {
+                    const Object* goal = work.find_by_name(r.object);
+                    if (goal == nullptr) fail("'reach' target names no object called '" + r.object + "'");
+                    target = aim_point(work, *goal);
+                }
+                const float left = solve_reach(work, r, target, touched);
+                json g = {{"bone", r.bone}, {"distance_left", std::round(static_cast<double>(left) * 1e4) / 1e4}};
+                if (left > 1e-3f) g["note"] = "out of reach: the chain points at the target as far as it goes";
+                reached.push_back(std::move(g));
+            }
+
+            std::sort(touched.begin(), touched.end());
+            touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+            json warnings = json::array();
+            for (const ObjectId id : touched) {
+                Object& bone = *scene.find(id);
+                const glm::vec3 rotation = work.find(id)->transform.rotation;
+                if (time) {
+                    set_keyframe(bone.animation.rotation, Keyframe{*time, rotation, interpolation});
+                } else {
+                    bone.transform.rotation = rotation;
+                    if (!bone.animation.rotation.empty()) {
+                        warnings.push_back("'" + bone.name + "' has rotation keys, which override its still pose; give 'time' to key this pose");
+                    }
+                }
+            }
+            ops::evaluate_modifiers(scene);
+            const Scene shown = time ? posed(scene, *time) : posed(scene, scene.time());
+            json bones = json::array();
+            for (const ObjectId id : touched) {
+                if (bones.size() == 40) break;
+                const Object& bone = *shown.find(id);
+                json b = {{"name", bone.name}, {"rotation", to_json(bone.transform.rotation)}, {"tail", to_json(tail_of(shown, bone))}};
+                bones.push_back(std::move(b));
+            }
+            json result = {{"bones", std::move(bones)}, {"posed", touched.size()}};
+            if (time) {
+                result["time"] = *time;
+                result["animation_end"] = scene.animation_end();
+            }
+            if (!reached.empty()) result["reach"] = std::move(reached);
+            if (!warnings.empty()) result["warnings"] = std::move(warnings);
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+}
+
+}  // namespace shapeword::detail

@@ -34,4 +34,7 @@ void register_render_commands(CommandProcessor& processor);
 // Registers place_on, align_objects, distribute_objects, scatter_objects, raycast and measure.
 void register_layout_commands(CommandProcessor& processor);
 
+// Bones: create_bones, bind_skin, pose_bones.
+void register_rig_commands(CommandProcessor& processor);
+
 }  // namespace shapeword::detail

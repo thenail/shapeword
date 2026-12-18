@@ -12,6 +12,7 @@
 #include <tuple>
 
 #include <glm/geometric.hpp>
+#include <glm/matrix.hpp>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/trigonometric.hpp>
@@ -33,6 +34,7 @@ constexpr int kArrayBuffer = 34962;
 constexpr int kElementArrayBuffer = 34963;
 constexpr int kFloat = 5126;
 constexpr int kUnsignedInt = 5125;
+constexpr int kUnsignedShort = 5123;
 constexpr int kTriangles = 4;
 constexpr int kNoTarget = 0;
 constexpr int kLinear = 9729;
@@ -241,6 +243,7 @@ struct TexturedMesh {
     std::vector<glm::vec3> normals;
     std::vector<glm::vec2> uvs;
     std::vector<std::uint32_t> indices;
+    std::vector<std::uint32_t> source;  // the vertex of the original mesh each one copies
 };
 
 // Copies a mesh with texture coordinates from `project(sized position, face normal)`. A vertex is
@@ -264,6 +267,7 @@ TexturedMesh with_projected_uvs(const Mesh& mesh, const glm::vec3& scale, Projec
                 out.positions.push_back(mesh.positions[c]);
                 out.normals.push_back(mesh.normals[c]);
                 out.uvs.push_back(project(mesh.positions[c] * scale, n));
+                out.source.push_back(c);
             }
             out.indices.push_back(it->second);
         }
@@ -288,6 +292,20 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
             const Object* o = scene.find(id);
             if (o == nullptr) throw std::invalid_argument("object " + std::to_string(id) + " does not exist");
             selected.push_back(o);
+        }
+    }
+
+    // A skinned mesh needs its bones, which are exported as plain nodes for it to follow.
+    {
+        std::set<ObjectId> chosen;
+        for (const Object* o : selected) chosen.insert(o->id);
+        const std::size_t count = selected.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!selected[i]->skin.bound() || !selected[i]->skin.weights) continue;
+            for (const ObjectId bone : selected[i]->skin.bones) {
+                const Object* b = scene.find(bone);
+                if (b != nullptr && chosen.insert(bone).second) selected.push_back(b);
+            }
         }
     }
 
@@ -450,7 +468,15 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         return node;
     };
 
+    json skins = json::array();
+    std::vector<std::pair<const Object*, int>> skinned_nodes;  // skinned objects and their nodes, for their skins
     for (const Object* object : selected) {
+        if (object->type == ObjectType::Bone) {
+            json node = rigid_node(*object);
+            node["extras"] = {{"shapeword_bone", {{"tail", vec3(object->bone.tail)}}}};
+            place(*object, std::move(node));
+            continue;
+        }
         if (object->type == ObjectType::Camera) {
             const Camera& c = object->camera;
             const float kAspect = camera_aspect;
@@ -489,7 +515,12 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
             place(*object, std::move(node));
             continue;
         }
-        const std::shared_ptr<const Mesh>& shown = object->shown_mesh();
+        // A skinned mesh is written unbent, with the weights that let its bones bend it.
+        const SkinWeights* skin = object->skin.bound() && object->skin.weights &&
+                                          object->skin.weights->base == object->unskinned_mesh()
+                                      ? object->skin.weights.get()
+                                      : nullptr;
+        const std::shared_ptr<const Mesh>& shown = skin != nullptr ? object->unskinned_mesh() : object->shown_mesh();
         if (!shown || shown->indices.empty()) continue;
         const Mesh& mesh = *shown;
         const Material& m = object->material;
@@ -525,6 +556,10 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                 break;
         }
         auto geo = geometry.find(geometry_key);
+        std::vector<std::uint32_t> skin_source;  // with a skin: the mesh vertex behind each written vertex
+        if (skin != nullptr && (surface == Surface::Pattern || surface == Surface::ImageTile || surface == Surface::ImageFit)) {
+            geo = geometry.end();  // its split vertices are needed again to weight them
+        }
         if (geo == geometry.end()) {
             GeometryAccessors a{};
             TexturedMesh textured;
@@ -551,7 +586,8 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                     break;
             }
             a.closed = ops::is_closed(mesh);
-            geo = geometry.emplace(geometry_key, a).first;
+            skin_source = std::move(textured.source);
+            geo = geometry.insert_or_assign(geometry_key, a).first;
         }
 
         const int texture = surface == Surface::Plain     ? -1
@@ -596,6 +632,52 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         }
 
         auto mesh_it = mesh_index.find({geometry_key, mat->second});
+        if (skin != nullptr) {
+            // Its own glTF mesh: the joints and weights are its alone.
+            std::vector<std::array<std::uint16_t, 4>> joints;
+            std::vector<glm::vec4> weights;
+            const std::size_t count = skin_source.empty() ? mesh.positions.size() : skin_source.size();
+            joints.reserve(count);
+            weights.reserve(count);
+            for (std::size_t v = 0; v < count; ++v) {
+                const std::size_t from = skin_source.empty() ? v : skin_source[v];
+                joints.push_back(from < skin->joints.size() ? skin->joints[from] : std::array<std::uint16_t, 4>{0, 0, 0, 0});
+                weights.push_back(from < skin->weights.size() ? skin->weights[from] : glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
+            }
+            json attributes = {{"POSITION", geo->second.position}, {"NORMAL", geo->second.normal}};
+            if (geo->second.texcoord >= 0) attributes["TEXCOORD_0"] = geo->second.texcoord;
+            attributes["JOINTS_0"] = builder.add_accessor({
+                {"bufferView", builder.add_buffer_view(joints.data(), joints.size() * sizeof(joints[0]), kArrayBuffer)},
+                {"componentType", kUnsignedShort},
+                {"count", joints.size()},
+                {"type", "VEC4"},
+            });
+            attributes["WEIGHTS_0"] = builder.add_accessor({
+                {"bufferView", builder.add_buffer_view(weights.data(), weights.size() * sizeof(glm::vec4), kArrayBuffer)},
+                {"componentType", kFloat},
+                {"count", weights.size()},
+                {"type", "VEC4"},
+            });
+            meshes.push_back({
+                {"name", object->name},
+                {"primitives", json::array({{
+                                   {"attributes", attributes},
+                                   {"indices", geo->second.indices},
+                                   {"material", mat->second},
+                                   {"mode", kTriangles},
+                               }})},
+            });
+            const glm::quat q(glm::radians(object->transform.rotation));
+            place(*object, {
+                               {"name", object->name},
+                               {"mesh", static_cast<int>(meshes.size() - 1)},
+                               {"translation", vec3(object->transform.translation)},
+                               {"rotation", json::array({q.x, q.y, q.z, q.w})},
+                               {"scale", vec3(object->transform.scale)},
+                           });
+            skinned_nodes.emplace_back(object, static_cast<int>(nodes.size() - 1));
+            continue;
+        }
         if (mesh_it == mesh_index.end()) {
             json attributes = {{"POSITION", geo->second.position}, {"NORMAL", geo->second.normal}};
             if (geo->second.texcoord >= 0) attributes["TEXCOORD_0"] = geo->second.texcoord;
@@ -642,6 +724,26 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         nodes[it->second]["children"].push_back(index);
     }
 
+    // Skins: each joint is a bone's node; the inverse bind matrices take the mesh, as it was when
+    // bound, into each bone's space at that time.
+    for (const auto& [object, index] : skinned_nodes) {
+        json joints = json::array();
+        std::vector<glm::mat4> inverse_bind;
+        for (std::size_t j = 0; j < object->skin.bones.size(); ++j) {
+            const auto it = node_of.find(object->skin.bones[j]);
+            joints.push_back(it != node_of.end() ? it->second : 0);
+            inverse_bind.push_back(glm::inverse(object->skin.bind_bones[j]) * object->skin.bind_mesh);
+        }
+        const int matrices = builder.add_accessor({
+            {"bufferView", builder.add_buffer_view(inverse_bind.data(), inverse_bind.size() * sizeof(glm::mat4), kNoTarget)},
+            {"componentType", kFloat},
+            {"count", inverse_bind.size()},
+            {"type", "MAT4"},
+        });
+        skins.push_back({{"name", object->name}, {"joints", std::move(joints)}, {"inverseBindMatrices", matrices}});
+        nodes[index]["skin"] = static_cast<int>(skins.size() - 1);
+    }
+
     if (meshes.empty() && cameras.empty() && lights.empty()) {
         throw std::invalid_argument("there is nothing to export: no objects with geometry, lights or cameras were selected");
     }
@@ -670,6 +772,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         document["animations"] = json::array({std::move(animation)});
     }
     if (!meshes.empty()) document["meshes"] = meshes;
+    if (!skins.empty()) document["skins"] = skins;
     if (!materials.empty()) document["materials"] = materials;
     for (const std::string& extension : material_extensions) document["extensionsUsed"].push_back(extension);
     if (!cameras.empty()) document["cameras"] = cameras;

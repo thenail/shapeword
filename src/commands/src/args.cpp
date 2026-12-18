@@ -754,7 +754,14 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
         result["world_location"] = to_json(glm::vec3(world[3]));
     }
     if (!object.collection.empty()) result["collection"] = object.collection;
-    if (object.type != ObjectType::Mesh) {
+    if (object.type == ObjectType::Bone) {
+        result["type"] = "bone";
+        const glm::vec3 head(world[3]);
+        const glm::vec3 tail(world * glm::vec4(object.bone.tail, 1.0f));
+        result["head"] = to_json(head);
+        result["tail"] = to_json(tail);
+        result["length"] = round4(glm::length(tail - head));
+    } else if (object.type != ObjectType::Mesh) {
         result["type"] = to_string(object.type);
         // Lamps and cameras point along their local -Z axis.
         const glm::vec3 direction = glm::normalize(glm::vec3(world * glm::vec4(0, 0, -1, 0)));
@@ -790,10 +797,20 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
             }
             result["camera"]["depth_of_field"] = std::move(focus);
         }
-    } else {
+    } else if (object.type == ObjectType::Mesh) {
         result["color"] = color_to_hex(object.material.base_color);
         result["roughness"] = round4(object.material.roughness);
         result["metallic"] = round4(object.material.metallic);
+    }
+    if (object.skin.bound()) {
+        json skin = {{"bones", object.skin.bones.size()}};
+        json names = json::array();
+        for (std::size_t j = 0; j < object.skin.bones.size() && j < 30; ++j) {
+            if (const Object* bone = scene_of_object.find(object.skin.bones[j])) names.push_back(bone->name);
+        }
+        skin["bone_names"] = std::move(names);
+        if (!object.skin.error.empty()) skin["error"] = object.skin.error;
+        result["skin"] = std::move(skin);
     }
     if (const std::shared_ptr<const Mesh>& mesh = object.shown_mesh()) {
         const Bounds local = mesh->bounds();

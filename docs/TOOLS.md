@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.17.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.18.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -57,6 +57,9 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [scatter_objects](#scatter_objects)
 - [raycast](#raycast)
 - [measure](#measure)
+- [create_bones](#create_bones)
+- [bind_skin](#bind_skin)
+- [pose_bones](#pose_bones)
 - [undo](#undo)
 - [redo](#redo)
 - [capture_view](#capture_view)
@@ -966,6 +969,42 @@ Read-only: it does not change the scene.
 |---|---|---|---|
 | `from` | string | yes | First object. |
 | `to` | string | yes | Second object. |
+
+## create_bones
+
+Make a skeleton for posing and animating: bones from a head point to a tail point, in world meters, each joined to a parent bone so it turns with it (a forearm with the upper arm). Then bind one smooth mesh (a subdivided body, a tail, a snake, a tentacle) to them with bind_skin so it bends with them, or hang rigid parts on a bone with 'parts' (a head ball on the head bone, a wheel arm on a crane bone): parts are parented and turn with the bone. Pose with pose_bones. Bones are made with no rotation, so a pose of [0, 0, 45] means 45 degrees from how they were made, about the axes of their parent bone. Put joints where things bend: a bone runs from one joint to the next (upper arm from shoulder to elbow, forearm from elbow to wrist), inside the mesh. 'mirror' makes the other side too: give the left limbs (+x, names with Left, .L or _L) and the right ones are made with the names swapped. Bones are not drawn in renders.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `bones` | object[] | yes | Parents before their children. |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `mirror` | boolean |  | Also make the mirror image across x = 0 of every bone off the middle, named with Left/Right, .L/.R or _L/_R swapped. Its parts are the objects with the swapped names, if they exist. |
+
+## bind_skin
+
+Bind meshes to bones so they bend with them, with automatic weights as Blender's: each part follows the bones nearest to it that it can reach without leaving the mesh (one leg does not pull the other), blending smoothly at the joints. The shape after its modifiers is what bends, so subdivision and bevels bend too. The mesh then follows only its bones: move the root bone to move the character. Bind with the bones in their rest pose (as made). The result counts the vertices each bone moves; a bone that moves none is outside the mesh or hidden by nearer ones. 'unbind' frees the meshes again.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `bones` | string[] |  | The bones to follow. Default every bone under 'root', or every bone in the scene. |
+| `collection` | string |  | Every object in this collection (with or instead of 'names'). |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `names` | string[] |  | Objects by name. |
+| `root` | string |  | A bone: it and every bone below it. |
+| `unbind` | boolean |  | Free the meshes from their bones; they keep their unbent shape. |
+
+## pose_bones
+
+Pose a skeleton: turn bones by XYZ Euler degrees from their rest pose (about their parent bone's axes, so a forearm bends the same way however the upper arm is turned), and/or let a hand or foot reach for a point or an object ('reach': the chain of bones above it turns so its tail gets there; an arm or leg is 2 bones, 'bend' says which way the elbow or knee points). Bound meshes bend and parts follow. With 'time' the pose is keyframed (as set_keyframe rotation keys) to make an animation; keys hold before the first and after the last, so key the starting pose too. Without 'time' the pose is the bones' still pose. 'rest' first puts every bone back as it was made.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out` |  | With 'time': how the keys move to the next one. Default smooth. |
+| `pose` | object |  | Bone name -> rotation [x, y, z] in degrees from rest, e.g. {"Forearm.L": [-90, 0, 0], "Head": [0, 0, 30]}. |
+| `reach` | any |  | A goal or a list of up to 8: {"bone": the last bone of the chain (a hand, a foot), "target": [x, y, z] or an object name, "chain": bones that turn (default 2: an arm or leg; 1 aims just this bone), "bend": [x, y, z] a direction for the middle joint (default: the way it bends now; a straight limb bends toward +y, backward for a figure facing -y: give [0, -1, 0] for knees)}. |
+| `rest` | boolean |  | First put every bone in the scene back to its rest pose (rotation [0, 0, 0]). |
+| `time` | number (at least 0) |  | Keyframe the pose at this time in seconds instead of setting the still pose. |
 
 ## undo
 

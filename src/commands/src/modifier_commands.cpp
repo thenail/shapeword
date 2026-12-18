@@ -577,7 +577,7 @@ void register_modifier_commands(CommandProcessor& processor) {
             for (const Modifier& m : object.modifiers) {
                 if (!m.error.empty()) skipped.push_back(m.name + ": " + m.error);
             }
-            object.mesh = object.shown_mesh();
+            object.mesh = object.unskinned_mesh();  // bones still bend it afterwards
             object.modifiers.clear();
             object.kind = "mesh";
             json result = {{"updated", describe(scene, object)}};

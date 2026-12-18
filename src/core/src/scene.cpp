@@ -180,7 +180,7 @@ float Scene::animation_end() const {
 
 Facing facing_of(const Object& object) {
     if (object.animation.facing_set) return object.animation.facing;
-    return object.type == ObjectType::Mesh ? Facing::NegY : Facing::NegZ;
+    return object.type == ObjectType::Mesh || object.type == ObjectType::Bone ? Facing::NegY : Facing::NegZ;
 }
 
 glm::vec3 aim_point(const Scene& scene, const Object& target) {
@@ -245,8 +245,55 @@ Scene posed(const Scene& scene, float time) {
             if (o.animation.track != 0) aim_tracker(result, o);
         }
     }
+    update_skins(result);
     result.set_time(time);
     return result;
+}
+
+std::size_t update_skins(Scene& scene) {
+    bool any = false;
+    for (const Object& o : scene.objects()) any = any || o.skin.bound() || o.skinned;
+    if (!any) return 0;
+    const std::vector<glm::mat4> world = scene.world_matrices();
+    std::unordered_map<ObjectId, std::size_t> index;
+    for (std::size_t i = 0; i < scene.objects().size(); ++i) index[scene.objects()[i].id] = i;
+    std::size_t bent = 0;
+    std::vector<Object>& objects = scene.objects_for_update();
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        Object& o = objects[i];
+        if (!o.skin.bound()) {
+            o.skinned.reset();
+            o.skinned_for.clear();
+            continue;
+        }
+        const std::shared_ptr<const SkinWeights>& weights = o.skin.weights;
+        if (!weights || !o.unskinned_mesh() || weights->base != o.unskinned_mesh()) {
+            o.skinned.reset();
+            o.skinned_for.clear();
+            continue;
+        }
+        std::vector<glm::mat4> placement{world[i]};
+        bool missing = false;
+        for (const ObjectId bone : o.skin.bones) {
+            const auto it = index.find(bone);
+            if (it == index.end()) {
+                missing = true;
+                break;
+            }
+            placement.push_back(world[it->second]);
+        }
+        if (missing) {
+            o.skinned.reset();
+            o.skinned_for.clear();
+            continue;
+        }
+        if (o.skinned && placement == o.skinned_for) continue;
+        const std::vector<glm::mat4> bones(placement.begin() + 1, placement.end());
+        o.skinned = std::make_shared<const Mesh>(skinned(*weights->base, *weights, skin_matrices(o.skin, world[i], bones)));
+        o.skinned_for = std::move(placement);
+        ++bent;
+    }
+    return bent;
 }
 
 const Object* Scene::active_camera() const {
@@ -342,6 +389,7 @@ const char* to_string(ObjectType type) {
         case ObjectType::Mesh: return "mesh";
         case ObjectType::Light: return "light";
         case ObjectType::Camera: return "camera";
+        case ObjectType::Bone: return "bone";
     }
     return "mesh";
 }

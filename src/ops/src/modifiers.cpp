@@ -17,6 +17,7 @@
 #include "shapeword/ops/deform.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/remesh.hpp"
+#include "shapeword/ops/skin.hpp"
 #include "shapeword/ops/subdivide.hpp"
 #include "shapeword/ops/uv_project.hpp"
 
@@ -364,6 +365,8 @@ private:
 
 void evaluate_modifiers(Scene& scene) {
     Evaluator(scene).run();
+    update_skin_weights(scene);
+    update_skins(scene);
 }
 
 }  // namespace shapeword::ops

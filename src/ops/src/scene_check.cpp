@@ -603,7 +603,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
     // 4. Lamps and cameras inside objects.
     for (std::size_t i = 0; i < scene.objects().size() && result.issues.size() < max_issues; ++i) {
         const Object& o = scene.objects()[i];
-        if (o.type == ObjectType::Mesh || !o.visible) continue;
+        if (o.type == ObjectType::Mesh || o.type == ObjectType::Bone || !o.visible) continue;
         const glm::vec3 p(world[i][3]);
         for (const Shape& s : ck.shapes) {
             if (!contains(s.bounds, p) || !ck.inside(s, p)) continue;

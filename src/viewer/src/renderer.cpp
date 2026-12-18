@@ -1004,6 +1004,27 @@ void Renderer::draw_helpers(const Scene& scene, const glm::mat4& view_proj, floa
         const glm::vec3 origin(m[3]);
         const glm::vec3 x = glm::normalize(glm::vec3(m[0])), y = glm::normalize(glm::vec3(m[1])),
                         z = glm::normalize(glm::vec3(m[2]));
+        if (o.type == ObjectType::Bone) {
+            // Blender's octahedral bone: wide near the head, pointed at the tail.
+            const glm::vec3 color(0.55f, 0.75f, 0.95f);
+            const glm::vec3 tail(m * glm::vec4(o.bone.tail, 1.0f));
+            const glm::vec3 along = tail - origin;
+            const float length = glm::length(along);
+            if (length < 1e-6f) continue;
+            const glm::vec3 u = along / length;
+            glm::vec3 a = glm::cross(u, glm::vec3(0.0f, 0.0f, 1.0f));
+            if (glm::length(a) < 0.1f) a = glm::cross(u, glm::vec3(1.0f, 0.0f, 0.0f));
+            a = glm::normalize(a) * (0.1f * length);
+            const glm::vec3 b = glm::normalize(glm::cross(u, a)) * (0.1f * length);
+            const glm::vec3 waist = origin + along * 0.1f;
+            const glm::vec3 ring[4] = {waist + a, waist + b, waist - a, waist - b};
+            for (int i = 0; i < 4; ++i) {
+                line(origin, ring[i], color);
+                line(ring[i], tail, color);
+                line(ring[i], ring[(i + 1) % 4], color);
+            }
+            continue;
+        }
         if (o.type == ObjectType::Light) {
             const glm::vec3 color = glm::mix(glm::vec3(1.0f, 0.75f, 0.2f), o.light.color, 0.3f);
             for (const glm::vec3& axis : {glm::vec3(1, 0, 0), glm::vec3(0, 1, 0), glm::vec3(0, 0, 1),

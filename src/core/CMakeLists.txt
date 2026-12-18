@@ -6,6 +6,7 @@ add_library(shapeword_core
     src/path.cpp
     src/transform.cpp
     src/scene.cpp
+    src/skin.cpp
     src/sky.cpp)
 add_library(shapeword::core ALIAS shapeword_core)
 

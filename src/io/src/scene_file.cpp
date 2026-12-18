@@ -1,5 +1,6 @@
 #include "shapeword/io/scene_file.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -9,6 +10,7 @@
 #include <utility>
 
 #include <glm/vec2.hpp>
+#include <glm/vec4.hpp>
 #include <nlohmann/json.hpp>
 
 #include "shapeword/io/image.hpp"
@@ -77,6 +79,14 @@ public:
 private:
     std::vector<std::uint8_t> bytes_;
 };
+
+json matrix_json(const glm::mat4& m) {
+    json list = json::array();
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) list.push_back(m[c][r]);
+    }
+    return list;
+}
 
 json keys_json(const std::vector<Keyframe>& keys) {
     json list = json::array();
@@ -207,6 +217,15 @@ glm::vec3 vec3_field(const json& object, const char* key) {
     return {number(value[0], key), number(value[1], key), number(value[2], key)};
 }
 
+glm::mat4 matrix_field(const json& value, const char* what) {
+    if (!value.is_array() || value.size() != 16) bad(std::string(what) + " must be 16 numbers");
+    glm::mat4 m(1.0f);
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) m[c][r] = number(value[static_cast<std::size_t>(4 * c + r)], what);
+    }
+    return m;
+}
+
 std::size_t index_field(const json& value, std::size_t count, const char* what) {
     if (!value.is_number_unsigned() || value.get<std::uint64_t>() >= count) bad(std::string(what) + " index is out of range");
     return static_cast<std::size_t>(value.get<std::uint64_t>());
@@ -284,7 +303,8 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             object["parent"] = parent->second;
         }
         // Live updates show modifier results; files keep the original mesh and its modifiers.
-        const std::shared_ptr<const Mesh>& stored = live ? o.shown_mesh() : o.mesh;
+        // A skinned mesh is sent unbent with its weights, so the window can bend it as the bones move.
+        const std::shared_ptr<const Mesh>& stored = !live ? o.mesh : o.skin.bound() && o.skin.weights ? o.unskinned_mesh() : o.shown_mesh();
         if (stored) {
             auto it = mesh_index.find(stored.get());
             if (it == mesh_index.end()) {
@@ -346,6 +366,8 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                                {"spot_blend", o.light.spot_blend},
                                {"size_x", o.light.size_x},
                                {"size_y", o.light.size_y}};
+        } else if (o.type == ObjectType::Bone) {
+            object["bone"] = {{"tail", vec3_json(o.bone.tail)}};
         } else if (o.type == ObjectType::Camera) {
             object["camera"] = {{"lens", o.camera.lens}, {"clip_start", o.camera.clip_start}, {"clip_end", o.camera.clip_end},
                                 {"fstop", o.camera.fstop}, {"focus_distance", o.camera.focus_distance}};
@@ -372,6 +394,28 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             object["animation"]["track"] = it->second;
         }
         if (o.animation.facing_set) object["animation"]["facing"] = to_string(o.animation.facing);
+        if (o.skin.bound()) {
+            json bones = json::array();
+            json bind = json::array();
+            bool complete = o.skin.bind_bones.size() == o.skin.bones.size();
+            for (std::size_t j = 0; j < o.skin.bones.size() && complete; ++j) {
+                const auto it = object_index.find(o.skin.bones[j]);
+                if (it == object_index.end()) {
+                    complete = false;
+                    break;
+                }
+                bones.push_back(it->second);
+                bind.push_back(matrix_json(o.skin.bind_bones[j]));
+            }
+            if (complete) {
+                json skin = {{"bones", std::move(bones)}, {"bind_bones", std::move(bind)}, {"bind_mesh", matrix_json(o.skin.bind_mesh)}};
+                if (live && o.skin.weights && o.skin.weights->base == stored) {
+                    skin["joints"] = binary.add(o.skin.weights->joints);
+                    skin["weights"] = binary.add(o.skin.weights->weights);
+                }
+                object["skin"] = std::move(skin);
+            }
+        }
         objects.push_back(std::move(object));
     }
 
@@ -535,7 +579,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     const json& object_list = field(document, "objects");
     if (!object_list.is_array()) bad("'objects' must be a list");
     if (object_list.size() > kMaxObjects) bad("it has too many objects");
-    constexpr ObjectType kObjectTypes[] = {ObjectType::Mesh, ObjectType::Light, ObjectType::Camera};
+    constexpr ObjectType kObjectTypes[] = {ObjectType::Mesh, ObjectType::Light, ObjectType::Camera, ObjectType::Bone};
     constexpr LightType kLightTypes[] = {LightType::Point, LightType::Spot, LightType::Area};
     constexpr Pattern kPatterns[] = {Pattern::None,   Pattern::Checker, Pattern::Stripes, Pattern::Bricks,
                                      Pattern::Wood,   Pattern::Marble,  Pattern::Noise,   Pattern::Tiles};
@@ -552,6 +596,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     std::vector<std::vector<std::size_t>> tool_indices;  // per object, per modifier; SIZE_MAX for none
     std::vector<std::size_t> focus_indices;              // per object: what a camera focuses on; SIZE_MAX for none
     std::vector<std::size_t> track_indices;              // per object: what it keeps facing; SIZE_MAX for none
+    std::vector<std::vector<std::size_t>> skin_indices;  // per object: the bones it bends with
     for (const json& j : object_list) {
         Object o;
         o.name = string_field(j, "name");
@@ -599,6 +644,9 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             o.light.spot_blend = number_field(l, "spot_blend", 0.0f, 1.0f);
             if (l.contains("size_x")) o.light.size_x = number_field(l, "size_x", 0.001f, 1000.0f);  // added later: optional
             if (l.contains("size_y")) o.light.size_y = number_field(l, "size_y", 0.001f, 1000.0f);
+        } else if (o.type == ObjectType::Bone) {
+            o.bone.tail = vec3_field(field(j, "bone"), "tail");
+            if (!(glm::length(o.bone.tail) > 1e-6f)) bad("a bone has no length");
         } else if (o.type == ObjectType::Camera) {
             const json& c = field(j, "camera");
             o.camera.lens = number_field(c, "lens", 1.0f, 5000.0f);
@@ -718,6 +766,38 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             o.animation.facing_set = true;
         }
 
+        std::vector<std::size_t> skin_bones;
+        if (j.contains("skin")) {
+            if (o.type != ObjectType::Mesh) bad("only meshes can have a skin");
+            const json& sk = j.at("skin");
+            const json& bones = field(sk, "bones");
+            const json& bind = field(sk, "bind_bones");
+            if (!bones.is_array() || !bind.is_array() || bones.size() != bind.size() || bones.empty() || bones.size() > 1000) {
+                bad("a skin must list 1 to 1000 bones with their bind matrices");
+            }
+            for (std::size_t b = 0; b < bones.size(); ++b) {
+                skin_bones.push_back(index_field(bones[b], object_list.size(), "skin bone"));
+                o.skin.bind_bones.push_back(matrix_field(bind[b], "bind matrix"));
+            }
+            o.skin.bind_mesh = matrix_field(field(sk, "bind_mesh"), "bind matrix");
+            if (sk.contains("joints") && sk.contains("weights") && o.mesh) {
+                SkinWeights w;
+                w.joints = binary.read<std::array<std::uint16_t, 4>>(sk.at("joints"), "skin joints");
+                w.weights = binary.read<glm::vec4>(sk.at("weights"), "skin weights");
+                bool fine = w.joints.size() == o.mesh->positions.size() && w.weights.size() == w.joints.size();
+                for (std::size_t v = 0; fine && v < w.joints.size(); ++v) {
+                    for (int k = 0; k < 4; ++k) {
+                        fine = fine && w.joints[v][static_cast<std::size_t>(k)] < bones.size() && std::isfinite(w.weights[v][k]);
+                    }
+                }
+                if (fine) {
+                    w.base = o.mesh;
+                    o.skin.weights = std::make_shared<const SkinWeights>(std::move(w));
+                }
+            }
+        }
+        skin_indices.push_back(std::move(skin_bones));
+
         parent_indices.push_back(j.contains("parent") ? index_field(j.at("parent"), object_list.size(), "parent") : SIZE_MAX);
         ids.push_back(scene.add(std::move(o)));
         tool_indices.push_back(std::move(tools));
@@ -739,6 +819,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         }
         if (focus_indices[i] != SIZE_MAX && focus_indices[i] != i) o.camera.focus_object = ids[focus_indices[i]];
         if (track_indices[i] != SIZE_MAX && track_indices[i] != i) o.animation.track = ids[track_indices[i]];
+        for (const std::size_t bone : skin_indices[i]) o.skin.bones.push_back(ids[bone]);
     }
 
     const json& e = field(document, "environment");

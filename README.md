@@ -33,7 +33,7 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 ## What it can do
 
-**Status: 1.17.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows),
+**Status: 1.18.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows), bones with automatic skinning and posing,
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
 bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
@@ -49,7 +49,7 @@ and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.17.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.18.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -93,6 +93,7 @@ shapeword --run examples/still_life.json --out renders
 | `turntable.json` | A drilled, beveled block turning in two seconds, rendered as 48 numbered frames |
 | `pile.json` | Apples dropped into a bowl, dice thrown and books dropped on a table, rocks heaped beside it, all settled by `drop_objects` |
 | `street.json` | Two townhouses and a chest of drawers shaped with `edit_faces`: grids of recessed windows, a gable roof pinched to a ridge, a parapet, raised drawer fronts |
+| `walk.json` | A smooth figure bound to a mirrored skeleton of 13 bones, keyed through a walk cycle while its hips travel, rendered as a GIF |
 | `race.json` | A car lapping a closed track on a path while a camera on a pole tracks it, rendered as a GIF |
 | `sign.json` | Glowing 3D text on a brick wall at night, exported to glTF |
 
@@ -141,6 +142,9 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `set_keyframe` / `delete_keyframes` | Animates location, rotation and scale over time (smooth, linear or step) |
 | `follow_path` | Sends an object or camera along a curve through points, facing the way it goes |
 | `track_object` | Keeps objects facing another one wherever either moves (a camera on a moving car) |
+| `create_bones` | Makes a skeleton: bones from joint to joint, each turning with its parent, the other side mirrored if asked, rigid parts hung on bones |
+| `bind_skin` | Binds meshes to bones with automatic weights so they bend at the joints; reports the vertices each bone moves and triangles too long to bend |
+| `pose_bones` | Turns bones by degrees from rest, or lets a chain reach for a point or object (an arm, a leg, a tail), as a still pose or keyed at a time |
 | `set_time` | Moves the scene to a moment of its animation |
 | `rename_object` | Renames an object |
 | `duplicate_object` | Copies an object, optionally placing the copy |
@@ -238,6 +242,32 @@ Touching faces move together as one region (the corner between them stays square
 distance out) unless `individual` is set. All values are in world meters, whatever the object's rotation
 and scale. The result is tidied so walls that continue a side join it into one face, so a bevel modifier
 still rounds every edge. Modifiers stay on the object and apply on top of the edited shape.
+
+## Bones and posing
+
+A skeleton makes one smooth mesh bend like a body: a character, an animal's tail, a tentacle, a
+hose. `create_bones` makes bones from a head point to a tail point (from one joint to the next), each
+joined to a parent bone so it turns with it; `mirror` makes the right side from the left, swapping
+`Left`/`Right`, `.L`/`.R` or `_L`/`_R` in the names. Bones are objects, so they can be parented,
+keyed, sent along paths and saved like anything else; the viewer draws them as Blender does, and they
+do not show in renders.
+
+`bind_skin` binds meshes to the bones with automatic weights, as Blender's *with automatic weights*
+does: each part of the surface follows the bones nearest to it that it can reach without leaving the
+mesh, so the inside of one leg does not follow the other leg, and the bones blend over about one limb's
+width at each joint. The shape after its modifiers is what bends, so a remeshed or subdivided body
+bends smoothly. The result counts the vertices each bone moves and warns about long triangles that
+reach across a joint, which cannot bend. Rigid pieces (a robot's segments, a hat, a sword) are hung
+on a bone instead, with `parts` or `set_parent`.
+
+`pose_bones` turns bones by XYZ degrees from their rest pose, about their parent's axes, so a forearm
+bends the same way however the upper arm is turned. `reach` turns a chain so its end gets to a point or
+an object: two bones (an arm or a leg) bend at the middle joint toward `bend`, longer chains (a spine,
+a tail) curl evenly. With `time` the pose is keyed, so a few poses make an animation; moving the root
+bone moves the whole character.
+
+Exported glTF files carry the skeleton as a skin: joints, weights and the bones' animation, which
+Blender imports as an armature with a vertex group per bone and plays back the same.
 
 ## Collections
 
@@ -571,7 +601,7 @@ both levels are 4-wide trees whose boxes are tested four at a time with SSE.
 (through bpy, timing the evaluated result); see [bench/README.md](bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.17 | Blender 5.2 |
+| Work | Shapeword 1.18 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -585,6 +615,8 @@ to five runs on one desktop CPU:
 | Remesh the 40-hole ball from 2 cm voxels (181k triangles) | 0.16 s | 0.12 s |
 | Drop 100 cubes and balls onto the ground and each other (5 s of falling) | 1.1 s | 6.3 s |
 | Inset and extrude the top of a 64k-triangle ball (edit mode, bmesh in Blender) | 0.16 s | 0.15 s |
+| Bind a 32k-vertex capsule to 16 bones with automatic weights | 0.07 s | 3.2 s |
+| Bend all 16 joints and evaluate the bent mesh | 2 ms | 0.8 ms |
 
 The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
 Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier
@@ -714,6 +746,9 @@ packaging      install.ps1, the per-user installer packed into the ZIP; the icon
     scales or moves them, with grids of cells for windows and drawers, as fast as Blender's bmesh *(done)*
 31. **A leaner curved bevel**: rounds on curved surfaces with half the triangles (54k for the 40
     holes, from 105k) and faster to make *(done)*
+32. **Bones and posing**: `create_bones` (mirror, parts), `bind_skin` with automatic weights
+    (visibility-limited, Blender-width blend), `pose_bones` (Euler from rest, two-bone and FABRIK reach,
+    keyed), glTF skins that Blender plays back, binding 40x faster than Blender's bone heat *(done)*
 
 ## License
 

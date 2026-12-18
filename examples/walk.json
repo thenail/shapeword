@@ -1,0 +1,891 @@
+{
+ "description": "Walk: one smooth figure made from simple shapes, bound to a skeleton of 13 bones (the right side mirrored from the left) and keyed through a walk cycle while its hips travel forward. Renders a short GIF.",
+ "steps": [
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Figure",
+    "radius": 1,
+    "segments": 32,
+    "rings": 16,
+    "location": [
+     0,
+     0,
+     1.2
+    ],
+    "scale": [
+     0.19,
+     0.12,
+     0.3
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Pelvis",
+    "radius": 1,
+    "segments": 32,
+    "rings": 16,
+    "location": [
+     0,
+     0,
+     0.93
+    ],
+    "scale": [
+     0.17,
+     0.11,
+     0.12
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Skull",
+    "radius": 0.12,
+    "segments": 32,
+    "rings": 16,
+    "location": [
+     0,
+     0,
+     1.66
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "cylinder",
+    "name": "Neck",
+    "radius": 0.05,
+    "depth": 0.2,
+    "location": [
+     0,
+     0,
+     1.5
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "cylinder",
+    "name": "Leg.L",
+    "radius": 0.075,
+    "depth": 0.9,
+    "location": [
+     0.095,
+     0,
+     0.5
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Hip.L",
+    "radius": 0.075,
+    "segments": 24,
+    "rings": 12,
+    "location": [
+     0.095,
+     0,
+     0.95
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Sole.L",
+    "dimensions": [
+     0.1,
+     0.24,
+     0.07
+    ],
+    "location": [
+     0.095,
+     -0.06,
+     0.035
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "cylinder",
+    "name": "Arm.L",
+    "radius": 0.05,
+    "depth": 0.68,
+    "location": [
+     0.255,
+     0,
+     1.08
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Shoulder.L",
+    "radius": 0.06,
+    "segments": 24,
+    "rings": 12,
+    "location": [
+     0.23,
+     0,
+     1.42
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Fist.L",
+    "radius": 0.055,
+    "segments": 24,
+    "rings": 12,
+    "location": [
+     0.255,
+     0,
+     0.72
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "cylinder",
+    "name": "Leg.R",
+    "radius": 0.075,
+    "depth": 0.9,
+    "location": [
+     -0.095,
+     0,
+     0.5
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Hip.R",
+    "radius": 0.075,
+    "segments": 24,
+    "rings": 12,
+    "location": [
+     -0.095,
+     0,
+     0.95
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "box",
+    "name": "Sole.R",
+    "dimensions": [
+     0.1,
+     0.24,
+     0.07
+    ],
+    "location": [
+     -0.095,
+     -0.06,
+     0.035
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "cylinder",
+    "name": "Arm.R",
+    "radius": 0.05,
+    "depth": 0.68,
+    "location": [
+     -0.255,
+     0,
+     1.08
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Shoulder.R",
+    "radius": 0.06,
+    "segments": 24,
+    "rings": 12,
+    "location": [
+     -0.23,
+     0,
+     1.42
+    ]
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "uv_sphere",
+    "name": "Fist.R",
+    "radius": 0.055,
+    "segments": 24,
+    "rings": 12,
+    "location": [
+     -0.255,
+     0,
+     0.72
+    ]
+   }
+  },
+  {
+   "tool": "boolean",
+   "arguments": {
+    "target": "Figure",
+    "tools": [
+     "Pelvis",
+     "Skull",
+     "Neck",
+     "Leg.L",
+     "Hip.L",
+     "Sole.L",
+     "Arm.L",
+     "Shoulder.L",
+     "Fist.L",
+     "Leg.R",
+     "Hip.R",
+     "Sole.R",
+     "Arm.R",
+     "Shoulder.R",
+     "Fist.R"
+    ],
+    "operation": "union"
+   }
+  },
+  {
+   "tool": "add_modifier",
+   "arguments": {
+    "name": "Figure",
+    "type": "remesh",
+    "voxel_size": 0.015
+   }
+  },
+  {
+   "tool": "set_material",
+   "arguments": {
+    "names": [
+     "Figure"
+    ],
+    "color": "#c9956b",
+    "roughness": 0.6,
+    "subsurface": 0.3,
+    "subsurface_radius": 0.03
+   }
+  },
+  {
+   "tool": "create_bones",
+   "arguments": {
+    "mirror": true,
+    "bones": [
+     {
+      "name": "Hips",
+      "head": [
+       0,
+       0,
+       0.9
+      ],
+      "tail": [
+       0,
+       0,
+       1.05
+      ]
+     },
+     {
+      "name": "Spine",
+      "head": [
+       0,
+       0,
+       1.05
+      ],
+      "tail": [
+       0,
+       0,
+       1.42
+      ],
+      "parent": "Hips"
+     },
+     {
+      "name": "Head",
+      "head": [
+       0,
+       0,
+       1.42
+      ],
+      "tail": [
+       0,
+       0,
+       1.8
+      ],
+      "parent": "Spine"
+     },
+     {
+      "name": "Thigh.L",
+      "head": [
+       0.095,
+       0,
+       0.93
+      ],
+      "tail": [
+       0.095,
+       0,
+       0.52
+      ],
+      "parent": "Hips"
+     },
+     {
+      "name": "Shin.L",
+      "head": [
+       0.095,
+       0,
+       0.52
+      ],
+      "tail": [
+       0.095,
+       0,
+       0.08
+      ],
+      "parent": "Thigh.L"
+     },
+     {
+      "name": "Foot.L",
+      "head": [
+       0.095,
+       0,
+       0.08
+      ],
+      "tail": [
+       0.095,
+       -0.17,
+       0.03
+      ],
+      "parent": "Shin.L"
+     },
+     {
+      "name": "UpperArm.L",
+      "head": [
+       0.24,
+       0,
+       1.42
+      ],
+      "tail": [
+       0.255,
+       0,
+       1.1
+      ],
+      "parent": "Spine"
+     },
+     {
+      "name": "Forearm.L",
+      "head": [
+       0.255,
+       0,
+       1.1
+      ],
+      "tail": [
+       0.255,
+       0,
+       0.72
+      ],
+      "parent": "UpperArm.L"
+     }
+    ]
+   }
+  },
+  {
+   "tool": "bind_skin",
+   "arguments": {
+    "names": [
+     "Figure"
+    ],
+    "root": "Hips"
+   }
+  },
+  {
+   "tool": "create_primitive",
+   "arguments": {
+    "shape": "plane",
+    "name": "Ground",
+    "size": 30,
+    "color": "#b8b4aa",
+    "pattern": "tiles",
+    "pattern_color": "#8e8a80",
+    "pattern_scale": 1,
+    "roughness": 0.8
+   }
+  },
+  {
+   "tool": "pose_bones",
+   "arguments": {
+    "time": 0,
+    "pose": {
+     "Thigh.L": [
+      -26,
+      0,
+      0
+     ],
+     "Shin.L": [
+      4,
+      0,
+      0
+     ],
+     "Foot.L": [
+      -8,
+      0,
+      0
+     ],
+     "Thigh.R": [
+      24,
+      0,
+      0
+     ],
+     "Shin.R": [
+      30,
+      0,
+      0
+     ],
+     "Foot.R": [
+      10,
+      0,
+      0
+     ],
+     "UpperArm.L": [
+      20,
+      0,
+      0
+     ],
+     "Forearm.L": [
+      -12,
+      0,
+      0
+     ],
+     "UpperArm.R": [
+      -20,
+      0,
+      0
+     ],
+     "Forearm.R": [
+      -6,
+      0,
+      0
+     ],
+     "Spine": [
+      3,
+      0,
+      5
+     ],
+     "Head": [
+      -3,
+      0,
+      -5
+     ]
+    }
+   }
+  },
+  {
+   "tool": "pose_bones",
+   "arguments": {
+    "time": 0.5,
+    "pose": {
+     "Thigh.L": [
+      2,
+      0,
+      0
+     ],
+     "Shin.L": [
+      6,
+      0,
+      0
+     ],
+     "Foot.L": [
+      0,
+      0,
+      0
+     ],
+     "Thigh.R": [
+      -18,
+      0,
+      0
+     ],
+     "Shin.R": [
+      62,
+      0,
+      0
+     ],
+     "Foot.R": [
+      -10,
+      0,
+      0
+     ],
+     "UpperArm.L": [
+      0,
+      0,
+      0
+     ],
+     "Forearm.L": [
+      -8,
+      0,
+      0
+     ],
+     "UpperArm.R": [
+      0,
+      0,
+      0
+     ],
+     "Forearm.R": [
+      -8,
+      0,
+      0
+     ],
+     "Spine": [
+      3,
+      0,
+      0
+     ],
+     "Head": [
+      -3,
+      0,
+      0
+     ]
+    }
+   }
+  },
+  {
+   "tool": "pose_bones",
+   "arguments": {
+    "time": 1,
+    "pose": {
+     "Thigh.R": [
+      -26,
+      0,
+      0
+     ],
+     "Shin.R": [
+      4,
+      0,
+      0
+     ],
+     "Foot.R": [
+      -8,
+      0,
+      0
+     ],
+     "Thigh.L": [
+      24,
+      0,
+      0
+     ],
+     "Shin.L": [
+      30,
+      0,
+      0
+     ],
+     "Foot.L": [
+      10,
+      0,
+      0
+     ],
+     "UpperArm.R": [
+      20,
+      0,
+      0
+     ],
+     "Forearm.R": [
+      -12,
+      0,
+      0
+     ],
+     "UpperArm.L": [
+      -20,
+      0,
+      0
+     ],
+     "Forearm.L": [
+      -6,
+      0,
+      0
+     ],
+     "Spine": [
+      3,
+      0,
+      -5
+     ],
+     "Head": [
+      -3,
+      0,
+      5
+     ]
+    }
+   }
+  },
+  {
+   "tool": "pose_bones",
+   "arguments": {
+    "time": 1.5,
+    "pose": {
+     "Thigh.R": [
+      2,
+      0,
+      0
+     ],
+     "Shin.R": [
+      6,
+      0,
+      0
+     ],
+     "Foot.R": [
+      0,
+      0,
+      0
+     ],
+     "Thigh.L": [
+      -18,
+      0,
+      0
+     ],
+     "Shin.L": [
+      62,
+      0,
+      0
+     ],
+     "Foot.L": [
+      -10,
+      0,
+      0
+     ],
+     "UpperArm.R": [
+      0,
+      0,
+      0
+     ],
+     "Forearm.R": [
+      -8,
+      0,
+      0
+     ],
+     "UpperArm.L": [
+      0,
+      0,
+      0
+     ],
+     "Forearm.L": [
+      -8,
+      0,
+      0
+     ],
+     "Spine": [
+      3,
+      0,
+      0
+     ],
+     "Head": [
+      -3,
+      0,
+      0
+     ]
+    }
+   }
+  },
+  {
+   "tool": "pose_bones",
+   "arguments": {
+    "time": 2,
+    "pose": {
+     "Thigh.L": [
+      -26,
+      0,
+      0
+     ],
+     "Shin.L": [
+      4,
+      0,
+      0
+     ],
+     "Foot.L": [
+      -8,
+      0,
+      0
+     ],
+     "Thigh.R": [
+      24,
+      0,
+      0
+     ],
+     "Shin.R": [
+      30,
+      0,
+      0
+     ],
+     "Foot.R": [
+      10,
+      0,
+      0
+     ],
+     "UpperArm.L": [
+      20,
+      0,
+      0
+     ],
+     "Forearm.L": [
+      -12,
+      0,
+      0
+     ],
+     "UpperArm.R": [
+      -20,
+      0,
+      0
+     ],
+     "Forearm.R": [
+      -6,
+      0,
+      0
+     ],
+     "Spine": [
+      3,
+      0,
+      5
+     ],
+     "Head": [
+      -3,
+      0,
+      -5
+     ]
+    }
+   }
+  },
+  {
+   "tool": "set_keyframe",
+   "arguments": {
+    "name": "Hips",
+    "time": 0,
+    "location": [
+     0,
+     -0.0,
+     0.88
+    ],
+    "interpolation": "linear"
+   }
+  },
+  {
+   "tool": "set_keyframe",
+   "arguments": {
+    "name": "Hips",
+    "time": 0.5,
+    "location": [
+     0,
+     -0.75,
+     0.92
+    ],
+    "interpolation": "linear"
+   }
+  },
+  {
+   "tool": "set_keyframe",
+   "arguments": {
+    "name": "Hips",
+    "time": 1,
+    "location": [
+     0,
+     -1.5,
+     0.88
+    ],
+    "interpolation": "linear"
+   }
+  },
+  {
+   "tool": "set_keyframe",
+   "arguments": {
+    "name": "Hips",
+    "time": 1.5,
+    "location": [
+     0,
+     -2.25,
+     0.92
+    ],
+    "interpolation": "linear"
+   }
+  },
+  {
+   "tool": "set_keyframe",
+   "arguments": {
+    "name": "Hips",
+    "time": 2,
+    "location": [
+     0,
+     -3.0,
+     0.88
+    ],
+    "interpolation": "linear"
+   }
+  },
+  {
+   "tool": "create_camera",
+   "arguments": {
+    "name": "Camera",
+    "location": [
+     3.4,
+     -4.6,
+     1.6
+    ],
+    "lens": 40,
+    "active": true
+   }
+  },
+  {
+   "tool": "track_object",
+   "arguments": {
+    "names": [
+     "Camera"
+    ],
+    "target": "Hips"
+   }
+  },
+  {
+   "tool": "set_environment",
+   "arguments": {
+    "sky": "sky",
+    "sun_direction": [
+     0.5,
+     -0.4,
+     0.75
+    ]
+   }
+  },
+  {
+   "tool": "render_image",
+   "arguments": {
+    "width": 480,
+    "height": 360,
+    "samples": 16,
+    "fps": 12,
+    "frame_start": 0,
+    "frame_end": 23,
+    "path": "walk_##.png",
+    "gif": true,
+    "overwrite": true
+   }
+  }
+ ]
+}

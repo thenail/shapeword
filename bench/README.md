@@ -32,6 +32,8 @@ median time and the triangle count of the result, so you can check that both sid
 | `terrain` | A 200 m plane subdivided 5 levels and displaced |
 | `gltf_export_import` | The 960k-triangle array written as `.glb` and read back |
 | `extrude_cap` | The top of a 256x128 sphere (faces within 40 degrees of up) inset 2 cm and pulled out 10 cm: `edit_faces` against bmesh `inset_region` and `extrude_face_region` |
+| `skin_bind` | A 256x128 sphere scaled into a 4 m capsule (32k vertices) bound to a chain of 16 bones: `bind_skin` against Blender's parent with automatic weights (bone heat) |
+| `skin_pose` | Then every bone of the chain turned 10 degrees: `pose_bones` against setting the pose bones' rotations and evaluating the armature modifier |
 | `scatter_5000`, `check_scene_5000`, `capture_5000`, `command_latency` | Shapeword only: 5,000 stones scattered on a field, the scene check over them, a 1024x768 `capture_view`, and a small edit in that scene |
 
 ## Rendering: `render.py`

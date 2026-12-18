@@ -45,6 +45,7 @@ CommandProcessor::CommandProcessor() {
     detail::register_file_commands(*this);
     detail::register_render_commands(*this);
     detail::register_layout_commands(*this);
+    detail::register_rig_commands(*this);
 
     const json steps_schema = json::parse(R"({
         "type": "object",
