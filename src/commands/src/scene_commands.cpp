@@ -146,6 +146,7 @@ json scene_summary(const Scene& scene, const std::vector<const Object*>* only = 
     if (const Object* camera = scene.active_camera()) result["active_camera"] = camera->name;
     result["time"] = scene.time();
     if (const float end = scene.animation_end(); end > 0.0f) result["animation_end"] = end;
+    if (!scene.clips().empty()) result["clips"] = clips_to_json(scene);
     const Bounds bounds = scene.world_bounds();
     if (!bounds.empty) {
         result["bounds"] = {{"min", to_json(bounds.min)}, {"max", to_json(bounds.max)}};

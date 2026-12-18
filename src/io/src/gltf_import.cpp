@@ -146,10 +146,9 @@ public:
         if (result_.objects.empty()) {
             throw std::invalid_argument("the file contains no triangle meshes to import");
         }
-        read_animation();
         make_bones();
         bind_skins();
-        animate();
+        read_animations();
         return std::move(result_);
     }
 
@@ -647,10 +646,11 @@ private:
         std::optional<Channel> translation, rotation, scale;
     };
 
-    void read_animation() {
+    // Every animation of the file becomes a clip; `animation_choice_` picks the one to play.
+    void read_animations() {
         const json animations = doc_.value("animations", json::array());
         if (!animations.is_array() || animations.empty()) {
-            if (!animation_choice_.empty()) throw std::invalid_argument("the file has no animations");
+            if (!animation_choice_.empty() && animation_choice_ != "none") throw std::invalid_argument("the file has no animations");
             return;
         }
         for (std::size_t i = 0; i < animations.size(); ++i) {
@@ -658,7 +658,9 @@ private:
             result_.animations.push_back(name.empty() ? std::to_string(i) : name);
         }
         std::size_t chosen = 0;
-        if (!animation_choice_.empty()) {
+        if (animation_choice_ == "none") {
+            chosen = SIZE_MAX;
+        } else if (!animation_choice_.empty()) {
             chosen = SIZE_MAX;
             for (std::size_t i = 0; i < result_.animations.size() && chosen == SIZE_MAX; ++i) {
                 if (result_.animations[i] == animation_choice_) chosen = i;
@@ -673,14 +675,25 @@ private:
                 throw std::invalid_argument("the file has no animation '" + animation_choice_ + "'; it has " + list);
             }
         }
-        result_.animation = result_.animations[chosen];
-        if (animations.size() > 1) {
-            warn_once("imported the animation '" + result_.animation + "' of the file's " + std::to_string(animations.size()) +
-                      " (listed in 'animations'); choose another with 'animation'");
+        for (std::size_t i = 0; i < animations.size(); ++i) {
+            channels_.clear();
+            const float length = read_channels(animations[i]);
+            ImportedClip clip;
+            clip.name = result_.animations[i];
+            clip.length = length;
+            animate(clip);
+            if (clip.tracks.empty()) continue;
+            if (i == chosen) result_.play = result_.clips.size();
+            result_.clips.push_back(std::move(clip));
         }
-        const json& animation = animations[chosen];
+        channels_.clear();
+    }
+
+    // Reads one animation's channels into channels_; returns the time of its last key.
+    float read_channels(const json& animation) {
         if (!animation.is_object()) bad("an animation is not an object");
         std::size_t keys = 0;
+        float length = 0.0f;
         for (const json& channel : animation.value("channels", json::array())) {
             const json target = channel.is_object() ? channel.value("target", json::object()) : json::object();
             if (!target.is_object() || !target.contains("node")) continue;
@@ -717,9 +730,11 @@ private:
             }
             keys += c.times.size();
             if (keys > kMaxKeys) throw std::invalid_argument("the animation has more than " + std::to_string(kMaxKeys) + " keys");
+            length = std::max(length, c.times.back());
             NodeChannels& slot = channels_[node];
             (path == "translation" ? slot.translation : path == "rotation" ? slot.rotation : slot.scale) = std::move(c);
         }
+        return length;
     }
 
     // A node's transform relative to its parent at `time`: its rest transform with the animated parts replaced.
@@ -948,14 +963,15 @@ private:
     // Keys for every object the animation moves: sampled from the file's motion, relative to the
     // object's parent, at the file's key times and at least kSampleRate times a second between them
     // where it interpolates, then thinned where straight lines between keys give the same motion.
-    void animate() {
+    void animate(ImportedClip& clip) {
         if (channels_.empty()) return;
-        std::size_t keys = 0;
+        std::size_t& keys = sampled_keys_;
         const auto too_long = [] {
-            throw std::invalid_argument("the animation is too long to import (more than " + std::to_string(kMaxKeys) + " keys)");
+            throw std::invalid_argument("the animations are too long to import (more than " + std::to_string(kMaxKeys) + " keys)");
         };
-        const auto key_object = [&](ImportedObject& object, std::size_t node, std::size_t stop, bool location_only,
+        const auto key_object = [&](std::size_t index, std::size_t node, std::size_t stop, bool location_only,
                                     const std::function<glm::mat4(float)>& placement) {
+            const ImportedObject& object = result_.objects[index];
             std::vector<float> times;
             bool step = true;
             for (std::size_t n = node; n != SIZE_MAX && n != stop; n = nodes_.at(n).parent) {
@@ -1015,24 +1031,26 @@ private:
                 scale.push_back(x.scale);
             }
             const Interpolation interpolation = step ? Interpolation::Step : Interpolation::Linear;
-            keys += add_keys(object.animation.location, times, location, object.transform.translation, interpolation, 1e-5f);
+            ClipTrack track;
+            keys += add_keys(track.location, times, location, interpolation, 1e-5f);
             if (!location_only) {
-                keys += add_keys(object.animation.rotation, times, rotation, object.transform.rotation, interpolation, 1e-3f, false);
-                keys += add_keys(object.animation.scale, times, scale, object.transform.scale, interpolation, 1e-5f);
+                keys += add_keys(track.rotation, times, rotation, interpolation, 1e-3f, false);
+                keys += add_keys(track.scale, times, scale, interpolation, 1e-5f);
             }
             if (keys > kMaxKeys) too_long();
+            clip.tracks.emplace_back(index, std::move(track));
         };
         bool sheared = false;
         for (const MeshUse& use : meshes_) {
-            ImportedObject& object = result_.objects[use.object];
-            if (object.skin.weights) continue;  // bent by its bones instead
-            key_object(object, use.node, SIZE_MAX, !use.shared, [&](float t) { return world_at(use.node, t); });
-            sheared = sheared || (!use.shared && !object.animation.location.empty());
+            if (result_.objects[use.object].skin.weights) continue;  // bent by its bones instead
+            const std::size_t before = clip.tracks.size();
+            key_object(use.object, use.node, SIZE_MAX, !use.shared, [&](float t) { return world_at(use.node, t); });
+            sheared = sheared || (!use.shared && clip.tracks.size() > before);
         }
         for (const auto& [joint, index] : bone_object_) {
             const std::size_t node = joint;
             const std::size_t parent = parent_joint(node);
-            key_object(result_.objects[index], node, parent, false, [&, node, parent](float t) {
+            key_object(index, node, parent, false, [&, node, parent](float t) {
                 const glm::mat4 own = bone_world_at(node, t);
                 return parent == SIZE_MAX ? own : glm::inverse(bone_world_at(parent, t)) * own;
             });
@@ -1051,11 +1069,11 @@ private:
         return glm::dot(a - previous, a - previous) <= glm::dot(b - previous, b - previous) ? a : b;
     }
 
-    // Adds the keys of one channel unless it never leaves `rest`, dropping keys that the straight
-    // line between their neighbors reproduces (or, for steps, that repeat the value before). Returns
-    // the number added.
+    // Adds the keys of one channel: one if it holds still (a clip still sets it, so a clip played
+    // after another puts it back), else all but those that the straight line between their
+    // neighbors reproduces (or, for steps, that repeat the value before). Returns the number added.
     static std::size_t add_keys(std::vector<Keyframe>& out, const std::vector<float>& times, const std::vector<glm::vec3>& values,
-                                const glm::vec3& rest, Interpolation interpolation, float tolerance, bool relative = true) {
+                                Interpolation interpolation, float tolerance, bool relative = true) {
         // Lengths and sizes within a fraction of their size; angles within a fixed amount (a bone
         // chain adds up its errors at its far end).
         const auto close = [&](const glm::vec3& a, const glm::vec3& b) {
@@ -1063,7 +1081,10 @@ private:
             const float scale = relative ? 1.0f + std::max({std::abs(b.x), std::abs(b.y), std::abs(b.z)}) : 1.0f;
             return std::max({d.x, d.y, d.z}) <= tolerance * scale;
         };
-        if (std::all_of(values.begin(), values.end(), [&](const glm::vec3& v) { return close(v, rest); })) return 0;
+        if (std::all_of(values.begin(), values.end(), [&](const glm::vec3& v) { return close(v, values.front()); })) {
+            out.push_back({times.front(), values.front(), interpolation});
+            return 1;
+        }
         std::vector<std::size_t> kept{0};
         for (std::size_t i = 1; i + 1 < values.size(); ++i) {
             const std::size_t anchor = kept.back();
@@ -1143,7 +1164,8 @@ private:
     std::map<std::size_t, NodeInfo> nodes_;  // the nodes of the scene, by index
     std::vector<std::size_t> order_;         // the same, parents before children
     std::vector<MeshUse> meshes_;
-    std::map<std::size_t, NodeChannels> channels_;    // the chosen animation, by node
+    std::map<std::size_t, NodeChannels> channels_;    // the animation being read, by node
+    std::size_t sampled_keys_ = 0;                    // keys made for all the clips
     std::map<std::size_t, glm::mat4> bone_rest_;      // each joint's rotation at rest
     std::map<std::size_t, std::size_t> bone_object_;  // joint node -> index into result_.objects
     json doc_;

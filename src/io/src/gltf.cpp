@@ -141,9 +141,11 @@ ChannelSamples sample_channel(const std::vector<Keyframe>& keys, const glm::vec3
 }
 
 // Builds one glTF animation for the exported nodes; returns null if none is animated.
-// Objects that follow a path or track another have no keys to export: they are sampled from the
-// posed scene instead, 30 times a second over the whole animation.
-json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector<std::pair<const Object*, int>>& nodes) {
+// Objects that follow a path, track another or play clips have no keys of their own to export as
+// they are: they are sampled from the posed scene instead, 30 times a second over the whole animation.
+// Each clip of the library is also written as an animation of its own, named after it, after this one.
+json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector<std::pair<const Object*, int>>& nodes,
+                      const std::map<ObjectId, int>& node_of, json& clip_animations) {
     json samplers = json::array();
     json channels = json::array();
     const auto add_floats = [&builder](const float* data, std::size_t count, int components, json extra) {
@@ -165,7 +167,12 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
         }
         return add_floats(&quats[0].x, quats.size(), 4, json::object());
     };
-    const auto baked = [](const Object& o) { return o.animation.has_path() || o.animation.track != 0; };
+    const auto baked = [](const Object& o) { return o.animation.has_path() || o.animation.track != 0 || !o.animation.plays.empty(); };
+    // Clips may scale: then the scale is sampled too (lamps and cameras are not scaled).
+    const auto sampled_scale = [](const Object& o) {
+        if (o.type == ObjectType::Light || o.type == ObjectType::Camera) return false;
+        return std::any_of(o.animation.plays.begin(), o.animation.plays.end(), [](const ClipPlay& p) { return p.track && !p.track->scale.empty(); });
+    };
 
     // Sampled objects: every frame of the posed scene at once.
     std::vector<std::pair<const Object*, int>> sampled;
@@ -178,20 +185,27 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
         for (long i = 0; i <= steps; ++i) times.push_back(static_cast<float>(i) / kBakeRate);
         if (times.back() < scene.animation_end() - 1e-5f) times.push_back(scene.animation_end());
         std::vector<std::vector<Transform>> poses(sampled.size());
+        // Trackers need the whole scene posed; the others only their own motion (no bending of skins).
+        const bool tracking = std::any_of(sampled.begin(), sampled.end(), [](const auto& e) { return e.first->animation.track != 0; });
         for (const float t : times) {
-            const Scene pose = posed(scene, t);
-            for (std::size_t i = 0; i < sampled.size(); ++i) {
-                const Object* o = pose.find(sampled[i].first->id);
-                poses[i].push_back(o != nullptr ? o->transform : sampled[i].first->transform);
+            if (tracking) {
+                const Scene pose = posed(scene, t);
+                for (std::size_t i = 0; i < sampled.size(); ++i) {
+                    const Object* o = pose.find(sampled[i].first->id);
+                    poses[i].push_back(o != nullptr ? o->transform : sampled[i].first->transform);
+                }
+            } else {
+                for (std::size_t i = 0; i < sampled.size(); ++i) poses[i].push_back(posed_transform(scene, *sampled[i].first, t));
             }
         }
         const int input = add_floats(times.data(), times.size(), 1,
                                      {{"min", json::array({times.front()})}, {"max", json::array({times.back()})}});
         for (std::size_t i = 0; i < sampled.size(); ++i) {
-            std::vector<glm::vec3> locations, rotations;
+            std::vector<glm::vec3> locations, rotations, scales;
             for (const Transform& t : poses[i]) {
                 locations.push_back(t.translation);
                 rotations.push_back(t.rotation);
+                scales.push_back(t.scale);
             }
             const int node = sampled[i].second;
             const int location = add_floats(&locations[0].x, locations.size(), 3, json::object());
@@ -199,6 +213,10 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
             channels.push_back({{"sampler", static_cast<int>(samplers.size() - 1)}, {"target", {{"node", node}, {"path", "translation"}}}});
             samplers.push_back({{"input", input}, {"output", add_quaternions(rotations)}, {"interpolation", "LINEAR"}});
             channels.push_back({{"sampler", static_cast<int>(samplers.size() - 1)}, {"target", {{"node", node}, {"path", "rotation"}}}});
+            if (sampled_scale(*sampled[i].first)) {
+                samplers.push_back({{"input", input}, {"output", add_floats(&scales[0].x, scales.size(), 3, json::object())}, {"interpolation", "LINEAR"}});
+                channels.push_back({{"sampler", static_cast<int>(samplers.size() - 1)}, {"target", {{"node", node}, {"path", "scale"}}}});
+            }
         }
     }
 
@@ -209,7 +227,7 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
                                               std::tuple{"rotation", &animation.rotation, rest.rotation},
                                               std::tuple{"scale", &animation.scale, rest.scale}}) {
             if (keys->empty()) continue;
-            if (baked(*object) && std::string_view(path) != "scale") continue;  // sampled above
+            if (baked(*object) && (std::string_view(path) != "scale" || sampled_scale(*object))) continue;  // sampled above
             if (object->type != ObjectType::Mesh && std::string_view(path) == "scale") continue;  // lamps and cameras are not scaled
             const ChannelSamples s = sample_channel(*keys, rest_value);
             const int input = add_floats(s.times.data(), s.times.size(), 1,
@@ -222,6 +240,33 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
             }
             samplers.push_back({{"input", input}, {"output", output}, {"interpolation", s.step ? "STEP" : "LINEAR"}});
             channels.push_back({{"sampler", static_cast<int>(samplers.size() - 1)}, {"target", {{"node", node}, {"path", path}}}});
+        }
+    }
+
+    // The clips, each its own animation: their keys as they are, from 0 to the clip's length.
+    for (const Clip& clip : scene.clips()) {
+        json clip_samplers = json::array();
+        json clip_channels = json::array();
+        for (const auto& [id, track] : clip.tracks) {
+            const auto node = node_of.find(id);
+            const Object* object = scene.find(id);
+            if (node == node_of.end() || object == nullptr || !track) continue;
+            for (auto [path, keys, rest_value] : {std::tuple{"translation", &track->location, object->transform.translation},
+                                                  std::tuple{"rotation", &track->rotation, object->transform.rotation},
+                                                  std::tuple{"scale", &track->scale, object->transform.scale}}) {
+                if (keys->empty()) continue;
+                if ((object->type == ObjectType::Light || object->type == ObjectType::Camera) && std::string_view(path) == "scale") continue;
+                const ChannelSamples s = sample_channel(*keys, rest_value);
+                const int input = add_floats(s.times.data(), s.times.size(), 1,
+                                             {{"min", json::array({s.times.front()})}, {"max", json::array({s.times.back()})}});
+                const int output = std::string_view(path) == "rotation" ? add_quaternions(s.values)
+                                                                         : add_floats(&s.values[0].x, s.values.size(), 3, json::object());
+                clip_samplers.push_back({{"input", input}, {"output", output}, {"interpolation", s.step ? "STEP" : "LINEAR"}});
+                clip_channels.push_back({{"sampler", static_cast<int>(clip_samplers.size() - 1)}, {"target", {{"node", node->second}, {"path", path}}}});
+            }
+        }
+        if (!clip_channels.empty()) {
+            clip_animations.push_back({{"name", clip.name}, {"samplers", clip_samplers}, {"channels", clip_channels}});
         }
     }
     if (channels.empty()) return nullptr;
@@ -768,9 +813,13 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         {"scenes", json::array({{{"name", "Scene"}, {"nodes", json::array({0})}}})},
         {"nodes", nodes},
     };
-    if (json animation = export_animation(builder, scene, animated); !animation.is_null()) {
-        document["animations"] = json::array({std::move(animation)});
+    json clip_animations = json::array();
+    json animations = json::array();
+    if (json animation = export_animation(builder, scene, animated, node_of, clip_animations); !animation.is_null()) {
+        animations.push_back(std::move(animation));
     }
+    for (json& clip : clip_animations) animations.push_back(std::move(clip));
+    if (!animations.empty()) document["animations"] = std::move(animations);
     if (!meshes.empty()) document["meshes"] = meshes;
     if (!skins.empty()) document["skins"] = skins;
     if (!materials.empty()) document["materials"] = materials;

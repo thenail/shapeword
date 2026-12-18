@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include <glm/vec3.hpp>
@@ -40,6 +43,38 @@ struct PathMotion {
     bool orient = true;  // face the way it travels (along `Animation::facing`)
 };
 
+// The keys of one object in a clip, timed from the clip's start (0).
+struct ClipTrack {
+    std::vector<Keyframe> location;
+    std::vector<Keyframe> rotation;  // XYZ Euler degrees
+    std::vector<Keyframe> scale;
+};
+
+// A named piece of animation for a set of objects (a walk, a jump, a wave), kept in the scene's clip
+// library and played on the timeline any number of times.
+struct Clip {
+    std::string name;
+    float length = 0.0f;  // seconds
+    std::map<ObjectId, std::shared_ptr<const ClipTrack>> tracks;
+};
+
+// One play of a clip, as seen by one of the objects it moves: from `start`, `repeat` times through
+// (a fraction stops partway) at `speed`, fading in over `blend` seconds from whatever moved the
+// object before. Each pass carries on from where the one before ended, so a walk that moves forward
+// keeps going, and so does a play after one that travels (walk, then run). Before its first play an
+// object holds that play's first pose, and after its last play the last pose.
+struct ClipPlay {
+    std::string clip;
+    std::shared_ptr<const ClipTrack> track;
+    float length = 0.0f;  // the clip's
+    float start = 0.0f;
+    float speed = 1.0f;
+    float repeat = 1.0f;
+    float blend = 0.0f;
+
+    float end() const { return start + (speed > 0.0f ? length * repeat / speed : 0.0f); }
+};
+
 // Keyframed transform channels of one object, each sorted by time. A channel without keys leaves
 // that part of the object's transform as it is. A path replaces the location keys, and facing along
 // it the rotation keys; tracking an object replaces both kinds of rotation.
@@ -49,13 +84,15 @@ struct Animation {
     std::vector<Keyframe> scale;
     PathMotion path;
     ObjectId track = 0;  // keep facing this object (0: none)
+    // Clips played on the object, sorted by start. Its own keys, where it has any, override them.
+    std::vector<ClipPlay> plays;
     // The object's front, for following a path and tracking: -Z for cameras and lights (the way
     // they look), -Y for anything else (Blender's front view sees that side) unless set.
     bool facing_set = false;
     Facing facing = Facing::NegY;
 
     bool has_path() const { return !path.points.empty(); }
-    bool keyed() const { return !location.empty() || !rotation.empty() || !scale.empty(); }
+    bool keyed() const { return !location.empty() || !rotation.empty() || !scale.empty() || !plays.empty(); }
     bool empty() const { return !keyed() && !has_path() && track == 0; }
     float end_time() const;  // time of the last key or the path's end, 0 if there are none
 };
@@ -70,7 +107,10 @@ void set_keyframe(std::vector<Keyframe>& keys, const Keyframe& key);
 // Returns `rest` when there are no keys.
 glm::vec3 sample(const std::vector<Keyframe>& keys, float time, const glm::vec3& rest);
 
-// The transform at `time`: animated channels replace the rest values.
+// The transform the clips put the object in at `time` (`rest` where they have no say).
+Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& plays, float time);
+
+// The transform at `time`: the clips played, then the object's own keyed channels on top.
 Transform animated_transform(const Transform& rest, const Animation& animation, float time);
 
 }  // namespace shapeword

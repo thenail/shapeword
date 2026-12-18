@@ -36,14 +36,22 @@ struct ImportedObject {
     Transform transform;          // relative to the parent, or to the world when there is none
     std::size_t parent = SIZE_MAX;  // index into ImportResult::objects (always an earlier one), or none
     Material material;
-    Animation animation;          // keys relative to the parent, like `transform`
     ImportedSkin skin;
+};
+
+// One of the file's animations: keys for the objects it moves, relative to their parents like
+// their transforms, timed as in the file.
+struct ImportedClip {
+    std::string name;
+    float length = 0.0f;
+    std::vector<std::pair<std::size_t, ClipTrack>> tracks;  // by index into ImportResult::objects
 };
 
 struct ImportResult {
     std::vector<ImportedObject> objects;
     std::vector<std::string> warnings;  // things that were skipped, e.g. line primitives or textures
-    std::string animation;              // the name of the animation imported, if any
+    std::vector<ImportedClip> clips;      // every animation of the file
+    std::size_t play = SIZE_MAX;          // the clip chosen to play (index into clips), if any
     std::vector<std::string> animations;  // the names of all the file's animations
 };
 
@@ -55,9 +63,9 @@ using BufferLoader = std::function<std::vector<std::uint8_t>(const std::string& 
 // scene becomes an object, converted from glTF's Y-up to Shapeword's Z-up. Base color, metallic
 // and roughness factors and base color textures are kept. The joints of skins become bones
 // (parented as in the file, turned so that each has no rotation of its own at rest), and skinned
-// meshes are bound to them with the file's own weights. One animation (`animation`, by name or
-// "0", "1"...; empty for the first) is read: every object it moves gets keys, sampled at least
-// 30 times a second where the file interpolates. The file is untrusted: every offset, count and
+// meshes are bound to them with the file's own weights. Every animation becomes a clip, keys for the
+// objects it moves sampled at least 30 times a second where the file interpolates; `animation` (by
+// name or "0", "1"...; empty for the first, "none" for none) picks the one to play. The file is untrusted: every offset, count and
 // index is checked. Throws std::invalid_argument describing what is wrong with the file.
 ImportResult import_gltf(const std::vector<std::uint8_t>& file, const BufferLoader& load_buffer,
                          std::size_t max_vertices = 4'000'000, const std::string& animation = {});

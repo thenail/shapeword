@@ -557,9 +557,9 @@ void register_modeling_commands(CommandProcessor& processor) {
             "and roughness are kept, and base color textures with the model's own texture coordinates; other texture "
             "maps, lights and cameras are not. Rigged characters come with their skeleton: each joint becomes a bone "
             "(parented as in the file, with no rotation of its own at rest, so pose_bones angles are from the file's "
-            "rest pose) and skinned meshes bend with them using the file's own weights. The file's animation (the "
-            "first, or the one named by 'animation') becomes keyframes on the bones and objects it moves; the result "
-            "lists all of the file's animations. A relative path is read from Shapeword's working directory. Use "
+            "rest pose) and skinned meshes bend with them using the file's own weights. Each of the file's animations "
+            "(a walk, a run, an idle) becomes a clip in the scene's clip library, and the first (or the one named by "
+            "'animation'; \"none\" for none) is played from time 0: loop, sequence and blend them with play_clip. A relative path is read from Shapeword's working directory. Use "
             "'scale' for files made in other units (0.01 for centimeters). Returns the created objects; check their "
             "dimensions with get_scene.";
         c.input_schema = schema(R"({
@@ -569,7 +569,7 @@ void register_modeling_commands(CommandProcessor& processor) {
                 "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
                              "description": "[x, y, z] offset added to every imported object. Default [0, 0, 0]."},
                 "scale": {"type": "number", "description": "Uniform size factor for the whole import. Default 1."},
-                "animation": {"type": "string", "description": "Which of the file's animations to import, by name or number from 0. Default: the first."}
+                "animation": {"type": "string", "description": "Which of the file's animations to play from time 0, by name or number from 0, or \"none\". Default: the first. All of them become clips."}
             },
             "required": ["path"],
             "additionalProperties": false
@@ -602,7 +602,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             const glm::mat4 placement = glm::translate(glm::mat4(1.0f), offset) * glm::scale(glm::mat4(1.0f), glm::vec3(factor));
             json created = json::array();
             std::vector<ObjectId> ids;
-            std::size_t bones = 0, keyed = 0, skinned = 0;
+            std::size_t bones = 0, skinned = 0;
             for (const io::ImportedObject& source : imported.objects) {
                 Object object;
                 object.name = source.name;
@@ -612,15 +612,11 @@ void register_modeling_commands(CommandProcessor& processor) {
                 object.bone = source.bone;
                 object.material = source.material;
                 object.transform = source.transform;
-                object.animation = source.animation;
                 if (source.parent == SIZE_MAX) {
                     object.transform.translation = object.transform.translation * factor + offset;
                     object.transform.scale *= factor;
-                    for (Keyframe& k : object.animation.location) k.value = k.value * factor + offset;
-                    for (Keyframe& k : object.animation.scale) k.value *= factor;
                 }
                 bones += source.type == ObjectType::Bone;
-                keyed += object.animation.keyed();
                 const ObjectId id = scene.add(std::move(object));
                 ids.push_back(id);
                 created.push_back(scene.find(id)->name);
@@ -637,12 +633,45 @@ void register_modeling_commands(CommandProcessor& processor) {
                     ++skinned;
                 }
             }
+            // The animations, as clips: keys of objects without a parent are scaled and moved with them.
+            json clips = json::array();
+            std::vector<std::string> added_clips;
+            std::string played;
+            for (std::size_t c = 0; c < imported.clips.size(); ++c) {
+                const io::ImportedClip& source = imported.clips[c];
+                Clip clip;
+                clip.name = source.name;
+                clip.length = source.length;
+                for (const auto& [index, track] : source.tracks) {
+                    auto copy = std::make_shared<ClipTrack>(track);
+                    if (imported.objects[index].parent == SIZE_MAX) {
+                        for (Keyframe& k : copy->location) k.value = k.value * factor + offset;
+                        for (Keyframe& k : copy->scale) k.value *= factor;
+                    }
+                    clip.tracks[ids[index]] = std::move(copy);
+                }
+                const std::string name = scene.add_clip(std::move(clip));
+                added_clips.push_back(name);
+                if (c == imported.play) {
+                    play_clip(scene, name, ClipPlay{});
+                    played = name;
+                }
+            }
+            // Each with how fast it walks, if it is a walk or run.
+            for (const std::string& name : added_clips) {
+                json j = clip_to_json(scene, *scene.find_clip(name), true);
+                j.erase("moves");
+                j.erase("objects_not_listed");
+                j.erase("plays");
+                clips.push_back(std::move(j));
+            }
             json result = {{"created", created}, {"object_count", created.size()}};
             if (bones > 0) result["bones"] = bones;
             if (skinned > 0) result["skinned_meshes"] = skinned;
-            if (!imported.animations.empty()) {
-                result["animation"] = {{"name", imported.animation}, {"objects_moved", keyed}, {"end", scene.animation_end()}};
-                result["animations"] = imported.animations;
+            if (!clips.empty()) {
+                result["clips"] = clips;
+                if (!played.empty()) result["playing"] = played;
+                result["animation_end"] = scene.animation_end();
             }
             if (!imported.warnings.empty()) result["warnings"] = imported.warnings;
             return CommandResult::success(result);

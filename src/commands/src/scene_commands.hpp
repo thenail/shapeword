@@ -37,4 +37,7 @@ void register_layout_commands(CommandProcessor& processor);
 // Bones: create_bones, bind_skin, pose_bones.
 void register_rig_commands(CommandProcessor& processor);
 
+// Animation clips: create_clip, play_clip.
+void register_clip_commands(CommandProcessor& processor);
+
 }  // namespace shapeword::detail

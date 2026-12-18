@@ -41,6 +41,7 @@ for _i in range(1, 16):
 HOLES = [(tuple(0.9 * c for c in d), euler_to(d)) for d in ray_directions(40)]
 WORK = os.path.join(tempfile.gettempdir(), "shapeword_bench")
 RIG = os.path.join(WORK, "rig.glb")  # rig_import: written by the Shapeword run, read by both
+SEQUENCE = os.path.join(WORK, "sequence.glb")  # clip_sequence's result
 
 
 # 100 things for drop_pile: cubes and balls in a loose 5 x 5 x 4 block, turned every which way.
@@ -175,6 +176,16 @@ class Shapeword:
         self.tool("export_gltf", path=RIG, overwrite=True)
         self.reset()
         return self.timed("import_gltf", path=RIG), self.triangles("Body")
+
+    def clip_sequence(self):
+        """That file's animation as a clip, played four times through and then four times at double
+        speed, blended in over 0.3 s: the 6-second sequence baked into a .glb."""
+        if not os.path.exists(RIG):
+            raise RuntimeError("run rig_import first: it writes " + RIG)
+        self.tool("import_gltf", path=RIG, animation="none")
+        self.tool("play_clip", clip="Animation", repeat=4)
+        self.tool("play_clip", clip="Animation", repeat=4, speed=2, blend=0.3)
+        return self.timed("export_gltf", path=SEQUENCE, overwrite=True), self.triangles("Body")
 
     def drop_pile(self):
         """100 cubes and balls dropped onto the ground and each other, five seconds at most."""
@@ -426,6 +437,31 @@ class Blender:
         body = next(o for o in self.bpy.context.scene.objects if o.type == "MESH")
         return dt, self.evaluated_triangles(body)
 
+    def clip_sequence(self):
+        """The same with NLA strips: the action four times, then on a track above four times at half the
+        length, blending in over 0.3 s; the scene's timeline baked by Blender's glTF exporter."""
+        bpy = self.bpy
+        if not os.path.exists(RIG):
+            raise RuntimeError("run the Shapeword side first: it writes " + RIG)
+        bpy.ops.import_scene.gltf(filepath=RIG)
+        scene = bpy.context.scene
+        arm = next(o for o in scene.objects if o.type == "ARMATURE")
+        action = arm.animation_data.action
+        arm.animation_data.action = None
+        fps = scene.render.fps / scene.render.fps_base
+        first = arm.animation_data.nla_tracks.new().strips.new("Loop", int(action.frame_range[0]), action)
+        first.repeat = 4
+        blend = 0.3 * fps
+        fast = arm.animation_data.nla_tracks.new().strips.new("Fast", int(round(first.frame_end - blend)), action)
+        fast.scale = 0.5
+        fast.repeat = 4
+        fast.blend_in = blend
+        scene.frame_start, scene.frame_end = int(first.frame_start), int(math.ceil(fast.frame_end))
+        body = next(o for o in scene.objects if o.type == "MESH")
+        t = time.perf_counter()
+        bpy.ops.export_scene.gltf(filepath=os.path.join(WORK, "sequence_blender.glb"), export_format="GLB", export_animation_mode="SCENE")
+        return time.perf_counter() - t, self.evaluated_triangles(body)
+
     def drop_pile(self):
         """The same 100 things as rigid bodies (convex hulls, Blender's default) over 120 frames at 24 fps."""
         bpy = self.bpy
@@ -511,7 +547,7 @@ class Blender:
         return export + (time.perf_counter() - t), 0
 
 
-CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "skin_bind", "skin_pose", "rig_import", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
+CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "skin_bind", "skin_pose", "rig_import", "clip_sequence", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
          "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
 
 

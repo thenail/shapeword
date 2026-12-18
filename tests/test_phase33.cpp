@@ -207,7 +207,7 @@ void test_skeleton() {
         return;
     }
     CHECK(r.data["bones"] == 2 && r.data["skinned_meshes"] == 1);
-    CHECK(r.data["animations"] == json({"Bend", "Wave"}) && r.data["animation"]["name"] == "Bend");
+    CHECK(r.data["clips"].size() == 2 && r.data["clips"][0]["name"] == "Bend" && r.data["clips"][1]["name"] == "Wave" && r.data["playing"] == "Bend");
     const Scene& scene = p.scene();
     const Object& root = *scene.find_by_name("Root");
     const Object& tip = *scene.find_by_name("Tip");
@@ -219,7 +219,7 @@ void test_skeleton() {
     CHECK(near(tip.bone.tail, {0, 0, 0.5f}));      // a leaf: to the middle of the part it moves
     const Object& strip = *scene.find_by_name("Strip");
     CHECK(strip.skin.bound() && strip.skin.given && strip.skin.weights == strip.skin.given && strip.skin.error.empty());
-    CHECK(tip.animation.rotation.size() >= 2 && root.animation.empty());
+    CHECK(tip.animation.plays.size() == 1 && tip.animation.plays[0].track->rotation.size() >= 2 && root.animation.empty());
 }
 
 void test_motion(const char* interpolation) {

@@ -63,6 +63,11 @@ std::string color_to_hex(const glm::vec3& linear);
 json to_json(const glm::vec3& v);  // rounded to 4 decimals
 // Describes an object; its evaluated mesh must be up to date (see describe()).
 json object_to_json(const Object& object, const Scene& scene);
+
+// A clip of the library: its length, what it moves, its plays, and with `measure` the ground speed
+// and heading of a walk or run cycle. clips_to_json lists them all (without measuring).
+json clip_to_json(const Scene& scene, const Clip& clip, bool measure);
+json clips_to_json(const Scene& scene);
 // Brings modifier results up to date, then describes the object.
 json describe(Scene& scene, const Object& object);
 json modifier_to_json(const Modifier& modifier, const Scene& scene);

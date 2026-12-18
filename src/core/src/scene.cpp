@@ -178,6 +178,53 @@ float Scene::animation_end() const {
     return end;
 }
 
+const Clip* Scene::find_clip(std::string_view name) const {
+    for (const Clip& c : clips_) {
+        if (c.name == name) return &c;
+    }
+    return nullptr;
+}
+
+std::string Scene::add_clip(Clip clip) {
+    std::string name = clip.name.empty() ? std::string("Clip") : clip.name;
+    for (int n = 1; find_clip(name) != nullptr; ++n) {
+        char suffix[16];
+        std::snprintf(suffix, sizeof suffix, ".%03d", n);
+        name = (clip.name.empty() ? std::string("Clip") : clip.name) + suffix;
+    }
+    clip.name = name;
+    clips_.push_back(std::move(clip));
+    return name;
+}
+
+bool Scene::remove_clip(std::string_view name) {
+    const auto it = std::find_if(clips_.begin(), clips_.end(), [&](const Clip& c) { return c.name == name; });
+    if (it == clips_.end()) return false;
+    for (Object& o : objects_) {
+        std::erase_if(o.animation.plays, [&](const ClipPlay& p) { return p.clip == name; });
+    }
+    clips_.erase(it);
+    return true;
+}
+
+std::size_t play_clip(Scene& scene, std::string_view name, const ClipPlay& settings) {
+    const Clip* clip = scene.find_clip(name);
+    if (clip == nullptr) throw std::invalid_argument("there is no clip '" + std::string(name) + "'");
+    std::size_t count = 0;
+    for (const auto& [id, track] : clip->tracks) {
+        Object* o = scene.find(id);
+        if (o == nullptr || !track) continue;
+        ClipPlay play = settings;
+        play.clip = clip->name;
+        play.track = track;
+        play.length = clip->length;
+        std::vector<ClipPlay>& plays = o->animation.plays;
+        plays.insert(std::upper_bound(plays.begin(), plays.end(), play.start, [](float t, const ClipPlay& p) { return t < p.start; }), play);
+        ++count;
+    }
+    return count;
+}
+
 Facing facing_of(const Object& object) {
     if (object.animation.facing_set) return object.animation.facing;
     return object.type == ObjectType::Mesh || object.type == ObjectType::Bone ? Facing::NegY : Facing::NegZ;

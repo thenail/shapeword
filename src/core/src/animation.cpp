@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include <glm/gtc/quaternion.hpp>
+#include <glm/trigonometric.hpp>
+
 namespace shapeword {
 namespace {
 
@@ -37,6 +40,7 @@ float Animation::end_time() const {
         if (!keys->empty()) end = std::max(end, keys->back().time);
     }
     if (has_path()) end = std::max(end, path.end);
+    for (const ClipPlay& p : plays) end = std::max(end, p.end());
     return end;
 }
 
@@ -90,7 +94,81 @@ glm::vec3 sample(const std::vector<Keyframe>& keys, float time, const glm::vec3&
     return result;
 }
 
-Transform animated_transform(const Transform& rest, const Animation& animation, float time) {
+namespace {
+
+// One play's pose at `time`, falling back to `under` for channels the clip does not move.
+bool travels(const ClipPlay& p) {
+    return p.track && p.track->location.size() > 1 && p.track->location.back().value != p.track->location.front().value;
+}
+
+// `offset` moves the play's locations: where a walk before it left off.
+Transform play_pose(const ClipPlay& p, float time, const Transform& under, const glm::vec3& offset = glm::vec3(0.0f)) {
+    const ClipTrack& track = *p.track;
+    const float total = p.length * p.repeat;
+    float u = std::clamp((time - p.start) * p.speed, 0.0f, total);
+    float passes = 0.0f;  // whole passes done
+    float local = u;
+    if (p.length > 0.0f) {
+        passes = std::floor(u / p.length);
+        local = u - passes * p.length;
+        if (u >= total - 1e-6f && passes > 0.0f && local < 1e-5f) {  // the very end of a whole number of passes
+            passes -= 1.0f;
+            local = p.length;
+        }
+    }
+    Transform t = under;
+    t.translation = sample(track.location, local, under.translation);
+    if (passes > 0.0f && track.location.size() > 1) {
+        t.translation += passes * (track.location.back().value - track.location.front().value);
+    }
+    if (!track.location.empty()) t.translation += offset;
+    t.rotation = sample(track.rotation, local, under.rotation);
+    t.scale = sample(track.scale, local, under.scale);
+    return t;
+}
+
+Transform mix(const Transform& a, const Transform& b, float w) {
+    if (w >= 1.0f) return b;
+    if (w <= 0.0f) return a;
+    Transform t = b;
+    t.translation = glm::mix(a.translation, b.translation, w);
+    t.scale = glm::mix(a.scale, b.scale, w);
+    const glm::quat qa(glm::radians(a.rotation)), qb(glm::radians(b.rotation));
+    t.rotation = glm::degrees(glm::eulerAngles(glm::slerp(qa, glm::dot(qa, qb) < 0.0f ? -qb : qb, w)));
+    return t;
+}
+
+}  // namespace
+
+Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& plays, float time) {
+    Transform result = rest;
+    bool first = true;
+    const ClipPlay* previous = nullptr;
+    glm::vec3 previous_offset(0.0f);
+    for (const ClipPlay& p : plays) {
+        if (!p.track) continue;
+        if (time < p.start) {
+            if (first) result = play_pose(p, p.start, rest);  // hold the first pose
+            break;
+        }
+        // After a play that travels (a walk), the next one carries on from where it got to instead of
+        // going back to where its own keys start.
+        glm::vec3 offset(0.0f);
+        if (previous != nullptr && travels(*previous) && !p.track->location.empty()) {
+            offset = play_pose(*previous, p.start, rest, previous_offset).translation - p.track->location.front().value;
+        }
+        const Transform pose = play_pose(p, time, result, offset);
+        previous = &p;
+        previous_offset = offset;
+        const float w = p.blend > 0.0f ? std::clamp((time - p.start) / p.blend, 0.0f, 1.0f) : 1.0f;
+        result = first && w < 1.0f ? mix(rest, pose, w) : mix(result, pose, w);
+        first = false;
+    }
+    return result;
+}
+
+Transform animated_transform(const Transform& rest_pose, const Animation& animation, float time) {
+    const Transform rest = animation.plays.empty() ? rest_pose : played_transform(rest_pose, animation.plays, time);
     Transform t = rest;
     t.translation = sample(animation.location, time, rest.translation);
     t.rotation = sample(animation.rotation, time, rest.rotation);

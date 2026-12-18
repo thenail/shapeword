@@ -709,12 +709,20 @@ void register_rig_commands(CommandProcessor& processor) {
             for (const ObjectId id : touched) {
                 Object& bone = *scene.find(id);
                 const glm::vec3 rotation = work.find(id)->transform.rotation;
+                const bool clip_turns = std::any_of(bone.animation.plays.begin(), bone.animation.plays.end(),
+                                                    [](const ClipPlay& p) { return p.track && !p.track->rotation.empty(); });
                 if (time) {
+                    const bool first = bone.animation.rotation.empty();
                     set_keyframe(bone.animation.rotation, Keyframe{*time, rotation, interpolation});
+                    if (first && clip_turns) {
+                        warnings.push_back("'" + bone.name + "' plays a clip; its own rotation keys now override the clip's turning of it");
+                    }
                 } else {
                     bone.transform.rotation = rotation;
                     if (!bone.animation.rotation.empty()) {
                         warnings.push_back("'" + bone.name + "' has rotation keys, which override its still pose; give 'time' to key this pose");
+                    } else if (clip_turns) {
+                        warnings.push_back("'" + bone.name + "' plays a clip that turns it, which overrides its still pose; give 'time' to key this pose over the clip");
                     }
                 }
             }

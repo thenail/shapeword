@@ -39,8 +39,8 @@ float read_number(const json& value, const std::string& what) {
         fail(what + " must be a number");
     }
     const double v = value.get<double>();
-    if (!std::isfinite(v)) {
-        fail(what + " must be a finite number");
+    if (!std::isfinite(v) || std::abs(v) > 1e30) {
+        fail(what + " must be a finite number (at most 1e30)");
     }
     return static_cast<float>(v);
 }
@@ -871,6 +871,13 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
                          {"length", round4(PathCurve(a.path.points, a.path.smooth, a.path.closed).length())}};
             if (a.path.points.size() > 30) path["points_not_listed"] = a.path.points.size() - 30;
             animation["path"] = path;
+        }
+        if (!a.plays.empty()) {
+            json plays = json::array();
+            for (std::size_t i = 0; i < a.plays.size() && i < 30; ++i) {
+                plays.push_back({{"clip", a.plays[i].clip}, {"start", round4(a.plays[i].start)}, {"end", round4(a.plays[i].end())}});
+            }
+            animation["plays"] = plays;
         }
         if (a.track != 0) {
             const Object* target = scene_of_object.find(a.track);

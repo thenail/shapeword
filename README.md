@@ -33,7 +33,7 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 ## What it can do
 
-**Status: 1.19.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows), bones with automatic skinning and posing, rigged and animated glTF import,
+**Status: 1.20.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows), bones with automatic skinning and posing, rigged and animated glTF import, animation clips (loop, sequence, blend),
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
 bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
@@ -49,7 +49,7 @@ and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.19.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.20.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -145,6 +145,8 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `create_bones` | Makes a skeleton: bones from joint to joint, each turning with its parent, the other side mirrored if asked, rigid parts hung on bones |
 | `bind_skin` | Binds meshes to bones with automatic weights so they bend at the joints; reports the vertices each bone moves and triangles too long to bend |
 | `pose_bones` | Turns bones by degrees from rest, or lets a chain reach for a point or object (an arm, a leg, a tail), as a still pose or keyed at a time |
+| `create_clip` | Makes a named clip from keyframes (a walk cycle, a wave) to play any number of times; reports how fast a walk or run moves over the ground |
+| `play_clip` | Plays a clip on the timeline: repeated or looped until a time, at a speed, blended in from what played before; `pace_path` fits a walk to the path its character follows so the feet do not slide |
 | `set_time` | Moves the scene to a moment of its animation |
 | `rename_object` | Renames an object |
 | `duplicate_object` | Copies an object, optionally placing the copy |
@@ -154,7 +156,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation |
 | `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file and opens it again |
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet |
-| `import_gltf` | Loads meshes from `.glb` / `.gltf` with PBR factors, base color textures and UVs, skeletons as bones with the file's weights, and one animation as keys; with location and scale |
+| `import_gltf` | Loads meshes from `.glb` / `.gltf` with PBR factors, base color textures and UVs, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
 | `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials and textures; reports the size and names parts that are not watertight |
 | `import_mesh` | Loads an OBJ (objects, groups, materials, textures, UVs) or an ASCII or binary STL (millimeters by default) |
@@ -272,13 +274,39 @@ Blender imports as an armature with a vertex group per bone and plays back the s
 `import_gltf` brings rigged characters in from other programs (Mixamo, Blender, Maya, game assets):
 each joint of a skin becomes a bone, parented as in the file and turned so that it has no rotation of
 its own at rest (so `pose_bones` angles are from the file's rest pose), and the skinned meshes are
-bound to them with the file's own weights (up to eight per vertex, the strongest four kept). The
-file's animation becomes keys on the bones and on any object it moves: sampled at the file's keys, at
-least 30 times a second and every 2 degrees of turning where it interpolates, then thinned where
-straight lines between keys give the same motion. `animation` picks one of several (a walk, a run).
+bound to them with the file's own weights (up to eight per vertex, the strongest four kept). Each of
+the file's animations becomes a [clip](#animation-clips) for the bones and any object it moves,
+sampled at the file's keys, at least 30 times a second and every 2 degrees of turning where it
+interpolates, then thinned where straight lines between keys give the same motion. The first one
+plays from time 0; `animation` picks another (a walk, a run), or `"none"`.
 On the Khronos sample characters (Fox, CesiumMan, BrainStem, RiggedFigure) every posed vertex is
 within 0.01% of the model's size of where the glTF specification puts it (BrainStem, the fastest
 mover, 0.18 mm on a 2.4 m figure), at every time tried; Blender's import is within 0.03%.
+
+## Animation clips
+
+A clip is a named piece of animation kept with the scene: one walk cycle, a wave, a jump, a door
+swinging open. `create_clip` makes one from keyframes (it moves the keys of every keyed object, or of
+the objects named, into the clip), and `play_clip` puts it on the timeline: from a `start`, `repeat`
+times through or looped `until` a time, at a `speed`, fading in over `blend` seconds from whatever
+played before. Plays without a start follow the last one and blend in over 0.3 s, so walk, then run,
+then stand is three calls. A clip that travels (a walk that carries its root forward) keeps going on
+each repeat, and the play after it carries on from where it got to instead of jumping back. An
+object's own keys override a clip on the channels they key, as an action does over NLA strips in
+Blender.
+
+Walk and run cycles report their `ground_speed`: how fast what touches the ground slides back under
+the character while it is down, measured on the mesh the bones bend (or for a bare skeleton, at the
+tips of its feet). `pace_path: true` fits a walk to a path with it: send the root bone, or whatever
+carries the character, along `follow_path`, and the walk plays at the speed that keeps the feet
+planted for as long as the path lasts. On the Khronos sample characters the ground speeds are within
+3% of an independent measurement from the skinned mesh (the Fox's walk 1.22 m/s and run 2.83 m/s,
+CesiumMan 0.92 m/s), and the Fox paced along a 12 m path drifts 0.06 m/s at its planted paws where
+its walk at its own speed drifts 0.29 m/s.
+
+Imported glTF files bring every animation in as a clip. Export writes the timeline as the first
+animation and each clip as a named one after it, which Blender imports as actions; scene files keep
+the clips and their plays, and the viewer plays them.
 
 ## Collections
 
@@ -343,7 +371,7 @@ Blender reads).
   (a fall), `ease_out` slows into it (a throw), and keys set only the channels given, so squash can be
   keyed around a contact on its own. An object's own transform is its rest
   pose; keyed channels override it, and modifiers use the rest pose. Export bakes smooth curves at
-  30 fps; imported files keep only their rest pose.
+  30 fps. Keys can be gathered into [clips](#animation-clips) that loop, follow each other and blend.
 - **Paths** (`follow_path`) send an object along a smooth curve through points (or straight from point
   to point) between two times: a car on a road, a train on a track, a camera fly-through, a bird
   circling (`closed: true` makes laps). It moves at an even speed along the curve, easing in and out
@@ -612,7 +640,7 @@ both levels are 4-wide trees whose boxes are tested four at a time with SSE.
 (through bpy, timing the evaluated result); see [bench/README.md](bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.19 | Blender 5.2 |
+| Work | Shapeword 1.20 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -628,7 +656,8 @@ to five runs on one desktop CPU:
 | Inset and extrude the top of a 64k-triangle ball (edit mode, bmesh in Blender) | 0.16 s | 0.15 s |
 | Bind a 32k-vertex capsule to 16 bones with automatic weights | 0.07 s | 3.2 s |
 | Bend all 16 joints and evaluate the bent mesh | 2 ms | 0.8 ms |
-| Import a rigged capsule (32k vertices, 16 bones, 2 s of keys) from glTF | 27 ms | 0.31 s |
+| Import a rigged capsule (32k vertices, 16 bones, 2 s of keys) from glTF | 27 ms | 0.19 s |
+| Loop a rig's animation 4 times, then 4 more at double speed blended in, baked to glTF | 25 ms | 0.58 s |
 
 The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
 Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier
@@ -763,7 +792,11 @@ packaging      install.ps1, the per-user installer packed into the ZIP; the icon
     keyed), glTF skins that Blender plays back, binding 40x faster than Blender's bone heat *(done)*
 33. **Rigged glTF in**: skins' joints as bones (no rest rotation of their own), the file's
     weights kept, one animation (by name) as keys sampled at 30 fps and every 2 degrees, then thinned; the
-    Khronos sample characters within 0.01% of the spec's pose; 10x faster than Blender's importer *(done)*
+    Khronos sample characters within 0.01% of the spec's pose; 7x faster than Blender's importer *(done)*
+34. **Animation clips**: `create_clip` and `play_clip` loop, sequence, speed up and blend
+    named clips (NLA strips without the editor), every glTF animation imported as a clip and clips
+    exported as named animations, and walks paced to their path from the ground speed measured on the
+    mesh, so feet stay planted *(done)*
 
 ## License
 

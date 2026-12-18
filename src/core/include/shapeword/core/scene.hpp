@@ -257,6 +257,15 @@ public:
     // Time of the last keyframe of any object; 0 without animation.
     float animation_end() const;
 
+    // The clip library: named pieces of animation that objects play (see Animation::plays).
+    const std::vector<Clip>& clips() const { return clips_; }
+    std::vector<Clip>& clips() { return clips_; }
+    const Clip* find_clip(std::string_view name) const;
+    // Adds a clip under a name no other clip has ("Walk", "Walk.001", ...) and returns that name.
+    std::string add_clip(Clip clip);
+    // Removes a clip and every play of it. Returns false if there is none by that name.
+    bool remove_clip(std::string_view name);
+
     // The camera renders use by default: the one set active, else the first camera; null if none.
     const Object* active_camera() const;
     void set_active_camera(ObjectId id) { active_camera_ = id; }
@@ -264,6 +273,7 @@ public:
 private:
     std::vector<Object> objects_;
     Environment environment_;
+    std::vector<Clip> clips_;
     ObjectId active_camera_ = 0;
     float time_ = 0.0f;
     ObjectId next_id_ = 1;
@@ -275,6 +285,11 @@ Facing facing_of(const Object& object);
 
 // Where a tracker looks at `target`: the middle of its shape, or its origin if it has none.
 glm::vec3 aim_point(const Scene& scene, const Object& target);
+
+// Plays a clip of the library on every object it moves, with the timing of `settings` (its start,
+// speed, repeat and blend). Returns the number of objects; throws std::invalid_argument if the
+// scene has no clip by that name.
+std::size_t play_clip(Scene& scene, std::string_view name, const ClipPlay& settings);
 
 // One object's transform (relative to its parent) at `time`: its keys, its path and its tracking.
 Transform posed_transform(const Scene& scene, const Object& object, float time);

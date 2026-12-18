@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.19.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.20.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -60,6 +60,8 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [create_bones](#create_bones)
 - [bind_skin](#bind_skin)
 - [pose_bones](#pose_bones)
+- [create_clip](#create_clip)
+- [play_clip](#play_clip)
 - [undo](#undo)
 - [redo](#redo)
 - [capture_view](#capture_view)
@@ -415,11 +417,11 @@ Add a mirror image to an object, so the object becomes both halves: model one si
 
 ## import_gltf
 
-Load the meshes of a glTF file (.glb or .gltf) as new objects, converted to Z-up. Colors, metallic and roughness are kept, and base color textures with the model's own texture coordinates; other texture maps, lights and cameras are not. Rigged characters come with their skeleton: each joint becomes a bone (parented as in the file, with no rotation of its own at rest, so pose_bones angles are from the file's rest pose) and skinned meshes bend with them using the file's own weights. The file's animation (the first, or the one named by 'animation') becomes keyframes on the bones and objects it moves; the result lists all of the file's animations. A relative path is read from Shapeword's working directory. Use 'scale' for files made in other units (0.01 for centimeters). Returns the created objects; check their dimensions with get_scene.
+Load the meshes of a glTF file (.glb or .gltf) as new objects, converted to Z-up. Colors, metallic and roughness are kept, and base color textures with the model's own texture coordinates; other texture maps, lights and cameras are not. Rigged characters come with their skeleton: each joint becomes a bone (parented as in the file, with no rotation of its own at rest, so pose_bones angles are from the file's rest pose) and skinned meshes bend with them using the file's own weights. Each of the file's animations (a walk, a run, an idle) becomes a clip in the scene's clip library, and the first (or the one named by 'animation'; "none" for none) is played from time 0: loop, sequence and blend them with play_clip. A relative path is read from Shapeword's working directory. Use 'scale' for files made in other units (0.01 for centimeters). Returns the created objects; check their dimensions with get_scene.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `animation` | string |  | Which of the file's animations to import, by name or number from 0. Default: the first. |
+| `animation` | string |  | Which of the file's animations to play from time 0, by name or number from 0, or "none". Default: the first. All of them become clips. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
 | `path` | string | yes | File ending in .glb or .gltf. |
@@ -1006,6 +1008,37 @@ Pose a skeleton: turn bones by XYZ Euler degrees from their rest pose (about the
 | `reach` | any |  | A goal or a list of up to 8: {"bone": the last bone of the chain (a hand, a foot), "target": [x, y, z] or an object name, "chain": bones that turn (default 2: an arm or leg; 1 aims just this bone), "bend": [x, y, z] a direction for the middle joint (default: the way it bends now; a straight limb bends toward +y, backward for a figure facing -y: give [0, -1, 0] for knees)}. |
 | `rest` | boolean |  | First put every bone in the scene back to its rest pose (rotation [0, 0, 0]). |
 | `time` | number (at least 0) |  | Keyframe the pose at this time in seconds instead of setting the still pose. |
+
+## create_clip
+
+Make a named animation clip from keyframes, to play any number of times with play_clip: key one walk cycle (or a wave, a jump, a door swinging) once, make it a clip, then loop it, sequence it with other clips and blend between them. Takes the keys of the named objects (default: every object with keys) between start and end (default: their first and last key) and, unless keep_keys is true, moves them into the clip, so the objects stand still until the clip is played. delete: true removes a clip and its plays. Imported glTF animations are clips already. Walk and run cycles report their ground_speed (how fast their planted feet move under the body) and heading.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `collection` | string |  | Take the keys of this collection's objects. |
+| `delete` | boolean |  | Delete the clip 'name' and every play of it instead. |
+| `end` | number (at least 0) |  | Seconds: the clip's end. Default: the last key. |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `keep_keys` | boolean |  | Leave the keys on the objects too. Default false (they move into the clip). |
+| `name` | string | yes | The clip's name, e.g. "Walk". A name in use gets a suffix ("Walk.001"). |
+| `names` | string[] |  | Objects whose keys go into the clip (bones of a skeleton, parts of a machine). Default: every object with keys. |
+| `start` | number (at least 0) |  | Seconds: keys from here become the clip's time 0. Default: the first key. |
+
+## play_clip
+
+Play an animation clip (from create_clip or an imported glTF file) on the timeline: from 'start', 'repeat' times through or looped 'until' a time, at 'speed', fading in over 'blend' seconds from what played before. A walk that moves forward keeps going on each repeat. Plays without a start follow the last play on the same objects, blending in over 0.3 s, so walk, then run, then idle is three calls. pace_path: true fits a walk or run to the path its character follows (follow_path on its root bone or on what carries it): the speed is set from the clip's ground_speed so the feet do not slide, and it loops over the path's time. An object's own keys override a clip on the same channel. clear: true removes the clip's plays (all plays without 'clip'). Returns the timeline.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `blend` | number (at least 0) |  | Seconds to fade in from the pose before. Default 0.3 after another play, else 0. |
+| `clear` | boolean |  | Remove the plays of 'clip' (or of every clip) instead. |
+| `clip` | string |  | The clip's name. |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `pace_path` | boolean |  | Fit a walk or run to the path its character follows: speed from ground_speed, looping over the path's time. |
+| `repeat` | number |  | Times through the clip; 2.5 stops halfway through the third. Default 1. |
+| `speed` | number |  | Playback speed: 2 plays it twice as fast. Default 1. |
+| `start` | number (at least 0) |  | Seconds. Default: where the last play on the clip's objects ends (0 if none). |
+| `until` | number (at least 0) |  | Loop until this time (seconds) instead of giving 'repeat'. |
 
 ## undo
 

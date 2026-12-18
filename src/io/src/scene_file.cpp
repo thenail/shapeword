@@ -54,6 +54,8 @@ using nlohmann::json;
 constexpr char kMagic[4] = {'S', 'W', 'S', 'C'};
 constexpr std::size_t kMaxObjects = 100'000;
 constexpr std::size_t kMaxModifiers = 64;
+constexpr std::size_t kMaxClips = 10'000;
+constexpr std::size_t kMaxPlays = 10'000;
 constexpr std::size_t kMaxKeys = 1'000'000;  // per channel: imported motion capture can be long
 constexpr std::size_t kMaxPathPoints = 10'000;
 constexpr std::size_t kMaxNameLength = 1024;
@@ -387,6 +389,16 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         object["animation"] = {{"location", keys_json(o.animation.location)},
                                {"rotation", keys_json(o.animation.rotation)},
                                {"scale", keys_json(o.animation.scale)}};
+        if (!o.animation.plays.empty()) {
+            json plays = json::array();
+            for (const ClipPlay& play : o.animation.plays) {
+                // A play of a clip that does not move the object (a copy of one that it does) does nothing: left out.
+                const Clip* clip = scene.find_clip(play.clip);
+                if (clip == nullptr || clip->tracks.count(o.id) == 0) continue;
+                plays.push_back({{"clip", play.clip}, {"start", play.start}, {"speed", play.speed}, {"repeat", play.repeat}, {"blend", play.blend}});
+            }
+            object["animation"]["plays"] = std::move(plays);
+        }
         if (o.animation.has_path()) {
             const PathMotion& p = o.animation.path;
             json points = json::array();
@@ -451,6 +463,20 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         {"objects", objects},
     };
     if (const Object* camera = scene.active_camera()) document["active_camera"] = object_index.at(camera->id);
+    if (!scene.clips().empty()) {
+        json clips = json::array();
+        for (const Clip& clip : scene.clips()) {
+            json tracks = json::array();
+            for (const auto& [id, track] : clip.tracks) {
+                const auto it = object_index.find(id);
+                if (it == object_index.end() || !track) continue;  // an object since deleted
+                tracks.push_back({{"object", it->second}, {"location", keys_json(track->location)},
+                                  {"rotation", keys_json(track->rotation)}, {"scale", keys_json(track->scale)}});
+            }
+            clips.push_back({{"name", clip.name}, {"length", clip.length}, {"tracks", std::move(tracks)}});
+        }
+        document["clips"] = std::move(clips);
+    }
     if (e.sky_image && !e.sky_image->encoded.empty()) {
         json sky = {{"source", e.sky_image->source}};
         const auto [id, known] = live ? live->use(e.sky_image) : std::pair<std::uint64_t, bool>{0, false};
@@ -768,6 +794,19 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             path.orient = bool_field(p, "orient");
         }
         track_indices.push_back(a.contains("track") ? index_field(a.at("track"), object_list.size(), "tracked object") : SIZE_MAX);
+        if (a.contains("plays")) {  // clips, added later: optional
+            const json& plays = a.at("plays");
+            if (!plays.is_array() || plays.size() > kMaxPlays) bad("an object's clip plays must be a list of at most 10000");
+            for (const json& pj : plays) {
+                ClipPlay play;
+                play.clip = string_field(pj, "clip");
+                play.start = number_field(pj, "start", 0.0f, 3600.0f);
+                play.speed = number_field(pj, "speed", 0.001f, 1000.0f);
+                play.repeat = number_field(pj, "repeat", 0.001f, 100000.0f);
+                play.blend = number_field(pj, "blend", 0.0f, 3600.0f);
+                o.animation.plays.push_back(std::move(play));
+            }
+        }
         if (a.contains("facing")) {
             constexpr Facing kFacings[] = {Facing::PosX, Facing::NegX, Facing::PosY, Facing::NegY, Facing::PosZ, Facing::NegZ};
             o.animation.facing = enum_field(a, "facing", kFacings);
@@ -833,6 +872,37 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         if (focus_indices[i] != SIZE_MAX && focus_indices[i] != i) o.camera.focus_object = ids[focus_indices[i]];
         if (track_indices[i] != SIZE_MAX && track_indices[i] != i) o.animation.track = ids[track_indices[i]];
         for (const std::size_t bone : skin_indices[i]) o.skin.bones.push_back(ids[bone]);
+    }
+    if (document.contains("clips")) {
+        const json& clips = document.at("clips");
+        if (!clips.is_array() || clips.size() > kMaxClips) bad("'clips' must be a list of at most 10000");
+        for (const json& cj : clips) {
+            Clip clip;
+            clip.name = string_field(cj, "name");
+            if (clip.name.empty() || scene.find_clip(clip.name) != nullptr) bad("clips must have different, non-empty names");
+            clip.length = number_field(cj, "length", 0.0f, 3600.0f);
+            const json& tracks = field(cj, "tracks");
+            if (!tracks.is_array()) bad("a clip's tracks must be a list");
+            for (const json& tj : tracks) {
+                auto track = std::make_shared<ClipTrack>();
+                track->location = read_keys(field(tj, "location"), "location");
+                track->rotation = read_keys(field(tj, "rotation"), "rotation");
+                track->scale = read_keys(field(tj, "scale"), "scale");
+                clip.tracks[ids[index_field(field(tj, "object"), ids.size(), "clip object")]] = std::move(track);
+            }
+            scene.add_clip(std::move(clip));
+        }
+    }
+    for (Object& o : scene.objects_for_update()) {
+        for (ClipPlay& play : o.animation.plays) {
+            const Clip* clip = scene.find_clip(play.clip);
+            if (clip == nullptr) bad("an object plays the clip '" + play.clip + "', which the file does not have");
+            const auto it = clip->tracks.find(o.id);
+            if (it == clip->tracks.end()) bad("an object plays the clip '" + play.clip + "', which does not move it");
+            play.track = it->second;
+            play.length = clip->length;
+        }
+        std::stable_sort(o.animation.plays.begin(), o.animation.plays.end(), [](const ClipPlay& a, const ClipPlay& b) { return a.start < b.start; });
     }
 
     const json& e = field(document, "environment");
