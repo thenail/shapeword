@@ -54,6 +54,9 @@ uniform vec3 u_color;
 uniform sampler2D u_image;
 uniform int u_has_image;
 uniform vec3 u_image_tint;
+uniform int u_alpha_mode;      // 0 opaque, 1 mask (cut out below the cutoff), 2 blend
+uniform float u_alpha_cutoff;
+uniform float u_opacity;       // times the image's alpha
 uniform int u_image_mode;  // 0 none, 1 tile, 2 fit, 3 the mesh's uvs (the layout of the image and the maps)
 uniform sampler2D u_normal_map;
 uniform sampler2D u_roughness_map;
@@ -187,6 +190,13 @@ vec2 image_uv() {
     return vec2((across - across_min) / max(across_size, 1e-6), 1.0 - (up - up_min) / max(up_size, 1e-6));
 }
 
+// How many times the picture is halved where this pixel samples it.
+float mip_level(vec2 uv) {
+    vec2 texels = uv * vec2(textureSize(u_image, 0));
+    vec2 dx = dFdx(texels), dy = dFdy(texels);
+    return max(0.0, 0.5 * log2(max(dot(dx, dx), dot(dy, dy))));
+}
+
 vec3 base_color() {
     if (u_image_mode != 0 && u_has_image != 0) return texture(u_image, image_uv()).rgb * u_image_tint;  // sRGB texture: sampled as linear
     if (u_has_pattern == 0) return u_color;
@@ -254,6 +264,14 @@ float sunlit(vec3 n) {
 void main() {
     vec3 n = bumped(normalize(v_normal));
     vec2 uv = u_image_mode != 0 ? image_uv() : vec2(0.0);
+    float alpha = u_opacity;
+    if (u_has_image != 0 && u_image_mode != 0) {
+        // Farther away the picture is averaged (mipmaps), which thins cut-out details such as
+        // fences, twigs and lettering until they vanish: their alpha is read from a sharper level.
+        // Smooth alpha reads the same at every level, so where a gradient is cut does not move.
+        alpha *= u_alpha_mode == 1 ? textureLod(u_image, uv, 0.5 * mip_level(uv)).a : texture(u_image, uv).a;
+    }
+    if (u_alpha_mode == 1 && alpha < u_alpha_cutoff) discard;  // cut out
     n = mapped(n, uv);
     if (!gl_FrontFacing) n = -n;  // light the back of open surfaces too
     vec3 albedo = base_color();
@@ -299,21 +317,79 @@ void main() {
     // reflections are added on top. Sums of gamma-encoded light come out too bright, hence the scale.
     vec3 color = diffuse * (1.0 - u_transmission) + specular + reflection + emission;
     if (u_fog > 0.0) color = mix(color, u_fog_light, 1.0 - exp(-u_fog * length(u_eye - v_world)));  // a simple haze
-    frag_color = vec4(display(color) * (1.0 - 0.5 * u_transmission), 1.0);
+    frag_color = vec4(display(color) * (1.0 - 0.5 * u_transmission), u_alpha_mode == 2 ? clamp(alpha, 0.0, 1.0) : 1.0);
 }
 )";
 
 constexpr const char* kShadowVertexShader = R"(#version 330 core
 layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec2 a_uv;
 uniform mat4 u_model;
 uniform mat4 u_light_view_proj;
+uniform vec3 u_object_scale;
+out vec3 v_sized;
+out vec3 v_sized_normal;
+out vec2 v_uv;
 void main() {
+    v_uv = a_uv;
+    v_sized = a_position * u_object_scale;
+    v_sized_normal = a_normal / u_object_scale;
     gl_Position = u_light_view_proj * u_model * vec4(a_position, 1.0);
 }
 )";
 
+// Cut-out surfaces leave holes in their shadows; see-through (blend) ones cast shadow where they
+// are at least half there. The picture is laid on as in the mesh shader, its sides told apart by
+// the surface's normal (the light's view may see a face from the other side).
 constexpr const char* kShadowFragmentShader = R"(#version 330 core
-void main() {}
+in vec3 v_sized;
+in vec3 v_sized_normal;
+in vec2 v_uv;
+uniform int u_cut;           // 0: solid
+uniform float u_alpha_cutoff;
+uniform float u_opacity;
+uniform sampler2D u_image;
+uniform int u_has_image;
+uniform int u_image_mode;    // 1 tile, 2 fit, 3 the mesh's uvs
+uniform float u_image_scale;
+uniform float u_image_aspect;
+uniform vec3 u_bounds_min;
+uniform vec3 u_bounds_size;
+vec2 image_uv() {
+    if (u_image_mode == 3) return v_uv;
+    vec3 p = v_sized;
+    vec3 n = v_sized_normal;
+    vec3 a = abs(n);
+    vec3 bmax = u_bounds_min + u_bounds_size;
+    float across, across_min, across_size, up, up_min, up_size;
+    if (a.x >= a.y && a.x >= a.z) {
+        float side = n.x >= 0.0 ? 1.0 : -1.0;
+        across = side * p.y; across_min = side > 0.0 ? u_bounds_min.y : -bmax.y; across_size = u_bounds_size.y;
+        up = p.z; up_min = u_bounds_min.z; up_size = u_bounds_size.z;
+    } else if (a.y >= a.z) {
+        float side = n.y >= 0.0 ? -1.0 : 1.0;
+        across = side * p.x; across_min = side > 0.0 ? u_bounds_min.x : -bmax.x; across_size = u_bounds_size.x;
+        up = p.z; up_min = u_bounds_min.z; up_size = u_bounds_size.z;
+    } else {
+        float side = n.z >= 0.0 ? 1.0 : -1.0;
+        across = side * p.x; across_min = side > 0.0 ? u_bounds_min.x : -bmax.x; across_size = u_bounds_size.x;
+        up = p.y; up_min = u_bounds_min.y; up_size = u_bounds_size.y;
+    }
+    if (u_image_mode == 1) return vec2(across / u_image_scale, -up / (u_image_scale * u_image_aspect));
+    return vec2((across - across_min) / max(across_size, 1e-6), 1.0 - (up - up_min) / max(up_size, 1e-6));
+}
+void main() {
+    if (u_cut == 0) return;
+    float alpha = u_opacity;
+    if (u_has_image != 0 && u_image_mode != 0) {
+        vec2 uv = image_uv();
+        vec2 texels = uv * vec2(textureSize(u_image, 0));
+        vec2 dx = dFdx(texels), dy = dFdy(texels);
+        alpha *= textureLod(u_image, uv, 0.25 * max(0.0, log2(max(dot(dx, dx), dot(dy, dy))))).a;  // a sharper level, as in the mesh shader
+    }
+    if (alpha < u_alpha_cutoff) discard;
+}
 )";
 
 // A transparent ground plane at z = 0 that only shows the shadows falling on it, so objects
@@ -536,6 +612,9 @@ Renderer::Renderer() {
         mesh_image_scale_ = gl::GetUniformLocation(mesh_program_, "u_image_scale");
         mesh_image_aspect_ = gl::GetUniformLocation(mesh_program_, "u_image_aspect");
         mesh_has_image_ = gl::GetUniformLocation(mesh_program_, "u_has_image");
+        mesh_alpha_mode_ = gl::GetUniformLocation(mesh_program_, "u_alpha_mode");
+        mesh_alpha_cutoff_ = gl::GetUniformLocation(mesh_program_, "u_alpha_cutoff");
+        mesh_opacity_ = gl::GetUniformLocation(mesh_program_, "u_opacity");
         mesh_image_tint_ = gl::GetUniformLocation(mesh_program_, "u_image_tint");
         static const char* const kMapNames[5] = {"normal", "roughness", "metallic", "occlusion", "emission"};
         for (int i = 0; i < 5; ++i) {
@@ -576,6 +655,17 @@ Renderer::Renderer() {
         shadow_program_ = link_program(kShadowVertexShader, kShadowFragmentShader);
         shadow_model_ = gl::GetUniformLocation(shadow_program_, "u_model");
         shadow_light_view_proj_ = gl::GetUniformLocation(shadow_program_, "u_light_view_proj");
+        shadow_object_scale_ = gl::GetUniformLocation(shadow_program_, "u_object_scale");
+        shadow_cut_ = gl::GetUniformLocation(shadow_program_, "u_cut");
+        shadow_alpha_cutoff_ = gl::GetUniformLocation(shadow_program_, "u_alpha_cutoff");
+        shadow_opacity_ = gl::GetUniformLocation(shadow_program_, "u_opacity");
+        shadow_image_ = gl::GetUniformLocation(shadow_program_, "u_image");
+        shadow_has_image_ = gl::GetUniformLocation(shadow_program_, "u_has_image");
+        shadow_image_mode_ = gl::GetUniformLocation(shadow_program_, "u_image_mode");
+        shadow_image_scale_ = gl::GetUniformLocation(shadow_program_, "u_image_scale");
+        shadow_image_aspect_ = gl::GetUniformLocation(shadow_program_, "u_image_aspect");
+        shadow_bounds_min_ = gl::GetUniformLocation(shadow_program_, "u_bounds_min");
+        shadow_bounds_size_ = gl::GetUniformLocation(shadow_program_, "u_bounds_size");
 
         catcher_program_ = link_program(kCatcherVertexShader, kCatcherFragmentShader);
         catcher_view_proj_ = gl::GetUniformLocation(catcher_program_, "u_view_proj");
@@ -900,12 +990,40 @@ void Renderer::draw_shadow_map(const Scene& scene, const SunShadow& light) {
     gl::PolygonOffset(2.0f, 4.0f);  // keeps surfaces from shadowing themselves ("acne")
     gl::UseProgram(shadow_program_);
     gl::UniformMatrix4fv(shadow_light_view_proj_, 1, 0, glm::value_ptr(light.view_proj));
+    gl::Uniform1i(shadow_image_, 0);
+    gl::ActiveTexture(gl::TEXTURE0);
     for (const Object& object : scene.objects()) {
         const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
         if (!object.visible || !mesh || mesh->indices.empty() || object.material.transmission > 0.5f) continue;
         const GpuMesh& gpu = gpu_mesh_for(mesh);
         const glm::mat4 model = scene.world_matrix(object);
         gl::UniformMatrix4fv(shadow_model_, 1, 0, glm::value_ptr(model));
+        gl::Uniform3fv(shadow_object_scale_, 1, glm::value_ptr(object.transform.scale));
+        const Material& m = object.material;
+        const bool cut = m.alpha_mode != AlphaMode::Opaque;
+        gl::Uniform1i(shadow_cut_, cut ? 1 : 0);
+        if (cut) {
+            gl::Uniform1f(shadow_alpha_cutoff_, m.alpha_mode == AlphaMode::Mask ? m.alpha_cutoff : 0.5f);
+            gl::Uniform1f(shadow_opacity_, m.opacity);
+            int mode = 0;
+            if (m.image && m.image->width > 0) {
+                mode = m.image_mapping == ImageMapping::Tile ? 1 : m.image_mapping == ImageMapping::Fit ? 2 : 3;
+                if (mode == 3 && mesh->uvs.size() != mesh->positions.size()) mode = 2;
+                const auto wrap = static_cast<gl::GLint>(mode == 2 ? gl::CLAMP_TO_EDGE : gl::REPEAT);
+                gl::BindTexture(gl::TEXTURE_2D, texture_for(m.image));
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, wrap);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, wrap);
+                gl::Uniform1f(shadow_image_scale_, std::max(m.image_scale, 0.001f));
+                gl::Uniform1f(shadow_image_aspect_, static_cast<float>(m.image->height) / static_cast<float>(std::max(m.image->width, 1)));
+                const Bounds local = mesh->bounds();
+                const glm::vec3 a = local.min * object.transform.scale, b = local.max * object.transform.scale;
+                const glm::vec3 low = glm::min(a, b), size = glm::max(a, b) - low;
+                gl::Uniform3fv(shadow_bounds_min_, 1, glm::value_ptr(low));
+                gl::Uniform3fv(shadow_bounds_size_, 1, glm::value_ptr(size));
+            }
+            gl::Uniform1i(shadow_image_mode_, mode);
+            gl::Uniform1i(shadow_has_image_, mode != 0 ? 1 : 0);
+        }
         gl::BindVertexArray(gpu.vao);
         gl::DrawElements(gl::TRIANGLES, gpu.index_count, gl::UNSIGNED_INT, nullptr);
     }
@@ -1306,6 +1424,9 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         }
         gl::Uniform1i(mesh_image_mode_, image_mode);
         gl::Uniform1i(mesh_has_image_, material.image ? 1 : 0);
+        gl::Uniform1i(mesh_alpha_mode_, static_cast<int>(material.alpha_mode));
+        gl::Uniform1f(mesh_alpha_cutoff_, material.alpha_cutoff);
+        gl::Uniform1f(mesh_opacity_, std::clamp(material.opacity, 0.0f, 1.0f));
         for (int i = 0; i < 5; ++i) gl::Uniform1i(mesh_has_map_[i], has_map[i]);
         const bool patterned = !material.image && material.pattern != Pattern::None;
         gl::Uniform1i(mesh_has_pattern_, patterned ? 1 : 0);
@@ -1328,8 +1449,8 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     for (const Object& object : scene.objects()) {
         const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
         if (!object.visible || !mesh || mesh->indices.empty()) continue;
-        if (object.material.transmission > 0.0f) {
-            glass.push_back(&object);
+        if (object.material.transmission > 0.0f || object.material.alpha_mode == AlphaMode::Blend) {
+            glass.push_back(&object);  // see-through: after everything solid
         } else {
             draw_object(object);
         }
@@ -1353,8 +1474,14 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         for (const auto& [distance, object] : order) {
             // Light passing through: dimmed by the surface's reflection and tinted by the glass color.
             // Both sides of the glass are drawn, so each applies the square root: once in all, like renders.
+            if (object->material.transmission <= 0.0f) {
+                gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);  // see-through (blend): over what is behind by its alpha
+                draw_object(*object);
+                continue;
+            }
             const float t = std::clamp(object->material.transmission, 0.0f, 1.0f);
             const glm::vec3 tint = glm::pow(glm::clamp(object->material.base_color, 0.0f, 1.0f) * (0.92f * t), glm::vec3(0.5f / 2.2f));
+            gl::BlendFunc(gl::ONE, gl::CONSTANT_COLOR);  // its own light plus what is behind, times its tint
             gl::BlendColor(tint.r, tint.g, tint.b, 1.0f);
             draw_object(*object);
         }

@@ -106,8 +106,20 @@ private:
         std::ostringstream key;
         key.precision(9);
         key << static_cast<const void*>(o.mesh.get()) << '|';
-        write(key, o.transform);
-        if (o.parent != 0) write(key, scene_.parent_matrix(o));  // mirror planes and cutters are in the world
+        // The stack works in the object's own sized space. Only mirror planes, boolean cutters and
+        // conform targets are placed in the world, so only with one of those does moving or turning
+        // the object (or its parent) change the result; otherwise its scale is all that counts, and
+        // moving a subdivided or beveled object costs nothing.
+        bool placed = false;
+        for (const Modifier& m : o.modifiers) {
+            placed = placed || (m.enabled && (m.type == ModifierType::Mirror || m.type == ModifierType::Boolean || m.type == ModifierType::Conform));
+        }
+        if (placed) {
+            write(key, o.transform);
+            if (o.parent != 0) write(key, scene_.parent_matrix(o));
+        } else {
+            write(key, o.transform.scale);
+        }
         for (const Modifier& m : o.modifiers) {
             key << '|' << static_cast<int>(m.type) << m.enabled << ':';
             if (!m.enabled) continue;

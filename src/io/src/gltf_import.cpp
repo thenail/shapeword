@@ -456,6 +456,18 @@ private:
             warn_once("textures of one material with different texture transforms all use the first one");
         }
         if (m.image || m.has_maps()) m.image_mapping = ImageMapping::UV;
+        // See-through parts: the base color's alpha (factor and picture), cut out or blended.
+        if (pbr.is_object()) {
+            const json color = pbr.value("baseColorFactor", json::array());
+            if (color.is_array() && color.size() >= 4) m.opacity = std::clamp(number(color[3], 1.0f), 0.0f, 1.0f);
+        }
+        const json alpha_mode = mat.value("alphaMode", json("OPAQUE"));
+        if (alpha_mode == "MASK") {
+            m.alpha_mode = AlphaMode::Mask;
+            m.alpha_cutoff = std::clamp(number(mat.value("alphaCutoff", json(0.5)), 0.5f), 0.0f, 1.0f);
+        } else if (alpha_mode == "BLEND") {
+            m.alpha_mode = AlphaMode::Blend;
+        }
         // Glow and glass, including the Khronos extensions for strength, transmission and IOR.
         if (const json emissive = mat.value("emissiveFactor", json::array()); emissive.is_array() && emissive.size() == 3) {
             m.emission = glm::clamp(glm::vec3(number(emissive[0], 0), number(emissive[1], 0), number(emissive[2], 0)), 0.0f, 1.0f);

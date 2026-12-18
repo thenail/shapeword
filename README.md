@@ -8,7 +8,7 @@ Describe a scene to Claude, or any MCP client, and it builds it in Shapeword whi
 modeling, materials, lights, layout, animation and a path-traced final render.
 
 [![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
-[![version](https://img.shields.io/badge/version-1.23.0-blue)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-1.24.0-blue)](docs/ROADMAP.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -77,11 +77,11 @@ shapeword --run examples/walk.json --out renders
 |---|---|
 | **Modeling** | Primitives and rounded boxes; [extrusions, lathes and tubes along 3D paths](docs/GUIDE.md#mcp-tools); 3D text in installed fonts; [face editing](docs/GUIDE.md#face-editing) (extrude, inset, grids of windows); booleans through Manifold |
 | **Modifier stack** | [15 modifiers that stay adjustable](docs/GUIDE.md#modifiers): bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh |
-| **Materials** | Metallic and roughness; [31 presets](docs/GUIDE.md#material-presets); [procedural patterns](docs/GUIDE.md#patterns) such as wood, bricks and marble; image textures with [normal, roughness, metallic, occlusion and emission maps](docs/GUIDE.md#text-images-lights-and-animation); glass; glow; subsurface scattering; flat shading |
+| **Materials** | Metallic and roughness; [31 presets](docs/GUIDE.md#material-presets); [procedural patterns](docs/GUIDE.md#patterns) such as wood, bricks and marble; image textures with [normal, roughness, metallic, occlusion and emission maps](docs/GUIDE.md#text-images-lights-and-animation); cut-out and see-through surfaces; glass; glow; subsurface scattering; flat shading |
 | **Light and rendering** | Point, spot and area lights; a studio, a daylight sky or an HDRI panorama; fog; depth of field; [a denoised CPU path tracer](docs/GUIDE.md#final-rendering) with motion blur, rendering to PNG, GIF and H.264 `.mp4` |
 | **Animation** | Keyframes, paths and tracking; [bones with automatic skinning](docs/GUIDE.md#bones-and-posing) and posing; [animation clips](docs/GUIDE.md#animation-clips) that loop, sequence and blend; [shape keys](docs/GUIDE.md#shape-keys) |
 | **Layout** | [Rest objects on surfaces, drop them to fall and settle, align, distribute and scatter](docs/GUIDE.md#layout); raycast and measure; [ready-made things](docs/GUIDE.md#ready-made-things) |
-| **Files** | glTF import and export, including texture maps, rigs, clips and morph targets; [STL and OBJ](docs/GUIDE.md#stl-and-obj-3d-printing) for 3D printing; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
+| **Files** | glTF import and export, including texture maps, transparency, rigs, clips and morph targets; [STL and OBJ](docs/GUIDE.md#stl-and-obj-3d-printing) for 3D printing; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
 | **Watching** | [A Start-menu window shows the scene as the AI builds it](docs/GUIDE.md#watching-the-ai-build). It follows several AI sessions, and only changes go over the pipe |
 
 ## Shapeword and Blender
@@ -100,7 +100,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 | **Sculpting** | No | Yes |
 | **Modifiers** | 15 that stay adjustable | About 50, plus geometry nodes |
 | **UV mapping** | Automatic projections (box, plane, cylinder, sphere, smart) | Manual seams and unwrapping, plus projections |
-| **Materials** | Metallic and roughness with 31 presets, 7 procedural patterns, image textures with normal, roughness, metallic, occlusion and emission maps, glass, glow, subsurface scattering | A node editor with any shader |
+| **Materials** | Metallic and roughness with 31 presets, 7 procedural patterns, image textures with normal, roughness, metallic, occlusion and emission maps, cut-out and see-through surfaces, glass, glow, subsurface scattering | A node editor with any shader |
 | **Rendering** | CPU path tracer with a denoiser, plus an OpenGL preview | Cycles on CPU and GPU, EEVEE and Workbench |
 | **Animation** | Keyframes, paths, tracking, bones with automatic weights, clips and shape keys | All of these, plus graph editing, constraints, drivers and grease pencil |
 | **Simulation** | Dropping objects to fall and settle | Rigid and soft bodies, cloth, fluids, smoke and particles |
@@ -113,7 +113,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 `bench/` runs the same work in Shapeword, driven over MCP as an AI drives it, and in Blender 5.2
 through bpy. The table shows a selection of results, as medians on one desktop CPU:
 
-| Work | Shapeword 1.23 | Blender 5.2 |
+| Work | Shapeword 1.24 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a sphere (boolean) | 0.24 s | 2.3 s |
 | Export and import 960k triangles as glTF | 0.9 s | 7.4 s |
@@ -155,16 +155,16 @@ and stb.
 | [Tool reference](docs/TOOLS.md) | Every MCP tool and argument, generated from what the AI sees |
 | [Examples](examples/) | Scripts of tool calls: a still life, a forest, a street, a walk cycle, a race and more |
 | [Benchmarks](bench/README.md) | Shapeword against Blender and Cycles, and how to run the comparison |
-| [Roadmap](docs/ROADMAP.md) | The 37 phases so far, one release each |
+| [Roadmap](docs/ROADMAP.md) | The 38 phases so far, one release each |
 
 ## Recent releases
 
+- **1.24**: cut-out and see-through surfaces (alpha mask and blend), with glTF in and out
 - **1.23**: texture maps (normal, roughness, metallic, occlusion and emission), with glTF in and out
 - **1.22**: animation rendered to H.264 video with motion blur, and instant `capture_view` previews
   of the frames
 - **1.21**: shape keys, with glTF morph targets in and out
 - **1.20**: animation clips that loop, sequence and blend, with walks paced to their path
-- **1.19**: rigged and animated glTF import
 
 The [roadmap](docs/ROADMAP.md) lists every phase.
 

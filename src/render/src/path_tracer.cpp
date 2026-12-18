@@ -1,6 +1,7 @@
 #include "shapeword/render/path_tracer.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -186,6 +187,29 @@ glm::vec4 sample_picture(const Image& image, glm::vec2 uv, bool clamp, bool data
     return glm::mix(glm::mix(texel(x0, y0), texel(x0 + 1, y0), tx), glm::mix(texel(x0, y0 + 1), texel(x0 + 1, y0 + 1), tx), ty);
 }
 
+inline std::uint32_t mix32(std::uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+inline std::uint32_t bits_of(float f) {
+    std::uint32_t b;
+    std::memcpy(&b, &f, sizeof b);
+    return b;
+}
+
+// A number for each ray, to decide by chance which see-through (blend) surfaces it meets: rays from
+// different paths and samples start or point differently, so their choices are independent.
+inline std::uint32_t ray_seed(const glm::vec3& origin, const glm::vec3& direction) {
+    std::uint32_t h = mix32(bits_of(direction.z));
+    for (float f : {direction.y, direction.x, origin.z, origin.y, origin.x}) h = mix32(h ^ bits_of(f));
+    return h;
+}
+
 // The average brightness of a color picture (linear), for weighing glowing surfaces as lights.
 float mean_luminance(const Image& image) {
     const auto& table = srgb_table();
@@ -260,6 +284,7 @@ struct SurfaceObject {
     const std::vector<glm::vec4>* tangents = nullptr;  // MikkTSpace frames per corner, for a normal map on UVs
     glm::vec3 emission{0.0f};  // radiance, already times its strength
     float emission_mean = 1.0f;  // the emission map's average, for weighing it as a light
+    bool see_through = false;    // has cut-out or see-through parts: rays test its alpha
     std::uint32_t slice = ops::kEverySlice;  // a moving thing's copy for one slice of the shutter time
 };
 
@@ -402,6 +427,16 @@ private:
                     s.emission_mean = it->second;
                 }
             }
+            if (m.alpha_mode != AlphaMode::Opaque) {
+                bool picture = false;
+                if (m.image && m.image->width > 0 && s.textured) {
+                    auto it = transparent_.find(m.image.get());
+                    if (it == transparent_.end()) it = transparent_.emplace(m.image.get(), m.image->has_transparency()).first;
+                    picture = it->second;
+                }
+                s.see_through = m.alpha_mode == AlphaMode::Mask ? picture || m.opacity < m.alpha_cutoff : picture || m.opacity < 1.0f;
+                see_through_ = see_through_ || s.see_through;
+            }
             if (m.image) {
                 s.look = SurfaceObject::Look::Image;
             } else if (m.pattern != Pattern::None) {
@@ -409,7 +444,8 @@ private:
                 s.swap_xy = ops::grain_along_x(o.material, local.size() * glm::abs(s.scale));
             }
             if (o.material.emits()) s.emission = o.material.emission * o.material.emission_strength;
-            has_glass_ = has_glass_ || o.material.transmission > 0.0f;
+            // See-through (blend) surfaces dim shadows by exactly their share, as glass does.
+            has_glass_ = has_glass_ || o.material.transmission > 0.0f || (s.see_through && o.material.alpha_mode == AlphaMode::Blend);
             objects_.push_back(s);
             instances.push_back({mesh, placement, slice});
         }
@@ -421,11 +457,13 @@ private:
             // step through the glass: much cheaper than finding every surface in turn.
             std::vector<ops::Instance> opaque, glass;
             for (std::size_t i = 0; i < objects_.size(); ++i) {
-                if (objects_[i].object->material.transmission > 0.0f) {
+                const Material& m = objects_[i].object->material;
+                if (m.transmission > 0.0f || (objects_[i].see_through && m.alpha_mode == AlphaMode::Blend)) {
                     glass.push_back(instances[i]);
                     glass_object_.push_back(static_cast<std::uint32_t>(i));
                 } else {
                     opaque.push_back(instances[i]);
+                    opaque_object_.push_back(static_cast<std::uint32_t>(i));
                 }
             }
             if (!opaque.empty()) opaque_bvh_ = std::make_unique<ops::InstancedBvh>(std::move(opaque));
@@ -492,13 +530,16 @@ public:
     // How far along `ray` the first surface is, if there is one.
     std::optional<float> first_hit(const Ray& ray) const {
         ops::InstanceHit hit;
-        if (!bvh_->intersect(ray, hit, t_slice)) return std::nullopt;
+        const FilterContext context{this, nullptr, ray_seed(ray.origin, ray.direction)};
+        if (!bvh_->intersect(ray, hit, t_slice, filter(context))) return std::nullopt;
         return hit.t;
     }
 
     // Light arriving along a camera ray; `feature` describes the first surface that is neither a
-    // mirror nor glass, for the denoiser.
-    glm::vec3 trace(Ray ray, Random& random, Feature& feature) const {
+    // mirror nor glass, for the denoiser. `blend_chance` (0-1), spread evenly over a pixel's samples,
+    // decides which see-through surfaces the camera ray meets, so a pixel sees each surface for its
+    // exact share of the samples instead of a random one: far less grain.
+    glm::vec3 trace(Ray ray, Random& random, Feature& feature, float blend_chance = -1.0f) const {
         glm::vec3 radiance(0.0f), throughput(1.0f);
         bool only_through_glass = true;  // so far the path went only straight through glass: shows the background
         bool diffuse_seen = false;       // a rough bounce happened: clamp what follows
@@ -520,7 +561,8 @@ public:
         int glass_since_sampled = 0;
         for (;;) {
             ops::InstanceHit hit;
-            bool found = bvh_->intersect(ray, hit, t_slice);
+            const FilterContext context{this, nullptr, ray_seed(ray.origin, ray.direction), camera_ray ? blend_chance : -1.0f};
+            bool found = bvh_->intersect(ray, hit, t_slice, filter(context));
             // Fog: the ray may scatter on its way, at a distance that grows rarer the thicker it is.
             float scatter_at = -1.0f;
             if (fog_ > 0.0f) {
@@ -899,15 +941,24 @@ private:
     }
 
     glm::vec3 surfaces_between(glm::vec3 origin, const glm::vec3& direction, float distance) const {
-        if (!has_glass_) return bvh_->occluded({origin, direction, distance}, t_slice) ? glm::vec3(0.0f) : glm::vec3(1.0f);
-        if (opaque_bvh_ && opaque_bvh_->occluded({origin, direction, distance}, t_slice)) return glm::vec3(0.0f);
+        const std::uint32_t seed = ray_seed(origin, direction);
+        if (!has_glass_) {
+            const FilterContext context{this, nullptr, seed};
+            return bvh_->occluded({origin, direction, distance}, t_slice, filter(context)) ? glm::vec3(0.0f) : glm::vec3(1.0f);
+        }
+        const FilterContext opaque_context{this, &opaque_object_, seed};
+        if (opaque_bvh_ && opaque_bvh_->occluded({origin, direction, distance}, t_slice, filter(opaque_context))) return glm::vec3(0.0f);
+        FilterContext glass_context{this, &glass_object_, seed};
+        glass_context.exact = true;  // see-through surfaces are weighed below, not passed by chance
         glm::vec3 through(1.0f);
         for (int layer = 0; layer <= kMaxGlassLayers; ++layer) {
             ops::InstanceHit hit;
-            if (!glass_bvh_->intersect({origin, direction, distance}, hit, t_slice)) return through;
-            const Material& m = objects_[glass_object_[hit.instance]].object->material;
+            if (!glass_bvh_->intersect({origin, direction, distance}, hit, t_slice, filter(glass_context))) return through;
+            const SurfaceObject& so = objects_[glass_object_[hit.instance]];
+            const Material& m = so.object->material;
             if (layer == kMaxGlassLayers) return glm::vec3(0.0f);
-            through *= m.transmission * glm::sqrt(glm::clamp(m.base_color, 0.0f, 1.0f));  // once per closed piece, as for paths
+            if (m.transmission > 0.0f) through *= m.transmission * glm::sqrt(glm::clamp(m.base_color, 0.0f, 1.0f));  // once per closed piece, as for paths
+            if (so.see_through && m.alpha_mode == AlphaMode::Blend) through *= 1.0f - alpha_at(so, hit.triangle, hit.u, hit.v);
             if (through.r + through.g + through.b <= 1e-4f) return glm::vec3(0.0f);
             const float step = hit.t + 1e-4f * (1.0f + hit.t);
             origin += direction * step;
@@ -1076,6 +1127,52 @@ private:
         const Material& m = so.object->material;
         if (!m.emission_map || m.emission_map->width <= 0) return so.emission;
         return so.emission * glm::vec3(sample_picture(*m.emission_map, texture_uv(so, triangle, u, v), so.mapping == ImageMapping::Fit, false));
+    }
+
+    // How much of a see-through surface is there at a point: its image's alpha times its opacity.
+    float alpha_at(const SurfaceObject& so, std::uint32_t triangle, float u, float v) const {
+        const Material& m = so.object->material;
+        float alpha = std::clamp(m.opacity, 0.0f, 1.0f);
+        if (m.image && m.image->width > 0 && so.textured) {
+            alpha *= sample_picture(*m.image, texture_uv(so, triangle, u, v), so.mapping == ImageMapping::Fit, true).a;
+        }
+        return alpha;
+    }
+
+    // Rays skip what is cut away, and pass a see-through (blend) surface by chance, as often as it
+    // lets light through: averaged over the samples that is exactly its share, as in Cycles.
+    struct FilterContext {
+        const Tracer* tracer;
+        const std::vector<std::uint32_t>* objects;  // instance -> objects_, for the shadow indexes
+        std::uint32_t seed;
+        float chance = -1.0f;  // camera rays: the pixel's spread-out chance (see trace)
+        bool exact = false;    // let every see-through (blend) surface count: the caller weighs them
+    };
+    static bool accept_hit(const void* context, std::uint32_t instance, std::uint32_t triangle, float u, float v) {
+        const auto& c = *static_cast<const FilterContext*>(context);
+        const std::uint32_t index = c.objects != nullptr ? (*c.objects)[instance] : instance;
+        const SurfaceObject& so = c.tracer->objects_[index];
+        if (!so.see_through) return true;
+        const Material& m = so.object->material;
+        const float alpha = c.tracer->alpha_at(so, triangle, u, v);
+        if (m.alpha_mode == AlphaMode::Mask) return alpha >= m.alpha_cutoff;
+        if (c.exact || alpha >= 1.0f) return true;
+        if (!(alpha > 0.0f)) return false;
+        const std::uint32_t layer = mix32(index * 0x9E3779B9u ^ mix32(triangle));
+        if (c.chance >= 0.0f) {
+            // Shifted per surface, so stacked layers stay independent while each stays evenly spread.
+            const float shifted = c.chance + static_cast<float>(layer >> 8) * (1.0f / 16777216.0f);
+            return shifted - std::floor(shifted) < alpha;
+        }
+        const std::uint32_t chance = mix32(c.seed ^ layer);
+        return static_cast<float>(chance >> 8) * (1.0f / 16777216.0f) < alpha;
+    }
+    // The filter for a context, or none when nothing in the scene is see-through.
+    const ops::InstanceFilter* filter(const FilterContext& context) const {
+        if (!see_through_) return nullptr;
+        thread_local ops::InstanceFilter f;
+        f = {accept_hit, &context};
+        return &f;
     }
 
     // Metallic-roughness BRDF: Lambert diffuse plus GGX specular with Smith shadowing.
@@ -1473,9 +1570,12 @@ private:
     std::unique_ptr<ops::InstancedBvh> bvh_;
     std::unique_ptr<ops::InstancedBvh> opaque_bvh_, glass_bvh_;  // with glass: for shadow rays
     std::vector<std::uint32_t> glass_object_;                    // glass_bvh_ instance -> objects_
+    std::vector<std::uint32_t> opaque_object_;                   // opaque_bvh_ instance -> objects_
     std::vector<SurfaceObject> objects_;
     std::unordered_map<const Mesh*, std::shared_ptr<const std::vector<glm::vec4>>> tangents_;  // MikkTSpace frames of normal-mapped meshes
     std::unordered_map<const Image*, float> emission_means_;
+    std::unordered_map<const Image*, bool> transparent_;  // pictures with see-through pixels
+    bool see_through_ = false;                            // anything has see-through parts
     std::vector<Lamp> lamps_;
     std::vector<AreaLamp> area_lamps_;
     // Fog: how much it scatters per meter (0 for none), its color, and the box it fills.
@@ -1647,7 +1747,10 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
                             const float along = std::max(-glm::dot(direction, view.basis[2]), 1e-6f);
                             const Ray ray{origin + direction * (clip_start / along), direction, (clip_end - clip_start) / along};
                             Feature feature;
-                            glm::vec3 c = tracer.trace(ray, random, feature);
+                            // The golden-ratio sequence from a per-pixel start: evenly spread over any number of samples.
+                            const float start = static_cast<float>(mix32(static_cast<std::uint32_t>(pixel) * 0x9E3779B9u) >> 8) * (1.0f / 16777216.0f);
+                            const float spread = start + 0.6180339887f * static_cast<float>(k);
+                            glm::vec3 c = tracer.trace(ray, random, feature, spread - std::floor(spread));
                             if (!std::isfinite(c.r + c.g + c.b)) c = glm::vec3(0.0f);
                             sum[pixel] += c;
                             const float l = luminance(c);

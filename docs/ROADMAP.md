@@ -109,3 +109,11 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     transforms, texture coordinate sets) and out, scene files, the viewer and the path tracer, with
     tangents kept between renders; a five-map scene imports 2.4x and renders 2.7x faster than in Blender
     and Cycles *(done)*
+38. **Alpha transparency**: cut-out (mask with a cutoff) and see-through (blend with an opacity)
+    surfaces from image alpha and `opacity`, in the path tracer (a hit filter in the BVH, evenly
+    spread blend choices, exact see-through shadows), the viewer (sharper-mip cut-outs, sorted blend)
+    and scene files, with glTF `alphaMode` in and out; `scatter_objects` copies tilted to a surface no
+    longer bunch at a ball's top and bottom; modifier results are kept when objects move (120 ms to
+    2 ms for a subdivided ball); a bevel too fine for its object stops with a message instead of
+    taking minutes; a tree of 4,000 leaf cards imports 37x faster than Blender and renders 1.8x
+    faster than Cycles *(done)*

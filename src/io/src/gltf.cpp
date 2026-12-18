@@ -750,19 +750,21 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         const glm::vec3 tint = pictured && m.image ? m.image_tint : glm::vec3(1.0f);
         char material_key[640];
         std::snprintf(material_key, sizeof material_key,
-                      "%.9g %.9g %.9g %.9g %.9g %d %d %.9g %.9g %.9g %.9g %.9g %.9g %d %d %d %d %.9g %.9g %.9g %.9g %.9g",
+                      "%.9g %.9g %.9g %.9g %.9g %d %d %.9g %.9g %.9g %.9g %.9g %.9g %d %d %d %d %.9g %.9g %.9g %.9g %.9g %d %.9g %.9g",
                       m.base_color.r, m.base_color.g, m.base_color.b, m.roughness, m.metallic, geo->second.closed ? 0 : 1,
                       texture, m.emits() ? m.emission.r : 0.0f, m.emits() ? m.emission.g : 0.0f, m.emits() ? m.emission.b : 0.0f,
                       m.emits() ? m.emission_strength : 0.0f, m.transmission, m.ior, normal_texture, metal_rough_texture,
-                      occlusion_texture, emissive_texture, m.normal_strength, m.occlusion_strength, tint.r, tint.g, tint.b);
+                      occlusion_texture, emissive_texture, m.normal_strength, m.occlusion_strength, tint.r, tint.g, tint.b,
+                      static_cast<int>(m.alpha_mode), m.alpha_cutoff, m.alpha_mode == AlphaMode::Opaque ? 1.0f : m.opacity);
         auto mat = material_index.find(material_key);
         if (mat == material_index.end()) {
-            json pbr = {{"baseColorFactor", json::array({m.base_color.r, m.base_color.g, m.base_color.b, 1.0f})},
+            const float opacity = m.alpha_mode == AlphaMode::Opaque ? 1.0f : std::clamp(m.opacity, 0.0f, 1.0f);
+            json pbr = {{"baseColorFactor", json::array({m.base_color.r, m.base_color.g, m.base_color.b, opacity})},
                         {"metallicFactor", m.metallic},
                         {"roughnessFactor", m.roughness}};
             if (texture >= 0) {
                 // The colors are in the texture (a pattern's are baked into it); a picture keeps its tint.
-                pbr["baseColorFactor"] = json::array({tint.r, tint.g, tint.b, 1.0f});
+                pbr["baseColorFactor"] = json::array({tint.r, tint.g, tint.b, opacity});
                 pbr["baseColorTexture"] = {{"index", texture}};
             }
             if (metal_rough_texture >= 0) pbr["metallicRoughnessTexture"] = {{"index", metal_rough_texture}};
@@ -771,6 +773,12 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                 {"pbrMetallicRoughness", pbr},
                 {"doubleSided", !geo->second.closed},  // open surfaces such as planes are seen from both sides
             };
+            if (m.alpha_mode == AlphaMode::Mask) {
+                material["alphaMode"] = "MASK";
+                if (m.alpha_cutoff != 0.5f) material["alphaCutoff"] = m.alpha_cutoff;
+            } else if (m.alpha_mode == AlphaMode::Blend) {
+                material["alphaMode"] = "BLEND";
+            }
             if (normal_texture >= 0) {
                 material["normalTexture"] = {{"index", normal_texture}};
                 if (pictured && m.normal_map && m.normal_strength != 1.0f) material["normalTexture"]["scale"] = m.normal_strength;

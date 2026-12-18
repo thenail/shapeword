@@ -114,6 +114,9 @@ private:
     gl::GLint mesh_image_scale_ = -1;
     gl::GLint mesh_image_aspect_ = -1;
     gl::GLint mesh_has_image_ = -1;
+    gl::GLint mesh_alpha_mode_ = -1;
+    gl::GLint mesh_alpha_cutoff_ = -1;
+    gl::GLint mesh_opacity_ = -1;
     gl::GLint mesh_image_tint_ = -1;
     gl::GLint mesh_has_map_[5] = {-1, -1, -1, -1, -1};  // normal, roughness, metallic, occlusion, emission
     gl::GLint mesh_map_[5] = {-1, -1, -1, -1, -1};
@@ -159,6 +162,17 @@ private:
     gl::GLuint shadow_program_ = 0;
     gl::GLint shadow_model_ = -1;
     gl::GLint shadow_light_view_proj_ = -1;
+    gl::GLint shadow_object_scale_ = -1;
+    gl::GLint shadow_cut_ = -1;
+    gl::GLint shadow_alpha_cutoff_ = -1;
+    gl::GLint shadow_opacity_ = -1;
+    gl::GLint shadow_image_ = -1;
+    gl::GLint shadow_has_image_ = -1;
+    gl::GLint shadow_image_mode_ = -1;
+    gl::GLint shadow_image_scale_ = -1;
+    gl::GLint shadow_image_aspect_ = -1;
+    gl::GLint shadow_bounds_min_ = -1;
+    gl::GLint shadow_bounds_size_ = -1;
     gl::GLuint shadow_framebuffer_ = 0;
     gl::GLuint shadow_texture_ = 0;
     static constexpr int kShadowSize = 2048;

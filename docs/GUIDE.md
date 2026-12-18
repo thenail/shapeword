@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.23.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.24.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -89,10 +89,10 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `place_on` | Drops objects onto whatever is below (or onto one object, or against a wall), optionally tilted to the surface; puts cameras and lights a `height` above it; warns when something resting on or fixed to a moved object stays behind |
 | `drop_objects` | Lets things fall and settle on everything else and each other (fruit into a bowl, a heap of rocks), optionally keyed |
 | `align_objects` / `distribute_objects` | Lines objects up by their bounding boxes and spaces them evenly or by an exact gap |
-| `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, kept clear of other objects (also of a road or path that follows hilly ground) |
+| `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) |
 | `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
 | `raycast` / `measure` | What lies along a line (object, point, normal, distance); gaps and distances between two objects |
-| `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, or `subsurface` scattering |
+| `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, or `subsurface` scattering |
 | `create_light` / `set_light` | Point, spot and area (rectangle `size` x `size_y`) lights, power in watts as in Blender, aimed with `look_at` |
 | `create_camera` / `set_camera` | Cameras with lens in mm and depth of field (`fstop`, `focus_on` an object or `focus_distance`); the active one is used by `capture_view` view `camera` |
 | `set_environment` | What surrounds the scene (`sky`: studio, a daylight sky that follows the sun, or an HDRI `image`), sun direction, color and strength, ambient strength, background or visible sky, shadows on or off, `fog` density and color |
@@ -115,7 +115,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
 | `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file and opens it again |
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
-| `import_gltf` | Loads meshes from `.glb` / `.gltf` with PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale |
+| `import_gltf` | Loads meshes from `.glb` / `.gltf` with PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, cut-out and see-through materials, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
 | `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials and textures; reports the size and names parts that are not watertight |
 | `import_mesh` | Loads an OBJ (objects, groups, materials, textures, UVs) or an ASCII or binary STL (millimeters by default) |
@@ -360,6 +360,20 @@ Blender reads).
   `import_gltf` reads all five maps with their texture transforms (`KHR_texture_transform`) and
   texture coordinate sets, and `export_gltf` writes them back, packing separate roughness and metallic
   pictures into one. Scene files keep them.
+- **See-through parts** come from the image's alpha channel times `opacity`, as `alpha_mode` says:
+  - `mask` cuts the surface out where alpha is below `alpha_cutoff` (default 0.5): a leaf, a fence,
+    lace, a stencil or a decal on a plain plane. Rays pass through the holes, so shadows have them
+    too. A PNG with transparent pixels is cut out by default; `alpha_mode` `opaque` keeps it whole.
+  - `blend` lets light through in proportion: a sheer curtain or veil, tinted film, smoke and cloud
+    cards. `opacity` below 1 sets it by default. In renders a ray passes such a surface as often as
+    it lets light through, spread evenly over each pixel's samples, and shadows are dimmed by exactly
+    its share, so it renders without extra grain. The viewer blends it over what is behind and casts
+    its shadow where it is at least half there.
+  - For glass use `transmission` instead: it bends and tints light, which blend does not.
+
+  glTF's `alphaMode`, `alphaCutoff` and base color alpha come in with `import_gltf` and go out with
+  `export_gltf`; scene files keep them. The viewer keeps thin cut-out details such as twigs, wire
+  and lettering from fading out at a distance.
 - **Lights** follow Blender: power in watts, spot cone size and blend, pointing along their -Z axis.
   The sun (`set_environment`) casts the viewer's shadows; up to 8 lamps are drawn, all are exported.
 - **Cameras** use a focal length on a 36 mm sensor. Press C in the viewer to look through the active one.
@@ -646,13 +660,18 @@ its copies, so scattering 5,000 objects takes about 0.5 s and resting objects on
 Imported glTF files share meshes the same way. Meshes used once are baked into one world-space tree;
 both levels are 4-wide trees whose boxes are tested four at a time with SSE.
 
+Modifier results are kept until something they depend on changes. Most stacks work in the object's
+own space, so moving or turning an object reuses them: moving a subdivided 1M-triangle ball takes
+2 ms. Only mirror planes, boolean cutters and conform targets sit in the world, so a stack with one
+of those is made again when its object moves.
+
 ### Against Blender
 
 `bench/` runs the same work in Shapeword (driven over MCP, as an AI drives it) and in Blender 5.2
 (through bpy, timing the evaluated result); see [bench/README.md](../bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.23 | Blender 5.2 |
+| Work | Shapeword 1.24 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -675,6 +694,8 @@ to five runs on one desktop CPU:
 | Preview those 48 frames as an .mp4 (`capture_view`; Blender's Workbench) | 0.3-0.6 s | 0.8 s |
 | Import a ball and floor with five 2048x2048 texture maps (glTF) | 0.26 s | 0.62 s |
 | Render that scene at 640x480, 64 samples (Cycles CPU) | 6.3 s | 17 s |
+| Import a tree of 4,000 leaf cards cut out of a PNG (glTF) | 0.22 s | 8.1 s |
+| Render that tree at 640x480, 64 samples (Cycles CPU) | 5.6 s | 10.3 s |
 
 The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
 Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier

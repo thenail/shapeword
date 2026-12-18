@@ -534,6 +534,36 @@ bool apply_material_args(Material& material, const json& args) {
         changed = true;
     }
     if (args.contains("image")) material.image_tint = glm::vec3(1.0f);  // a new picture comes untinted
+    // See-through parts. Without 'alpha_mode' a new picture with transparent pixels is cut out along
+    // them (leaves, fences, decals), and an opacity below 1 makes the surface see-through.
+    if (auto opacity = optional_number(args, "opacity")) {
+        if (*opacity < 0.0f || *opacity > 1.0f) fail("'opacity' must be between 0 and 1");
+        material.opacity = *opacity;
+        changed = true;
+    }
+    if (auto cutoff = optional_number(args, "alpha_cutoff")) {
+        if (*cutoff < 0.0f || *cutoff > 1.0f) fail("'alpha_cutoff' must be between 0 and 1");
+        material.alpha_cutoff = *cutoff;
+        changed = true;
+    }
+    if (auto mode = optional_string(args, "alpha_mode")) {
+        if (*mode == "opaque") {
+            material.alpha_mode = AlphaMode::Opaque;
+        } else if (*mode == "mask") {
+            material.alpha_mode = AlphaMode::Mask;
+        } else if (*mode == "blend") {
+            material.alpha_mode = AlphaMode::Blend;
+        } else {
+            fail("'alpha_mode' must be opaque, mask or blend");
+        }
+        changed = true;
+    } else if (args.contains("image")) {
+        material.alpha_mode = material.image && material.image->has_transparency() ? AlphaMode::Mask
+                              : material.opacity < 1.0f                           ? AlphaMode::Blend
+                                                                                  : AlphaMode::Opaque;
+    } else if (args.contains("opacity") && material.opacity < 1.0f && material.alpha_mode == AlphaMode::Opaque) {
+        material.alpha_mode = AlphaMode::Blend;
+    }
     return changed;
 }
 
@@ -645,6 +675,9 @@ const char* const kMaterialProperties = R"(
     "emission_map": {"type": "string", "description": "PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. \"none\" removes it."},
     "emission": {"type": "string", "description": "sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings."},
     "emission_strength": {"type": "number", "description": "Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000."},
+    "alpha_mode": {"type": "string", "enum": ["opaque", "mask", "blend"], "description": "See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole."},
+    "alpha_cutoff": {"type": "number", "minimum": 0, "maximum": 1, "description": "mask: alpha below this is cut away. Default 0.5."},
+    "opacity": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead."},
     "transmission": {"type": "number", "minimum": 0, "maximum": 1, "description": "Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted."},
     "ior": {"type": "number", "minimum": 1, "maximum": 3, "description": "Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond."},
     "flat_shading": {"type": "boolean", "description": "true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere."},
@@ -913,6 +946,13 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
             if (m.image_mapping == ImageMapping::Tile) maps["scale"] = round4(m.image_scale);
         }
         result["maps"] = std::move(maps);
+    }
+    if (object.material.alpha_mode != AlphaMode::Opaque && object.type == ObjectType::Mesh) {
+        const Material& m = object.material;
+        result["alpha"] = {{"mode", m.alpha_mode == AlphaMode::Mask ? "mask" : "blend"}};
+        if (m.alpha_mode == AlphaMode::Mask) result["alpha"]["cutoff"] = round4(m.alpha_cutoff);
+        if (m.opacity != 1.0f) result["alpha"]["opacity"] = round4(m.opacity);
+        if (m.image && m.image->has_transparency()) result["alpha"]["from_image"] = true;
     }
     if (object.material.emits() && object.type == ObjectType::Mesh) {
         result["emission"] = {{"color", color_to_hex(object.material.emission)}, {"strength", round4(object.material.emission_strength)}};

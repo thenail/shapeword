@@ -247,20 +247,47 @@ Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_ang
         std::uint32_t index;
     };
     std::vector<std::vector<Made>> made(vertex_count);
+    // At a vertex with very many faces (the middle of a big fan), corners whose faces share a
+    // normal (to the precision that merges vertices) share a smoothed normal: worked out once
+    // instead of once per corner, which would take time in the square of the faces.
+    constexpr std::uint32_t kManyFaces = 64;
+    struct Smoothed {
+        std::array<std::int32_t, 3> face;
+        glm::vec3 normal;
+    };
+    std::unordered_map<std::uint32_t, std::vector<Smoothed>> smoothed;
     for (std::size_t t = 0; t < triangle_count; ++t) {
         if (unit_normals[t] == glm::vec3(0.0f)) {
             continue;  // zero-area triangle: nothing to draw
         }
         for (int k = 0; k < 3; ++k) {
             const std::uint32_t v = geometry.indices[3 * t + static_cast<std::size_t>(k)];
+            const bool many = first_face[v + 1] - first_face[v] > kManyFaces;
+            std::array<std::int32_t, 3> face_key{};
+            std::vector<Smoothed>* known = nullptr;
             glm::vec3 normal(0.0f);
-            for (std::uint32_t i = first_face[v]; i < first_face[v + 1]; ++i) {
-                const std::uint32_t f = faces[i] / 3;
-                if (glm::dot(unit_normals[t], unit_normals[f]) < cos_limit) continue;
-                if (ignore && ignore(f, v)) continue;
-                normal += by_corner_angle ? unit_normals[f] * corner_angles[faces[i]] : area_normals[f];
+            bool found = false;
+            if (many) {
+                face_key = normal_key(unit_normals[t]);
+                known = &smoothed[v];
+                for (const Smoothed& s : *known) {
+                    if (s.face == face_key) {
+                        normal = s.normal;
+                        found = true;
+                        break;
+                    }
+                }
             }
-            normal = glm::length(normal) > 0.0f ? glm::normalize(normal) : unit_normals[t];
+            if (!found) {
+                for (std::uint32_t i = first_face[v]; i < first_face[v + 1]; ++i) {
+                    const std::uint32_t f = faces[i] / 3;
+                    if (glm::dot(unit_normals[t], unit_normals[f]) < cos_limit) continue;
+                    if (ignore && ignore(f, v)) continue;
+                    normal += by_corner_angle ? unit_normals[f] * corner_angles[faces[i]] : area_normals[f];
+                }
+                normal = glm::length(normal) > 0.0f ? glm::normalize(normal) : unit_normals[t];
+                if (known) known->push_back({face_key, normal});
+            }
             const std::array<std::int32_t, 3> key = normal_key(normal);
             std::uint32_t index = UINT32_MAX;
             for (const Made& m : made[v]) {

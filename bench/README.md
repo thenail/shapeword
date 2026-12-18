@@ -101,3 +101,20 @@ as `.glb`. Then:
 
 Last run: import 0.26 s against 0.62 s, render 6.3 s against 17.2 s, the pictures 3.7/255 apart on
 average. The visible difference is the far floor, slightly softer in Shapeword. Needs numpy and Pillow.
+
+## Cut-out leaves: `alpha.py`
+
+```powershell
+python bench/alpha.py build/release/app/shapeword.exe "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --leaves 4000 --samples 64
+```
+
+A leaf picture is painted with numpy (a pointed oval with a midrib and veins, transparent around it)
+and put on a small plane, cut out along its alpha (`alpha_mode` mask). 4,000 copies are scattered
+over a ball, tilted out from it, as the crown of a tree on a trunk above the ground; the ball is then
+removed and the scene exported as `.glb` (the leaves share one mesh). Then:
+
+- **import**: that `.glb` read into an empty scene, `import_gltf` against Blender's glTF importer.
+- **render**: the imported tree at 640x480, `render_image` against Cycles (CPU, the same samples,
+  adaptive sampling and denoiser on both), and how far the two pictures are apart.
+
+Last run: import 0.22 s against 8.1 s, render 5.6 s against 10.3 s, the pictures 4.4/255 apart on average; Shapeword's leaves come out slightly lighter. Needs numpy and Pillow.

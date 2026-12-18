@@ -404,6 +404,11 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             material["occlusion_strength"] = m.occlusion_strength;
         }
         if (m.emission_map) material["emission_map"] = picture(m.emission_map);
+        if (m.alpha_mode != AlphaMode::Opaque) {
+            material["alpha_mode"] = m.alpha_mode == AlphaMode::Mask ? "mask" : "blend";
+            material["alpha_cutoff"] = m.alpha_cutoff;
+        }
+        if (m.opacity != 1.0f) material["opacity"] = m.opacity;
         object["material"] = std::move(material);
         if (o.type == ObjectType::Light) {
             object["light"] = {{"type", to_string(o.light.type)},
@@ -746,6 +751,18 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         map_field("emission_map", o.material.emission_map);
         if (m.contains("normal_strength")) o.material.normal_strength = number_field(m, "normal_strength", 0.0f, 10.0f);
         if (m.contains("occlusion_strength")) o.material.occlusion_strength = number_field(m, "occlusion_strength", 0.0f, 1.0f);
+        if (m.contains("alpha_mode")) {
+            const json& mode = m.at("alpha_mode");
+            if (mode == "mask") {
+                o.material.alpha_mode = AlphaMode::Mask;
+            } else if (mode == "blend") {
+                o.material.alpha_mode = AlphaMode::Blend;
+            } else if (mode != "opaque") {
+                bad("'alpha_mode' must be opaque, mask or blend");
+            }
+        }
+        if (m.contains("alpha_cutoff")) o.material.alpha_cutoff = number_field(m, "alpha_cutoff", 0.0f, 1.0f);
+        if (m.contains("opacity")) o.material.opacity = number_field(m, "opacity", 0.0f, 1.0f);
 
         std::size_t focus = SIZE_MAX;  // what a camera focuses on
         if (o.type == ObjectType::Light) {

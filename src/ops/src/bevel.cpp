@@ -464,13 +464,17 @@ bool closed(const SharedVertexMesh& geometry) {
             for (int k = 0; k < 3; ++k) to[fill[idx[t + static_cast<std::size_t>(k)]]++] = idx[t + static_cast<std::size_t>((k + 1) % 3)];
         }
     }
+    // Sorted runs, so a vertex with thousands of edges (the middle of a big fan) is counted by
+    // binary search instead of by scanning its run for every edge.
+    for (std::size_t v = 0; v < n; ++v) std::sort(to.begin() + first[v], to.begin() + first[v + 1]);
+    const auto count = [&](std::size_t from, Index target) {
+        const auto [lo, hi] = std::equal_range(to.begin() + first[from], to.begin() + first[from + 1], target);
+        return hi - lo;
+    };
     for (std::size_t a = 0; a < n; ++a) {
         for (Index i = first[a]; i < first[a + 1]; ++i) {
             const Index b = to[i];
-            int forward = 0, back = 0;
-            for (Index j = first[a]; j < first[a + 1]; ++j) forward += to[j] == b ? 1 : 0;
-            for (Index j = first[b]; j < first[b + 1]; ++j) back += to[j] == static_cast<Index>(a) ? 1 : 0;
-            if (forward != 1 || back != 1) return false;
+            if (count(a, b) != 1 || count(b, static_cast<Index>(a)) != 1) return false;
         }
     }
     return true;
@@ -1557,7 +1561,14 @@ std::optional<BevelResult> flat_bevel(const Mesh& mesh, float width, int segment
     return std::nullopt;
 }
 
-std::optional<BevelResult> curved_bevel(const Surface& s, float width, int segments) {
+// The most triangles a curved bevel may make: its points follow the rims about a width apart, so a
+// width tiny for the object's size (1 cm on a 500 m stretched box) means millions of thin triangles
+// that take minutes to smooth, cut or draw.
+std::size_t curved_limit(const Surface& s) {
+    return std::max<std::size_t>(64 * (s.indices.size() / 3), 250'000);
+}
+
+std::optional<BevelResult> curved_bevel(const Surface& s, float width, int segments, bool& too_many) {
     if (s.rims.empty()) return std::nullopt;
     const float step_degrees = glm::degrees(s.max_sharp_angle) / static_cast<float>(segments);
     const float smooth = segments > 1 ? std::min(89.0f, std::max(40.0f, step_degrees + 2.0f)) : 40.0f;
@@ -1567,6 +1578,10 @@ std::optional<BevelResult> curved_bevel(const Surface& s, float width, int segme
     for (int attempt = 0; attempt < 16; ++attempt, w *= 0.75f) {
         std::optional<CurvedBevel> result = try_curved_bevel(s, w, segments);
        
+        if (result && result->geometry.indices.size() / 3 > curved_limit(s)) {
+            too_many = true;  // a smaller width only makes more
+            return std::nullopt;
+        }
         if (!result || !closed(result->geometry)) continue;
        
         // Where a strip meets the surface, the surface's own normal: the surface stays smooth
@@ -1599,18 +1614,23 @@ BevelResult bevel(const Mesh& mesh, float width, int segments, float angle_degre
     if (surface && surface->max_sharp_angle == 0.0f) return {mesh, 0.0f};  // nothing is sharp enough to bevel
 
     std::string flat_trouble;
+    bool too_many = false;
     std::optional<BevelResult> flat, curved;
     if (surface && curved_beside_rim(*surface)) {
-        curved = curved_bevel(*surface, width, segments);
+        curved = curved_bevel(*surface, width, segments, too_many);
         if (curved && curved->used_width >= width * 0.999f) return *curved;
         flat = flat_bevel(mesh, width, segments, angle_degrees, flat_trouble);
     } else {
         flat = flat_bevel(mesh, width, segments, angle_degrees, flat_trouble);
         if (flat && flat->used_width >= width * 0.999f) return *flat;
-        if (surface) curved = curved_bevel(*surface, width, segments);
+        if (surface) curved = curved_bevel(*surface, width, segments, too_many);
     }
     if (flat && (!curved || flat->used_width >= curved->used_width)) return *flat;
     if (curved) return *curved;
+    if (too_many) {
+        throw std::invalid_argument("bevel: the width is too small for an object this size (the rounded edges would need "
+                                    "millions of triangles); use a wider bevel");
+    }
     if (!flat_trouble.empty()) throw std::invalid_argument(flat_trouble);
     throw std::invalid_argument("bevel: the edges are too short or too close together to bevel");
 }

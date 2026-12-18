@@ -938,13 +938,21 @@ void register_layout_commands(CommandProcessor& processor) {
                 }
                 {
                     // Held up under its footprint, not hanging over an edge or perched on a rim: the
-                    // surface under points around it must lie near the spot's height.
+                    // surface under points around it must lie near the spot's height. "Under" is
+                    // along the copy's own up, so copies tilted to a slope or a ball are tested
+                    // against it, not against what lies straight below.
                     const glm::vec3 extent = box.size();
                     const float reach = 0.5f * std::max({extent.x, extent.y, extent.z});
+                    glm::vec3 across(extent.x, 0.0f, 0.0f), along(0.0f, extent.y, 0.0f);
+                    if (align) {
+                        const glm::vec3 side = std::abs(up.z) < 0.9f ? glm::vec3(0, 0, 1) : glm::vec3(1, 0, 0);
+                        across = glm::normalize(glm::cross(up, side)) * (2.0f * reach);
+                        along = glm::cross(up, glm::normalize(across)) * (2.0f * reach);
+                    }
                     bool held = true;
                     for (const glm::vec2 corner : {glm::vec2(-0.35f, -0.35f), glm::vec2(0.35f, -0.35f), glm::vec2(-0.35f, 0.35f), glm::vec2(0.35f, 0.35f)}) {
-                        const glm::vec3 from(point.x + corner.x * extent.x, point.y + corner.y * extent.y, point.z + reach);
-                        const std::optional<ops::SceneHit> under = everything.cast(from, glm::vec3(0, 0, -1), 2.0f * reach);
+                        const glm::vec3 from = point + corner.x * across + corner.y * along + up * reach;
+                        const std::optional<ops::SceneHit> under = everything.cast(from, -up, 2.0f * reach);
                         if (!under) {
                             held = false;
                             break;

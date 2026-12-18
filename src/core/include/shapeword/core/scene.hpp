@@ -30,6 +30,21 @@ struct Image {
     std::vector<std::uint8_t> encoded;  // the original PNG or JPEG file, embedded as-is on export
     std::string mime_type;              // "image/png" or "image/jpeg"
     std::string source;                 // where it came from, for display
+
+    // Whether any pixel is see-through (JPEG files never are).
+    bool has_transparency() const {
+        for (std::size_t i = 3; i < rgba.size(); i += 4) {
+            if (rgba[i] < 255) return true;
+        }
+        return false;
+    }
+};
+
+// How the see-through parts of a surface work (glTF's alphaMode).
+enum class AlphaMode {
+    Opaque,  // the image's alpha and `opacity` are ignored
+    Mask,    // cut out: where the alpha is below alpha_cutoff the surface is not there (leaves, fences, lace)
+    Blend,   // the alpha is how much of the surface is there: the rest lets light through (sheer cloth, smoke cards)
 };
 
 // How an image is laid onto a surface.
@@ -68,6 +83,11 @@ struct Material {
     std::shared_ptr<const Image> occlusion_map;  // red channel: crevices kept from the fill light, in the viewer
     float occlusion_strength = 1.0f;
     std::shared_ptr<const Image> emission_map;   // color, times `emission` and its strength
+
+    // See-through parts: the image's alpha channel times `opacity`, used as alpha_mode says.
+    AlphaMode alpha_mode = AlphaMode::Opaque;
+    float alpha_cutoff = 0.5f;  // Mask: alpha below this is cut away
+    float opacity = 1.0f;       // glTF's baseColorFactor alpha
 
     bool has_maps() const { return normal_map || roughness_map || metallic_map || occlusion_map || emission_map; }
     // The first picture laid on the surface: its shape sets the layout of the others (tile and fit).

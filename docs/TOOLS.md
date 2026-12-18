@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.23.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.24.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -95,6 +95,8 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
+| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
 | `bevel` | number |  | box: radius of the rounded edges in meters, at most half the smallest dimension. Default 0 (sharp). |
 | `bevel_segments` | integer |  | box: smoothness of the rounding, 1 gives a chamfer. Default 4. |
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
@@ -123,6 +125,7 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 | `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
 | `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
 | `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
+| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
@@ -158,6 +161,8 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
+| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
@@ -177,6 +182,7 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 | `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
 | `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
 | `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
+| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
@@ -255,6 +261,8 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
+| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
@@ -276,6 +284,7 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 | `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
 | `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
 | `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
+| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
@@ -294,6 +303,8 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
+| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
@@ -314,6 +325,7 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 | `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
 | `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
 | `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
+| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
@@ -333,6 +345,8 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
+| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `closed` | boolean |  | Join the end back to the start (a ring). Default false. |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
@@ -354,6 +368,7 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
 | `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
 | `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
+| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
@@ -377,6 +392,8 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `align` | `left`, `center`, `right` |  | Where x = 0 is on each line. Default center. |
+| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
+| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `depth` | number |  | Thickness in meters. Default 0.1 times the size. |
@@ -401,6 +418,7 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
 | `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
 | `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
+| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |

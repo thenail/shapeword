@@ -281,7 +281,7 @@ std::uint32_t Bvh::build(std::uint32_t begin, std::uint32_t end, int depth) {
 }
 
 template <bool AnyHit>
-bool Bvh::traverse(const Ray& ray, Hit* hit) const {
+bool Bvh::traverse(const Ray& ray, Hit* hit, const HitFilter* filter) const {
     if (tris_.empty()) return false;
     // Directions along an axis get a huge, finite inverse instead of infinity, so no box test
     // makes 0 * inf.
@@ -320,6 +320,7 @@ bool Bvh::traverse(const Ray& ray, Hit* hit) const {
                 if (v < 0.0f || u + v > 1.0f) continue;
                 const float distance = glm::dot(tri.e2, q) * inv_det;
                 if (distance <= 0.0f || distance >= t_max) continue;
+                if (filter != nullptr && !filter->accept(filter->context, tri.id, u, v)) continue;
                 found = true;
                 if constexpr (AnyHit) {
                     return true;
@@ -364,12 +365,12 @@ bool Bvh::traverse(const Ray& ray, Hit* hit) const {
     return found;
 }
 
-bool Bvh::intersect(const Ray& ray, Hit& hit) const {
-    return traverse<false>(ray, &hit);
+bool Bvh::intersect(const Ray& ray, Hit& hit, const HitFilter* filter) const {
+    return traverse<false>(ray, &hit, filter);
 }
 
-bool Bvh::occluded(const Ray& ray) const {
-    return traverse<true>(ray, nullptr);
+bool Bvh::occluded(const Ray& ray, const HitFilter* filter) const {
+    return traverse<true>(ray, nullptr, filter);
 }
 
 void Bvh::overlapping(const glm::vec3& lo, const glm::vec3& hi, std::vector<std::uint32_t>& out) const {
@@ -528,15 +529,36 @@ std::uint32_t InstancedBvh::build(std::uint32_t begin, std::uint32_t end, int de
 }
 
 template <bool AnyHit>
-bool InstancedBvh::traverse(const Ray& ray, InstanceHit* hit, std::uint32_t slice) const {
+bool InstancedBvh::traverse(const Ray& ray, InstanceHit* hit, std::uint32_t slice, const InstanceFilter* filter) const {
     bool found = false;
     float t_max = ray.t_max;
+    // The filter, asked in terms of instances: for the world index and for one instance's own.
+    struct WorldContext {
+        const InstancedBvh* self;
+        const InstanceFilter* filter;
+    } world_context{this, filter};
+    const HitFilter world_filter{[](const void* context, std::uint32_t id, float u, float v) {
+                                     const auto& c = *static_cast<const WorldContext*>(context);
+                                     return c.filter->accept(c.filter->context, c.self->world_instance_[id], c.self->world_triangle_[id], u, v);
+                                 },
+                                 &world_context};
+    struct EntryContext {
+        const InstanceFilter* filter;
+        std::uint32_t instance;
+    } entry_context{filter, 0};
+    const HitFilter entry_filter{[](const void* context, std::uint32_t id, float u, float v) {
+                                     const auto& c = *static_cast<const EntryContext*>(context);
+                                     return c.filter->accept(c.filter->context, c.instance, id, u, v);
+                                 },
+                                 &entry_context};
+    const HitFilter* in_world = filter != nullptr ? &world_filter : nullptr;
+    const HitFilter* in_entry = filter != nullptr ? &entry_filter : nullptr;
     if (world_) {
         if constexpr (AnyHit) {
-            if (world_->occluded(ray)) return true;
+            if (world_->occluded(ray, in_world)) return true;
         } else {
             Hit h;
-            if (world_->intersect(ray, h)) {
+            if (world_->intersect(ray, h, in_world)) {
                 t_max = h.t;
                 *hit = {h.t, h.u, h.v, world_instance_[h.triangle], world_triangle_[h.triangle]};
                 found = true;
@@ -549,14 +571,15 @@ bool InstancedBvh::traverse(const Ray& ray, InstanceHit* hit, std::uint32_t slic
             if (e.instance.slice != kEverySlice && e.instance.slice != slice) continue;
             // The ray in the mesh's own space; its direction keeps its length, so distances match.
             const Ray local{glm::vec3(e.inverse * glm::vec4(ray.origin, 1.0f)), glm::mat3(e.inverse) * ray.direction, limit};
+            entry_context.instance = order_[i];
             if constexpr (AnyHit) {
-                if (e.bvh->occluded(local)) {
+                if (e.bvh->occluded(local, in_entry)) {
                     found = true;
                     return true;
                 }
             } else {
                 Hit h;
-                if (e.bvh->intersect(local, h) && h.t < limit) {
+                if (e.bvh->intersect(local, h, in_entry) && h.t < limit) {
                     limit = h.t;
                     *hit = {h.t, h.u, h.v, order_[i], h.triangle};
                     found = true;
@@ -568,12 +591,12 @@ bool InstancedBvh::traverse(const Ray& ray, InstanceHit* hit, std::uint32_t slic
     return found;
 }
 
-bool InstancedBvh::intersect(const Ray& ray, InstanceHit& hit, std::uint32_t slice) const {
-    return traverse<false>(ray, &hit, slice);
+bool InstancedBvh::intersect(const Ray& ray, InstanceHit& hit, std::uint32_t slice, const InstanceFilter* filter) const {
+    return traverse<false>(ray, &hit, slice, filter);
 }
 
-bool InstancedBvh::occluded(const Ray& ray, std::uint32_t slice) const {
-    return traverse<true>(ray, nullptr, slice);
+bool InstancedBvh::occluded(const Ray& ray, std::uint32_t slice, const InstanceFilter* filter) const {
+    return traverse<true>(ray, nullptr, slice, filter);
 }
 
 std::array<glm::vec3, 3> InstancedBvh::corners(std::uint32_t instance, std::uint32_t triangle) const {

@@ -27,13 +27,21 @@ struct Hit {
     std::uint32_t triangle = 0;
 };
 
+// Decides whether a triangle the ray meets counts (cut-out and see-through surfaces): `id` is the
+// triangle's number as given to the Bvh, u and v where on it the ray meets it.
+struct HitFilter {
+    bool (*accept)(const void* context, std::uint32_t id, float u, float v);
+    const void* context;
+};
+
 class Bvh {
 public:
     // `positions` holds three corners per triangle.
     explicit Bvh(std::vector<glm::vec3> positions);
 
-    bool intersect(const Ray& ray, Hit& hit) const;  // closest hit
-    bool occluded(const Ray& ray) const;              // any hit before t_max
+    // Closest hit, and any hit before t_max; with a filter, only triangles it accepts.
+    bool intersect(const Ray& ray, Hit& hit, const HitFilter* filter = nullptr) const;
+    bool occluded(const Ray& ray, const HitFilter* filter = nullptr) const;
     // The triangles whose box meets the box lo..hi, in increasing order.
     void overlapping(const glm::vec3& lo, const glm::vec3& hi, std::vector<std::uint32_t>& out) const;
     std::size_t triangle_count() const { return positions_.size() / 3; }
@@ -66,7 +74,7 @@ private:
 
     std::uint32_t build(std::uint32_t begin, std::uint32_t end, int depth);
     template <bool AnyHit>
-    bool traverse(const Ray& ray, Hit* hit) const;
+    bool traverse(const Ray& ray, Hit* hit, const HitFilter* filter) const;
 
     std::vector<glm::vec3> positions_;
     std::vector<std::uint32_t> order_;   // while building: triangle numbers, partitioned into leaves
@@ -100,6 +108,12 @@ struct InstanceHit {
     std::uint32_t triangle = 0;  // in the instance's mesh
 };
 
+// As HitFilter, for placed meshes: `instance` is the instance's number, `triangle` in its mesh.
+struct InstanceFilter {
+    bool (*accept)(const void* context, std::uint32_t instance, std::uint32_t triangle, float u, float v);
+    const void* context;
+};
+
 // Ray hits against many placed meshes. Meshes placed once (most objects) are copied into the world
 // and indexed together, which is fastest to trace. Meshes placed many times (scattered trees, rocks),
 // and very large ones, are indexed once in their own space and a tree over the placed boxes finds
@@ -109,9 +123,10 @@ class InstancedBvh {
 public:
     explicit InstancedBvh(std::vector<Instance> instances);
 
-    // Closest hit and any hit before t_max, among the instances without a slice and those of `slice`.
-    bool intersect(const Ray& ray, InstanceHit& hit, std::uint32_t slice = kEverySlice) const;
-    bool occluded(const Ray& ray, std::uint32_t slice = kEverySlice) const;
+    // Closest hit and any hit before t_max, among the instances without a slice and those of `slice`;
+    // with a filter, only triangles it accepts.
+    bool intersect(const Ray& ray, InstanceHit& hit, std::uint32_t slice = kEverySlice, const InstanceFilter* filter = nullptr) const;
+    bool occluded(const Ray& ray, std::uint32_t slice = kEverySlice, const InstanceFilter* filter = nullptr) const;
     std::size_t triangle_count() const { return triangle_count_; }
     std::size_t instance_count() const { return entries_.size(); }
     // The instance as given, except that a flattened one (scaled to zero along an axis) has its
@@ -137,7 +152,7 @@ private:
 
     std::uint32_t build(std::uint32_t begin, std::uint32_t end, int depth);
     template <bool AnyHit>
-    bool traverse(const Ray& ray, InstanceHit* hit, std::uint32_t slice) const;
+    bool traverse(const Ray& ray, InstanceHit* hit, std::uint32_t slice, const InstanceFilter* filter) const;
 
     std::vector<Entry> entries_;
     std::unique_ptr<Bvh> world_;                  // the meshes copied into the world
