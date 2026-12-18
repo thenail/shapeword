@@ -277,11 +277,25 @@ Transform posed_transform(const Scene& scene, const Object& object, float time) 
     return object.animation.empty() ? object.transform : own_pose(object, time);
 }
 
+std::vector<float> shape_values_at(const Object& object, float time) {
+    std::vector<float> values(object.shapes ? object.shapes->keys.size() : 0, 0.0f);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const std::string& name = object.shapes->keys[i].name;
+        float v = i < object.shape_values.size() ? object.shape_values[i] : 0.0f;
+        if (!object.animation.plays.empty()) v = played_shape(name, v, object.animation.plays, time);
+        const auto keys = object.animation.shapes.find(name);
+        if (keys != object.animation.shapes.end()) v = sample(keys->second, time, glm::vec3(v)).x;
+        values[i] = v;
+    }
+    return values;
+}
+
 Scene posed(const Scene& scene, float time) {
     Scene result = scene;
     bool tracking = false;
     for (Object& o : result.objects_for_update()) {
         if (o.animation.empty()) continue;
+        if (o.shapes) o.shape_values = shape_values_at(o, time);
         o.transform = own_pose(o, time);
         tracking = tracking || o.animation.track != 0;
     }
@@ -299,7 +313,7 @@ Scene posed(const Scene& scene, float time) {
 
 std::size_t update_skins(Scene& scene) {
     bool any = false;
-    for (const Object& o : scene.objects()) any = any || o.skin.bound() || o.skinned;
+    for (const Object& o : scene.objects()) any = any || o.skin.bound() || o.skinned || o.shapes;
     if (!any) return 0;
     const std::vector<glm::mat4> world = scene.world_matrices();
     std::unordered_map<ObjectId, std::size_t> index;
@@ -308,36 +322,46 @@ std::size_t update_skins(Scene& scene) {
     std::vector<Object>& objects = scene.objects_for_update();
     for (std::size_t i = 0; i < objects.size(); ++i) {
         Object& o = objects[i];
-        if (!o.skin.bound()) {
+        const auto clear = [&] {
             o.skinned.reset();
             o.skinned_for.clear();
-            continue;
-        }
+            o.shaped_for.clear();
+        };
+        const bool shaping = o.shapes_fit() && shapes_move(*o.shapes, o.shape_values);
+        // The bones, if they can bend it.
         const std::shared_ptr<const SkinWeights>& weights = o.skin.weights;
-        if (!weights || !o.unskinned_mesh() || weights->base != o.unskinned_mesh()) {
-            o.skinned.reset();
-            o.skinned_for.clear();
-            continue;
-        }
-        std::vector<glm::mat4> placement{world[i]};
-        bool missing = false;
-        for (const ObjectId bone : o.skin.bones) {
-            const auto it = index.find(bone);
-            if (it == index.end()) {
-                missing = true;
-                break;
+        bool bending = o.skin.bound() && weights && o.unskinned_mesh() && weights->base == o.unskinned_mesh();
+        std::vector<glm::mat4> placement;
+        if (bending) {
+            placement.push_back(world[i]);
+            for (const ObjectId bone : o.skin.bones) {
+                const auto it = index.find(bone);
+                if (it == index.end()) {
+                    bending = false;
+                    break;
+                }
+                placement.push_back(world[it->second]);
             }
-            placement.push_back(world[it->second]);
+            if (!bending) placement.clear();
         }
-        if (missing) {
-            o.skinned.reset();
-            o.skinned_for.clear();
+        if (!shaping && !bending) {
+            clear();
             continue;
         }
-        if (o.skinned && placement == o.skinned_for) continue;
-        const std::vector<glm::mat4> bones(placement.begin() + 1, placement.end());
-        o.skinned = std::make_shared<const Mesh>(skinned(*weights->base, *weights, skin_matrices(o.skin, world[i], bones)));
+        std::vector<float> values = shaping ? o.shape_values : std::vector<float>{};
+        if (o.skinned && placement == o.skinned_for && values == o.shaped_for) continue;
+        if (shaping && bending) {
+            const std::vector<glm::mat4> bones(placement.begin() + 1, placement.end());
+            o.skinned = std::make_shared<const Mesh>(
+                skinned(shaped(*o.unskinned_mesh(), *o.shapes, values), *weights, skin_matrices(o.skin, world[i], bones)));
+        } else if (bending) {
+            const std::vector<glm::mat4> bones(placement.begin() + 1, placement.end());
+            o.skinned = std::make_shared<const Mesh>(skinned(*weights->base, *weights, skin_matrices(o.skin, world[i], bones)));
+        } else {
+            o.skinned = std::make_shared<const Mesh>(shaped(*o.unskinned_mesh(), *o.shapes, values));
+        }
         o.skinned_for = std::move(placement);
+        o.shaped_for = std::move(values);
         ++bent;
     }
     return bent;

@@ -37,6 +37,8 @@ struct ImportedObject {
     std::size_t parent = SIZE_MAX;  // index into ImportResult::objects (always an earlier one), or none
     Material material;
     ImportedSkin skin;
+    std::shared_ptr<const ShapeKeys> shapes;  // the morph targets, if it has any
+    std::vector<float> shape_values;          // their weights at rest
 };
 
 // One of the file's animations: keys for the objects it moves, relative to their parents like

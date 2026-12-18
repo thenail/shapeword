@@ -35,6 +35,8 @@ constexpr std::uint32_t kChunkJson = 0x4E4F534A;
 constexpr std::uint32_t kChunkBin = 0x004E4942;
 constexpr int kMaxNodeDepth = 64;
 constexpr std::size_t kMaxSkinBones = 1000;
+constexpr std::size_t kMaxTargets = 1000;                  // morph targets per primitive
+constexpr std::size_t kMaxTargetVertices = 16'000'000;   // vertices of all the morph targets together
 constexpr std::size_t kMaxKeys = 4'000'000;  // read from the file, and made by sampling
 constexpr float kSampleRate = 30.0f;          // samples per second, at least, where the file interpolates
 constexpr float kMaxTurnPerSample = 2.0f;     // degrees, at most, between samples where the file interpolates
@@ -227,11 +229,11 @@ private:
         return {b.data() + offset, length, size_field(v, "byteStride", 0)};
     }
 
-    // Reads an accessor as `components` values per element, converted to float or uint32.
+    // Reads an accessor as `components` values per element, converted to float or uint32. Sparse
+    // accessors (a few elements replaced, over zeros or over a buffer view) are filled in.
     template <typename Out>
     std::vector<Out> read_accessor(std::size_t index, int components, const std::set<int>& allowed_types) {
         const json& a = element(doc_, "accessors", index);
-        if (a.contains("sparse")) bad("sparse accessors are not supported");
         const int type = static_cast<int>(size_field(a, "componentType", 0));
         if (!allowed_types.count(type)) bad("accessor " + std::to_string(index) + " has an unsupported component type " + std::to_string(type));
         const std::string shape = a.value("type", "");
@@ -241,37 +243,24 @@ private:
         if (count > max_vertices_ * 6) bad("accessor " + std::to_string(index) + " is too large");
         const std::uint64_t component_size = type == 5126 || type == 5125 ? 4 : type == 5123 || type == 5122 ? 2 : 1;
         const std::uint64_t element_size = component_size * static_cast<std::uint64_t>(components);
-        std::vector<Out> out;
-        if (count == 0) return out;
-        if (!a.contains("bufferView")) bad("accessor " + std::to_string(index) + " has no data");
-        const View v = view(index_field(a, "bufferView"));
-        const std::uint64_t offset = size_field(a, "byteOffset", 0);
-        const std::uint64_t stride = v.stride ? v.stride : element_size;
-        if (stride < element_size || stride > (components == 16 ? 64u : 252u)) bad("accessor " + std::to_string(index) + " has an invalid stride");
-        // count is capped above and stride at 252, so this cannot overflow.
-        if (offset > v.length || offset + (count - 1) * stride + element_size > v.length) {
-            bad("accessor " + std::to_string(index) + " runs past its bufferView");
-        }
-        out.reserve(static_cast<std::size_t>(count * static_cast<std::uint64_t>(components)));
         // Normalized integers (texture coordinates, weights, rotations) map to 0..1, or -1..1 if signed.
         const bool normalized = std::is_floating_point_v<Out> && a.value("normalized", false) && type != 5126;
         const float unit = type == 5123 ? 65535.0f : type == 5122 ? 32767.0f : type == 5120 ? 127.0f : 255.0f;
-        for (std::uint64_t i = 0; i < count; ++i) {
-            const std::uint8_t* p = v.data + offset + i * stride;
+        const auto decode = [&](const std::uint8_t* p, Out* to) {
             for (int c = 0; c < components; ++c) {
                 const std::uint8_t* q = p + static_cast<std::uint64_t>(c) * component_size;
                 if (type == 5126) {
                     float f;
                     std::memcpy(&f, q, 4);
-                    out.push_back(static_cast<Out>(f));
+                    to[c] = static_cast<Out>(f);
                 } else if (type == 5125) {
                     std::uint32_t u;
                     std::memcpy(&u, q, 4);
-                    out.push_back(static_cast<Out>(u));
+                    to[c] = static_cast<Out>(u);
                 } else if (type == 5123) {
                     std::uint16_t u;
                     std::memcpy(&u, q, 2);
-                    out.push_back(normalized ? static_cast<Out>(static_cast<float>(u) / unit) : static_cast<Out>(u));
+                    to[c] = normalized ? static_cast<Out>(static_cast<float>(u) / unit) : static_cast<Out>(u);
                 } else if (type == 5122 || type == 5120) {  // signed: only read as normalized floats
                     std::int16_t i16 = 0;
                     if (type == 5122) {
@@ -279,10 +268,65 @@ private:
                     } else {
                         i16 = static_cast<std::int8_t>(*q);
                     }
-                    out.push_back(static_cast<Out>(std::max(static_cast<float>(i16) / unit, -1.0f)));
+                    to[c] = static_cast<Out>(std::max(static_cast<float>(i16) / unit, -1.0f));
                 } else {
-                    out.push_back(normalized ? static_cast<Out>(static_cast<float>(*q) / unit) : static_cast<Out>(*q));
+                    to[c] = normalized ? static_cast<Out>(static_cast<float>(*q) / unit) : static_cast<Out>(*q);
                 }
+            }
+        };
+        std::vector<Out> out;
+        if (count == 0) return out;
+        if (a.contains("bufferView")) {
+            const View v = view(index_field(a, "bufferView"));
+            const std::uint64_t offset = size_field(a, "byteOffset", 0);
+            const std::uint64_t stride = v.stride ? v.stride : element_size;
+            if (stride < element_size || stride > (components == 16 ? 64u : 252u)) bad("accessor " + std::to_string(index) + " has an invalid stride");
+            // count is capped above and stride at 252, so this cannot overflow.
+            if (offset > v.length || offset + (count - 1) * stride + element_size > v.length) {
+                bad("accessor " + std::to_string(index) + " runs past its bufferView");
+            }
+            out.resize(static_cast<std::size_t>(count * static_cast<std::uint64_t>(components)));
+            for (std::uint64_t i = 0; i < count; ++i) decode(v.data + offset + i * stride, out.data() + i * static_cast<std::uint64_t>(components));
+        } else if (a.contains("sparse")) {
+            out.assign(static_cast<std::size_t>(count * static_cast<std::uint64_t>(components)), Out{});  // zeros
+        } else {
+            bad("accessor " + std::to_string(index) + " has no data");
+        }
+        if (a.contains("sparse")) {
+            const json& sparse = a.at("sparse");
+            if (!sparse.is_object()) bad("accessor " + std::to_string(index) + " has an invalid sparse part");
+            const std::uint64_t changed = size_field(sparse, "count", 0);
+            if (changed == 0 || changed > count) bad("accessor " + std::to_string(index) + " replaces more elements than it has");
+            if (!sparse.contains("indices") || !sparse.at("indices").is_object() || !sparse.contains("values") || !sparse.at("values").is_object()) {
+                bad("accessor " + std::to_string(index) + "'s sparse part needs indices and values");
+            }
+            const json& ij = sparse.at("indices");
+            const json& vj = sparse.at("values");
+            const int index_type = static_cast<int>(size_field(ij, "componentType", 0));
+            if (index_type != 5121 && index_type != 5123 && index_type != 5125) bad("accessor " + std::to_string(index) + " has invalid sparse indices");
+            const std::uint64_t index_size = index_type == 5125 ? 4 : index_type == 5123 ? 2 : 1;
+            const View iv = view(index_field(ij, "bufferView"));
+            const View vv = view(index_field(vj, "bufferView"));
+            const std::uint64_t io = size_field(ij, "byteOffset", 0), vo = size_field(vj, "byteOffset", 0);
+            if (io > iv.length || changed * index_size > iv.length - io || vo > vv.length || changed * element_size > vv.length - vo) {
+                bad("accessor " + std::to_string(index) + "'s sparse part runs past its bufferView");
+            }
+            std::uint64_t previous = 0;
+            for (std::uint64_t j = 0; j < changed; ++j) {
+                std::uint32_t at = 0;
+                const std::uint8_t* q = iv.data + io + j * index_size;
+                if (index_size == 4) {
+                    std::memcpy(&at, q, 4);
+                } else if (index_size == 2) {
+                    std::uint16_t u;
+                    std::memcpy(&u, q, 2);
+                    at = u;
+                } else {
+                    at = *q;
+                }
+                if (at >= count || (j > 0 && at <= previous)) bad("accessor " + std::to_string(index) + "'s sparse indices must increase and stay in range");
+                previous = at;
+                decode(vv.data + vo + j * element_size, out.data() + static_cast<std::uint64_t>(at) * static_cast<std::uint64_t>(components));
             }
         }
         return out;
@@ -434,6 +478,7 @@ private:
         Material material;
         std::shared_ptr<const SkinWeights> weights;  // JOINTS_n / WEIGHTS_n, if the primitive has them
         std::size_t max_joint = 0;                   // the highest joint index with any weight
+        std::shared_ptr<const ShapeKeys> shapes;     // its morph targets, if any
     };
 
     // The triangle lists of a glTF mesh, read once however many nodes use it: copies share them.
@@ -502,7 +547,8 @@ private:
                 }
             }
             const bool skinnable = attributes.contains("JOINTS_0") && attributes.contains("WEIGHTS_0");
-            if (!have_normals && (!out.uvs.empty() || skinnable)) {
+            const bool morphs = primitive.contains("targets");  // its vertices must stay as they are
+            if (!have_normals && (!out.uvs.empty() || skinnable || morphs)) {
                 // Smooth normals from the faces around each vertex, keeping the vertices (and uvs) as they are.
                 out.normals.assign(vertices, glm::vec3(0.0f));
                 for (std::size_t i = 0; i + 2 < out.indices.size(); i += 3) {
@@ -525,6 +571,7 @@ private:
             }
             item.mesh = std::make_shared<const Mesh>(std::move(out));
             if (skinnable) read_weights(attributes, item);
+            if (morphs) read_targets(mesh, primitive, item);
             list.push_back(std::move(item));
         }
         return primitives_.emplace(mesh_index, std::move(list)).first->second;
@@ -539,6 +586,10 @@ private:
             // keeps the node's place as its own: binding takes it into account.
             bool shared = place(object, primitive.mesh, world);
             if (!shared && skin != SIZE_MAX) shared = place(object, primitive.mesh, to_z_up_);  // weights need the file's vertices
+            if (primitive.shapes) {
+                object.shapes = shared ? primitive.shapes : reshaped(*primitive.shapes, *primitive.mesh, glm::mat3(world));
+                object.shape_values = rest_weights(element(doc_, "nodes", node), element(doc_, "meshes", mesh_index), primitive.shapes->keys.size());
+            }
             if (!shared) {
                 total_vertices_ += primitive.mesh->positions.size();  // a reshaped copy of its own
                 if (total_vertices_ > max_vertices_) {
@@ -548,6 +599,55 @@ private:
             meshes_.push_back({result_.objects.size(), node, skin, shared, &primitive});
             result_.objects.push_back(std::move(object));
         }
+    }
+
+    // A primitive's morph targets as shape keys, named after the mesh's extras.targetNames (the
+    // common convention; Blender writes it) or numbered.
+    void read_targets(const json& mesh, const json& primitive, Primitive& item) {
+        const json& targets = primitive.at("targets");
+        if (!targets.is_array() || targets.size() > kMaxTargets) bad("a primitive's morph targets must be a list of at most 1000");
+        const std::size_t vertices = item.mesh->positions.size();
+        const json names = mesh.contains("extras") && mesh.at("extras").is_object() ? mesh.at("extras").value("targetNames", json()) : json();
+        auto keys = std::make_shared<ShapeKeys>();
+        keys->vertices = vertices;
+        for (std::size_t t = 0; t < targets.size(); ++t) {
+            const json& target = targets[t];
+            if (!target.is_object()) bad("a morph target is not an object");
+            target_vertices_ += vertices;
+            if (target_vertices_ > kMaxTargetVertices) throw std::invalid_argument("the file's morph targets move more than 16 million vertices in all");
+            ShapeKey key;
+            std::string name = names.is_array() && t < names.size() && names[t].is_string() ? names[t].get<std::string>() : std::string();
+            if (name.empty() || name.size() > 200) name = "Key " + std::to_string(t + 1);
+            key.name = name;
+            for (int n = 1; keys->index_of(key.name) < keys->keys.size(); ++n) key.name = name + "." + std::to_string(n);
+            const auto read = [&](const char* attribute, std::vector<glm::vec3>& to) {
+                if (!target.contains(attribute)) return;
+                const std::vector<float> d = read_accessor<float>(index_field(target, attribute), 3, {5126, 5120, 5122});
+                if (d.size() != vertices * 3) bad(std::string("a morph target's ") + attribute + " does not have one value per vertex");
+                to.resize(vertices);
+                for (std::size_t v = 0; v < vertices; ++v) {
+                    to[v] = {d[3 * v], d[3 * v + 1], d[3 * v + 2]};
+                    if (!std::isfinite(to[v].x) || !std::isfinite(to[v].y) || !std::isfinite(to[v].z)) bad("a morph target has an invalid offset");
+                }
+            };
+            read("POSITION", key.offsets);
+            read("NORMAL", key.normal_offsets);
+            if (key.offsets.empty()) key.offsets.assign(vertices, glm::vec3(0.0f));  // only normals (or tangents) change
+            keys->keys.push_back(std::move(key));
+        }
+        if (!keys->keys.empty()) item.shapes = std::move(keys);
+    }
+
+    // The weights a mesh rests with: the node's, else the mesh's, else 0.
+    static std::vector<float> rest_weights(const json& node, const json& mesh, std::size_t count) {
+        for (const json* from : {&node, &mesh}) {
+            const json w = from->value("weights", json());
+            if (!w.is_array() || w.size() != count) continue;
+            std::vector<float> out;
+            for (const json& v : w) out.push_back(v.is_number() && std::isfinite(v.get<float>()) ? std::clamp(v.get<float>(), -10.0f, 10.0f) : 0.0f);
+            return out;
+        }
+        return std::vector<float>(count, 0.0f);
     }
 
     // The joints and weights of a primitive: up to two sets of four, of which the four strongest
@@ -642,8 +742,36 @@ private:
         }
     };
 
+    // Morph target weights: `width` (the targets) per key.
+    struct WeightChannel {
+        Channel::Kind kind = Channel::Linear;
+        std::size_t width = 0;
+        std::vector<float> times;
+        std::vector<float> values;  // per key: the weights, or for Cubic in-tangents, weights, out-tangents
+
+        float get(std::size_t key, int part, std::size_t target) const {
+            return values[(key * (kind == Channel::Cubic ? 3u : 1u) + static_cast<std::size_t>(part)) * width + target];
+        }
+        float at(float time, std::size_t target) const {
+            const int part = kind == Channel::Cubic ? 1 : 0;
+            if (time <= times.front()) return get(0, part, target);
+            if (time >= times.back()) return get(times.size() - 1, part, target);
+            const std::size_t k = static_cast<std::size_t>(std::upper_bound(times.begin(), times.end(), time) - times.begin()) - 1;
+            const float dt = times[k + 1] - times[k];
+            const float u = dt > 0.0f ? (time - times[k]) / dt : 0.0f;
+            if (kind == Channel::Step) return get(k, 0, target);
+            if (kind == Channel::Cubic) {
+                const float u2 = u * u, u3 = u2 * u;
+                return (2 * u3 - 3 * u2 + 1) * get(k, 1, target) + (u3 - 2 * u2 + u) * dt * get(k, 2, target) +
+                       (-2 * u3 + 3 * u2) * get(k + 1, 1, target) + (u3 - u2) * dt * get(k + 1, 0, target);
+            }
+            return get(k, 0, target) + (get(k + 1, 0, target) - get(k, 0, target)) * u;
+        }
+    };
+
     struct NodeChannels {
         std::optional<Channel> translation, rotation, scale;
+        std::optional<WeightChannel> weights;
     };
 
     // Every animation of the file becomes a clip; `animation_choice_` picks the one to play.
@@ -699,7 +827,39 @@ private:
             if (!target.is_object() || !target.contains("node")) continue;
             const std::string path = target.value("path", "");
             if (path == "weights") {
-                warn_once("morph target (shape key) animation is not imported");
+                const std::size_t node = index_field(target, "node");
+                const json& n = element(doc_, "nodes", node);
+                std::size_t width = 0;
+                if (n.contains("mesh")) {
+                    for (const Primitive& p : primitives(index_field(n, "mesh"))) width = std::max(width, p.shapes ? p.shapes->keys.size() : 0);
+                }
+                if (width == 0) {
+                    warn_once("skipped weight animation of a node whose mesh has no morph targets");
+                    continue;
+                }
+                const json& sampler = element(animation, "samplers", index_field(channel, "sampler"));
+                WeightChannel c;
+                c.width = width;
+                const std::string interpolation = sampler.value("interpolation", "LINEAR");
+                c.kind = interpolation == "STEP" ? Channel::Step : interpolation == "CUBICSPLINE" ? Channel::Cubic : Channel::Linear;
+                c.times = read_accessor<float>(index_field(sampler, "input"), 1, {5126});
+                c.values = read_accessor<float>(index_field(sampler, "output"), 1, {5126, 5120, 5121, 5122, 5123});
+                if (c.times.empty()) bad("an animation sampler has no keys");
+                for (std::size_t k = 0; k < c.times.size(); ++k) {
+                    if (!std::isfinite(c.times[k]) || c.times[k] < 0.0f || c.times[k] > 3600.0f || (k > 0 && c.times[k] < c.times[k - 1])) {
+                        bad("an animation's key times must be increasing numbers of seconds, up to an hour");
+                    }
+                }
+                if (c.values.size() != c.times.size() * width * (c.kind == Channel::Cubic ? 3u : 1u)) {
+                    bad("a weights sampler's values do not match its key times and the mesh's morph targets");
+                }
+                for (float v : c.values) {
+                    if (!std::isfinite(v)) bad("an animation value is not a finite number");
+                }
+                keys += c.times.size();
+                if (keys > kMaxKeys) throw std::invalid_argument("the animation has more than " + std::to_string(kMaxKeys) + " keys");
+                length = std::max(length, c.times.back());
+                channels_[node].weights = std::move(c);
                 continue;
             }
             if (path != "translation" && path != "rotation" && path != "scale") {
@@ -1056,6 +1216,36 @@ private:
             });
         }
         if (sheared) warn_once("objects whose placement has shear are moved, but not turned or scaled, by the animation");
+
+        // Morph target weights: at the file's keys and at least 30 times a second between them.
+        for (const MeshUse& use : meshes_) {
+            const ImportedObject& object = result_.objects[use.object];
+            const auto it = channels_.find(use.node);
+            if (!object.shapes || it == channels_.end() || !it->second.weights) continue;
+            const WeightChannel& c = *it->second.weights;
+            std::vector<float> times{c.times.front()};
+            for (std::size_t i = 1; i < c.times.size(); ++i) {
+                const float gap = c.times[i] - c.times[i - 1];
+                const auto steps = c.kind == Channel::Step ? 1u : static_cast<std::size_t>(std::max(1.0f, std::ceil(gap * kSampleRate - 1e-3f)));
+                if (keys + times.size() + steps > kMaxKeys) too_long();
+                for (std::size_t k = 1; k < steps; ++k) times.push_back(c.times[i - 1] + gap * static_cast<float>(k) / static_cast<float>(steps));
+                times.push_back(c.times[i]);
+            }
+            ClipTrack weights;
+            const Interpolation interpolation = c.kind == Channel::Step ? Interpolation::Step : Interpolation::Linear;
+            for (std::size_t t = 0; t < object.shapes->keys.size() && t < c.width; ++t) {
+                std::vector<glm::vec3> values;
+                for (const float time : times) values.emplace_back(c.at(time, t), 0.0f, 0.0f);
+                keys += add_keys(weights.shapes[object.shapes->keys[t].name], times, values, interpolation, 1e-4f, false);
+            }
+            if (keys > kMaxKeys) too_long();
+            const auto track = std::find_if(clip.tracks.begin(), clip.tracks.end(), [&](const auto& e) { return e.first == use.object; });
+            if (track != clip.tracks.end()) {
+                track->second.shapes = std::move(weights.shapes);
+            } else {
+                clip.tracks.emplace_back(use.object, std::move(weights));
+            }
+        }
     }
 
     // Of the Euler angles that give this rotation, those closest to `previous` (no 360-degree jumps).
@@ -1110,6 +1300,25 @@ private:
     // Splits the world matrix into location / rotation / scale when it is a plain TRS, sharing the
     // mesh; otherwise (shear) bakes the linear part into a copy and keeps only the location.
     // Returns whether the mesh is shared.
+    // Shape keys for a mesh baked through `linear` (a placement with shear): offsets move with it,
+    // and normal offsets so that each shaped normal turns as the mesh's normals do.
+    static std::shared_ptr<const ShapeKeys> reshaped(const ShapeKeys& keys, const Mesh& mesh, const glm::mat3& linear) {
+        auto out = std::make_shared<ShapeKeys>(keys);
+        const glm::mat3 normal_matrix = glm::transpose(glm::inverse(linear));
+        const auto turned = [&](const glm::vec3& n) {
+            const glm::vec3 m = normal_matrix * n;
+            const float length = glm::length(m);
+            return length > 1e-20f ? m / length : glm::vec3(0.0f);
+        };
+        for (ShapeKey& key : out->keys) {
+            for (glm::vec3& d : key.offsets) d = linear * d;
+            for (std::size_t v = 0; v < key.normal_offsets.size() && v < mesh.normals.size(); ++v) {
+                key.normal_offsets[v] = turned(mesh.normals[v] + key.normal_offsets[v]) - turned(mesh.normals[v]);
+            }
+        }
+        return out;
+    }
+
     static bool place(ImportedObject& object, const std::shared_ptr<const Mesh>& mesh, const glm::mat4& world) {
         const glm::vec3 translation(world[3]);
         const glm::mat3 linear(world);
@@ -1174,6 +1383,7 @@ private:
     BufferLoader load_buffer_;
     std::size_t max_vertices_;
     std::size_t total_vertices_ = 0;
+    std::size_t target_vertices_ = 0;  // vertices of all morph targets
     ImportResult result_;
     std::map<std::size_t, std::shared_ptr<const Image>> images_;  // decoded textures by image index
     std::map<std::size_t, std::vector<Primitive>> primitives_;    // read meshes by mesh index

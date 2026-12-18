@@ -11,6 +11,7 @@
 #include "shapeword/core/animation.hpp"
 #include "shapeword/core/mesh.hpp"
 #include "shapeword/core/modifier.hpp"
+#include "shapeword/core/shape_keys.hpp"
 #include "shapeword/core/skin.hpp"
 #include "shapeword/core/transform.hpp"
 
@@ -188,16 +189,27 @@ struct Object {
     std::string evaluation_key;
     std::vector<std::shared_ptr<const Mesh>> evaluation_inputs;
 
-    // Bones the shape bends with, applied after the modifiers. `skinned` is the bent shape, kept
-    // up to date with the bones by ops::evaluate_modifiers (and by posed() for animated bones);
-    // `skinned_for` records the bone placements it was made for.
+    // Shape keys over the shape after the modifiers, and the weight of each (its rest pose; keys
+    // in `animation.shapes` and clips change it over time).
+    std::shared_ptr<const ShapeKeys> shapes;
+    std::vector<float> shape_values;
+
+    // Bones the shape bends with, applied after the modifiers and the shape keys. `skinned` is the
+    // shape moved by its shape keys and bent by its bones, kept up to date by
+    // ops::evaluate_modifiers (and by posed() for animation); `skinned_for` and `shaped_for` record
+    // the bone placements and the weights it was made for.
     Skin skin;
     std::shared_ptr<const Mesh> skinned;
     std::vector<glm::mat4> skinned_for;
+    std::vector<float> shaped_for;
 
-    // The shape before the bones bend it: the evaluated mesh if there is one.
+    // Whether the shape keys fit the shape they are for.
+    bool shapes_fit() const { return shapes && unskinned_mesh() && shapes->fits(*unskinned_mesh()); }
+
+    // The shape before the shape keys and bones move it: the evaluated mesh if there is one.
     const std::shared_ptr<const Mesh>& unskinned_mesh() const { return evaluated ? evaluated : mesh; }
-    // The geometry to show and export: bent by its bones, else the evaluated mesh, else its own.
+    // The geometry to show and export: moved by its shape keys and bent by its bones, else the
+    // evaluated mesh, else its own.
     const std::shared_ptr<const Mesh>& shown_mesh() const { return skinned ? skinned : evaluated ? evaluated : mesh; }
 };
 
@@ -294,13 +306,17 @@ std::size_t play_clip(Scene& scene, std::string_view name, const ClipPlay& setti
 // One object's transform (relative to its parent) at `time`: its keys, its path and its tracking.
 Transform posed_transform(const Scene& scene, const Object& object, float time);
 
+// The weights of an object's shape keys at `time` (one per key): its own keys over its clips over
+// the weights it rests with.
+std::vector<float> shape_values_at(const Object& object, float time);
+
 // A copy of the scene with every animated object moved to where it is at `time` (seconds), and
 // skinned meshes bent by their bones there. Returns a plain copy when nothing is animated. Meshes
 // are shared, so this is cheap.
 Scene posed(const Scene& scene, float time);
 
-// Bends each skinned mesh whose weights are ready to its bones' current placement, skipping those
-// already bent for it. Returns the number bent.
+// Moves each mesh by its shape keys' weights and bends each skinned mesh whose weights are ready to
+// its bones' current placement, skipping those already made for them. Returns the number made.
 std::size_t update_skins(Scene& scene);
 
 }  // namespace shapeword

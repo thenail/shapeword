@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Shapeword
-    VERSION 1.20.0
+    VERSION 1.21.0
     DESCRIPTION "AI-driven 3D modeling core with a minimal viewer"
     LANGUAGES C CXX)
 

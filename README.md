@@ -33,7 +33,7 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 ## What it can do
 
-**Status: 1.20.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows), bones with automatic skinning and posing, rigged and animated glTF import, animation clips (loop, sequence, blend),
+**Status: 1.21.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows), bones with automatic skinning and posing, rigged and animated glTF import, animation clips (loop, sequence, blend), shape keys,
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
 bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
@@ -49,7 +49,7 @@ and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.20.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.21.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -147,6 +147,8 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `pose_bones` | Turns bones by degrees from rest, or lets a chain reach for a point or object (an arm, a leg, a tail), as a still pose or keyed at a time |
 | `create_clip` | Makes a named clip from keyframes (a walk cycle, a wave) to play any number of times; reports how fast a walk or run moves over the ground |
 | `play_clip` | Plays a clip on the timeline: repeated or looped until a time, at a speed, blended in from what played before; `pace_path` fits a walk to the path its character follows so the feet do not slide |
+| `create_shape_key` | Gives a mesh a shape key (a smile, a bulge, a squash): from its deformers, from another mesh with the same vertices, or by pulling the surface around a point |
+| `set_shape_key` | Sets how much of each shape key shows, now or keyed at a time, so faces talk and blobs breathe; clips and glTF carry them |
 | `set_time` | Moves the scene to a moment of its animation |
 | `rename_object` | Renames an object |
 | `duplicate_object` | Copies an object, optionally placing the copy |
@@ -307,6 +309,27 @@ its walk at its own speed drifts 0.29 m/s.
 Imported glTF files bring every animation in as a clip. Export writes the timeline as the first
 animation and each clip as a named one after it, which Blender imports as actions; scene files keep
 the clips and their plays, and the viewer plays them.
+
+## Shape keys
+
+A shape key is another shape of the same mesh: a smile on a face, a squashed ball, a bulge in a
+pipe. Each has a weight: 0 is the mesh as it is, 1 the whole shape, 0.5 halfway, and weights add, so
+a smile and a blink show together. `create_shape_key` makes one from the object's deformers (a twist,
+bend, taper or displace becomes a key, and the modifier is set to do nothing, so the object looks the
+same with the key at 1), from another object with the same number of vertices (Blender's Join as
+Shapes), or with `pull`: the surface around a point moves by an offset, fading smoothly to nothing at
+a radius, for a nose, a cheek or a knot in a rope. `set_shape_key` sets weights, or keys them at a
+time, which `create_clip` takes into clips with the rest of the motion.
+
+Keys are made on the mesh after its modifiers and before its skin, so a character's mouth opens and
+then its head turns with the bones, as in Blender. A modifier change that alters the vertex count
+(more subdivision) stops the keys fitting; `get_scene` says so, and they do nothing until the count
+is back. Scene files and the viewer keep them. glTF morph targets come in as shape keys (with their
+names from `extras.targetNames`, sparse targets and STEP, LINEAR or CUBICSPLINE weight animation), and
+export writes them back, with the weights keyed. On the Khronos morph samples (AnimatedMorphCube,
+MorphStressTest, MorphPrimitivesTest, SimpleMorph), the imported mesh matches the glTF specification's
+own result to 0.000 mm at every time tried, and the same files exported by Shapeword and read by
+Blender stay within 0.001 mm.
 
 ## Collections
 
@@ -640,7 +663,7 @@ both levels are 4-wide trees whose boxes are tested four at a time with SSE.
 (through bpy, timing the evaluated result); see [bench/README.md](bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.20 | Blender 5.2 |
+| Work | Shapeword 1.21 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -658,6 +681,7 @@ to five runs on one desktop CPU:
 | Bend all 16 joints and evaluate the bent mesh | 2 ms | 0.8 ms |
 | Import a rigged capsule (32k vertices, 16 bones, 2 s of keys) from glTF | 27 ms | 0.19 s |
 | Loop a rig's animation 4 times, then 4 more at double speed blended in, baked to glTF | 25 ms | 0.58 s |
+| Import a 32k-vertex ball with 8 shape keys and their keyed weights (glTF) | 73 ms | 0.15 s |
 
 The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
 Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier
@@ -797,6 +821,10 @@ packaging      install.ps1, the per-user installer packed into the ZIP; the icon
     named clips (NLA strips without the editor), every glTF animation imported as a clip and clips
     exported as named animations, and walks paced to their path from the ground speed measured on the
     mesh, so feet stay planted *(done)*
+35. **Shape keys**: `create_shape_key` from deformers, another mesh or a pull around a
+    point, `set_shape_key` weights set or keyed, played in clips, applied before the skin, kept in scene
+    files and the viewer, and glTF morph targets in and out (sparse, CUBICSPLINE) matching the spec to
+    0.000 mm *(done)*
 
 ## License
 

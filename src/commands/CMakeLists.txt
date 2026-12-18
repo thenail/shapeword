@@ -11,6 +11,7 @@ add_library(shapeword_commands
     src/modifier_commands.cpp
     src/rig_commands.cpp
     src/clip_commands.cpp
+    src/shape_commands.cpp
     src/scene_commands.cpp)
 add_library(shapeword::commands ALIAS shapeword_commands)
 

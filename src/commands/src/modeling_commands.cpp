@@ -612,6 +612,8 @@ void register_modeling_commands(CommandProcessor& processor) {
                 object.bone = source.bone;
                 object.material = source.material;
                 object.transform = source.transform;
+                object.shapes = source.shapes;
+                object.shape_values = source.shape_values;
                 if (source.parent == SIZE_MAX) {
                     object.transform.translation = object.transform.translation * factor + offset;
                     object.transform.scale *= factor;

@@ -42,6 +42,7 @@ HOLES = [(tuple(0.9 * c for c in d), euler_to(d)) for d in ray_directions(40)]
 WORK = os.path.join(tempfile.gettempdir(), "shapeword_bench")
 RIG = os.path.join(WORK, "rig.glb")  # rig_import: written by the Shapeword run, read by both
 SEQUENCE = os.path.join(WORK, "sequence.glb")  # clip_sequence's result
+MORPH = os.path.join(WORK, "morph.glb")  # morph_import: written by the Shapeword run, read by both
 
 
 # 100 things for drop_pile: cubes and balls in a loose 5 x 5 x 4 block, turned every which way.
@@ -186,6 +187,21 @@ class Shapeword:
         self.tool("play_clip", clip="Animation", repeat=4)
         self.tool("play_clip", clip="Animation", repeat=4, speed=2, blend=0.3)
         return self.timed("export_gltf", path=SEQUENCE, overwrite=True), self.triangles("Body")
+
+    def morph_import(self):
+        """A smooth ball (about 32,000 vertices) with eight shape keys pulled out of it, their weights
+        keyed over two seconds, written as .glb (morph targets, shared with the Blender run) and imported."""
+        self.tool("create_primitive", shape="uv_sphere", name="Blob", segments=64, rings=32)
+        self.tool("add_modifier", name="Blob", type="subdivision", levels=2)
+        for i in range(8):
+            a = 2 * math.pi * i / 8
+            at = [math.cos(a), math.sin(a), 0.3 * math.sin(3 * a)]
+            self.tool("create_shape_key", name="Blob", key=f"Pull{i}", pull={"at": at, "radius": 0.6, "by": [0.4 * at[0], 0.4 * at[1], 0.2]})
+            self.tool("set_shape_key", name="Blob", values={f"Pull{i}": 0}, time=0)
+            self.tool("set_shape_key", name="Blob", values={f"Pull{i}": 1}, time=0.25 * (i + 1))
+        self.tool("export_gltf", path=MORPH, overwrite=True)
+        self.reset()
+        return self.timed("import_gltf", path=MORPH), self.triangles("Blob")
 
     def drop_pile(self):
         """100 cubes and balls dropped onto the ground and each other, five seconds at most."""
@@ -462,6 +478,16 @@ class Blender:
         bpy.ops.export_scene.gltf(filepath=os.path.join(WORK, "sequence_blender.glb"), export_format="GLB", export_animation_mode="SCENE")
         return time.perf_counter() - t, self.evaluated_triangles(body)
 
+    def morph_import(self):
+        """The file the Shapeword run wrote, through Blender's glTF importer (shape keys and their action)."""
+        if not os.path.exists(MORPH):
+            raise RuntimeError("run the Shapeword side first: it writes " + MORPH)
+        t = time.perf_counter()
+        self.bpy.ops.import_scene.gltf(filepath=MORPH)
+        dt = time.perf_counter() - t
+        body = next(o for o in self.bpy.context.scene.objects if o.type == "MESH")
+        return dt, self.evaluated_triangles(body)
+
     def drop_pile(self):
         """The same 100 things as rigid bodies (convex hulls, Blender's default) over 120 frames at 24 fps."""
         bpy = self.bpy
@@ -547,7 +573,7 @@ class Blender:
         return export + (time.perf_counter() - t), 0
 
 
-CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "skin_bind", "skin_pose", "rig_import", "clip_sequence", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
+CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "skin_bind", "skin_pose", "rig_import", "clip_sequence", "morph_import", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
          "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
 
 

@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.20.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.21.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -62,6 +62,8 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [pose_bones](#pose_bones)
 - [create_clip](#create_clip)
 - [play_clip](#play_clip)
+- [create_shape_key](#create_shape_key)
+- [set_shape_key](#set_shape_key)
 - [undo](#undo)
 - [redo](#redo)
 - [capture_view](#capture_view)
@@ -1039,6 +1041,34 @@ Play an animation clip (from create_clip or an imported glTF file) on the timeli
 | `speed` | number |  | Playback speed: 2 plays it twice as fast. Default 1. |
 | `start` | number (at least 0) |  | Seconds. Default: where the last play on the clip's objects ends (0 if none). |
 | `until` | number (at least 0) |  | Loop until this time (seconds) instead of giving 'repeat'. |
+
+## create_shape_key
+
+Give a mesh another shape it can blend into: a smile, a blink, a breath, a bulge, a dent, a door panel pushed in. Shape keys (Blender's name; glTF calls them morph targets) are offsets of the mesh's vertices, blended in by a weight (set_shape_key; 1 is the whole shape, 0.5 half, keys add up) that can be keyed and played in clips. Make one from deformer modifiers (from_modifiers: add a displace, bend, twist or taper modifier, then turn it into a key: the modifier is set to do nothing and the key, at weight 1, keeps the look), from another object with the same vertices (from_object: a duplicate reshaped with edit_faces move or scale, or any change that keeps the vertex count), or by pulling the surface near a point (pull: a soft bulge or dent, like Blender's proportional editing). Keys are made for the shape after the modifiers and before bones bend it, so they work on skinned characters too. delete: true removes a key.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `delete` | boolean |  | Remove the key 'key' instead, with its keyframes. |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `from_modifiers` | string[] |  | Deformer modifiers (bend, twist, taper, displace; by name, as get_scene lists them) whose change becomes the key; they stay, set to do nothing. |
+| `from_object` | string |  | Another mesh with the same number of vertices: its shape (in its own space, as Blender's Join as Shapes) is the key. |
+| `key` | string | yes | The shape key's name, e.g. "Smile". An existing key of that name is replaced. |
+| `name` | string | yes | The mesh. |
+| `pull` | object |  | Move the surface near a point: vertices at 'at' move by 'by', those further away less, those beyond 'radius' not at all. |
+| `value` | number (-10 to 10) |  | The key's weight to start with. Default 1 from_modifiers (the object looks the same), else 0. |
+
+## set_shape_key
+
+Set how much of each shape key a mesh shows: 0 none, 1 the whole shape (a full smile), 0.5 half; keys add up, and values beyond 0..1 exaggerate or reverse a shape. With 'time' the weights are keyframed instead (like set_keyframe), to make a blink, lip sync or a breathing chest; such keys go into clips with create_clip. Without 'time' they are the weights the mesh rests with. remove_keys deletes the keyframes of those keys.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out` |  | With 'time': how the weights move to the next key. Default smooth. |
+| `name` | string | yes | The mesh. |
+| `remove_keys` | string[] |  | Delete the keyframes of these shape keys. |
+| `time` | number (at least 0) |  | Keyframe the weights at this time in seconds. |
+| `values` | object |  | Key name -> weight, e.g. {"Smile": 1, "Blink": 0}. |
 
 ## undo
 

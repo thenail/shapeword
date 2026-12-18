@@ -39,6 +39,9 @@ float Animation::end_time() const {
     for (const std::vector<Keyframe>* keys : {&location, &rotation, &scale}) {
         if (!keys->empty()) end = std::max(end, keys->back().time);
     }
+    for (const auto& [name, keys] : shapes) {
+        if (!keys.empty()) end = std::max(end, keys.back().time);
+    }
     if (has_path()) end = std::max(end, path.end);
     for (const ClipPlay& p : plays) end = std::max(end, p.end());
     return end;
@@ -162,6 +165,36 @@ Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& p
         previous_offset = offset;
         const float w = p.blend > 0.0f ? std::clamp((time - p.start) / p.blend, 0.0f, 1.0f) : 1.0f;
         result = first && w < 1.0f ? mix(rest, pose, w) : mix(result, pose, w);
+        first = false;
+    }
+    return result;
+}
+
+// Where in the clip a play is at `time`: seconds into its current pass.
+float play_local_time(const ClipPlay& p, float time) {
+    const float total = p.length * p.repeat;
+    const float u = std::clamp((time - p.start) * p.speed, 0.0f, total);
+    if (p.length <= 0.0f) return u;
+    float passes = std::floor(u / p.length);
+    float local = u - passes * p.length;
+    if (u >= total - 1e-6f && passes > 0.0f && local < 1e-5f) local = p.length;  // the very end of the last pass
+    return local;
+}
+
+float played_shape(const std::string& name, float rest, const std::vector<ClipPlay>& plays, float time) {
+    float result = rest;
+    bool first = true;
+    for (const ClipPlay& p : plays) {
+        if (!p.track) continue;
+        const auto channel = p.track->shapes.find(name);
+        if (channel == p.track->shapes.end() || channel->second.empty()) continue;
+        if (time < p.start) {
+            if (first) result = sample(channel->second, 0.0f, glm::vec3(rest)).x;  // hold the first pose
+            break;
+        }
+        const float pose = sample(channel->second, play_local_time(p, time), glm::vec3(result)).x;
+        const float w = p.blend > 0.0f ? std::clamp((time - p.start) / p.blend, 0.0f, 1.0f) : 1.0f;
+        result = result + (pose - result) * w;
         first = false;
     }
     return result;

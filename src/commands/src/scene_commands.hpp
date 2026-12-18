@@ -39,5 +39,6 @@ void register_rig_commands(CommandProcessor& processor);
 
 // Animation clips: create_clip, play_clip.
 void register_clip_commands(CommandProcessor& processor);
+void register_shape_commands(CommandProcessor& processor);
 
 }  // namespace shapeword::detail

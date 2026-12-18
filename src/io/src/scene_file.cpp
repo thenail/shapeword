@@ -45,6 +45,7 @@ struct LiveSceneReader::State {
     std::map<std::uint64_t, std::shared_ptr<const Mesh>> meshes;
     std::map<std::uint64_t, std::shared_ptr<const Image>> images;
     std::map<std::uint64_t, std::shared_ptr<const SkyImage>> skies;
+    std::map<std::uint64_t, std::shared_ptr<const ShapeKeys>> shapes;
 };
 
 namespace {
@@ -58,6 +59,7 @@ constexpr std::size_t kMaxClips = 10'000;
 constexpr std::size_t kMaxPlays = 10'000;
 constexpr std::size_t kMaxKeys = 1'000'000;  // per channel: imported motion capture can be long
 constexpr std::size_t kMaxPathPoints = 10'000;
+constexpr std::size_t kMaxShapeKeys = 1'000;  // per object
 constexpr std::size_t kMaxNameLength = 1024;
 
 // ---- writing ----
@@ -88,6 +90,14 @@ json matrix_json(const glm::mat4& m) {
         for (int r = 0; r < 4; ++r) list.push_back(m[c][r]);
     }
     return list;
+}
+
+json keys_json(const std::vector<Keyframe>& keys);
+
+json shape_channels_json(const ShapeChannels& channels) {
+    json out = json::object();
+    for (const auto& [name, keys] : channels) out[name] = keys_json(keys);
+    return out;
 }
 
 json keys_json(const std::vector<Keyframe>& keys) {
@@ -262,6 +272,19 @@ private:
     std::size_t size_;
 };
 
+std::vector<Keyframe> read_keys(const json& list, const char* channel);
+
+// Keyed shape key weights: {"Smile": [keys], ...}.
+ShapeChannels read_shape_channels(const json& channels) {
+    if (!channels.is_object() || channels.size() > kMaxShapeKeys) bad("keyed shape keys must be an object of at most 1000 lists");
+    ShapeChannels out;
+    for (const auto& [name, keys] : channels.items()) {
+        if (name.empty() || name.size() > 200) bad("a keyed shape key's name must be 1 to 200 characters");
+        out[name] = read_keys(keys, "shape key");
+    }
+    return out;
+}
+
 std::vector<Keyframe> read_keys(const json& list, const char* channel) {
     if (!list.is_array()) bad(std::string("animation '") + channel + "' must be a list");
     if (list.size() > kMaxKeys) bad(std::string("animation '") + channel + "' has too many keys");
@@ -310,7 +333,9 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         }
         // Live updates show modifier results; files keep the original mesh and its modifiers.
         // A skinned mesh is sent unbent with its weights, so the window can bend it as the bones move.
-        const std::shared_ptr<const Mesh>& stored = !live ? o.mesh : o.skin.bound() && o.skin.weights ? o.unskinned_mesh() : o.shown_mesh();
+        const std::shared_ptr<const Mesh>& stored = !live                                               ? o.mesh
+                                                    : (o.skin.bound() && o.skin.weights) || o.shapes_fit() ? o.unskinned_mesh()
+                                                                                                           : o.shown_mesh();
         if (stored) {
             auto it = mesh_index.find(stored.get());
             if (it == mesh_index.end()) {
@@ -389,6 +414,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         object["animation"] = {{"location", keys_json(o.animation.location)},
                                {"rotation", keys_json(o.animation.rotation)},
                                {"scale", keys_json(o.animation.scale)}};
+        if (!o.animation.shapes.empty()) object["animation"]["shapes"] = shape_channels_json(o.animation.shapes);
         if (!o.animation.plays.empty()) {
             json plays = json::array();
             for (const ClipPlay& play : o.animation.plays) {
@@ -436,6 +462,25 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                 object["skin"] = std::move(skin);
             }
         }
+        // Shape keys; a live update sends them unmoved (with the shape they are for) and the window
+        // moves them with their weights. Keys the reader has already are referred to by number.
+        if (o.shapes && !o.shapes->keys.empty() && (!live || (o.shapes_fit() && stored == o.unskinned_mesh()))) {
+            json values = json::array();
+            for (std::size_t k = 0; k < o.shapes->keys.size(); ++k) values.push_back(k < o.shape_values.size() ? o.shape_values[k] : 0.0f);
+            json shapes = {{"vertices", o.shapes->vertices}, {"values", std::move(values)}};
+            const auto [id, known] = live ? live->use(o.shapes) : std::pair<std::uint64_t, bool>{0, false};
+            if (live) shapes["id"] = id;
+            if (!known) {
+                json keys = json::array();
+                for (const ShapeKey& key : o.shapes->keys) {
+                    json kj = {{"name", key.name}, {"offsets", binary.add(key.offsets)}};
+                    if (!key.normal_offsets.empty()) kj["normal_offsets"] = binary.add(key.normal_offsets);
+                    keys.push_back(std::move(kj));
+                }
+                shapes["keys"] = std::move(keys);
+            }
+            object["shapes"] = std::move(shapes);
+        }
         objects.push_back(std::move(object));
     }
 
@@ -470,8 +515,10 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             for (const auto& [id, track] : clip.tracks) {
                 const auto it = object_index.find(id);
                 if (it == object_index.end() || !track) continue;  // an object since deleted
-                tracks.push_back({{"object", it->second}, {"location", keys_json(track->location)},
-                                  {"rotation", keys_json(track->rotation)}, {"scale", keys_json(track->scale)}});
+                json tj = {{"object", it->second}, {"location", keys_json(track->location)},
+                           {"rotation", keys_json(track->rotation)}, {"scale", keys_json(track->scale)}};
+                if (!track->shapes.empty()) tj["shapes"] = shape_channels_json(track->shapes);
+                tracks.push_back(std::move(tj));
             }
             clips.push_back({{"name", clip.name}, {"length", clip.length}, {"tracks", std::move(tracks)}});
         }
@@ -794,6 +841,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             path.orient = bool_field(p, "orient");
         }
         track_indices.push_back(a.contains("track") ? index_field(a.at("track"), object_list.size(), "tracked object") : SIZE_MAX);
+        if (a.contains("shapes")) o.animation.shapes = read_shape_channels(a.at("shapes"));  // added later: optional
         if (a.contains("plays")) {  // clips, added later: optional
             const json& plays = a.at("plays");
             if (!plays.is_array() || plays.size() > kMaxPlays) bad("an object's clip plays must be a list of at most 10000");
@@ -850,6 +898,56 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         }
         skin_indices.push_back(std::move(skin_bones));
 
+        if (j.contains("shapes")) {  // added later: optional
+            if (o.type != ObjectType::Mesh) bad("only meshes can have shape keys");
+            const json& sj = j.at("shapes");
+            std::shared_ptr<const ShapeKeys> shapes;
+            std::uint64_t id = 0;
+            if (live) {
+                const auto [n, known] = live_id(sj, live->shapes, next.shapes, "shape key set");
+                id = n;
+                if (!sj.contains("keys")) {
+                    if (!known) bad("shape keys refer to ones the reader does not have");
+                    shapes = known;
+                }
+            }
+            if (!shapes) {
+                auto made = std::make_shared<ShapeKeys>();
+                const json& vertices = field(sj, "vertices");
+                if (!vertices.is_number_unsigned() || vertices.get<std::uint64_t>() > 100'000'000) bad("shape keys must say how many vertices they are for");
+                made->vertices = static_cast<std::size_t>(vertices.get<std::uint64_t>());
+                const json& keys = field(sj, "keys");
+                if (!keys.is_array() || keys.empty() || keys.size() > kMaxShapeKeys) bad("an object must have 1 to 1000 shape keys");
+                for (const json& kj : keys) {
+                    ShapeKey key;
+                    key.name = string_field(kj, "name");
+                    if (key.name.empty() || key.name.size() > 200 || made->index_of(key.name) < made->keys.size()) {
+                        bad("shape keys must have different names of 1 to 200 characters");
+                    }
+                    key.offsets = binary.read<glm::vec3>(field(kj, "offsets"), "shape key offsets");
+                    if (kj.contains("normal_offsets")) key.normal_offsets = binary.read<glm::vec3>(kj.at("normal_offsets"), "shape key normals");
+                    if (key.offsets.size() != made->vertices || (!key.normal_offsets.empty() && key.normal_offsets.size() != made->vertices)) {
+                        bad("a shape key does not have one offset per vertex");
+                    }
+                    for (const std::vector<glm::vec3>* list : {&key.offsets, &key.normal_offsets}) {
+                        for (const glm::vec3& v : *list) {
+                            if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z) || std::abs(v.x) > 1e7f ||
+                                std::abs(v.y) > 1e7f || std::abs(v.z) > 1e7f) {
+                                bad("a shape key has an invalid offset");
+                            }
+                        }
+                    }
+                    made->keys.push_back(std::move(key));
+                }
+                shapes = std::move(made);
+            }
+            if (live) next.shapes[id] = shapes;
+            const json& values = field(sj, "values");
+            if (!values.is_array() || values.size() != shapes->keys.size()) bad("shape keys need one weight each");
+            for (const json& v : values) o.shape_values.push_back(number(v, "shape key weight", -10.0f, 10.0f));
+            o.shapes = std::move(shapes);
+        }
+
         parent_indices.push_back(j.contains("parent") ? index_field(j.at("parent"), object_list.size(), "parent") : SIZE_MAX);
         ids.push_back(scene.add(std::move(o)));
         tool_indices.push_back(std::move(tools));
@@ -888,6 +986,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                 track->location = read_keys(field(tj, "location"), "location");
                 track->rotation = read_keys(field(tj, "rotation"), "rotation");
                 track->scale = read_keys(field(tj, "scale"), "scale");
+                if (tj.contains("shapes")) track->shapes = read_shape_channels(tj.at("shapes"));
                 clip.tracks[ids[index_field(field(tj, "object"), ids.size(), "clip object")]] = std::move(track);
             }
             scene.add_clip(std::move(clip));

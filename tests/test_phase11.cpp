@@ -64,7 +64,10 @@ void test_deform_ops() {
     CHECK(unit_normals(bent) && bent.positions.size() > shifted.positions.size());  // refined along its length
     // The other way, and no bend at all.
     CHECK(test::approx(top_center(shifted, ops::bend(shifted, 2, 0, -90.0f)), glm::vec3(-radius, 0.0f, radius), 5e-3f));
-    CHECK(ops::bend(shifted, 2, 0, 0.0f).positions == shifted.positions);
+    // No bend keeps the shape but has the bent one's vertices (so shape keys made from a bend fit).
+    const Mesh straight = ops::bend(shifted, 2, 0, 0.0f);
+    CHECK(straight.positions.size() == bent.positions.size());
+    CHECK(test::approx(straight.bounds().min, shifted.bounds().min, 1e-6f) && test::approx(straight.bounds().max, shifted.bounds().max, 1e-6f));
     CHECK(test::throws_invalid_argument([&] { ops::bend(shifted, 2, 2, 45.0f); }));
     // The base stays put.
     for (std::size_t i = 0; i < shifted.positions.size(); ++i) {

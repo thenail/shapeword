@@ -36,6 +36,7 @@ median time and the triangle count of the result, so you can check that both sid
 | `skin_pose` | Then every bone of the chain turned 10 degrees: `pose_bones` against setting the pose bones' rotations and evaluating the armature modifier |
 | `rig_import` | That capsule with two seconds of keys on all 16 bones, exported as `.glb` and imported: `import_gltf` against Blender's glTF importer, on the same file (the Shapeword run writes it, so run it first) |
 | `clip_sequence` | That file's animation as a clip, four times through and then four times at double speed blended in over 0.3 s, baked into a `.glb`: `play_clip` and `export_gltf` against NLA strips and Blender's glTF exporter (scene animation); after `rig_import` |
+| `morph_import` | A 32k-vertex ball with eight shape keys pulled out of it, their weights keyed over two seconds, exported as `.glb` (morph targets) and imported: `import_gltf` against Blender's glTF importer, on the same file (the Shapeword run writes it) |
 | `scatter_5000`, `check_scene_5000`, `capture_5000`, `command_latency` | Shapeword only: 5,000 stones scattered on a field, the scene check over them, a 1024x768 `capture_view`, and a small edit in that scene |
 
 ## Rendering: `render.py`

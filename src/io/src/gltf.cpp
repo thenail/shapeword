@@ -220,6 +220,39 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
         }
     }
 
+    // Shape key weights: one channel per mesh for all its keys, sampled 30 times a second and at
+    // every key over the whole animation (with clips) or over its own keys.
+    const auto shaped = [](const Object& o) { return o.type == ObjectType::Mesh && o.shapes_fit() && !o.shapes->keys.empty(); };
+    for (const auto& [object, node] : nodes) {
+        if (!shaped(*object)) continue;
+        const bool from_clips = std::any_of(object->animation.plays.begin(), object->animation.plays.end(),
+                                            [](const ClipPlay& p) { return p.track && !p.track->shapes.empty(); });
+        if (object->animation.shapes.empty() && !from_clips) continue;
+        float first = from_clips ? 0.0f : 1e30f, last = from_clips ? scene.animation_end() : -1e30f;
+        std::vector<float> times;
+        for (const auto& [name, keys] : object->animation.shapes) {
+            if (keys.empty()) continue;
+            first = std::min(first, keys.front().time);
+            last = std::max(last, keys.back().time);
+            for (const Keyframe& k : keys) times.push_back(k.time);
+        }
+        if (first > last) continue;
+        const auto steps = static_cast<long>(std::floor((last - first) * kBakeRate));
+        for (long i = 0; i <= steps; ++i) times.push_back(first + static_cast<float>(i) / kBakeRate);
+        times.push_back(last);
+        std::sort(times.begin(), times.end());
+        std::vector<float> kept, weights;
+        for (const float t : times) {
+            if (!kept.empty() && t - kept.back() < 1e-5f) continue;
+            kept.push_back(t);
+            const std::vector<float> w = shape_values_at(*object, t);
+            weights.insert(weights.end(), w.begin(), w.end());
+        }
+        const int input = add_floats(kept.data(), kept.size(), 1, {{"min", json::array({kept.front()})}, {"max", json::array({kept.back()})}});
+        samplers.push_back({{"input", input}, {"output", add_floats(weights.data(), weights.size(), 1, json::object())}, {"interpolation", "LINEAR"}});
+        channels.push_back({{"sampler", static_cast<int>(samplers.size() - 1)}, {"target", {{"node", node}, {"path", "weights"}}}});
+    }
+
     for (const auto& [object, node] : nodes) {
         const Animation& animation = object->animation;
         const Transform& rest = object->transform;
@@ -264,6 +297,32 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
                 clip_samplers.push_back({{"input", input}, {"output", output}, {"interpolation", s.step ? "STEP" : "LINEAR"}});
                 clip_channels.push_back({{"sampler", static_cast<int>(clip_samplers.size() - 1)}, {"target", {{"node", node->second}, {"path", path}}}});
             }
+        }
+        for (const auto& [id, track] : clip.tracks) {
+            const auto node = node_of.find(id);
+            const Object* object = scene.find(id);
+            if (node == node_of.end() || object == nullptr || !track || track->shapes.empty() || !shaped(*object)) continue;
+            std::vector<float> times;
+            const auto steps = static_cast<long>(std::floor(clip.length * kBakeRate));
+            for (long i = 0; i <= steps; ++i) times.push_back(static_cast<float>(i) / kBakeRate);
+            times.push_back(clip.length);
+            for (const auto& [name, keys] : track->shapes) {
+                for (const Keyframe& k : keys) times.push_back(std::clamp(k.time, 0.0f, clip.length));
+            }
+            std::sort(times.begin(), times.end());
+            std::vector<float> kept, weights;
+            for (const float t : times) {
+                if (!kept.empty() && t - kept.back() < 1e-5f) continue;
+                kept.push_back(t);
+                for (std::size_t k = 0; k < object->shapes->keys.size(); ++k) {
+                    const float rest = k < object->shape_values.size() ? object->shape_values[k] : 0.0f;
+                    const auto channel = track->shapes.find(object->shapes->keys[k].name);
+                    weights.push_back(channel == track->shapes.end() ? rest : sample(channel->second, t, glm::vec3(rest)).x);
+                }
+            }
+            const int input = add_floats(kept.data(), kept.size(), 1, {{"min", json::array({kept.front()})}, {"max", json::array({kept.back()})}});
+            clip_samplers.push_back({{"input", input}, {"output", add_floats(weights.data(), weights.size(), 1, json::object())}, {"interpolation", "LINEAR"}});
+            clip_channels.push_back({{"sampler", static_cast<int>(clip_samplers.size() - 1)}, {"target", {{"node", node->second}, {"path", "weights"}}}});
         }
         if (!clip_channels.empty()) {
             clip_animations.push_back({{"name", clip.name}, {"samplers", clip_samplers}, {"channels", clip_channels}});
@@ -565,7 +624,9 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                                           object->skin.weights->base == object->unskinned_mesh()
                                       ? object->skin.weights.get()
                                       : nullptr;
-        const std::shared_ptr<const Mesh>& shown = skin != nullptr ? object->unskinned_mesh() : object->shown_mesh();
+        // So is one with shape keys, which become its morph targets.
+        const ShapeKeys* shapes = object->shapes_fit() && !object->shapes->keys.empty() ? object->shapes.get() : nullptr;
+        const std::shared_ptr<const Mesh>& shown = skin != nullptr || shapes != nullptr ? object->unskinned_mesh() : object->shown_mesh();
         if (!shown || shown->indices.empty()) continue;
         const Mesh& mesh = *shown;
         const Material& m = object->material;
@@ -601,8 +662,8 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                 break;
         }
         auto geo = geometry.find(geometry_key);
-        std::vector<std::uint32_t> skin_source;  // with a skin: the mesh vertex behind each written vertex
-        if (skin != nullptr && (surface == Surface::Pattern || surface == Surface::ImageTile || surface == Surface::ImageFit)) {
+        std::vector<std::uint32_t> skin_source;  // with a skin or shape keys: the mesh vertex behind each written vertex
+        if ((skin != nullptr || shapes != nullptr) && (surface == Surface::Pattern || surface == Surface::ImageTile || surface == Surface::ImageFit)) {
             geo = geometry.end();  // its split vertices are needed again to weight them
         }
         if (geo == geometry.end()) {
@@ -677,41 +738,80 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         }
 
         auto mesh_it = mesh_index.find({geometry_key, mat->second});
-        if (skin != nullptr) {
-            // Its own glTF mesh: the joints and weights are its alone.
-            std::vector<std::array<std::uint16_t, 4>> joints;
-            std::vector<glm::vec4> weights;
+        if (skin != nullptr || shapes != nullptr) {
+            // Its own glTF mesh: the joints and weights, or the morph targets, are its alone.
             const std::size_t count = skin_source.empty() ? mesh.positions.size() : skin_source.size();
-            joints.reserve(count);
-            weights.reserve(count);
-            for (std::size_t v = 0; v < count; ++v) {
-                const std::size_t from = skin_source.empty() ? v : skin_source[v];
-                joints.push_back(from < skin->joints.size() ? skin->joints[from] : std::array<std::uint16_t, 4>{0, 0, 0, 0});
-                weights.push_back(from < skin->weights.size() ? skin->weights[from] : glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
-            }
+            const auto from = [&](std::size_t v) { return skin_source.empty() ? v : static_cast<std::size_t>(skin_source[v]); };
             json attributes = {{"POSITION", geo->second.position}, {"NORMAL", geo->second.normal}};
             if (geo->second.texcoord >= 0) attributes["TEXCOORD_0"] = geo->second.texcoord;
-            attributes["JOINTS_0"] = builder.add_accessor({
-                {"bufferView", builder.add_buffer_view(joints.data(), joints.size() * sizeof(joints[0]), kArrayBuffer)},
-                {"componentType", kUnsignedShort},
-                {"count", joints.size()},
-                {"type", "VEC4"},
-            });
-            attributes["WEIGHTS_0"] = builder.add_accessor({
-                {"bufferView", builder.add_buffer_view(weights.data(), weights.size() * sizeof(glm::vec4), kArrayBuffer)},
-                {"componentType", kFloat},
-                {"count", weights.size()},
-                {"type", "VEC4"},
-            });
-            meshes.push_back({
-                {"name", object->name},
-                {"primitives", json::array({{
-                                   {"attributes", attributes},
-                                   {"indices", geo->second.indices},
-                                   {"material", mat->second},
-                                   {"mode", kTriangles},
-                               }})},
-            });
+            if (skin != nullptr) {
+                std::vector<std::array<std::uint16_t, 4>> joints;
+                std::vector<glm::vec4> weights;
+                joints.reserve(count);
+                weights.reserve(count);
+                for (std::size_t v = 0; v < count; ++v) {
+                    const std::size_t f = from(v);
+                    joints.push_back(f < skin->joints.size() ? skin->joints[f] : std::array<std::uint16_t, 4>{0, 0, 0, 0});
+                    weights.push_back(f < skin->weights.size() ? skin->weights[f] : glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
+                }
+                attributes["JOINTS_0"] = builder.add_accessor({
+                    {"bufferView", builder.add_buffer_view(joints.data(), joints.size() * sizeof(joints[0]), kArrayBuffer)},
+                    {"componentType", kUnsignedShort},
+                    {"count", joints.size()},
+                    {"type", "VEC4"},
+                });
+                attributes["WEIGHTS_0"] = builder.add_accessor({
+                    {"bufferView", builder.add_buffer_view(weights.data(), weights.size() * sizeof(glm::vec4), kArrayBuffer)},
+                    {"componentType", kFloat},
+                    {"count", weights.size()},
+                    {"type", "VEC4"},
+                });
+            }
+            json primitive = {{"attributes", attributes}, {"indices", geo->second.indices}, {"material", mat->second}, {"mode", kTriangles}};
+            json gltf_mesh = {{"name", object->name}};
+            if (shapes != nullptr) {
+                const bool normals = std::any_of(shapes->keys.begin(), shapes->keys.end(), [](const ShapeKey& k) { return !k.normal_offsets.empty(); });
+                json targets = json::array();
+                json names = json::array();
+                json defaults = json::array();
+                for (std::size_t k = 0; k < shapes->keys.size(); ++k) {
+                    const ShapeKey& key = shapes->keys[k];
+                    std::vector<glm::vec3> offsets(count, glm::vec3(0.0f)), normal_offsets;
+                    for (std::size_t v = 0; v < count; ++v) {
+                        if (from(v) < key.offsets.size()) offsets[v] = key.offsets[from(v)];
+                    }
+                    Bounds bounds;
+                    for (const glm::vec3& d : offsets) bounds.expand(d);
+                    json target = {{"POSITION", builder.add_accessor({
+                                                    {"bufferView", builder.add_buffer_view(offsets.data(), offsets.size() * sizeof(glm::vec3), kArrayBuffer)},
+                                                    {"componentType", kFloat},
+                                                    {"count", offsets.size()},
+                                                    {"type", "VEC3"},
+                                                    {"min", vec3(bounds.min)},
+                                                    {"max", vec3(bounds.max)},
+                                                })}};
+                    if (normals) {
+                        normal_offsets.assign(count, glm::vec3(0.0f));
+                        for (std::size_t v = 0; v < count; ++v) {
+                            if (from(v) < key.normal_offsets.size()) normal_offsets[v] = key.normal_offsets[from(v)];
+                        }
+                        target["NORMAL"] = builder.add_accessor({
+                            {"bufferView", builder.add_buffer_view(normal_offsets.data(), normal_offsets.size() * sizeof(glm::vec3), kArrayBuffer)},
+                            {"componentType", kFloat},
+                            {"count", normal_offsets.size()},
+                            {"type", "VEC3"},
+                        });
+                    }
+                    targets.push_back(std::move(target));
+                    names.push_back(key.name);
+                    defaults.push_back(k < object->shape_values.size() ? object->shape_values[k] : 0.0f);
+                }
+                primitive["targets"] = std::move(targets);
+                gltf_mesh["weights"] = std::move(defaults);
+                gltf_mesh["extras"] = {{"targetNames", std::move(names)}};
+            }
+            gltf_mesh["primitives"] = json::array({std::move(primitive)});
+            meshes.push_back(std::move(gltf_mesh));
             const glm::quat q(glm::radians(object->transform.rotation));
             place(*object, {
                                {"name", object->name},
@@ -720,7 +820,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                                {"rotation", json::array({q.x, q.y, q.z, q.w})},
                                {"scale", vec3(object->transform.scale)},
                            });
-            skinned_nodes.emplace_back(object, static_cast<int>(nodes.size() - 1));
+            if (skin != nullptr) skinned_nodes.emplace_back(object, static_cast<int>(nodes.size() - 1));
             continue;
         }
         if (mesh_it == mesh_index.end()) {

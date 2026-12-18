@@ -175,10 +175,13 @@ Mesh bend(const Mesh& mesh, int axis, int toward, float angle_degrees) {
     if (axis == toward) throw std::invalid_argument("a shape cannot bend toward the axis it bends along; pick another 'toward'");
     const Span s = span_of(mesh, axis);
     const float angle = glm::radians(angle_degrees);
-    if (std::abs(angle) < 1e-6f || s.length <= 0.0f) return mesh;
+    if (s.length <= 0.0f) return mesh;
+    // Refined even when it does not bend, so the shape has the same vertices at every angle (shape
+    // keys made from it fit).
     Mesh out = refine_along(mesh, axis, s.length / kSlices);
-    const float radius = s.length / angle;  // of the center line; negative bends the other way
+    const float radius = std::abs(angle) < 1e-6f ? 0.0f : s.length / angle;  // of the center line; negative bends the other way
     for (glm::vec3& p : out.positions) {
+        if (radius == 0.0f) break;
         const float along = p[axis] - s.low;
         const float side = p[toward] - s.center[toward];
         const float phi = along / radius;
@@ -193,8 +196,8 @@ Mesh bend(const Mesh& mesh, int axis, int toward, float angle_degrees) {
 Mesh twist(const Mesh& mesh, int axis, float angle_degrees) {
     check_axis(axis, "the twist axis");
     const Span s = span_of(mesh, axis);
-    if (s.length <= 0.0f || std::abs(angle_degrees) < 1e-6f) return mesh;
-    Mesh out = refine_along(mesh, axis, s.length / kSlices);
+    if (s.length <= 0.0f) return mesh;
+    Mesh out = refine_along(mesh, axis, s.length / kSlices);  // even at 0 degrees, as bend
     const int u = (axis + 1) % 3, v = (axis + 2) % 3;
     for (glm::vec3& p : out.positions) {
         const float a = glm::radians(angle_degrees) * (p[axis] - s.low) / s.length;
@@ -210,8 +213,8 @@ Mesh taper(const Mesh& mesh, int axis, float factor) {
     check_axis(axis, "the taper axis");
     if (factor < 0.0f) throw std::invalid_argument("the taper factor must be 0 or more");
     const Span s = span_of(mesh, axis);
-    if (s.length <= 0.0f || factor == 1.0f) return mesh;
-    Mesh out = refine_along(mesh, axis, s.length / kSlices);
+    if (s.length <= 0.0f) return mesh;
+    Mesh out = refine_along(mesh, axis, s.length / kSlices);  // even at factor 1, as bend
     for (glm::vec3& p : out.positions) {
         const float k = 1.0f + (factor - 1.0f) * (p[axis] - s.low) / s.length;
         for (int c = 0; c < 3; ++c) {

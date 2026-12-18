@@ -43,11 +43,15 @@ struct PathMotion {
     bool orient = true;  // face the way it travels (along `Animation::facing`)
 };
 
+// Keyed weights of an object's shape keys, by the key's name (the weight is the value's x).
+using ShapeChannels = std::map<std::string, std::vector<Keyframe>>;
+
 // The keys of one object in a clip, timed from the clip's start (0).
 struct ClipTrack {
     std::vector<Keyframe> location;
     std::vector<Keyframe> rotation;  // XYZ Euler degrees
     std::vector<Keyframe> scale;
+    ShapeChannels shapes;
 };
 
 // A named piece of animation for a set of objects (a walk, a jump, a wave), kept in the scene's clip
@@ -82,6 +86,7 @@ struct Animation {
     std::vector<Keyframe> location;
     std::vector<Keyframe> rotation;  // XYZ Euler degrees, interpolated per angle as in Blender
     std::vector<Keyframe> scale;
+    ShapeChannels shapes;  // shape key weights
     PathMotion path;
     ObjectId track = 0;  // keep facing this object (0: none)
     // Clips played on the object, sorted by start. Its own keys, where it has any, override them.
@@ -92,7 +97,7 @@ struct Animation {
     Facing facing = Facing::NegY;
 
     bool has_path() const { return !path.points.empty(); }
-    bool keyed() const { return !location.empty() || !rotation.empty() || !scale.empty() || !plays.empty(); }
+    bool keyed() const { return !location.empty() || !rotation.empty() || !scale.empty() || !shapes.empty() || !plays.empty(); }
     bool empty() const { return !keyed() && !has_path() && track == 0; }
     float end_time() const;  // time of the last key or the path's end, 0 if there are none
 };
@@ -109,6 +114,9 @@ glm::vec3 sample(const std::vector<Keyframe>& keys, float time, const glm::vec3&
 
 // The transform the clips put the object in at `time` (`rest` where they have no say).
 Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& plays, float time);
+
+// The weight the clips give the shape key `name` at `time` (`rest` where they have no say).
+float played_shape(const std::string& name, float rest, const std::vector<ClipPlay>& plays, float time);
 
 // The transform at `time`: the clips played, then the object's own keyed channels on top.
 Transform animated_transform(const Transform& rest, const Animation& animation, float time);

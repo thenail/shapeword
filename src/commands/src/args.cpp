@@ -812,6 +812,22 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
         if (!object.skin.error.empty()) skin["error"] = object.skin.error;
         result["skin"] = std::move(skin);
     }
+    if (object.shapes && !object.shapes->keys.empty()) {
+        json keys = json::array();
+        for (std::size_t k = 0; k < object.shapes->keys.size() && k < 60; ++k) {
+            json key = {{"name", object.shapes->keys[k].name}, {"value", round4(k < object.shape_values.size() ? object.shape_values[k] : 0.0f)}};
+            if (object.animation.shapes.count(object.shapes->keys[k].name)) key["keyed"] = true;
+            keys.push_back(std::move(key));
+        }
+        json shapes = {{"keys", std::move(keys)}};
+        if (object.shapes->keys.size() > 60) shapes["keys_not_listed"] = object.shapes->keys.size() - 60;
+        if (!object.shapes_fit()) {
+            shapes["error"] = "the shape keys were made for " + std::to_string(object.shapes->vertices) + " vertices but the shape now has " +
+                              std::to_string(object.unskinned_mesh() ? object.unskinned_mesh()->vertex_count() : 0) +
+                              " (a modifier changed it), so they do nothing; put the modifier back as it was or make the keys again";
+        }
+        result["shape_keys"] = std::move(shapes);
+    }
     if (const std::shared_ptr<const Mesh>& mesh = object.shown_mesh()) {
         const Bounds local = mesh->bounds();
         const glm::vec3 world_scale(glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])), glm::length(glm::vec3(world[2])));
@@ -862,6 +878,17 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
             if (keys->size() > 30) animation[std::string(name) + "_keys_not_listed"] = keys->size() - 30;
         }
         const Animation& a = object.animation;
+        if (!a.shapes.empty()) {
+            json shapes = json::object();
+            for (const auto& [name, keys] : a.shapes) {
+                json list = json::array();
+                for (std::size_t i = 0; i < keys.size() && i < 30; ++i) {
+                    list.push_back({{"time", round4(keys[i].time)}, {"value", round4(keys[i].value.x)}, {"interpolation", to_string(keys[i].interpolation)}});
+                }
+                shapes[name] = std::move(list);
+            }
+            animation["shape_keys"] = std::move(shapes);
+        }
         if (a.has_path()) {
             json points = json::array();
             for (std::size_t i = 0; i < a.path.points.size() && i < 30; ++i) points.push_back(to_json(a.path.points[i]));

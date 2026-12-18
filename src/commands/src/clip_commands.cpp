@@ -312,13 +312,17 @@ void register_clip_commands(CommandProcessor& processor) {
             std::vector<ObjectId> ids = target_objects(scene, args, false);
             if (ids.empty()) {
                 for (const Object& o : scene.objects()) {
-                    if (!o.animation.location.empty() || !o.animation.rotation.empty() || !o.animation.scale.empty()) ids.push_back(o.id);
+                    if (!o.animation.location.empty() || !o.animation.rotation.empty() || !o.animation.scale.empty() || !o.animation.shapes.empty()) {
+                        ids.push_back(o.id);
+                    }
                 }
             }
             float first = 1e30f, last = -1e30f;
             for (const ObjectId id : ids) {
                 const Animation& a = scene.find(id)->animation;
-                for (const std::vector<Keyframe>* keys : {&a.location, &a.rotation, &a.scale}) {
+                std::vector<const std::vector<Keyframe>*> channels = {&a.location, &a.rotation, &a.scale};
+                for (const auto& [name, keys] : a.shapes) channels.push_back(&keys);
+                for (const std::vector<Keyframe>* keys : channels) {
                     if (keys->empty()) continue;
                     first = std::min(first, keys->front().time);
                     last = std::max(last, keys->back().time);
@@ -343,9 +347,16 @@ void register_clip_commands(CommandProcessor& processor) {
                 Object& o = *scene.find(id);
                 auto track = std::make_shared<ClipTrack>();
                 bool any = false;
-                for (auto [keys, out, rest] : {std::tuple{&o.animation.location, &track->location, o.transform.translation},
-                                               std::tuple{&o.animation.rotation, &track->rotation, o.transform.rotation},
-                                               std::tuple{&o.animation.scale, &track->scale, o.transform.scale}}) {
+                std::vector<std::tuple<std::vector<Keyframe>*, std::vector<Keyframe>*, glm::vec3>> channels = {
+                    {&o.animation.location, &track->location, o.transform.translation},
+                    {&o.animation.rotation, &track->rotation, o.transform.rotation},
+                    {&o.animation.scale, &track->scale, o.transform.scale}};
+                for (auto& [shape, keys] : o.animation.shapes) {
+                    const std::size_t at = o.shapes ? o.shapes->index_of(shape) : 0;
+                    const float rest = o.shapes && at < o.shape_values.size() ? o.shape_values[at] : 0.0f;
+                    channels.emplace_back(&keys, &track->shapes[shape], glm::vec3(rest, 0.0f, 0.0f));
+                }
+                for (auto [keys, out, rest] : channels) {
                     if (keys->empty()) continue;
                     // The channel as it is at the clip's start and end, with every key between.
                     const auto interpolation_at = [&](float t) {
@@ -365,6 +376,8 @@ void register_clip_commands(CommandProcessor& processor) {
                     }
                     any = true;
                 }
+                std::erase_if(track->shapes, [](const auto& c) { return c.second.empty(); });
+                std::erase_if(o.animation.shapes, [](const auto& c) { return c.second.empty(); });
                 if (any) clip.tracks[id] = std::move(track);
             }
             if (clip.tracks.empty()) fail("none of those objects has keyframes between start and end");
