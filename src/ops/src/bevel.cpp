@@ -445,11 +445,35 @@ struct Builder {
 // Safety net: never hand back a surface with holes. Checked before normals are built, because that
 // step drops zero-area triangles, which can legitimately occur here.
 bool closed(const SharedVertexMesh& geometry) {
+    // Points in the same place count as one (a fold where two meet is not closed), as is_closed does.
     Mesh raw;
     raw.positions = geometry.positions;
-    raw.normals.assign(raw.positions.size(), glm::vec3(0.0f, 0.0f, 1.0f));
     raw.indices = geometry.indices;
-    return is_closed(raw);
+    const SharedVertexMesh welded = weld(raw);
+    // Then every edge must be used once each way, checked through each vertex's outgoing edges.
+    const std::vector<Index>& idx = welded.indices;
+    if (idx.empty()) return false;
+    const std::size_t n = welded.positions.size();
+    std::vector<Index> first(n + 1, 0);
+    for (const Index v : idx) ++first[v + 1];
+    for (std::size_t v = 0; v < n; ++v) first[v + 1] += first[v];
+    std::vector<Index> to(idx.size());
+    {
+        std::vector<Index> fill(first.begin(), first.end() - 1);
+        for (std::size_t t = 0; t + 2 < idx.size(); t += 3) {
+            for (int k = 0; k < 3; ++k) to[fill[idx[t + static_cast<std::size_t>(k)]]++] = idx[t + static_cast<std::size_t>((k + 1) % 3)];
+        }
+    }
+    for (std::size_t a = 0; a < n; ++a) {
+        for (Index i = first[a]; i < first[a + 1]; ++i) {
+            const Index b = to[i];
+            int forward = 0, back = 0;
+            for (Index j = first[a]; j < first[a + 1]; ++j) forward += to[j] == b ? 1 : 0;
+            for (Index j = first[b]; j < first[b + 1]; ++j) back += to[j] == static_cast<Index>(a) ? 1 : 0;
+            if (forward != 1 || back != 1) return false;
+        }
+    }
+    return true;
 }
 
 std::optional<SharedVertexMesh> try_bevel(const Topology& t, float width, int segments) {
@@ -485,6 +509,9 @@ struct Surface {
     std::vector<Rim> rims;
     float max_sharp_angle = 0.0f;
     glm::vec3 bounds_size{0.0f};
+    // Rims by coarse grid cell (their bounds grown by the width), to find the rims near an edge.
+    float rim_cell = 0.0f;
+    std::unordered_map<std::uint64_t, std::vector<int>> rims_in_cell;
 };
 
 Surface analyse_surface(const Mesh& mesh, float angle_degrees) {
@@ -610,6 +637,9 @@ Surface analyse_surface(const Mesh& mesh, float angle_degrees) {
     return s;
 }
 
+// Rims with up to this many segments are searched segment by segment instead of through their grid.
+constexpr std::size_t kSmallRim = 128;
+
 std::uint64_t cell_key(std::int64_t x, std::int64_t y, std::int64_t z) {
     const auto part = [](std::int64_t v) { return static_cast<std::uint64_t>(v) & 0x1fffffu; };
     return part(x) | (part(y) << 21) | (part(z) << 42);
@@ -618,6 +648,8 @@ std::uint64_t cell_key(std::int64_t x, std::int64_t y, std::int64_t z) {
 // Files each rim segment under the grid cells its box touches. Cells are twice the width across,
 // so a search for what lies within twice the width looks at no more than 27 of them.
 void index_rims(Surface& s, float width) {
+    s.rims_in_cell.clear();
+    s.rim_cell = std::max(4.0f * width, glm::length(s.bounds_size) / 64.0f);
     const float cell = 2.0f * width;
     for (Rim& rim : s.rims) {
         rim.cells.clear();
@@ -646,7 +678,46 @@ void index_rims(Surface& s, float width) {
                 }
             }
         }
+        const glm::vec3 lo = glm::floor((rim.low - width) / s.rim_cell), hi = glm::floor((rim.high + width) / s.rim_cell);
+        const glm::vec3 span = hi - lo + 1.0f;
+        if (!(span.x * span.y * span.z <= 4096.0f) || glm::any(glm::greaterThan(glm::max(glm::abs(lo), glm::abs(hi)), glm::vec3(1.0e6f)))) {
+            s.rim_cell = 0.0f;  // a rim too big for the grid: every edge looks at every rim
+        }
+        if (!(s.rim_cell > 0.0f)) continue;
+        for (auto x = static_cast<std::int64_t>(lo.x); x <= static_cast<std::int64_t>(hi.x); ++x) {
+            for (auto y = static_cast<std::int64_t>(lo.y); y <= static_cast<std::int64_t>(hi.y); ++y) {
+                for (auto z = static_cast<std::int64_t>(lo.z); z <= static_cast<std::int64_t>(hi.z); ++z) {
+                    s.rims_in_cell[cell_key(x, y, z)].push_back(static_cast<int>(&rim - s.rims.data()));
+                }
+            }
+        }
     }
+    if (!(s.rim_cell > 0.0f)) s.rims_in_cell.clear();
+}
+
+// The rims that may come within `reach` of the segment a..b.
+void rims_near(const Surface& s, const glm::vec3& a, const glm::vec3& b, float reach, std::vector<int>& out) {
+    out.clear();
+    const auto everything = [&] {
+        out.clear();
+        for (int r = 0; r < static_cast<int>(s.rims.size()); ++r) out.push_back(r);
+    };
+    if (!(s.rim_cell > 0.0f)) return everything();
+    const glm::vec3 lo = glm::floor((glm::min(a, b) - reach) / s.rim_cell), hi = glm::floor((glm::max(a, b) + reach) / s.rim_cell);
+    const glm::vec3 span = hi - lo + 1.0f;
+    if (!(span.x * span.y * span.z <= 64.0f) || glm::any(glm::greaterThan(glm::max(glm::abs(lo), glm::abs(hi)), glm::vec3(1.0e6f)))) {
+        return everything();
+    }
+    for (auto x = static_cast<std::int64_t>(lo.x); x <= static_cast<std::int64_t>(hi.x); ++x) {
+        for (auto y = static_cast<std::int64_t>(lo.y); y <= static_cast<std::int64_t>(hi.y); ++y) {
+            for (auto z = static_cast<std::int64_t>(lo.z); z <= static_cast<std::int64_t>(hi.z); ++z) {
+                const auto it = s.rims_in_cell.find(cell_key(x, y, z));
+                if (it != s.rims_in_cell.end()) out.insert(out.end(), it->second.begin(), it->second.end());
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
 }
 
 // The nearest point of a rim to p: distance, and arc length along the rim where it is. With the
@@ -717,13 +788,25 @@ constexpr float kFar = std::numeric_limits<float>::max();
 
 // The rim segments that may come within `reach` of the segment a..b: all of them for a rim without
 // a grid, or one long enough to need too many cells.
-void rim_segments_near(const Rim& rim, const glm::vec3& a, const glm::vec3& b, float reach, std::vector<Index>& out) {
+void rim_segments_near(const Surface& s, const Rim& rim, const glm::vec3& a, const glm::vec3& b, float reach, std::vector<Index>& out) {
     out.clear();
     const auto everything = [&] {
         out.clear();
         for (Index i = 0; i < rim.loop.size(); ++i) out.push_back(i);
     };
     if (!(rim.cell > 0.0f)) return everything();
+    if (rim.loop.size() <= kSmallRim) {
+        // A short rim: test each segment's bounds, cheaper than the grid.
+        const glm::vec3 lo = glm::min(a, b) - reach, hi = glm::max(a, b) + reach;
+        const std::size_t n = rim.loop.size();
+        for (Index i = 0; i < n; ++i) {
+            const glm::vec3& p = s.positions[rim.loop[i]];
+            const glm::vec3& q = s.positions[rim.loop[(i + 1) % n]];
+            if (glm::any(glm::lessThan(glm::max(p, q), lo)) || glm::any(glm::greaterThan(glm::min(p, q), hi))) continue;
+            out.push_back(i);
+        }
+        return;
+    }
     const glm::vec3 lo = glm::floor((glm::min(a, b) - reach) / rim.cell), hi = glm::floor((glm::max(a, b) + reach) / rim.cell);
     const glm::vec3 span = hi - lo + 1.0f;
     if (!(span.x * span.y * span.z <= 512.0f) || glm::any(glm::greaterThan(glm::max(glm::abs(lo), glm::abs(hi)), glm::vec3(1.0e6f)))) {
@@ -757,10 +840,10 @@ float distance_among(const Surface& s, const Rim& rim, const std::vector<Index>&
 // Where along a..b (a within the width of the rim, b not) the distance from the rim reaches the
 // width, as a fraction of the way.
 float to_width(const Surface& s, const Rim& rim, const glm::vec3& a, const glm::vec3& b, float width, std::vector<Index>& scratch) {
-    rim_segments_near(rim, a, b, width, scratch);
+    rim_segments_near(s, rim, a, b, width, scratch);
     // Regula falsi, Illinois style (the end that stays put has its value halved), which settles in a
     // few steps where the distance is smooth along the edge; plain halving where it is not.
-    const float tolerance = 1e-4f * width / std::max(glm::length(b - a), 1e-30f);
+    const float tolerance = 1e-3f * width / std::max(glm::length(b - a), 1e-30f);
     float lo = 0.0f, hi = 1.0f;
     float f_lo = distance_among(s, rim, scratch, a) - width, f_hi = distance_among(s, rim, scratch, b) - width;
     if (!(f_lo < 0.0f) || !(f_hi >= 0.0f)) {
@@ -853,13 +936,14 @@ std::pair<float, float> closest_between(const glm::vec3& p0, const glm::vec3& p1
 // Splits the edges whose two ends are within the width of a rim but whose middle is not (a
 // cylinder's wall between its two rims, a disc whose every corner is on its rim), so the cut at the
 // width has vertices on both sides of it. Returns false when nothing needed splitting.
-bool refine(Surface& s, float width) {
-    std::vector<float> distance;
-    std::vector<int> nearest;
+// `fresh` marks the triangles to look at (all at first; after a round, the ones it made) and is
+// updated for the next round.
+bool refine(Surface& s, float width, std::vector<float>& distance, std::vector<int>& nearest, std::vector<char>& fresh) {
     rim_distances(s, width, distance, nearest);
     std::unordered_map<std::uint64_t, Index> middle;
     const std::size_t triangles = s.indices.size() / 3;
     for (std::size_t tri = 0; tri < triangles; ++tri) {
+        if (!fresh[tri]) continue;
         for (int k = 0; k < 3; ++k) {
             const Index a = s.indices[tri * 3 + k], b = s.indices[tri * 3 + (k + 1) % 3];
             if (distance[a] >= width || distance[b] >= width) continue;
@@ -874,10 +958,13 @@ bool refine(Surface& s, float width) {
             s.rim_of_vertex.push_back(-1);
         }
     }
+   
     // And the edges whose ends are both beyond the width but which pass within it on the way (the
     // long edge of a big facet going past a hole): split where they come nearest the rim.
     std::vector<Index> scratch;
+    std::vector<int> candidates;
     for (std::size_t tri = 0; tri < triangles; ++tri) {
+        if (!fresh[tri]) continue;
         for (int k = 0; k < 3; ++k) {
             const Index a = s.indices[tri * 3 + k], b = s.indices[tri * 3 + (k + 1) % 3];
             if (distance[a] < width || distance[b] < width) continue;
@@ -886,9 +973,11 @@ bool refine(Surface& s, float width) {
             const glm::vec3 pa = s.positions[a], pb = s.positions[b];
             const glm::vec3 lo = glm::min(pa, pb) - width, hi = glm::max(pa, pb) + width;
             float best = width, at = 0.0f;
-            for (const Rim& rim : s.rims) {
+            rims_near(s, pa, pb, width, candidates);
+            for (const int r : candidates) {
+                const Rim& rim = s.rims[static_cast<std::size_t>(r)];
                 if (glm::any(glm::lessThan(hi, rim.low)) || glm::any(glm::greaterThan(lo, rim.high))) continue;
-                rim_segments_near(rim, pa, pb, width, scratch);
+                rim_segments_near(s, rim, pa, pb, width, scratch);
                 const std::size_t n = rim.loop.size();
                 for (const Index i : scratch) {
                     const auto [t, d] = closest_between(pa, pb, s.positions[rim.loop[i]], s.positions[rim.loop[(i + 1) % n]]);
@@ -904,13 +993,17 @@ bool refine(Surface& s, float width) {
             s.rim_of_vertex.push_back(-1);
         }
     }
+   
     if (middle.empty()) return false;
     std::vector<Index> indices;
     std::vector<int> patches;
+    std::vector<char> made;
     indices.reserve(s.indices.size() * 2);
+    bool split_here = false;
     const auto add = [&](Index a, Index b, Index c, int patch) {
         indices.insert(indices.end(), {a, b, c});
         patches.push_back(patch);
+        made.push_back(split_here ? 1 : 0);
     };
     for (std::size_t tri = 0; tri < triangles; ++tri) {
         const Index c[3] = {s.indices[tri * 3], s.indices[tri * 3 + 1], s.indices[tri * 3 + 2]};
@@ -922,6 +1015,7 @@ bool refine(Surface& s, float width) {
             splits += it == middle.end() ? 0 : 1;
         }
         const int patch = s.patch_of_triangle[tri];
+        split_here = splits > 0;
         if (splits == 0) {
             add(c[0], c[1], c[2], patch);
         } else if (splits == 3) {
@@ -951,6 +1045,7 @@ bool refine(Surface& s, float width) {
     }
     s.indices = std::move(indices);
     s.patch_of_triangle = std::move(patches);
+    fresh = std::move(made);
     s.triangles_of_vertex.assign(s.positions.size(), {});
     for (std::size_t tri = 0; tri * 3 < s.indices.size(); ++tri) {
         for (int k = 0; k < 3; ++k) s.triangles_of_vertex[s.indices[tri * 3 + k]].push_back(static_cast<Index>(tri));
@@ -968,7 +1063,15 @@ std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments
     index_rims(s, width);
     // A width the surface has no room for makes every round split everything: give up early.
     const std::size_t limit = std::max<std::size_t>(16 * s.indices.size(), 300'000);
-    for (int round = 0; round < 6 && refine(s, width); ++round) {
+    std::vector<float> distance;
+    std::vector<int> nearest;
+    bool settled = false;
+    std::vector<char> fresh(s.indices.size() / 3, 1);
+    for (int round = 0; round < 6; ++round) {
+        if (!refine(s, width, distance, nearest, fresh)) {
+            settled = true;  // nothing split: the distances still hold
+            break;
+        }
         if (s.indices.size() > limit) return std::nullopt;
     }
     std::vector<glm::vec3> points = s.positions;
@@ -977,15 +1080,20 @@ std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments
         points.push_back(p);
         return static_cast<Index>(points.size() - 1);
     };
-    std::vector<float> distance;
-    std::vector<int> nearest;
-    rim_distances(s, width, distance, nearest);
+   
+    if (!settled) rim_distances(s, width, distance, nearest);
+   
 
     // Cut every triangle at the width; keep the part away from the rims.
     std::unordered_map<std::uint64_t, Index> crossing;  // undirected edge -> cut point
     std::unordered_map<Index, int> rim_of_point;
     std::unordered_map<Index, Index> boundary_next;  // cut line, in the kept triangles' winding
     std::unordered_map<Index, int> patch_of_point;
+    const std::size_t expected = 64 + s.rims.size() * 64;
+    crossing.reserve(expected * 2);
+    rim_of_point.reserve(expected * 2);
+    boundary_next.reserve(expected);
+    patch_of_point.reserve(expected);
     std::vector<Index> scratch;
     const auto cut = [&](Index inside, Index outside) -> Index {
         const std::uint64_t k = undirected(inside, outside);
@@ -1020,24 +1128,25 @@ std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments
             continue;
         }
         if (count == 3) continue;
-        std::vector<Index> polygon;
-        std::vector<bool> is_cut;
+        // At most four corners: two kept vertices and two cut points.
+        Index polygon[4];
+        bool is_cut[4];
+        std::size_t n = 0;
         for (int k = 0; k < 3; ++k) {
             const int next = (k + 1) % 3;
             if (!in[k]) {
-                polygon.push_back(c[k]);
-                is_cut.push_back(false);
+                polygon[n] = c[k];
+                is_cut[n++] = false;
             }
             if (in[k] != in[next]) {
                 const Index inner = in[k] ? c[k] : c[next];
                 const Index p = cut(inner, in[k] ? c[next] : c[k]);
-                polygon.push_back(p);
-                is_cut.push_back(true);
+                polygon[n] = p;
+                is_cut[n++] = true;
                 rim_of_point[p] = nearest[inner];
             }
         }
         // The cut line runs between the two cut points, which follow each other round the polygon.
-        const std::size_t n = polygon.size();
         for (std::size_t i = 0; i < n; ++i) {
             const std::size_t j = (i + 1) % n;
             if (!is_cut[i] || !is_cut[j]) continue;
@@ -1112,6 +1221,7 @@ std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments
         }
     }
 
+   
     // The cut lines: one closed line per side of each rim.
     std::vector<std::vector<Index>> line_of(s.rims.size() * 2);
     std::unordered_map<Index, char> used;
@@ -1141,6 +1251,7 @@ std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments
         std::vector<Index> line[2];
         std::vector<float> at[2];
         bool reversed[2] = {false, false};
+        float near = 0.0f;  // see below
     };
     std::vector<Lines> prepared(s.rims.size());
     for (std::size_t r = 0; r < s.rims.size(); ++r) {
@@ -1195,7 +1306,7 @@ std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments
         for (float& t : L.at[1]) t += shift;
     }
 
-    // Matching points: each cut line gets a point across from every point of the other one, and
+       // Matching points: each cut line gets a point across from every point of the other one, and
     // long stretches get points in between, so the strip joins them one to one instead of fanning
     // one point out to many (fans twist the strip). A new point lies on the curve at the width,
     // inside the kept triangle along that stretch, which is split to take it in.
@@ -1226,6 +1337,8 @@ std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments
                 }
             }
             std::sort(targets.begin(), targets.end());
+            // Points this close along the rim count as across from each other already.
+            L.near = 0.5f * rim.total / static_cast<float>(std::max(L.at[0].size(), L.at[1].size()));
             std::vector<float> filled;
             for (std::size_t i = 0; i < targets.size(); ++i) {
                 filled.push_back(targets[i]);
@@ -1246,7 +1359,7 @@ std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments
                     if (after == at.begin()) continue;  // rounding left it just before the start
                     const std::size_t i = static_cast<std::size_t>(after - at.begin()) - 1;
                     const float from = at[i], to = i + 1 < n ? at[i + 1] : at[0] + rim.total;
-                    const float gap = 0.15f * std::min(width, to - from);
+                    const float gap = std::max(0.15f * std::min(width, to - from), L.near);
                     if (t - from < gap || to - t < gap) continue;
                     const Index p = line[i], q = line[(i + 1) % n];
                     const std::uint64_t edge = L.reversed[side] ? key(q, p) : key(p, q);
@@ -1356,9 +1469,13 @@ std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments
         const std::vector<Index> first_row = profile(0, 0);
         std::vector<Index> previous = first_row;
         while (i < na || j < nb) {
-            const bool step_a = j >= nb || (i < na && a_at(i + 1) <= b_at(j + 1));
+            // Points across from each other step together: one row per pair, not a zigzag of two.
+            const float da = i < na ? a_at(i + 1) - a_at(i) : 0.0f, db = j < nb ? b_at(j + 1) - b_at(j) : 0.0f;
+            const bool both = i < na && j < nb && std::abs(a_at(i + 1) - b_at(j + 1)) <= std::max(0.25f * std::min(da, db), L.near);
+            const bool step_a = both || j >= nb || (i < na && a_at(i + 1) <= b_at(j + 1));
+            const bool step_b = both || !step_a;
             if (step_a) ++i;
-            else ++j;
+            if (step_b) ++j;
             // Back at the start, the first row closes the strip.
             std::vector<Index> row = (i == na && j == nb) ? first_row : profile(i, j);
             for (std::size_t k = 0; k + 1 < previous.size(); ++k) {
@@ -1449,7 +1566,9 @@ std::optional<BevelResult> curved_bevel(const Surface& s, float width, int segme
     for (const Rim& rim : s.rims) w = std::min(w, rim.total / (2.0f * glm::pi<float>()));
     for (int attempt = 0; attempt < 16; ++attempt, w *= 0.75f) {
         std::optional<CurvedBevel> result = try_curved_bevel(s, w, segments);
+       
         if (!result || !closed(result->geometry)) continue;
+       
         // Where a strip meets the surface, the surface's own normal: the surface stays smooth
         // right up to the strip, and the strip turns away from it (hardened normals).
         const auto strip_at_cut = [&](std::uint32_t face, std::uint32_t vertex) {
@@ -1471,6 +1590,7 @@ BevelResult bevel(const Mesh& mesh, float width, int segments, float angle_degre
     // join any number of edges, and one for curved surfaces, whose sharp edges form loops (holes
     // drilled in a ball, a cylinder's ends). Each tries smaller widths when the full one does not fit.
     std::optional<Surface> surface;
+   
     try {
         surface = analyse_surface(mesh, angle_degrees);
     } catch (const std::invalid_argument&) {

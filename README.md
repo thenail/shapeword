@@ -33,7 +33,7 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 ## What it can do
 
-**Status: 1.16.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows),
+**Status: 1.17.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows),
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
 bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
@@ -49,7 +49,7 @@ and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.16.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.17.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -571,7 +571,7 @@ both levels are 4-wide trees whose boxes are tested four at a time with SSE.
 (through bpy, timing the evaluated result); see [bench/README.md](bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.16 | Blender 5.2 |
+| Work | Shapeword 1.17 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -579,15 +579,16 @@ to five runs on one desktop CPU:
 | Array of 1,000 spheres (960k triangles) | 29 ms | 29 ms |
 | Terrain: subdivide a plane 5 levels and displace | 1.4 ms | 2.3 ms |
 | Export and import those 960k triangles as glTF | 0.9 s | 7.4 s |
-| Bevel the cut edges of the 40 holes (3 segments) | 0.34 s | 68 ms |
+| Bevel the cut edges of the 40 holes (3 segments) | 0.25 s | 90 ms |
 | Decimate a subdivided ball (262k triangles) to a tenth | 0.58 s | 1.9 s |
 | Weld 1,000 touching cubes into one bar | 14 ms | 15 ms |
 | Remesh the 40-hole ball from 2 cm voxels (181k triangles) | 0.16 s | 0.12 s |
 | Drop 100 cubes and balls onto the ground and each other (5 s of falling) | 1.1 s | 6.3 s |
 | Inset and extrude the top of a 64k-triangle ball (edit mode, bmesh in Blender) | 0.16 s | 0.15 s |
 
-The bevel of the holes is the one clear loss: its rounds are finer than Blender's (105k triangles
-against 27k), and making them leaner is next. Things Blender has no single step for: scattering 5,000 stones
+The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
+Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier
+machine than the rest of the table. Things Blender has no single step for: scattering 5,000 stones
 0.5 s, the full scene check over them 0.1 s, a `capture_view` of them 0.25 s, and a small edit in that
 scene about 3 ms per command.
 
@@ -711,6 +712,8 @@ packaging      install.ps1, the per-user installer packed into the ZIP; the icon
     body bake, optionally recorded as keyframes *(done)*
 30. **Face editing**: `edit_faces` picks faces by direction, box or point and insets, extrudes,
     scales or moves them, with grids of cells for windows and drawers, as fast as Blender's bmesh *(done)*
+31. **A leaner curved bevel**: rounds on curved surfaces with half the triangles (54k for the 40
+    holes, from 105k) and faster to make *(done)*
 
 ## License
 
