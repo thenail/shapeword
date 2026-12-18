@@ -84,6 +84,30 @@ shapeword --run examples/walk.json --out renders
 | **Files** | glTF import and export, including rigs, clips and morph targets; [STL and OBJ](docs/GUIDE.md#stl-and-obj-3d-printing) for 3D printing; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
 | **Watching** | [A Start-menu window shows the scene as the AI builds it](docs/GUIDE.md#watching-the-ai-build). It follows several AI sessions, and only changes go over the pipe |
 
+## Shapeword and Blender
+
+Shapeword is not a replacement for Blender. Blender is a full studio for people. Shapeword is a small
+engine built for an AI to drive, and it covers the part of Blender that an AI building scenes needs
+most. Both export glTF, so a scene can start in Shapeword and be finished in Blender.
+
+| | Shapeword | Blender |
+|---|---|---|
+| **Made for** | An AI, through 64 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Size** | One 3.6 MB executable | About 900 MB installed |
+| **Platforms** | Windows x64 | Windows, macOS, Linux |
+| **License** | MIT | GPL |
+| **Modeling** | Primitives, extrusions, lathes, tubes, text, booleans and face editing, all through tools | Full interactive mesh editing, curves and geometry nodes |
+| **Sculpting** | No | Yes |
+| **Modifiers** | 15 that stay adjustable | About 50, plus geometry nodes |
+| **UV mapping** | Automatic projections (box, plane, cylinder, sphere, smart) | Manual seams and unwrapping, plus projections |
+| **Materials** | Metallic and roughness with 31 presets, 7 procedural patterns, image textures, glass, glow, subsurface scattering | A node editor with any shader |
+| **Rendering** | CPU path tracer with a denoiser, plus an OpenGL preview | Cycles on CPU and GPU, EEVEE and Workbench |
+| **Animation** | Keyframes, paths, tracking, bones with automatic weights, clips and shape keys | All of these, plus graph editing, constraints, drivers and grease pencil |
+| **Simulation** | Dropping objects to fall and settle | Rigid and soft bodies, cloth, fluids, smoke and particles |
+| **Layout help** | Place on surfaces, scatter, align, distribute, and a scene check that names mistakes | Snapping and manual placement |
+| **File formats** | glTF, OBJ, STL and `.shapeword` scene files | Those, plus FBX, USD, Alembic, PLY and more |
+| **Compositing and video** | Renders straight to PNG, GIF and H.264 `.mp4` | A compositor and a video editor |
+
 ## Fast where an AI needs it
 
 `bench/` runs the same work in Shapeword, driven over MCP as an AI drives it, and in Blender 5.2
