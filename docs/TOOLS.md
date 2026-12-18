@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.15.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.16.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -26,6 +26,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [export_gltf](#export_gltf)
 - [export_mesh](#export_mesh)
 - [import_mesh](#import_mesh)
+- [edit_faces](#edit_faces)
 - [create_tree](#create_tree)
 - [create_rock](#create_rock)
 - [create_furniture](#create_furniture)
@@ -459,6 +460,27 @@ Load a Wavefront OBJ (with its .mtl materials and image textures, read only from
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
 | `path` | string | yes | File ending in .obj or .stl. |
 | `scale` | number |  | Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ, 0.001 for STL. |
+
+## edit_faces
+
+Pick flat faces of a mesh object and extrude, inset, scale or move them, as in Blender's edit mode: pull a tower out of a roof, inset a panel and push it in for a recess, a window or a drawer front, raise a step, taper a block into a wedge. Pick faces by the way they face (facing: "up" for the top), by a box their centers lie in (within), or the one nearest a point (at); outermost keeps only the farthest ones. Operations run in the order inset, extrude, scale, move, on the picked faces where they end up, so inset 0.1 with extrude -0.05 cuts a recessed panel. Without an operation it only reports what it would pick. grid splits each picked face into cells edited one by one (a facade of windows). All values are in world meters and directions. It changes the object's own shape: modifiers stay and apply on top.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `all` | boolean |  | Every face (with individual: true, inset or extrude each face on its own). |
+| `angle` | number (0 to 180) |  | With facing: how far in degrees a face may turn away from it. Default 20. |
+| `at` | number[3] |  | Only the one face nearest to this world point. |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `extrude` | number |  | Pull the picked faces out along their normals by this many meters, building walls to the rest; negative pushes them in. |
+| `facing` | `up`, `down`, `+x`, `-x`, `+y`, `-y`, `front`, `back`, `left`, `right` or number[3] |  | Faces whose outside points this way in the world: up (+z), down (-z), front (-y, toward Blender's front view), back (+y), left (-x), right (+x), or a direction [x, y, z]. |
+| `grid` | integer[2] |  | [columns, rows]: split each picked face (four corners) into cells first, columns across its width (along its bottom edge on a wall) and rows up its height; each cell is then inset and extruded on its own: a wall of windows, drawers, tiles, keys. Touching faces must split their shared edge alike. |
+| `individual` | boolean |  | Each picked face gets its own border, walls and center, instead of touching faces moving together as one region. Default false. |
+| `inset` | number (at least 0) |  | Cut a border this many meters wide inside the picked faces; they shrink inside it. |
+| `move` | number[3] |  | Move the picked faces by [x, y, z] meters, stretching the faces around them. |
+| `name` | string | yes | Mesh object to edit. |
+| `outermost` | boolean |  | With facing: only the faces farthest out that way (the very top, not every upward ledge). Default false. |
+| `scale` | number or number[3] |  | Scale the picked faces about their center: one factor or [x, y, z] along the world axes (0 brings them to a point or a line). |
+| `within` | object |  | Faces whose centers lie inside this world box: {"min": [x, y, z], "max": [x, y, z]}. |
 
 ## create_tree
 

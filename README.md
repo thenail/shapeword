@@ -33,7 +33,7 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 ## What it can do
 
-**Status: 1.15.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths,
+**Status: 1.16.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows),
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
 bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
@@ -49,7 +49,7 @@ and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.15.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.16.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -92,6 +92,7 @@ shapeword --run examples/still_life.json --out renders
 | `forest.json` | Terrain from a displaced, subdivided plane, 150 trees and 60 rocks scattered over it, a daylight sky |
 | `turntable.json` | A drilled, beveled block turning in two seconds, rendered as 48 numbered frames |
 | `pile.json` | Apples dropped into a bowl, dice thrown and books dropped on a table, rocks heaped beside it, all settled by `drop_objects` |
+| `street.json` | Two townhouses and a chest of drawers shaped with `edit_faces`: grids of recessed windows, a gable roof pinched to a ridge, a parapet, raised drawer fronts |
 | `race.json` | A car lapping a closed track on a path while a camera on a pole tracks it, rendered as a GIF |
 | `sign.json` | Glowing 3D text on a brick wall at night, exported to glTF |
 
@@ -119,6 +120,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `boolean` | Difference, union or intersect of closed solids (Manifold); the target keeps its name |
 | `array_object` | Repeats an object's shape along a world-space offset |
 | `mirror_object` | Adds the mirror image across a world plane |
+| `edit_faces` | Picks faces (by direction, box, nearest point, outermost) and insets, extrudes, scales or moves them, optionally split into a grid of cells first |
 | `add_modifier` | Adds a bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate or remesh modifier; stays adjustable |
 | `set_collection` | Puts objects (and their children) into a named collection; `set_visibility`, `delete_objects`, `export_gltf` and `get_scene` take `collection` |
 | `set_modifier` / `move_modifier` / `remove_modifier` | Adjusts, reorders, enables/disables or removes a modifier |
@@ -213,6 +215,29 @@ an axis), `box` (each face from its side, optionally tiled every `tile_size` met
 default: the surface split into nearly flat patches, laid out without stretching and packed into one
 square, like Blender's Smart UV Project). Images always read upright and unmirrored from outside.
 Exported glTF files carry the coordinates.
+
+## Face editing
+
+`edit_faces` does what Blender's edit mode does with whole faces. A face is a flat region: a box has six,
+a cylinder a top, a bottom and one per side strip. Pick faces by the way they point in the world
+(`facing: "up"`, `"front"`, ..., or a direction, within `angle` degrees), by a box their centers lie in
+(`within`), or the one nearest a point (`at`); `outermost` keeps only the farthest ones, the very top
+rather than every upward ledge or window sill. Without an operation the call only reports what it picked.
+
+The operations run in a fixed order on the picked faces where they end up:
+
+| Step | Does | For |
+|---|---|---|
+| `grid: [columns, rows]` | splits each picked four-sided face into cells, each edited on its own | a facade of windows, drawers, tiles, keys |
+| `inset` | cuts a border this wide inside the faces | the frame around a panel, a window or a door |
+| `extrude` | pulls them out along their normals, walls joining them to the rest; negative pushes them in | towers, plinths, recesses, pockets |
+| `scale` | about their center, one factor or per world axis (0 makes a point or a ridge) | roofs, spires, tapers, overhangs |
+| `move` | by a world offset, stretching the faces around them | slanted tops, raised steps |
+
+Touching faces move together as one region (the corner between them stays square, every face the same
+distance out) unless `individual` is set. All values are in world meters, whatever the object's rotation
+and scale. The result is tidied so walls that continue a side join it into one face, so a bevel modifier
+still rounds every edge. Modifiers stay on the object and apply on top of the edited shape.
 
 ## Collections
 
@@ -546,7 +571,7 @@ both levels are 4-wide trees whose boxes are tested four at a time with SSE.
 (through bpy, timing the evaluated result); see [bench/README.md](bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.15 | Blender 5.2 |
+| Work | Shapeword 1.16 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -559,6 +584,7 @@ to five runs on one desktop CPU:
 | Weld 1,000 touching cubes into one bar | 14 ms | 15 ms |
 | Remesh the 40-hole ball from 2 cm voxels (181k triangles) | 0.16 s | 0.12 s |
 | Drop 100 cubes and balls onto the ground and each other (5 s of falling) | 1.1 s | 6.3 s |
+| Inset and extrude the top of a 64k-triangle ball (edit mode, bmesh in Blender) | 0.16 s | 0.15 s |
 
 The bevel of the holes is the one clear loss: its rounds are finer than Blender's (105k triangles
 against 27k), and making them leaner is next. Things Blender has no single step for: scattering 5,000 stones
@@ -683,7 +709,8 @@ packaging      install.ps1, the per-user installer packed into the ZIP; the icon
 29. **Physics drop**: `drop_objects` lets things fall and settle on each other and on everything else
     (convex hull bodies against exact scenery, Blender's defaults), 6x faster than Blender's rigid
     body bake, optionally recorded as keyframes *(done)*
-30. **Face editing**: pick faces and extrude, inset or move them
+30. **Face editing**: `edit_faces` picks faces by direction, box or point and insets, extrudes,
+    scales or moves them, with grids of cells for windows and drawers, as fast as Blender's bmesh *(done)*
 
 ## License
 

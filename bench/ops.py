@@ -136,6 +136,12 @@ class Shapeword:
         dt = self.timed("add_modifier", name="Ball", type="remesh", voxel_size=0.02)
         return dt, self.triangles("Ball")
 
+    def extrude_cap(self):
+        """The top cap of a 64k-triangle ball (faces within 40 degrees of up) inset 2 cm and pulled out 10 cm."""
+        self.tool("create_primitive", shape="uv_sphere", name="Ball", radius=1, segments=256, rings=128)
+        dt = self.timed("edit_faces", name="Ball", facing="up", angle=40, inset=0.02, extrude=0.1)
+        return dt, self.triangles("Ball")
+
     def drop_pile(self):
         """100 cubes and balls dropped onto the ground and each other, five seconds at most."""
         names = []
@@ -308,6 +314,27 @@ class Blender:
         w.merge_threshold = 0.0001
         return self.evaluate(bar)
 
+    def extrude_cap(self):
+        """The same cap through bmesh, as edit mode does it: inset the region, extrude it, move it out."""
+        import bmesh
+        bpy = self.bpy
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=1, segments=256, ring_count=128)
+        ball = bpy.context.object
+        t = time.perf_counter()
+        bm = bmesh.new()
+        bm.from_mesh(ball.data)
+        limit = math.cos(math.radians(40))
+        faces = [f for f in bm.faces if f.normal.z >= limit]
+        bmesh.ops.inset_region(bm, faces=faces, thickness=0.02, use_even_offset=True)
+        ret = bmesh.ops.extrude_face_region(bm, geom=faces)
+        verts = [v for v in ret["geom"] if isinstance(v, bmesh.types.BMVert)]
+        bmesh.ops.translate(bm, vec=(0, 0, 0.1), verts=verts)
+        bm.to_mesh(ball.data)
+        bm.free()
+        ball.data.update()
+        dt = time.perf_counter() - t
+        return dt, self.evaluated_triangles(ball)
+
     def drop_pile(self):
         """The same 100 things as rigid bodies (convex hulls, Blender's default) over 120 frames at 24 fps."""
         bpy = self.bpy
@@ -393,7 +420,7 @@ class Blender:
         return export + (time.perf_counter() - t), 0
 
 
-CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
+CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
          "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
 
 

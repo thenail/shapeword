@@ -2,6 +2,7 @@ add_library(shapeword_ops
     src/bevel.cpp
     src/bvh.cpp
     src/deform.cpp
+    src/face_edit.cpp
     src/generators.cpp
     src/boolean.cpp
     src/mesh_tools.cpp

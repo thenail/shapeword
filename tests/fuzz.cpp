@@ -112,6 +112,7 @@ std::unique_ptr<shapeword::CommandProcessor> rich_scene(const std::filesystem::p
         ["add_modifier", {"name": "Can", "type": "uv_project", "projection": "cylinder"}],
         ["create_primitive", {"shape": "torus", "name": "Ring", "location": [0, 0.4, 1.2], "emission": "#ff8000", "emission_strength": 4}],
         ["create_primitive", {"shape": "cube", "name": "Glass", "size": 0.3, "location": [0.6, 0.3, 1.2], "transmission": 1, "ior": 1.5}],
+        ["edit_faces", {"name": "Glass", "facing": "up", "inset": 0.03, "extrude": -0.05}],
         ["add_modifier", {"name": "Table", "type": "bevel", "width": 0.01}],
         ["add_modifier", {"name": "Ball", "type": "displace", "strength": 0.02}],
         ["add_modifier", {"name": "Ring", "type": "twist", "angle": 30}],
