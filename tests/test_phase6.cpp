@@ -421,8 +421,12 @@ void test_animation() {
         if (channel["target"]["path"] == "rotation") CHECK(doc["accessors"][sampler["output"].get<int>()]["type"] == "VEC4");
     }
     CHECK(step_found);
+    // Imported again (phase 33), the motion comes back as keys, the half turn without a jump.
     const io::ImportResult back = io::import_gltf(glb, {});
-    CHECK(!back.warnings.empty() && contains(back.warnings[0], "animations"));
+    CHECK(back.warnings.empty() && back.animations.size() == 1 && !back.objects.empty());
+    const Animation& moved = back.objects[0].animation;
+    CHECK(glm::length(sample(moved.location, 1.0f, {}) - glm::vec3(2, 0, 0)) < 1e-4f);
+    CHECK(std::abs(sample(moved.rotation, 1.0f, {}).z - 180.0f) < 1e-2f && std::abs(sample(moved.rotation, 0.5f, {}).z - 90.0f) < 1.0f);
 }
 
 void test_revisions() {

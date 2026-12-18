@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.18.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.19.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -415,10 +415,11 @@ Add a mirror image to an object, so the object becomes both halves: model one si
 
 ## import_gltf
 
-Load the meshes of a glTF file (.glb or .gltf) as new objects, converted to Z-up. Colors, metallic and roughness are kept, and base color textures with the model's own texture coordinates; other texture maps, animation, lights and cameras are not. A relative path is read from Shapeword's working directory. Use 'scale' for files made in other units (0.01 for centimeters). Returns the created objects; check their dimensions with get_scene.
+Load the meshes of a glTF file (.glb or .gltf) as new objects, converted to Z-up. Colors, metallic and roughness are kept, and base color textures with the model's own texture coordinates; other texture maps, lights and cameras are not. Rigged characters come with their skeleton: each joint becomes a bone (parented as in the file, with no rotation of its own at rest, so pose_bones angles are from the file's rest pose) and skinned meshes bend with them using the file's own weights. The file's animation (the first, or the one named by 'animation') becomes keyframes on the bones and objects it moves; the result lists all of the file's animations. A relative path is read from Shapeword's working directory. Use 'scale' for files made in other units (0.01 for centimeters). Returns the created objects; check their dimensions with get_scene.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `animation` | string |  | Which of the file's animations to import, by name or number from 0. Default: the first. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
 | `path` | string | yes | File ending in .glb or .gltf. |

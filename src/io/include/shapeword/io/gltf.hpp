@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -20,16 +21,30 @@ namespace shapeword::io {
 // Throws std::invalid_argument if there is nothing to export.
 std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<ObjectId>& objects = {}, float camera_aspect = 16.0f / 9.0f);
 
+struct ImportedSkin {
+    std::vector<std::size_t> bones;     // indices into ImportResult::objects; empty: not skinned
+    std::vector<glm::mat4> bind_bones;  // as Skin::bind_bones, in the file's (Z-up) world
+    glm::mat4 bind_mesh{1.0f};
+    std::shared_ptr<const SkinWeights> weights;  // the file's own weights, for `mesh`
+};
+
 struct ImportedObject {
     std::string name;
-    std::shared_ptr<const Mesh> mesh;
-    Transform transform;
+    ObjectType type = ObjectType::Mesh;  // Mesh or Bone
+    std::shared_ptr<const Mesh> mesh;    // null for a bone
+    Bone bone;
+    Transform transform;          // relative to the parent, or to the world when there is none
+    std::size_t parent = SIZE_MAX;  // index into ImportResult::objects (always an earlier one), or none
     Material material;
+    Animation animation;          // keys relative to the parent, like `transform`
+    ImportedSkin skin;
 };
 
 struct ImportResult {
     std::vector<ImportedObject> objects;
     std::vector<std::string> warnings;  // things that were skipped, e.g. line primitives or textures
+    std::string animation;              // the name of the animation imported, if any
+    std::vector<std::string> animations;  // the names of all the file's animations
 };
 
 // Loads the bytes of an external buffer named by a relative URI in a .gltf file; throws if it may not.
@@ -38,9 +53,13 @@ using BufferLoader = std::function<std::vector<std::uint8_t>(const std::string& 
 // Reads a glTF 2.0 file, binary (.glb) or JSON (.gltf, with embedded data: URIs or external
 // buffers fetched through `load_buffer`). Every triangle primitive of every node in the default
 // scene becomes an object, converted from glTF's Y-up to Shapeword's Z-up. Base color, metallic
-// and roughness factors are kept; textures are not. The file is untrusted: every offset, count
-// and index is checked. Throws std::invalid_argument describing what is wrong with the file.
+// and roughness factors and base color textures are kept. The joints of skins become bones
+// (parented as in the file, turned so that each has no rotation of its own at rest), and skinned
+// meshes are bound to them with the file's own weights. One animation (`animation`, by name or
+// "0", "1"...; empty for the first) is read: every object it moves gets keys, sampled at least
+// 30 times a second where the file interpolates. The file is untrusted: every offset, count and
+// index is checked. Throws std::invalid_argument describing what is wrong with the file.
 ImportResult import_gltf(const std::vector<std::uint8_t>& file, const BufferLoader& load_buffer,
-                         std::size_t max_vertices = 4'000'000);
+                         std::size_t max_vertices = 4'000'000, const std::string& animation = {});
 
 }  // namespace shapeword::io

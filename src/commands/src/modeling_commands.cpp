@@ -555,16 +555,21 @@ void register_modeling_commands(CommandProcessor& processor) {
         c.description =
             "Load the meshes of a glTF file (.glb or .gltf) as new objects, converted to Z-up. Colors, metallic "
             "and roughness are kept, and base color textures with the model's own texture coordinates; other texture "
-            "maps, animation, lights and cameras are not. A relative path is read from "
-            "Shapeword's working directory. Use 'scale' for files made in other units (0.01 for centimeters). "
-            "Returns the created objects; check their dimensions with get_scene.";
+            "maps, lights and cameras are not. Rigged characters come with their skeleton: each joint becomes a bone "
+            "(parented as in the file, with no rotation of its own at rest, so pose_bones angles are from the file's "
+            "rest pose) and skinned meshes bend with them using the file's own weights. The file's animation (the "
+            "first, or the one named by 'animation') becomes keyframes on the bones and objects it moves; the result "
+            "lists all of the file's animations. A relative path is read from Shapeword's working directory. Use "
+            "'scale' for files made in other units (0.01 for centimeters). Returns the created objects; check their "
+            "dimensions with get_scene.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "File ending in .glb or .gltf."},
                 "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
                              "description": "[x, y, z] offset added to every imported object. Default [0, 0, 0]."},
-                "scale": {"type": "number", "description": "Uniform size factor for the whole import. Default 1."}
+                "scale": {"type": "number", "description": "Uniform size factor for the whole import. Default 1."},
+                "animation": {"type": "string", "description": "Which of the file's animations to import, by name or number from 0. Default: the first."}
             },
             "required": ["path"],
             "additionalProperties": false
@@ -582,27 +587,63 @@ void register_modeling_commands(CommandProcessor& processor) {
 
             const std::filesystem::path folder = path.parent_path();
             std::uintmax_t loaded = 0;
-            const io::ImportResult imported = io::import_gltf(read_file(path), [&](const std::string& uri) {
-                std::vector<std::uint8_t> bytes = read_file(buffer_path(folder, uri));
-                loaded += bytes.size();
-                if (loaded > kMaxImportBytes) throw std::invalid_argument("the glTF buffers are larger than 512 MB");
-                return bytes;
-            });
+            const std::string animation = optional_string(args, "animation").value_or("");
+            const io::ImportResult imported = io::import_gltf(
+                read_file(path),
+                [&](const std::string& uri) {
+                    std::vector<std::uint8_t> bytes = read_file(buffer_path(folder, uri));
+                    loaded += bytes.size();
+                    if (loaded > kMaxImportBytes) throw std::invalid_argument("the glTF buffers are larger than 512 MB");
+                    return bytes;
+                },
+                4'000'000, animation);
 
+            // The whole import is scaled and moved: objects without a parent, their keys, and where skins were bound.
+            const glm::mat4 placement = glm::translate(glm::mat4(1.0f), offset) * glm::scale(glm::mat4(1.0f), glm::vec3(factor));
             json created = json::array();
+            std::vector<ObjectId> ids;
+            std::size_t bones = 0, keyed = 0, skinned = 0;
             for (const io::ImportedObject& source : imported.objects) {
                 Object object;
                 object.name = source.name;
-                object.kind = "imported";
+                object.type = source.type;
+                object.kind = source.type == ObjectType::Bone ? "bone" : "imported";
                 object.mesh = source.mesh;
+                object.bone = source.bone;
                 object.material = source.material;
                 object.transform = source.transform;
-                object.transform.translation = object.transform.translation * factor + offset;
-                object.transform.scale *= factor;
+                object.animation = source.animation;
+                if (source.parent == SIZE_MAX) {
+                    object.transform.translation = object.transform.translation * factor + offset;
+                    object.transform.scale *= factor;
+                    for (Keyframe& k : object.animation.location) k.value = k.value * factor + offset;
+                    for (Keyframe& k : object.animation.scale) k.value *= factor;
+                }
+                bones += source.type == ObjectType::Bone;
+                keyed += object.animation.keyed();
                 const ObjectId id = scene.add(std::move(object));
+                ids.push_back(id);
                 created.push_back(scene.find(id)->name);
             }
+            for (std::size_t i = 0; i < imported.objects.size(); ++i) {
+                const io::ImportedObject& source = imported.objects[i];
+                Object& object = *scene.find(ids[i]);
+                if (source.parent != SIZE_MAX) object.parent = ids[source.parent];
+                if (!source.skin.bones.empty()) {
+                    for (const std::size_t b : source.skin.bones) object.skin.bones.push_back(ids[b]);
+                    for (const glm::mat4& m : source.skin.bind_bones) object.skin.bind_bones.push_back(placement * m);
+                    object.skin.bind_mesh = placement * source.skin.bind_mesh;
+                    object.skin.given = source.skin.weights;
+                    ++skinned;
+                }
+            }
             json result = {{"created", created}, {"object_count", created.size()}};
+            if (bones > 0) result["bones"] = bones;
+            if (skinned > 0) result["skinned_meshes"] = skinned;
+            if (!imported.animations.empty()) {
+                result["animation"] = {{"name", imported.animation}, {"objects_moved", keyed}, {"end", scene.animation_end()}};
+                result["animations"] = imported.animations;
+            }
             if (!imported.warnings.empty()) result["warnings"] = imported.warnings;
             return CommandResult::success(result);
         };

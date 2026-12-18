@@ -174,6 +174,10 @@ void update_skin_weights(Scene& scene) {
             o.skin.weights.reset();
             continue;
         }
+        if (o.skin.given && o.skin.given->base == base) {
+            o.skin.weights = o.skin.given;
+            continue;
+        }
         const std::string key = skin_key(scene, o);
         if (o.skin.weights && o.skin.weights->base == base && o.skin.weights->key == key) continue;
         SkinWeights weights = automatic_weights(base, bound_segments(scene, o), o.skin.bind_mesh);

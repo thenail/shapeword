@@ -40,6 +40,7 @@ for _i in range(1, 16):
 
 HOLES = [(tuple(0.9 * c for c in d), euler_to(d)) for d in ray_directions(40)]
 WORK = os.path.join(tempfile.gettempdir(), "shapeword_bench")
+RIG = os.path.join(WORK, "rig.glb")  # rig_import: written by the Shapeword run, read by both
 
 
 # 100 things for drop_pile: cubes and balls in a loose 5 x 5 x 4 block, turned every which way.
@@ -163,6 +164,17 @@ class Shapeword:
         self.tool("bind_skin", names=["Body"])
         dt = self.timed("pose_bones", pose={b["name"]: [10, 0, 0] for b in SPINE})
         return dt, self.triangles("Body")
+
+    def rig_import(self):
+        """The bound capsule with two seconds of keys on every bone, written as .glb (shared with the
+        Blender run, which reads the same file) and imported: bones, weights and animation."""
+        self.skin_setup()
+        self.tool("bind_skin", names=["Body"])
+        for t, angle in ((0, 0), (1, 12), (2, -8)):
+            self.tool("pose_bones", time=t, pose={b["name"]: [angle, angle / 2, 0] for b in SPINE})
+        self.tool("export_gltf", path=RIG, overwrite=True)
+        self.reset()
+        return self.timed("import_gltf", path=RIG), self.triangles("Body")
 
     def drop_pile(self):
         """100 cubes and balls dropped onto the ground and each other, five seconds at most."""
@@ -404,6 +416,16 @@ class Blender:
         dt, n = self.evaluate(body)
         return time.perf_counter() - t, n
 
+    def rig_import(self):
+        """The file the Shapeword run wrote, through Blender's glTF importer (armature, weights, actions)."""
+        if not os.path.exists(RIG):
+            raise RuntimeError("run the Shapeword side first: it writes " + RIG)
+        t = time.perf_counter()
+        self.bpy.ops.import_scene.gltf(filepath=RIG)
+        dt = time.perf_counter() - t
+        body = next(o for o in self.bpy.context.scene.objects if o.type == "MESH")
+        return dt, self.evaluated_triangles(body)
+
     def drop_pile(self):
         """The same 100 things as rigid bodies (convex hulls, Blender's default) over 120 frames at 24 fps."""
         bpy = self.bpy
@@ -489,7 +511,7 @@ class Blender:
         return export + (time.perf_counter() - t), 0
 
 
-CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "skin_bind", "skin_pose", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
+CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "skin_bind", "skin_pose", "rig_import", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
          "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
 
 

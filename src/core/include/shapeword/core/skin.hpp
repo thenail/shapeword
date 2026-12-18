@@ -42,6 +42,10 @@ struct Skin {
     std::vector<glm::mat4> bind_bones;  // each bone's world matrix when bound
     glm::mat4 bind_mesh{1.0f};          // the mesh's world matrix when bound
 
+    // Weights that came with the mesh (an imported file), used while the mesh is the one they were
+    // made for (their `base`); otherwise weights are made automatically.
+    std::shared_ptr<const SkinWeights> given;
+
     // Made by modifier evaluation: the weights and the problem, if the skin could not be applied.
     std::shared_ptr<const SkinWeights> weights;
     std::string error;

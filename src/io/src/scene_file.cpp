@@ -54,7 +54,7 @@ using nlohmann::json;
 constexpr char kMagic[4] = {'S', 'W', 'S', 'C'};
 constexpr std::size_t kMaxObjects = 100'000;
 constexpr std::size_t kMaxModifiers = 64;
-constexpr std::size_t kMaxKeys = 10'000;
+constexpr std::size_t kMaxKeys = 1'000'000;  // per channel: imported motion capture can be long
 constexpr std::size_t kMaxPathPoints = 10'000;
 constexpr std::size_t kMaxNameLength = 1024;
 
@@ -272,7 +272,11 @@ std::vector<Keyframe> read_keys(const json& list, const char* channel) {
         key.time = number(k[0], "keyframe time", 0.0f, 3600.0f);
         key.value = {number(k[1], "keyframe value"), number(k[2], "keyframe value"), number(k[3], "keyframe value")};
         key.interpolation = enum_field(json{{"interpolation", k[4]}}, "interpolation", kInterpolations);
-        set_keyframe(keys, key);
+        if (keys.empty() || key.time >= keys.back().time + 0.001f) {
+            keys.push_back(key);  // in order, as written: no search
+        } else {
+            set_keyframe(keys, key);
+        }
     }
     return keys;
 }
@@ -412,6 +416,10 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                 if (live && o.skin.weights && o.skin.weights->base == stored) {
                     skin["joints"] = binary.add(o.skin.weights->joints);
                     skin["weights"] = binary.add(o.skin.weights->weights);
+                }
+                if (!live && o.skin.given && o.skin.given->base == o.mesh) {
+                    skin["given_joints"] = binary.add(o.skin.given->joints);
+                    skin["given_weights"] = binary.add(o.skin.given->weights);
                 }
                 object["skin"] = std::move(skin);
             }
@@ -780,20 +788,25 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                 o.skin.bind_bones.push_back(matrix_field(bind[b], "bind matrix"));
             }
             o.skin.bind_mesh = matrix_field(field(sk, "bind_mesh"), "bind matrix");
-            if (sk.contains("joints") && sk.contains("weights") && o.mesh) {
+            for (const bool given : {false, true}) {
+                const char* joints_key = given ? "given_joints" : "joints";
+                const char* weights_key = given ? "given_weights" : "weights";
+                if (!sk.contains(joints_key) || !sk.contains(weights_key) || !o.mesh) continue;
                 SkinWeights w;
-                w.joints = binary.read<std::array<std::uint16_t, 4>>(sk.at("joints"), "skin joints");
-                w.weights = binary.read<glm::vec4>(sk.at("weights"), "skin weights");
+                w.joints = binary.read<std::array<std::uint16_t, 4>>(sk.at(joints_key), "skin joints");
+                w.weights = binary.read<glm::vec4>(sk.at(weights_key), "skin weights");
                 bool fine = w.joints.size() == o.mesh->positions.size() && w.weights.size() == w.joints.size();
                 for (std::size_t v = 0; fine && v < w.joints.size(); ++v) {
                     for (int k = 0; k < 4; ++k) {
                         fine = fine && w.joints[v][static_cast<std::size_t>(k)] < bones.size() && std::isfinite(w.weights[v][k]);
                     }
                 }
-                if (fine) {
-                    w.base = o.mesh;
-                    o.skin.weights = std::make_shared<const SkinWeights>(std::move(w));
+                if (!fine) {
+                    if (given) bad("a skin's weights do not match its mesh");
+                    continue;  // a live update's weights are made again
                 }
+                w.base = o.mesh;
+                (given ? o.skin.given : o.skin.weights) = std::make_shared<const SkinWeights>(std::move(w));
             }
         }
         skin_indices.push_back(std::move(skin_bones));

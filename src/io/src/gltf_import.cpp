@@ -4,6 +4,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <functional>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -18,6 +19,7 @@
 #include <glm/mat3x3.hpp>
 #include <nlohmann/json.hpp>
 
+#include "shapeword/core/transform.hpp"
 #include "shapeword/io/gltf.hpp"
 #include "shapeword/io/image.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
@@ -32,6 +34,10 @@ constexpr std::uint32_t kGlbMagic = 0x46546C67;
 constexpr std::uint32_t kChunkJson = 0x4E4F534A;
 constexpr std::uint32_t kChunkBin = 0x004E4942;
 constexpr int kMaxNodeDepth = 64;
+constexpr std::size_t kMaxSkinBones = 1000;
+constexpr std::size_t kMaxKeys = 4'000'000;  // read from the file, and made by sampling
+constexpr float kSampleRate = 30.0f;          // samples per second, at least, where the file interpolates
+constexpr float kMaxTurnPerSample = 2.0f;     // degrees, at most, between samples where the file interpolates
 
 [[noreturn]] void bad(const std::string& message) {
     throw std::invalid_argument("invalid glTF file: " + message);
@@ -98,8 +104,8 @@ float number(const json& value, float fallback) {
 
 class Reader {
 public:
-    Reader(const Bytes& file, const BufferLoader& load_buffer, std::size_t max_vertices)
-        : load_buffer_(load_buffer), max_vertices_(max_vertices) {
+    Reader(const Bytes& file, const BufferLoader& load_buffer, std::size_t max_vertices, std::string animation)
+        : load_buffer_(load_buffer), max_vertices_(max_vertices), animation_choice_(std::move(animation)) {
         if (file.size() >= 12 && read32(file, 0) == kGlbMagic) {
             parse_glb(file);
         } else {
@@ -118,9 +124,6 @@ public:
     }
 
     ImportResult run() {
-        if (doc_.contains("animations") && doc_.at("animations").is_array() && !doc_.at("animations").empty()) {
-            warn_once("animations are not imported; objects are placed as in the file's rest pose");
-        }
         std::vector<std::size_t> roots;
         if (doc_.contains("scenes") && doc_.at("scenes").is_array() && !doc_.at("scenes").empty()) {
             const std::size_t scene = doc_.contains("scene") ? index_field(doc_, "scene") : 0;
@@ -139,12 +142,14 @@ public:
                 if (!children.count(i)) roots.push_back(i);
             }
         }
-        // glTF is Y-up; Shapeword is Z-up.
-        const glm::mat4 to_z_up = glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(1, 0, 0));
-        for (std::size_t root : roots) visit(root, to_z_up, 0);
+        for (std::size_t root : roots) visit(root, SIZE_MAX, to_z_up_, 0);
         if (result_.objects.empty()) {
             throw std::invalid_argument("the file contains no triangle meshes to import");
         }
+        read_animation();
+        make_bones();
+        bind_skins();
+        animate();
         return std::move(result_);
     }
 
@@ -231,13 +236,11 @@ private:
         const int type = static_cast<int>(size_field(a, "componentType", 0));
         if (!allowed_types.count(type)) bad("accessor " + std::to_string(index) + " has an unsupported component type " + std::to_string(type));
         const std::string shape = a.value("type", "");
-        const int expected = components == 1 ? 1 : components;
-        if ((expected == 1 && shape != "SCALAR") || (expected == 2 && shape != "VEC2") || (expected == 3 && shape != "VEC3")) {
-            bad("accessor " + std::to_string(index) + " has type '" + shape + "'");
-        }
+        const char* expected = components == 1 ? "SCALAR" : components == 2 ? "VEC2" : components == 3 ? "VEC3" : components == 4 ? "VEC4" : "MAT4";
+        if (shape != expected) bad("accessor " + std::to_string(index) + " has type '" + shape + "', not " + expected);
         const std::uint64_t count = size_field(a, "count", 0);
         if (count > max_vertices_ * 6) bad("accessor " + std::to_string(index) + " is too large");
-        const std::uint64_t component_size = type == 5126 || type == 5125 ? 4 : type == 5123 ? 2 : 1;
+        const std::uint64_t component_size = type == 5126 || type == 5125 ? 4 : type == 5123 || type == 5122 ? 2 : 1;
         const std::uint64_t element_size = component_size * static_cast<std::uint64_t>(components);
         std::vector<Out> out;
         if (count == 0) return out;
@@ -245,15 +248,15 @@ private:
         const View v = view(index_field(a, "bufferView"));
         const std::uint64_t offset = size_field(a, "byteOffset", 0);
         const std::uint64_t stride = v.stride ? v.stride : element_size;
-        if (stride < element_size || stride > 252) bad("accessor " + std::to_string(index) + " has an invalid stride");
+        if (stride < element_size || stride > (components == 16 ? 64u : 252u)) bad("accessor " + std::to_string(index) + " has an invalid stride");
         // count is capped above and stride at 252, so this cannot overflow.
         if (offset > v.length || offset + (count - 1) * stride + element_size > v.length) {
             bad("accessor " + std::to_string(index) + " runs past its bufferView");
         }
         out.reserve(static_cast<std::size_t>(count * static_cast<std::uint64_t>(components)));
-        // Normalized integers (allowed for texture coordinates) map to 0..1.
+        // Normalized integers (texture coordinates, weights, rotations) map to 0..1, or -1..1 if signed.
         const bool normalized = std::is_floating_point_v<Out> && a.value("normalized", false) && type != 5126;
-        const float unit = type == 5123 ? 65535.0f : 255.0f;
+        const float unit = type == 5123 ? 65535.0f : type == 5122 ? 32767.0f : type == 5120 ? 127.0f : 255.0f;
         for (std::uint64_t i = 0; i < count; ++i) {
             const std::uint8_t* p = v.data + offset + i * stride;
             for (int c = 0; c < components; ++c) {
@@ -270,6 +273,14 @@ private:
                     std::uint16_t u;
                     std::memcpy(&u, q, 2);
                     out.push_back(normalized ? static_cast<Out>(static_cast<float>(u) / unit) : static_cast<Out>(u));
+                } else if (type == 5122 || type == 5120) {  // signed: only read as normalized floats
+                    std::int16_t i16 = 0;
+                    if (type == 5122) {
+                        std::memcpy(&i16, q, 2);
+                    } else {
+                        i16 = static_cast<std::int8_t>(*q);
+                    }
+                    out.push_back(static_cast<Out>(std::max(static_cast<float>(i16) / unit, -1.0f)));
                 } else {
                     out.push_back(normalized ? static_cast<Out>(static_cast<float>(*q) / unit) : static_cast<Out>(*q));
                 }
@@ -298,20 +309,25 @@ private:
         return glm::translate(glm::mat4(1.0f), t) * glm::mat4_cast(r) * glm::scale(glm::mat4(1.0f), s);
     }
 
-    void visit(std::size_t index, const glm::mat4& parent, int depth) {
+    void visit(std::size_t index, std::size_t parent_node, const glm::mat4& parent, int depth) {
         if (depth > kMaxNodeDepth) bad("the node hierarchy is too deep or loops");
         const json& node = element(doc_, "nodes", index);
-        const glm::mat4 world = parent * local_matrix(node);
+        const glm::mat4 local = local_matrix(node);
+        const glm::mat4 world = parent * local;
+        if (!nodes_.count(index)) {  // a node listed twice keeps its first place for bones and motion
+            nodes_[index] = {parent_node, local, world};
+            order_.push_back(index);
+        }
         if (node.contains("mesh")) {
             const std::size_t mesh = index_field(node, "mesh");
             std::string name = node.value("name", "");
             if (name.empty()) name = element(doc_, "meshes", mesh).value("name", "");
             if (name.empty()) name = "Imported";
-            add_mesh(mesh, world, name);
+            add_mesh(mesh, world, name, index, node.contains("skin") ? index_field(node, "skin") : SIZE_MAX);
         }
         for (const json& c : node.value("children", json::array())) {
             if (!c.is_number_unsigned()) bad("node children must be integers");
-            visit(c.get<std::size_t>(), world, depth + 1);
+            visit(c.get<std::size_t>(), index, world, depth + 1);
         }
     }
 
@@ -417,6 +433,8 @@ private:
     struct Primitive {
         std::shared_ptr<const Mesh> mesh;
         Material material;
+        std::shared_ptr<const SkinWeights> weights;  // JOINTS_n / WEIGHTS_n, if the primitive has them
+        std::size_t max_joint = 0;                   // the highest joint index with any weight
     };
 
     // The triangle lists of a glTF mesh, read once however many nodes use it: copies share them.
@@ -484,7 +502,8 @@ private:
                     out.uvs.clear();
                 }
             }
-            if (!have_normals && !out.uvs.empty()) {
+            const bool skinnable = attributes.contains("JOINTS_0") && attributes.contains("WEIGHTS_0");
+            if (!have_normals && (!out.uvs.empty() || skinnable)) {
                 // Smooth normals from the faces around each vertex, keeping the vertices (and uvs) as they are.
                 out.normals.assign(vertices, glm::vec3(0.0f));
                 for (std::size_t i = 0; i + 2 < out.indices.size(); i += 3) {
@@ -506,25 +525,566 @@ private:
                 item.material.image.reset();
             }
             item.mesh = std::make_shared<const Mesh>(std::move(out));
+            if (skinnable) read_weights(attributes, item);
             list.push_back(std::move(item));
         }
         return primitives_.emplace(mesh_index, std::move(list)).first->second;
     }
 
-    void add_mesh(std::size_t mesh_index, const glm::mat4& world, const std::string& name) {
+    void add_mesh(std::size_t mesh_index, const glm::mat4& world, const std::string& name, std::size_t node, std::size_t skin) {
         for (const Primitive& primitive : primitives(mesh_index)) {
             ImportedObject object;
             object.name = name;
             object.material = primitive.material;
-            if (!place(object, primitive.mesh, world)) {
+            // A skinned mesh is placed by its joints alone (glTF ignores its node's transform), but it
+            // keeps the node's place as its own: binding takes it into account.
+            bool shared = place(object, primitive.mesh, world);
+            if (!shared && skin != SIZE_MAX) shared = place(object, primitive.mesh, to_z_up_);  // weights need the file's vertices
+            if (!shared) {
                 total_vertices_ += primitive.mesh->positions.size();  // a reshaped copy of its own
                 if (total_vertices_ > max_vertices_) {
                     throw std::invalid_argument("the file has more than " + std::to_string(max_vertices_) + " vertices");
                 }
             }
+            meshes_.push_back({result_.objects.size(), node, skin, shared, &primitive});
             result_.objects.push_back(std::move(object));
         }
     }
+
+    // The joints and weights of a primitive: up to two sets of four, of which the four strongest
+    // are kept, adding up to 1.
+    void read_weights(const json& attributes, Primitive& item) {
+        const std::size_t vertices = item.mesh->positions.size();
+        std::vector<std::vector<std::uint32_t>> joint_sets;
+        std::vector<std::vector<float>> weight_sets;
+        for (int set = 0; set < 2; ++set) {
+            const std::string j = "JOINTS_" + std::to_string(set), w = "WEIGHTS_" + std::to_string(set);
+            if (!attributes.contains(j) || !attributes.contains(w)) break;
+            joint_sets.push_back(read_accessor<std::uint32_t>(index_field(attributes, j.c_str()), 4, {5121, 5123}));
+            weight_sets.push_back(read_accessor<float>(index_field(attributes, w.c_str()), 4, {5126, 5121, 5123}));
+            if (joint_sets.back().size() != vertices * 4 || weight_sets.back().size() != vertices * 4) {
+                bad("a primitive's joints or weights do not match its vertex count");
+            }
+        }
+        if (attributes.contains("JOINTS_2")) warn_once("kept the strongest bones of vertices that more than eight bones move");
+        SkinWeights out;
+        out.joints.resize(vertices);
+        out.weights.resize(vertices);
+        bool unweighted = false;
+        for (std::size_t v = 0; v < vertices; ++v) {
+            std::array<std::pair<float, std::uint32_t>, 8> all{};
+            std::size_t n = 0;
+            for (std::size_t set = 0; set < joint_sets.size(); ++set) {
+                for (std::size_t k = 0; k < 4; ++k) {
+                    float weight = weight_sets[set][4 * v + k];
+                    if (!std::isfinite(weight) || weight < 0.0f) weight = 0.0f;
+                    all[n++] = {weight, joint_sets[set][4 * v + k]};
+                }
+            }
+            std::partial_sort(all.begin(), all.begin() + 4, all.begin() + static_cast<std::ptrdiff_t>(n),
+                              [](const auto& a, const auto& b) { return a.first > b.first; });
+            float total = 0.0f;
+            for (std::size_t k = 0; k < 4; ++k) total += all[k].first;
+            if (!(total > 0.0f)) {
+                unweighted = true;
+                all[0].first = 1.0f;
+                total = 1.0f;
+            }
+            for (std::size_t k = 0; k < 4; ++k) {
+                const float weight = all[k].first / total;
+                const std::uint32_t joint = weight > 0.0f ? all[k].second : 0;
+                if (joint >= kMaxSkinBones) {
+                    bad("a vertex is moved by joint " + std::to_string(joint) + "; a skin has at most " + std::to_string(kMaxSkinBones));
+                }
+                item.max_joint = std::max<std::size_t>(item.max_joint, joint);
+                out.joints[v][k] = static_cast<std::uint16_t>(joint);
+                out.weights[v][static_cast<glm::length_t>(k)] = weight;
+            }
+        }
+        if (unweighted) warn_once("some vertices had no weights; they follow their skin's first bone");
+        out.base = item.mesh;
+        item.weights = std::make_shared<const SkinWeights>(std::move(out));
+    }
+
+    // ---- Animation ------------------------------------------------------------------------------
+
+    struct Channel {
+        enum Kind { Linear, Step, Cubic } kind = Linear;
+        int width = 3;  // 3: translation or scale, 4: rotation (x, y, z, w)
+        std::vector<float> times;
+        std::vector<float> values;  // per key: the value, or for Cubic in-tangent, value, out-tangent
+
+        glm::vec4 get(std::size_t key, int part) const {
+            const std::size_t at = (key * (kind == Cubic ? 3u : 1u) + static_cast<std::size_t>(part)) * static_cast<std::size_t>(width);
+            glm::vec4 v(0.0f);
+            for (int c = 0; c < width; ++c) v[c] = values[at + static_cast<std::size_t>(c)];
+            return v;
+        }
+
+        glm::vec4 at(float time) const {
+            const int part = kind == Cubic ? 1 : 0;
+            if (time <= times.front()) return get(0, part);
+            if (time >= times.back()) return get(times.size() - 1, part);
+            const std::size_t k = static_cast<std::size_t>(std::upper_bound(times.begin(), times.end(), time) - times.begin()) - 1;
+            const float dt = times[k + 1] - times[k];
+            const float u = dt > 0.0f ? (time - times[k]) / dt : 0.0f;
+            if (kind == Step) return get(k, 0);
+            if (kind == Cubic) {
+                const float u2 = u * u, u3 = u2 * u;
+                const glm::vec4 v = (2 * u3 - 3 * u2 + 1) * get(k, 1) + (u3 - 2 * u2 + u) * dt * get(k, 2) +
+                                    (-2 * u3 + 3 * u2) * get(k + 1, 1) + (u3 - u2) * dt * get(k + 1, 0);
+                return width == 4 && glm::length(v) > 0.0f ? glm::normalize(v) : v;
+            }
+            const glm::vec4 a = get(k, 0), b = get(k + 1, 0);
+            if (width != 4) return glm::mix(a, b, u);
+            const glm::quat qa(a.w, a.x, a.y, a.z), qb(b.w, b.x, b.y, b.z);
+            const glm::quat q = glm::slerp(qa, glm::dot(qa, qb) < 0.0f ? -qb : qb, u);
+            return {q.x, q.y, q.z, q.w};
+        }
+    };
+
+    struct NodeChannels {
+        std::optional<Channel> translation, rotation, scale;
+    };
+
+    void read_animation() {
+        const json animations = doc_.value("animations", json::array());
+        if (!animations.is_array() || animations.empty()) {
+            if (!animation_choice_.empty()) throw std::invalid_argument("the file has no animations");
+            return;
+        }
+        for (std::size_t i = 0; i < animations.size(); ++i) {
+            const std::string name = animations[i].is_object() ? animations[i].value("name", "") : "";
+            result_.animations.push_back(name.empty() ? std::to_string(i) : name);
+        }
+        std::size_t chosen = 0;
+        if (!animation_choice_.empty()) {
+            chosen = SIZE_MAX;
+            for (std::size_t i = 0; i < result_.animations.size() && chosen == SIZE_MAX; ++i) {
+                if (result_.animations[i] == animation_choice_) chosen = i;
+            }
+            if (chosen == SIZE_MAX && animation_choice_.size() < 9 &&
+                animation_choice_.find_first_not_of("0123456789") == std::string::npos && std::stoul(animation_choice_) < animations.size()) {
+                chosen = std::stoul(animation_choice_);
+            }
+            if (chosen == SIZE_MAX) {
+                std::string list;
+                for (const std::string& n : result_.animations) list += (list.empty() ? "'" : ", '") + n + "'";
+                throw std::invalid_argument("the file has no animation '" + animation_choice_ + "'; it has " + list);
+            }
+        }
+        result_.animation = result_.animations[chosen];
+        if (animations.size() > 1) {
+            warn_once("imported the animation '" + result_.animation + "' of the file's " + std::to_string(animations.size()) +
+                      " (listed in 'animations'); choose another with 'animation'");
+        }
+        const json& animation = animations[chosen];
+        if (!animation.is_object()) bad("an animation is not an object");
+        std::size_t keys = 0;
+        for (const json& channel : animation.value("channels", json::array())) {
+            const json target = channel.is_object() ? channel.value("target", json::object()) : json::object();
+            if (!target.is_object() || !target.contains("node")) continue;
+            const std::string path = target.value("path", "");
+            if (path == "weights") {
+                warn_once("morph target (shape key) animation is not imported");
+                continue;
+            }
+            if (path != "translation" && path != "rotation" && path != "scale") {
+                warn_once("skipped animation of '" + path + "'");
+                continue;
+            }
+            const std::size_t node = index_field(target, "node");
+            element(doc_, "nodes", node);
+            const json& sampler = element(animation, "samplers", index_field(channel, "sampler"));
+            Channel c;
+            c.width = path == "rotation" ? 4 : 3;
+            const std::string interpolation = sampler.value("interpolation", "LINEAR");
+            c.kind = interpolation == "STEP" ? Channel::Step : interpolation == "CUBICSPLINE" ? Channel::Cubic : Channel::Linear;
+            c.times = read_accessor<float>(index_field(sampler, "input"), 1, {5126});
+            c.values = read_accessor<float>(index_field(sampler, "output"), c.width,
+                                            c.width == 4 ? std::set<int>{5126, 5120, 5121, 5122, 5123} : std::set<int>{5126});
+            if (c.times.empty()) bad("an animation sampler has no keys");
+            for (std::size_t k = 0; k < c.times.size(); ++k) {
+                if (!std::isfinite(c.times[k]) || c.times[k] < 0.0f || c.times[k] > 3600.0f || (k > 0 && c.times[k] < c.times[k - 1])) {
+                    bad("an animation's key times must be increasing numbers of seconds, up to an hour");
+                }
+            }
+            if (c.values.size() != c.times.size() * static_cast<std::size_t>(c.width) * (c.kind == Channel::Cubic ? 3u : 1u)) {
+                bad("an animation sampler's values do not match its key times");
+            }
+            for (float v : c.values) {
+                if (!std::isfinite(v)) bad("an animation value is not a finite number");
+            }
+            keys += c.times.size();
+            if (keys > kMaxKeys) throw std::invalid_argument("the animation has more than " + std::to_string(kMaxKeys) + " keys");
+            NodeChannels& slot = channels_[node];
+            (path == "translation" ? slot.translation : path == "rotation" ? slot.rotation : slot.scale) = std::move(c);
+        }
+    }
+
+    // A node's transform relative to its parent at `time`: its rest transform with the animated parts replaced.
+    glm::mat4 local_at(std::size_t node, float time) const {
+        const NodeInfo& info = nodes_.at(node);
+        const auto it = channels_.find(node);
+        if (it == channels_.end()) return info.local;
+        // Split the rest matrix (glTF allows no animation on nodes given as a matrix, but be lenient).
+        glm::vec3 t(info.local[3]);
+        const glm::mat3 linear(info.local);
+        glm::vec3 s(glm::length(linear[0]), glm::length(linear[1]), glm::length(linear[2]));
+        if (glm::determinant(linear) < 0.0f) s.x = -s.x;
+        glm::quat r(1.0f, 0.0f, 0.0f, 0.0f);
+        if (s.x != 0.0f && s.y != 0.0f && s.z != 0.0f) {
+            r = glm::normalize(glm::quat_cast(glm::mat3(linear[0] / s.x, linear[1] / s.y, linear[2] / s.z)));
+        }
+        const NodeChannels& c = it->second;
+        if (c.translation) t = glm::vec3(c.translation->at(time));
+        if (c.rotation) {
+            const glm::vec4 q = c.rotation->at(time);
+            r = glm::quat(q.w, q.x, q.y, q.z);
+            r = glm::length(r) > 0.0f ? glm::normalize(r) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+        if (c.scale) s = glm::vec3(c.scale->at(time));
+        return glm::translate(glm::mat4(1.0f), t) * glm::mat4_cast(r) * glm::scale(glm::mat4(1.0f), s);
+    }
+
+    glm::mat4 world_at(std::size_t node, float time) const {
+        const NodeInfo& info = nodes_.at(node);
+        return (info.parent == SIZE_MAX ? to_z_up_ : world_at(info.parent, time)) * local_at(node, time);
+    }
+
+    // ---- Skeletons ------------------------------------------------------------------------------
+
+    // The rotation in a matrix, without its scale.
+    static glm::mat4 rotation_of(const glm::mat4& m) {
+        glm::mat3 l(m);
+        for (int c = 0; c < 3; ++c) {
+            if (!(glm::length(l[c]) > 1e-12f)) return glm::mat4(1.0f);
+            l[c] = glm::normalize(l[c]);
+        }
+        if (glm::determinant(l) < 0.0f) l[0] = -l[0];
+        return glm::mat4_cast(glm::normalize(glm::quat_cast(l)));
+    }
+
+    // A bone's frame: its joint's, turned back so that the bone has no rotation of its own at rest.
+    glm::mat4 bone_world_at(std::size_t node, float time) const { return world_at(node, time) * glm::inverse(bone_rest_.at(node)); }
+    glm::mat4 rest_frame(std::size_t node) const { return nodes_.at(node).world * glm::inverse(bone_rest_.at(node)); }
+
+    std::size_t parent_joint(std::size_t node) const {
+        std::size_t p = nodes_.at(node).parent;
+        while (p != SIZE_MAX && !bone_object_.count(p)) p = nodes_.at(p).parent;
+        return p;
+    }
+
+    void make_bones() {
+        std::set<std::size_t> joints;
+        for (const MeshUse& use : meshes_) {
+            if (use.skin == SIZE_MAX) continue;
+            const json& skin = element(doc_, "skins", use.skin);
+            for (const json& j : skin.value("joints", json::array())) {
+                if (!j.is_number_unsigned()) bad("skin joints must be node indices");
+                if (nodes_.count(j.get<std::size_t>())) joints.insert(j.get<std::size_t>());
+            }
+        }
+        std::map<std::size_t, std::vector<std::size_t>> children;  // child joints, in file order
+        for (const std::size_t node : order_) {
+            if (!joints.count(node)) continue;
+            ImportedObject bone;
+            bone.type = ObjectType::Bone;
+            bone.name = element(doc_, "nodes", node).value("name", "");
+            if (bone.name.empty()) bone.name = "Bone";
+            bone_rest_[node] = rotation_of(nodes_.at(node).world);
+            const std::size_t parent = parent_joint(node);
+            glm::mat4 local = rest_frame(node);
+            if (parent != SIZE_MAX) {
+                bone.parent = bone_object_.at(parent);
+                local = glm::inverse(rest_frame(parent)) * local;
+                children[parent].push_back(node);
+            }
+            bone.transform = transform_from_matrix(local);
+            bone_object_[node] = result_.objects.size();
+            result_.objects.push_back(std::move(bone));
+        }
+        // Tails: the file's own (from Shapeword), else toward the child joint that lies most along
+        // the joint's +Y (the convention of Blender and most tools). A bone at the end of a chain
+        // (a toe, a hand, the top of a head) reaches to the middle of the part of the mesh it moves
+        // most, so it stays inside the body; one that moves nothing carries on its parent's line.
+        const std::map<std::size_t, glm::vec3> moved = moved_centers();
+        std::map<std::size_t, float> lengths;
+        std::map<std::size_t, glm::vec3> directions;
+        for (const std::size_t node : order_) {
+            const auto it = bone_object_.find(node);
+            if (it == bone_object_.end()) continue;
+            const glm::mat4& world = nodes_.at(node).world;
+            const glm::vec3 head(world[3]);
+            const glm::vec3 axis = glm::normalize(glm::vec3(bone_rest_.at(node) * glm::vec4(0, 1, 0, 0)));
+            std::optional<glm::vec3> tail_world;
+            const json extras = element(doc_, "nodes", node).value("extras", json::object());
+            if (extras.is_object() && extras.contains("shapeword_bone") && extras.at("shapeword_bone").is_object()) {
+                const json tail = extras.at("shapeword_bone").value("tail", json::array());
+                if (tail.is_array() && tail.size() == 3) {
+                    const glm::vec3 t(number(tail[0], 0), number(tail[1], 0), number(tail[2], 0));
+                    tail_world = glm::vec3(world * glm::vec4(t, 1.0f));
+                }
+            }
+            if (!tail_world) {
+                float best = -2.0f;
+                for (const std::size_t child : children[node]) {
+                    const glm::vec3 to = glm::vec3(nodes_.at(child).world[3]) - head;
+                    if (!(glm::length(to) > 1e-6f)) continue;
+                    const float along = glm::dot(glm::normalize(to), axis);
+                    if (along > best) {
+                        best = along;
+                        tail_world = head + to;
+                    }
+                }
+            }
+            if (!tail_world) {
+                if (const auto center = moved.find(node); center != moved.end() && glm::length(center->second - head) > 1e-6f) {
+                    tail_world = center->second;
+                }
+            }
+            if (!tail_world) {
+                const std::size_t parent = parent_joint(node);
+                const bool along_parent = parent != SIZE_MAX && directions.count(parent);
+                const float length = parent != SIZE_MAX && lengths.count(parent) ? lengths.at(parent) * 0.5f : 0.1f;
+                tail_world = head + (along_parent ? directions.at(parent) : axis) * length;
+            }
+            lengths[node] = glm::length(*tail_world - head);
+            if (lengths[node] > 1e-6f) directions[node] = (*tail_world - head) / lengths[node];
+            glm::vec3 tail(glm::inverse(rest_frame(node)) * glm::vec4(*tail_world, 1.0f));
+            if (!(glm::length(tail) > 1e-6f) || !std::isfinite(tail.x + tail.y + tail.z)) tail = {0.0f, 0.0f, 0.1f};
+            result_.objects[it->second].bone.tail = tail;
+        }
+    }
+
+    // For each joint, the middle (at rest, in the world) of the skinned vertices it moves most.
+    std::map<std::size_t, glm::vec3> moved_centers() {
+        std::map<std::size_t, std::pair<glm::dvec3, std::size_t>> sums;
+        for (const MeshUse& use : meshes_) {
+            if (use.skin == SIZE_MAX || !use.primitive->weights) continue;
+            const json& skin = element(doc_, "skins", use.skin);
+            std::vector<std::size_t> joints;
+            for (const json& j : skin.value("joints", json::array())) joints.push_back(j.get<std::size_t>());
+            if (joints.empty() || use.primitive->max_joint >= joints.size()) continue;
+            std::vector<float> inverse_binds;
+            if (skin.contains("inverseBindMatrices")) {
+                inverse_binds = read_accessor<float>(index_field(skin, "inverseBindMatrices"), 16, {5126});
+                if (inverse_binds.size() < joints.size() * 16) continue;  // reported when binding
+            }
+            std::vector<glm::mat4> to_world(joints.size(), glm::mat4(1.0f));
+            for (std::size_t j = 0; j < joints.size(); ++j) {
+                if (!nodes_.count(joints[j])) continue;
+                const glm::mat4 inverse_bind = inverse_binds.empty() ? glm::mat4(1.0f) : glm::make_mat4(inverse_binds.data() + 16 * j);
+                to_world[j] = nodes_.at(joints[j]).world * inverse_bind;
+            }
+            const SkinWeights& w = *use.primitive->weights;
+            const std::vector<glm::vec3>& positions = use.primitive->mesh->positions;
+            for (std::size_t v = 0; v < positions.size(); ++v) {
+                const std::size_t j = w.joints[v][0];  // the strongest comes first
+                if (!nodes_.count(joints[j])) continue;
+                const glm::vec3 p(to_world[j] * glm::vec4(positions[v], 1.0f));
+                if (!std::isfinite(p.x + p.y + p.z)) continue;
+                auto& [sum, count] = sums[joints[j]];
+                sum += glm::dvec3(p);
+                ++count;
+            }
+        }
+        std::map<std::size_t, glm::vec3> centers;
+        for (const auto& [joint, s] : sums) centers[joint] = glm::vec3(s.first / static_cast<double>(s.second));
+        return centers;
+    }
+
+    void bind_skins() {
+        for (const MeshUse& use : meshes_) {
+            if (use.skin == SIZE_MAX) continue;
+            ImportedObject& object = result_.objects[use.object];
+            const json& skin = element(doc_, "skins", use.skin);
+            std::vector<std::size_t> joints;
+            for (const json& j : skin.value("joints", json::array())) joints.push_back(j.get<std::size_t>());
+            const auto skip = [&](const std::string& why) { warn_once("'" + object.name + "' is not bound to its bones: " + why); };
+            if (joints.empty()) {
+                skip("its skin has no joints");
+                continue;
+            }
+            if (joints.size() > kMaxSkinBones) {
+                skip("its skin has more than " + std::to_string(kMaxSkinBones) + " joints");
+                continue;
+            }
+            if (!use.primitive->weights) {
+                skip("it has no joints and weights");
+                continue;
+            }
+            if (use.primitive->max_joint >= joints.size()) bad("a vertex weight refers to a joint its skin does not have");
+            if (std::any_of(joints.begin(), joints.end(), [&](std::size_t j) { return !bone_object_.count(j); })) {
+                skip("one of its joints is not in the scene");
+                continue;
+            }
+            std::vector<float> inverse_binds;
+            if (skin.contains("inverseBindMatrices")) {
+                inverse_binds = read_accessor<float>(index_field(skin, "inverseBindMatrices"), 16, {5126});
+                if (inverse_binds.size() < joints.size() * 16) bad("a skin has fewer inverse bind matrices than joints");
+            }
+            ImportedSkin out;
+            out.bind_mesh = object.transform.matrix();
+            bool finite = true;
+            for (std::size_t j = 0; j < joints.size(); ++j) {
+                const glm::mat4 inverse_bind = inverse_binds.empty() ? glm::mat4(1.0f) : glm::make_mat4(inverse_binds.data() + 16 * j);
+                // The bone's world matrix when bound, such that bone * inverse(bind) * mesh is glTF's
+                // joint * inverseBind: the bone frame is the joint's turned back by its rest rotation.
+                const glm::mat4 bind = out.bind_mesh * glm::inverse(bone_rest_.at(joints[j]) * inverse_bind);
+                for (int c = 0; c < 4; ++c) finite = finite && std::isfinite(bind[c][0] + bind[c][1] + bind[c][2] + bind[c][3]);
+                out.bones.push_back(bone_object_.at(joints[j]));
+                out.bind_bones.push_back(bind);
+            }
+            if (!finite) {
+                skip("an inverse bind matrix cannot be inverted");
+                continue;
+            }
+            out.weights = use.primitive->weights;
+            object.skin = std::move(out);
+        }
+    }
+
+    // Keys for every object the animation moves: sampled from the file's motion, relative to the
+    // object's parent, at the file's key times and at least kSampleRate times a second between them
+    // where it interpolates, then thinned where straight lines between keys give the same motion.
+    void animate() {
+        if (channels_.empty()) return;
+        std::size_t keys = 0;
+        const auto too_long = [] {
+            throw std::invalid_argument("the animation is too long to import (more than " + std::to_string(kMaxKeys) + " keys)");
+        };
+        const auto key_object = [&](ImportedObject& object, std::size_t node, std::size_t stop, bool location_only,
+                                    const std::function<glm::mat4(float)>& placement) {
+            std::vector<float> times;
+            bool step = true;
+            for (std::size_t n = node; n != SIZE_MAX && n != stop; n = nodes_.at(n).parent) {
+                const auto it = channels_.find(n);
+                if (it == channels_.end()) continue;
+                for (const std::optional<Channel>* c : {&it->second.translation, &it->second.rotation, &it->second.scale}) {
+                    if (!*c) continue;
+                    times.insert(times.end(), (*c)->times.begin(), (*c)->times.end());
+                    step = step && (*c)->kind == Channel::Step;
+                }
+            }
+            if (times.empty()) return;
+            std::sort(times.begin(), times.end());
+            times.erase(std::unique(times.begin(), times.end(), [](float a, float b) { return b - a < 1e-5f; }), times.end());
+            if (!step) {
+                std::vector<float> filled{times.front()};
+                for (std::size_t i = 1; i < times.size(); ++i) {
+                    const float gap = times[i] - times[i - 1];
+                    const auto steps = static_cast<std::size_t>(std::max(1.0f, std::ceil(gap * kSampleRate - 1e-3f)));
+                    if (keys + filled.size() + steps > kMaxKeys) too_long();
+                    for (std::size_t k = 1; k < steps; ++k) filled.push_back(times[i - 1] + gap * static_cast<float>(k) / static_cast<float>(steps));
+                    filled.push_back(times[i]);
+                }
+                times = std::move(filled);
+            }
+            if (keys + times.size() > kMaxKeys) too_long();
+            std::vector<glm::mat4> placements;
+            for (const float t : times) placements.push_back(placement(t));
+            if (!step) {
+                // Keys are turned between as Euler angles, which only follow the file's shortest-way
+                // turn (slerp) closely over small steps: more samples where the object turns fast.
+                std::vector<float> finer{times.front()};
+                std::vector<glm::mat4> finer_placements{placements.front()};
+                for (std::size_t i = 1; i < times.size(); ++i) {
+                    const glm::quat a = glm::quat_cast(glm::mat3(rotation_of(placements[i - 1])));
+                    const glm::quat b = glm::quat_cast(glm::mat3(rotation_of(placements[i])));
+                    const float angle = glm::degrees(2.0f * std::acos(std::min(1.0f, std::abs(glm::dot(a, b)))));
+                    const auto steps = static_cast<std::size_t>(std::ceil(angle / kMaxTurnPerSample - 1e-3f));
+                    if (keys + finer.size() + steps > kMaxKeys) too_long();
+                    for (std::size_t k = 1; k < steps; ++k) {
+                        finer.push_back(times[i - 1] + (times[i] - times[i - 1]) * static_cast<float>(k) / static_cast<float>(steps));
+                        finer_placements.push_back(placement(finer.back()));
+                    }
+                    finer.push_back(times[i]);
+                    finer_placements.push_back(placements[i]);
+                }
+                times = std::move(finer);
+                placements = std::move(finer_placements);
+            }
+            std::vector<glm::vec3> location, rotation, scale;
+            glm::vec3 previous = object.transform.rotation;
+            for (const glm::mat4& m : placements) {
+                const Transform x = transform_from_matrix(m);
+                location.push_back(x.translation);
+                previous = nearest_angles(x.rotation, previous);
+                rotation.push_back(previous);
+                scale.push_back(x.scale);
+            }
+            const Interpolation interpolation = step ? Interpolation::Step : Interpolation::Linear;
+            keys += add_keys(object.animation.location, times, location, object.transform.translation, interpolation, 1e-5f);
+            if (!location_only) {
+                keys += add_keys(object.animation.rotation, times, rotation, object.transform.rotation, interpolation, 1e-3f, false);
+                keys += add_keys(object.animation.scale, times, scale, object.transform.scale, interpolation, 1e-5f);
+            }
+            if (keys > kMaxKeys) too_long();
+        };
+        bool sheared = false;
+        for (const MeshUse& use : meshes_) {
+            ImportedObject& object = result_.objects[use.object];
+            if (object.skin.weights) continue;  // bent by its bones instead
+            key_object(object, use.node, SIZE_MAX, !use.shared, [&](float t) { return world_at(use.node, t); });
+            sheared = sheared || (!use.shared && !object.animation.location.empty());
+        }
+        for (const auto& [joint, index] : bone_object_) {
+            const std::size_t node = joint;
+            const std::size_t parent = parent_joint(node);
+            key_object(result_.objects[index], node, parent, false, [&, node, parent](float t) {
+                const glm::mat4 own = bone_world_at(node, t);
+                return parent == SIZE_MAX ? own : glm::inverse(bone_world_at(parent, t)) * own;
+            });
+        }
+        if (sheared) warn_once("objects whose placement has shear are moved, but not turned or scaled, by the animation");
+    }
+
+    // Of the Euler angles that give this rotation, those closest to `previous` (no 360-degree jumps).
+    static glm::vec3 nearest_angles(const glm::vec3& euler, const glm::vec3& previous) {
+        const auto wrap = [&](glm::vec3 v) {
+            for (int c = 0; c < 3; ++c) v[c] += 360.0f * std::round((previous[c] - v[c]) / 360.0f);
+            return v;
+        };
+        const glm::vec3 a = wrap(euler);
+        const glm::vec3 b = wrap(glm::vec3(euler.x + 180.0f, 180.0f - euler.y, euler.z + 180.0f));  // the same rotation
+        return glm::dot(a - previous, a - previous) <= glm::dot(b - previous, b - previous) ? a : b;
+    }
+
+    // Adds the keys of one channel unless it never leaves `rest`, dropping keys that the straight
+    // line between their neighbors reproduces (or, for steps, that repeat the value before). Returns
+    // the number added.
+    static std::size_t add_keys(std::vector<Keyframe>& out, const std::vector<float>& times, const std::vector<glm::vec3>& values,
+                                const glm::vec3& rest, Interpolation interpolation, float tolerance, bool relative = true) {
+        // Lengths and sizes within a fraction of their size; angles within a fixed amount (a bone
+        // chain adds up its errors at its far end).
+        const auto close = [&](const glm::vec3& a, const glm::vec3& b) {
+            const glm::vec3 d = glm::abs(a - b);
+            const float scale = relative ? 1.0f + std::max({std::abs(b.x), std::abs(b.y), std::abs(b.z)}) : 1.0f;
+            return std::max({d.x, d.y, d.z}) <= tolerance * scale;
+        };
+        if (std::all_of(values.begin(), values.end(), [&](const glm::vec3& v) { return close(v, rest); })) return 0;
+        std::vector<std::size_t> kept{0};
+        for (std::size_t i = 1; i + 1 < values.size(); ++i) {
+            const std::size_t anchor = kept.back();
+            bool redundant = i - anchor < 256;
+            if (interpolation == Interpolation::Step) {
+                redundant = close(values[i], values[anchor]);
+            } else {
+                for (std::size_t j = anchor + 1; j <= i && redundant; ++j) {
+                    const float u = (times[j] - times[anchor]) / (times[i + 1] - times[anchor]);
+                    redundant = close(values[j], glm::mix(values[anchor], values[i + 1], u));
+                }
+            }
+            if (!redundant) kept.push_back(i);
+        }
+        if (values.size() > 1 && !(interpolation == Interpolation::Step && close(values.back(), values[kept.back()]))) {
+            kept.push_back(values.size() - 1);
+        }
+        for (const std::size_t i : kept) out.push_back({times[i], values[i], interpolation});
+        return kept.size();
+    }
+
 
     // Splits the world matrix into location / rotation / scale when it is a plain TRS, sharing the
     // mesh; otherwise (shear) bakes the linear part into a copy and keeps only the location.
@@ -564,6 +1124,28 @@ private:
         return false;
     }
 
+    struct NodeInfo {
+        std::size_t parent;  // SIZE_MAX for a root
+        glm::mat4 local;     // at rest
+        glm::mat4 world;     // at rest, in Shapeword's Z-up world
+    };
+    struct MeshUse {
+        std::size_t object;  // index into result_.objects
+        std::size_t node;
+        std::size_t skin;    // SIZE_MAX: none
+        bool shared;         // false: the node's shear is baked into a copy of the mesh
+        const Primitive* primitive;
+    };
+
+    // glTF is Y-up; Shapeword is Z-up.
+    const glm::mat4 to_z_up_ = glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(1, 0, 0));
+    std::string animation_choice_;
+    std::map<std::size_t, NodeInfo> nodes_;  // the nodes of the scene, by index
+    std::vector<std::size_t> order_;         // the same, parents before children
+    std::vector<MeshUse> meshes_;
+    std::map<std::size_t, NodeChannels> channels_;    // the chosen animation, by node
+    std::map<std::size_t, glm::mat4> bone_rest_;      // each joint's rotation at rest
+    std::map<std::size_t, std::size_t> bone_object_;  // joint node -> index into result_.objects
     json doc_;
     std::optional<Bytes> glb_bin_;
     std::vector<std::optional<Bytes>> buffers_;
@@ -577,9 +1159,10 @@ private:
 
 }  // namespace
 
-ImportResult import_gltf(const std::vector<std::uint8_t>& file, const BufferLoader& load_buffer, std::size_t max_vertices) {
+ImportResult import_gltf(const std::vector<std::uint8_t>& file, const BufferLoader& load_buffer, std::size_t max_vertices,
+                         const std::string& animation) {
     try {
-        return Reader(file, load_buffer, max_vertices).run();
+        return Reader(file, load_buffer, max_vertices, animation).run();
     } catch (const json::exception& e) {
         // A field of the wrong JSON type somewhere the reader's checks did not look.
         throw std::invalid_argument(std::string("not a valid glTF file: a value has the wrong type (") + e.what() + ")");
