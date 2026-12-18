@@ -370,24 +370,40 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                          {"bump", m.bump},
                          {"subsurface", m.subsurface},
                          {"subsurface_radius", m.subsurface_radius}};
-        if (m.image) {
-            auto it = image_index.find(m.image.get());
+        // Pictures are stored once however many materials and maps use them.
+        const auto picture = [&](const std::shared_ptr<const Image>& picture) {
+            auto it = image_index.find(picture.get());
             if (it == image_index.end()) {
-                json image = {{"source", m.image->source}};
-                const auto [id, known] = live ? live->use(m.image) : std::pair<std::uint64_t, bool>{0, false};
+                json image = {{"source", picture->source}};
+                const auto [id, known] = live ? live->use(picture) : std::pair<std::uint64_t, bool>{0, false};
                 if (live) image["id"] = id;
                 if (!known) {
                     // The original file when there is one, so nothing is lost to re-encoding.
                     const std::vector<std::uint8_t> file =
-                        m.image->encoded.empty() ? encode_png_rgba(m.image->width, m.image->height, m.image->rgba.data())
-                                                 : m.image->encoded;
+                        picture->encoded.empty() ? encode_png_rgba(picture->width, picture->height, picture->rgba.data())
+                                                 : picture->encoded;
                     image["file"] = binary.add(file);
                 }
                 images.push_back(std::move(image));
-                it = image_index.emplace(m.image.get(), images.size() - 1).first;
+                it = image_index.emplace(picture.get(), images.size() - 1).first;
             }
-            material["image"] = it->second;
+            return it->second;
+        };
+        if (m.image) {
+            material["image"] = picture(m.image);
+            if (m.image_tint != glm::vec3(1.0f)) material["image_tint"] = vec3_json(m.image_tint);
         }
+        if (m.normal_map) {
+            material["normal_map"] = picture(m.normal_map);
+            material["normal_strength"] = m.normal_strength;
+        }
+        if (m.roughness_map) material["roughness_map"] = picture(m.roughness_map);
+        if (m.metallic_map) material["metallic_map"] = picture(m.metallic_map);
+        if (m.occlusion_map) {
+            material["occlusion_map"] = picture(m.occlusion_map);
+            material["occlusion_strength"] = m.occlusion_strength;
+        }
+        if (m.emission_map) material["emission_map"] = picture(m.emission_map);
         object["material"] = std::move(material);
         if (o.type == ObjectType::Light) {
             object["light"] = {{"type", to_string(o.light.type)},
@@ -714,6 +730,22 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         if (m.contains("subsurface")) o.material.subsurface = number_field(m, "subsurface", 0.0f, 1.0f);
         if (m.contains("subsurface_radius")) o.material.subsurface_radius = number_field(m, "subsurface_radius", 0.0001f, 10.0f);
         if (m.contains("image")) o.material.image = images[index_field(m.at("image"), images.size(), "image")];
+        if (m.contains("image_tint")) {
+            o.material.image_tint = vec3_field(m, "image_tint");
+            for (int c = 0; c < 3; ++c) {
+                if (!(o.material.image_tint[c] >= 0.0f && o.material.image_tint[c] <= 1.0f)) bad("'image_tint' must be between 0 and 1");
+            }
+        }
+        const auto map_field = [&](const char* key, std::shared_ptr<const Image>& out) {
+            if (m.contains(key)) out = images[index_field(m.at(key), images.size(), key)];
+        };
+        map_field("normal_map", o.material.normal_map);
+        map_field("roughness_map", o.material.roughness_map);
+        map_field("metallic_map", o.material.metallic_map);
+        map_field("occlusion_map", o.material.occlusion_map);
+        map_field("emission_map", o.material.emission_map);
+        if (m.contains("normal_strength")) o.material.normal_strength = number_field(m, "normal_strength", 0.0f, 10.0f);
+        if (m.contains("occlusion_strength")) o.material.occlusion_strength = number_field(m, "occlusion_strength", 0.0f, 1.0f);
 
         std::size_t focus = SIZE_MAX;  // what a camera focuses on
         if (o.type == ObjectType::Light) {

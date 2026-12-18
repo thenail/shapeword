@@ -533,9 +533,16 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
             if (other.first == image.get()) source = textures[index]["source"].get<int>();
         }
         if (source < 0) {
-            images.push_back({{"name", image->source},
-                              {"mimeType", image->mime_type},
-                              {"bufferView", builder.add_buffer_view(image->encoded.data(), image->encoded.size(), kNoTarget)}});
+            if (image->encoded.empty()) {  // made here (a packed map): written as PNG
+                const std::vector<std::uint8_t> png = encode_png_rgba(image->width, image->height, image->rgba.data());
+                images.push_back({{"name", image->source},
+                                  {"mimeType", "image/png"},
+                                  {"bufferView", builder.add_buffer_view(png.data(), png.size(), kNoTarget)}});
+            } else {
+                images.push_back({{"name", image->source},
+                                  {"mimeType", image->mime_type},
+                                  {"bufferView", builder.add_buffer_view(image->encoded.data(), image->encoded.size(), kNoTarget)}});
+            }
             source = static_cast<int>(images.size() - 1);
         }
         clamped_sampler = clamped_sampler || clamp;
@@ -543,6 +550,40 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         const int index = static_cast<int>(textures.size() - 1);
         image_texture_index.emplace(key, index);
         return index;
+    };
+
+    // glTF keeps roughness (green) and metallic (blue) in one picture. Two separate maps are packed into
+    // one, at the larger size; a missing one is white (the factor alone).
+    std::map<std::pair<const Image*, const Image*>, std::shared_ptr<const Image>> packed_maps;
+    const auto metal_rough_for = [&](const Material& m) -> std::shared_ptr<const Image> {
+        if (!m.roughness_map && !m.metallic_map) return nullptr;
+        if (m.roughness_map == m.metallic_map) return m.roughness_map;
+        const auto key = std::make_pair(m.roughness_map.get(), m.metallic_map.get());
+        if (auto found = packed_maps.find(key); found != packed_maps.end()) return found->second;
+        auto packed = std::make_shared<Image>();
+        for (const Image* source : {m.roughness_map.get(), m.metallic_map.get()}) {
+            if (source == nullptr) continue;
+            packed->width = std::max(packed->width, source->width);
+            packed->height = std::max(packed->height, source->height);
+        }
+        packed->rgba.assign(static_cast<std::size_t>(packed->width) * static_cast<std::size_t>(packed->height) * 4, 255);
+        const auto copy = [&](const Image* source, int channel) {
+            if (source == nullptr || source->width <= 0 || source->height <= 0) return;
+            for (int y = 0; y < packed->height; ++y) {
+                const int sy = y * source->height / packed->height;
+                for (int x = 0; x < packed->width; ++x) {
+                    const int sx = x * source->width / packed->width;
+                    packed->rgba[(static_cast<std::size_t>(y) * packed->width + x) * 4 + channel] =
+                        source->rgba[(static_cast<std::size_t>(sy) * source->width + sx) * 4 + channel];
+                }
+            }
+        };
+        copy(m.roughness_map.get(), 1);
+        copy(m.metallic_map.get(), 2);
+        packed->source = "metallic roughness";
+        packed->mime_type = "image/png";
+        packed_maps.emplace(key, packed);
+        return packed;
     };
 
     json cameras = json::array();
@@ -631,7 +672,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         const Mesh& mesh = *shown;
         const Material& m = object->material;
         Surface surface = Surface::Plain;
-        if (m.image && !m.image->encoded.empty()) {
+        if (m.image || (m.has_maps() && m.pattern == Pattern::None)) {
             surface = m.image_mapping == ImageMapping::Tile ? Surface::ImageTile
                       : m.image_mapping == ImageMapping::UV && !mesh.uvs.empty() ? Surface::ImageUV
                                                                                   : Surface::ImageFit;
@@ -644,7 +685,8 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         Bounds sized;
         sized.expand(local.min * scale);
         sized.expand(local.max * scale);
-        const float aspect = m.image ? static_cast<float>(m.image->height) / static_cast<float>(std::max(m.image->width, 1)) : 1.0f;
+        const Image* first_picture = m.first_picture();
+        const float aspect = first_picture != nullptr ? static_cast<float>(first_picture->height) / static_cast<float>(std::max(first_picture->width, 1)) : 1.0f;
         const float pattern_scale = std::max(m.pattern_scale, 0.001f);
         const float image_scale = std::max(m.image_scale, 0.001f);
         const bool swap_xy = surface == Surface::Pattern && ops::grain_along_x(m, local.size() * glm::abs(scale));
@@ -696,30 +738,48 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
             geo = geometry.insert_or_assign(geometry_key, a).first;
         }
 
-        const int texture = surface == Surface::Plain     ? -1
-                            : surface == Surface::Pattern ? texture_for(m)
-                                                          : image_texture_for(m.image, surface == Surface::ImageFit);
-        const int normal_texture = surface == Surface::Pattern && m.bump > 0.0f ? normal_texture_for(m) : -1;
-        char material_key[512];
-        std::snprintf(material_key, sizeof material_key, "%.9g %.9g %.9g %.9g %.9g %d %d %.9g %.9g %.9g %.9g %.9g %.9g %d",
+        const bool pictured = surface == Surface::ImageUV || surface == Surface::ImageTile || surface == Surface::ImageFit;
+        const bool clamp = surface == Surface::ImageFit;
+        const int texture = surface == Surface::Pattern ? texture_for(m) : pictured && m.image ? image_texture_for(m.image, clamp) : -1;
+        int normal_texture = surface == Surface::Pattern && m.bump > 0.0f ? normal_texture_for(m) : -1;
+        if (pictured && m.normal_map) normal_texture = image_texture_for(m.normal_map, clamp);
+        const std::shared_ptr<const Image> metal_rough = pictured ? metal_rough_for(m) : nullptr;
+        const int metal_rough_texture = metal_rough ? image_texture_for(metal_rough, clamp) : -1;
+        const int occlusion_texture = pictured && m.occlusion_map ? image_texture_for(m.occlusion_map, clamp) : -1;
+        const int emissive_texture = pictured && m.emission_map && m.emits() ? image_texture_for(m.emission_map, clamp) : -1;
+        const glm::vec3 tint = pictured && m.image ? m.image_tint : glm::vec3(1.0f);
+        char material_key[640];
+        std::snprintf(material_key, sizeof material_key,
+                      "%.9g %.9g %.9g %.9g %.9g %d %d %.9g %.9g %.9g %.9g %.9g %.9g %d %d %d %d %.9g %.9g %.9g %.9g %.9g",
                       m.base_color.r, m.base_color.g, m.base_color.b, m.roughness, m.metallic, geo->second.closed ? 0 : 1,
                       texture, m.emits() ? m.emission.r : 0.0f, m.emits() ? m.emission.g : 0.0f, m.emits() ? m.emission.b : 0.0f,
-                      m.emits() ? m.emission_strength : 0.0f, m.transmission, m.ior, normal_texture);
+                      m.emits() ? m.emission_strength : 0.0f, m.transmission, m.ior, normal_texture, metal_rough_texture,
+                      occlusion_texture, emissive_texture, m.normal_strength, m.occlusion_strength, tint.r, tint.g, tint.b);
         auto mat = material_index.find(material_key);
         if (mat == material_index.end()) {
             json pbr = {{"baseColorFactor", json::array({m.base_color.r, m.base_color.g, m.base_color.b, 1.0f})},
                         {"metallicFactor", m.metallic},
                         {"roughnessFactor", m.roughness}};
             if (texture >= 0) {
-                pbr["baseColorFactor"] = json::array({1.0f, 1.0f, 1.0f, 1.0f});  // the colors are baked into the texture
+                // The colors are in the texture (a pattern's are baked into it); a picture keeps its tint.
+                pbr["baseColorFactor"] = json::array({tint.r, tint.g, tint.b, 1.0f});
                 pbr["baseColorTexture"] = {{"index", texture}};
             }
+            if (metal_rough_texture >= 0) pbr["metallicRoughnessTexture"] = {{"index", metal_rough_texture}};
             json material = {
                 {"name", object->name},
                 {"pbrMetallicRoughness", pbr},
                 {"doubleSided", !geo->second.closed},  // open surfaces such as planes are seen from both sides
             };
-            if (normal_texture >= 0) material["normalTexture"] = {{"index", normal_texture}};
+            if (normal_texture >= 0) {
+                material["normalTexture"] = {{"index", normal_texture}};
+                if (pictured && m.normal_map && m.normal_strength != 1.0f) material["normalTexture"]["scale"] = m.normal_strength;
+            }
+            if (occlusion_texture >= 0) {
+                material["occlusionTexture"] = {{"index", occlusion_texture}};
+                if (m.occlusion_strength != 1.0f) material["occlusionTexture"]["strength"] = m.occlusion_strength;
+            }
+            if (emissive_texture >= 0) material["emissiveTexture"] = {{"index", emissive_texture}};
             if (m.emits()) {
                 material["emissiveFactor"] = vec3(glm::clamp(m.emission, 0.0f, 1.0f));
                 if (m.emission_strength != 1.0f) {

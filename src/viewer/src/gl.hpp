@@ -65,6 +65,7 @@ inline constexpr GLenum TEXTURE0 = 0x84C0;
 inline constexpr GLenum TEXTURE1 = 0x84C1;
 inline constexpr GLenum TEXTURE2 = 0x84C2;
 inline constexpr GLenum TEXTURE3 = 0x84C3;
+inline constexpr GLenum TEXTURE4 = 0x84C4;  // units 4-8 hold the texture maps
 inline constexpr GLenum RGB16F = 0x881B;
 inline constexpr GLenum TEXTURE_MAG_FILTER = 0x2800;
 inline constexpr GLenum TEXTURE_MIN_FILTER = 0x2801;

@@ -56,3 +56,16 @@ if(SHAPEWORD_BUILD_VIEWER)
         SYSTEM)
     FetchContent_MakeAvailable(glfw)
 endif()
+
+# MikkTSpace: the tangent frames normal maps are baked against (zlib), as glTF and Blender use them.
+FetchContent_Declare(mikktspace
+    GIT_REPOSITORY https://github.com/mmikk/MikkTSpace.git
+    GIT_TAG 3e895b49d05ea07e4c2133156cfa94369e19e409
+    SYSTEM)
+FetchContent_MakeAvailable(mikktspace)
+add_library(mikktspace STATIC ${mikktspace_SOURCE_DIR}/mikktspace.c)
+target_include_directories(mikktspace SYSTEM PUBLIC ${mikktspace_SOURCE_DIR})
+set_target_properties(mikktspace PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(mikktspace PRIVATE /W0)
+endif()

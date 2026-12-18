@@ -56,6 +56,27 @@ struct Material {
     std::shared_ptr<const Image> image;
     ImageMapping image_mapping = ImageMapping::Tile;
     float image_scale = 1.0f;  // Tile: meters covered by the image's width
+    glm::vec3 image_tint{1.0f};  // linear RGB multiplying the image (glTF's baseColorFactor with a texture)
+
+    // Texture maps, laid onto the surface the same way as the image (image_mapping, image_scale), as
+    // glTF's metallic-roughness maps. Maps are data, not colors: they are read without sRGB decoding,
+    // except the emission map, which is a color.
+    std::shared_ptr<const Image> normal_map;     // tangent-space normals (+Y up, glTF's and Blender's convention)
+    float normal_strength = 1.0f;                // glTF normalTexture.scale: 0 flat, 1 as painted
+    std::shared_ptr<const Image> roughness_map;  // green channel, times `roughness` (a grey picture works too)
+    std::shared_ptr<const Image> metallic_map;   // blue channel, times `metallic` (one glTF picture holds both)
+    std::shared_ptr<const Image> occlusion_map;  // red channel: crevices kept from the fill light, in the viewer
+    float occlusion_strength = 1.0f;
+    std::shared_ptr<const Image> emission_map;   // color, times `emission` and its strength
+
+    bool has_maps() const { return normal_map || roughness_map || metallic_map || occlusion_map || emission_map; }
+    // The first picture laid on the surface: its shape sets the layout of the others (tile and fit).
+    const Image* first_picture() const {
+        for (const auto* p : {&image, &normal_map, &roughness_map, &metallic_map, &emission_map, &occlusion_map}) {
+            if (*p) return p->get();
+        }
+        return nullptr;
+    }
 
     // Light given off by the surface itself: radiance = emission * emission_strength, in the same
     // units as the viewer's colors (white at strength 1 looks white). Lights the scene in renders.

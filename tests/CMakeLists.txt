@@ -36,6 +36,7 @@ add_executable(shapeword_tests
     test_phase34.cpp
     test_phase35.cpp
     test_phase36.cpp
+    test_phase37.cpp
     test_fuzz.cpp
     fuzz.cpp
     test_mcp.cpp

@@ -72,6 +72,7 @@ private:
     const GpuMesh& gpu_mesh_for(const std::shared_ptr<const Mesh>& mesh);
     gl::GLuint texture_for(const Material& material);
     gl::GLuint texture_for(const std::shared_ptr<const Image>& image);
+    gl::GLuint map_texture_for(const std::shared_ptr<const Image>& image);  // numbers, not colors: no sRGB
     SunShadow fit_light(const Scene& scene) const;
     void draw_shadow_map(const Scene& scene, const SunShadow& light);
     void draw_ground_shadow(const glm::mat4& view_proj, const SunShadow& light);
@@ -112,6 +113,12 @@ private:
     gl::GLint mesh_image_mode_ = -1;
     gl::GLint mesh_image_scale_ = -1;
     gl::GLint mesh_image_aspect_ = -1;
+    gl::GLint mesh_has_image_ = -1;
+    gl::GLint mesh_image_tint_ = -1;
+    gl::GLint mesh_has_map_[5] = {-1, -1, -1, -1, -1};  // normal, roughness, metallic, occlusion, emission
+    gl::GLint mesh_map_[5] = {-1, -1, -1, -1, -1};
+    gl::GLint mesh_normal_strength_ = -1;
+    gl::GLint mesh_occlusion_strength_ = -1;
     gl::GLint mesh_bounds_min_ = -1;
     gl::GLint mesh_bounds_size_ = -1;
     gl::GLint mesh_sun_direction_ = -1;
@@ -179,6 +186,7 @@ private:
     std::unordered_map<const Mesh*, CacheEntry> cache_;
     std::unordered_map<std::string, TextureEntry> textures_;  // keyed by the pattern's settings
     std::unordered_map<const Image*, ImageEntry> images_;
+    std::unordered_map<const Image*, ImageEntry> maps_;  // the same pictures as data (normal maps and such)
 };
 
 }  // namespace shapeword::detail

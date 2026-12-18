@@ -488,6 +488,52 @@ bool apply_material_args(Material& material, const json& args) {
             changed = true;
         }
     }
+    // Texture maps: PNG or JPEG files laid on like the image. A map multiplies its value, so giving
+    // one without the value in the same call sets the value to 1 (the map as painted), as in glTF.
+    struct MapArg {
+        const char* key;
+        std::shared_ptr<const Image> Material::*slot;
+    };
+    static const MapArg maps[] = {{"normal_map", &Material::normal_map},       {"roughness_map", &Material::roughness_map},
+                                  {"metallic_map", &Material::metallic_map},   {"occlusion_map", &Material::occlusion_map},
+                                  {"emission_map", &Material::emission_map}};
+    for (const MapArg& map : maps) {
+        auto file = optional_string(args, map.key);
+        if (!file) continue;
+        changed = true;
+        if (file->empty() || *file == "none") {
+            (material.*map.slot).reset();
+            continue;
+        }
+        material.*map.slot = load_image(*file);
+        if (args.contains("pattern") && optional_string(args, "pattern") != "none") {
+            fail("give either texture maps or 'pattern', not both");
+        }
+        material.pattern = Pattern::None;  // maps are laid out like pictures, not patterns
+        const std::string key = map.key;
+        if (key == "roughness_map" && !args.contains("roughness")) material.roughness = 1.0f;
+        if (key == "metallic_map" && !args.contains("metallic")) material.metallic = 1.0f;
+        if (key == "emission_map" && !args.contains("emission") && material.emission == glm::vec3(0.0f)) material.emission = glm::vec3(1.0f);
+    }
+    if (material.pattern != Pattern::None && args.contains("pattern")) {
+        // A pattern replaces the maps, as it replaces a picture.
+        material.normal_map.reset();
+        material.roughness_map.reset();
+        material.metallic_map.reset();
+        material.occlusion_map.reset();
+        material.emission_map.reset();
+    }
+    if (auto strength = optional_number(args, "normal_strength")) {
+        if (*strength < 0.0f || *strength > 10.0f) fail("'normal_strength' must be between 0 and 10");
+        material.normal_strength = *strength;
+        changed = true;
+    }
+    if (auto strength = optional_number(args, "occlusion_strength")) {
+        if (*strength < 0.0f || *strength > 1.0f) fail("'occlusion_strength' must be between 0 and 1");
+        material.occlusion_strength = *strength;
+        changed = true;
+    }
+    if (args.contains("image")) material.image_tint = glm::vec3(1.0f);  // a new picture comes untinted
     return changed;
 }
 
@@ -590,6 +636,13 @@ const char* const kMaterialProperties = R"(
     "image": {"type": "string", "description": "PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); \"none\" removes it. A relative path is read from Shapeword's working folder."},
     "image_mapping": {"type": "string", "enum": ["tile", "fit", "uv"], "description": "tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models)."},
     "image_scale": {"type": "number", "description": "tile: width in meters of one copy of the image. Default 1."},
+    "normal_map": {"type": "string", "description": "PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. \"none\" removes it."},
+    "normal_strength": {"type": "number", "minimum": 0, "maximum": 10, "description": "How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep."},
+    "roughness_map": {"type": "string", "description": "PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. \"none\" removes it."},
+    "metallic_map": {"type": "string", "description": "PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. \"none\" removes it."},
+    "occlusion_map": {"type": "string", "description": "PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. \"none\" removes it."},
+    "occlusion_strength": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much the occlusion map darkens: 0 not at all, 1 (default) fully."},
+    "emission_map": {"type": "string", "description": "PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. \"none\" removes it."},
     "emission": {"type": "string", "description": "sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings."},
     "emission_strength": {"type": "number", "description": "Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000."},
     "transmission": {"type": "number", "minimum": 0, "maximum": 1, "description": "Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted."},
@@ -840,6 +893,26 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
                            {"pixels", json::array({image->width, image->height})},
                            {"mapping", to_string(object.material.image_mapping)}};
         if (object.material.image_mapping == ImageMapping::Tile) result["image"]["scale"] = round4(object.material.image_scale);
+        if (object.material.image_tint != glm::vec3(1.0f)) result["image"]["tint"] = color_to_hex(object.material.image_tint);
+    }
+    if (object.material.has_maps() && object.type == ObjectType::Mesh) {
+        const Material& m = object.material;
+        json maps = json::object();
+        const auto add = [&](const char* key, const std::shared_ptr<const Image>& map) {
+            if (map) maps[key] = {{"file", map->source}, {"pixels", json::array({map->width, map->height})}};
+        };
+        add("normal", m.normal_map);
+        add("roughness", m.roughness_map);
+        add("metallic", m.metallic_map);
+        add("occlusion", m.occlusion_map);
+        add("emission", m.emission_map);
+        if (m.normal_map && m.normal_strength != 1.0f) maps["normal"]["strength"] = round4(m.normal_strength);
+        if (m.occlusion_map && m.occlusion_strength != 1.0f) maps["occlusion"]["strength"] = round4(m.occlusion_strength);
+        if (!m.image) {
+            maps["mapping"] = to_string(m.image_mapping);
+            if (m.image_mapping == ImageMapping::Tile) maps["scale"] = round4(m.image_scale);
+        }
+        result["maps"] = std::move(maps);
     }
     if (object.material.emits() && object.type == ObjectType::Mesh) {
         result["emission"] = {{"color", color_to_hex(object.material.emission)}, {"strength", round4(object.material.emission_strength)}};

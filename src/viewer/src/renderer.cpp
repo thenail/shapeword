@@ -52,7 +52,21 @@ in vec3 v_sized;
 in vec2 v_uv;
 uniform vec3 u_color;
 uniform sampler2D u_image;
-uniform int u_image_mode;  // 0 none, 1 tile, 2 fit, 3 the mesh's uvs
+uniform int u_has_image;
+uniform vec3 u_image_tint;
+uniform int u_image_mode;  // 0 none, 1 tile, 2 fit, 3 the mesh's uvs (the layout of the image and the maps)
+uniform sampler2D u_normal_map;
+uniform sampler2D u_roughness_map;
+uniform sampler2D u_metallic_map;
+uniform sampler2D u_occlusion_map;
+uniform sampler2D u_emission_map;
+uniform int u_has_normal_map;
+uniform int u_has_roughness_map;
+uniform int u_has_metallic_map;
+uniform int u_has_occlusion_map;
+uniform int u_has_emission_map;
+uniform float u_normal_strength;
+uniform float u_occlusion_strength;
 uniform float u_image_scale;
 uniform float u_image_aspect;  // height / width
 uniform vec3 u_bounds_min;     // the object's sized bounding box, for fit
@@ -174,7 +188,7 @@ vec2 image_uv() {
 }
 
 vec3 base_color() {
-    if (u_image_mode != 0) return texture(u_image, image_uv()).rgb;  // sRGB texture: sampled as linear
+    if (u_image_mode != 0 && u_has_image != 0) return texture(u_image, image_uv()).rgb * u_image_tint;  // sRGB texture: sampled as linear
     if (u_has_pattern == 0) return u_color;
     vec3 p = u_swap_xy != 0 ? v_sized.yxz : v_sized;
     vec3 a = abs(cross(dFdx(p), dFdy(p)));
@@ -202,6 +216,26 @@ vec3 bumped(vec3 n) {
     return normalize(n - (slope - n * dot(n, slope)));
 }
 
+// The normal tilted by the normal map, on a tangent frame found from how the picture runs across the
+// screen (the renders use MikkTSpace's, which this follows closely on smooth meshes).
+vec3 mapped(vec3 n, vec2 uv) {
+    if (u_has_normal_map == 0 || u_image_mode == 0) return n;
+    vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
+    vec2 duv1 = dFdx(uv), duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
+    vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;  // along +u
+    vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;  // along +v, down the picture
+    float scale = max(dot(t, t), dot(b, b));
+    if (scale <= 0.0) return n;
+    scale = inversesqrt(scale);
+    t *= scale;
+    b *= -scale;  // up the picture: the map's +Y
+    vec3 m = texture(u_normal_map, uv).xyz * 2.0 - 1.0;
+    m.xy *= u_normal_strength;
+    vec3 r = t * m.x + b * m.y + n * max(m.z, 0.0);
+    return dot(r, r) > 1e-12 ? normalize(r) : n;
+}
+
 // 1 = in sunlight, 0 = in shadow, softened by sampling a 4 x 4 neighbourhood.
 float sunlit(vec3 n) {
     if (u_use_shadow == 0) return 1.0;
@@ -219,14 +253,23 @@ float sunlit(vec3 n) {
 
 void main() {
     vec3 n = bumped(normalize(v_normal));
+    vec2 uv = u_image_mode != 0 ? image_uv() : vec2(0.0);
+    n = mapped(n, uv);
     if (!gl_FrontFacing) n = -n;  // light the back of open surfaces too
     vec3 albedo = base_color();
+    float metallic = u_metallic;
+    if (u_has_metallic_map != 0) metallic *= texture(u_metallic_map, uv).b;
+    float occlusion = u_has_occlusion_map != 0 ? mix(1.0, texture(u_occlusion_map, uv).r, u_occlusion_strength) : 1.0;
+    vec3 emission = u_emission;
+    if (u_has_emission_map != 0) emission *= texture(u_emission_map, uv).rgb;
     vec3 to_eye = normalize(u_eye - v_world);
     float head_light = max(dot(n, to_eye), 0.0);
     vec3 ambient = mix(vec3(0.10, 0.09, 0.08), vec3(0.22, 0.24, 0.28), 0.5 + 0.5 * n.z);
 
-    float roughness = clamp(u_roughness, 0.03, 1.0);
-    vec3 f0 = mix(vec3(0.04), albedo, u_metallic);  // reflectance at normal incidence
+    float roughness = u_roughness;
+    if (u_has_roughness_map != 0) roughness *= texture(u_roughness_map, uv).g;
+    roughness = clamp(roughness, 0.03, 1.0);
+    vec3 f0 = mix(vec3(0.04), albedo, metallic);  // reflectance at normal incidence
     vec3 fresnel = reflectance(f0, roughness, max(head_light, 1e-3));
     float shininess = exp2(mix(11.0, 1.5, roughness));
 
@@ -248,13 +291,13 @@ void main() {
     }
 
     vec3 fill = u_sky_mode == 1 ? texture(u_sky_light, sky_uv(n)).rgb : ambient + 0.45 * head_light;
-    vec3 diffuse = albedo * (1.0 - u_metallic) * (u_ambient * fill + direct);
+    vec3 diffuse = albedo * (1.0 - metallic) * (u_ambient * fill * occlusion + direct);
     vec3 specular = f0 * highlights * (shininess + 2.0) / 8.0 * 0.75;
-    vec3 reflection = fresnel * environment(reflect(-to_eye, n), roughness);
+    vec3 reflection = fresnel * environment(reflect(-to_eye, n), roughness) * occlusion;
 
     // Glass loses its diffuse look: what is behind shows through, tinted by the blend, and the
     // reflections are added on top. Sums of gamma-encoded light come out too bright, hence the scale.
-    vec3 color = diffuse * (1.0 - u_transmission) + specular + reflection + u_emission;
+    vec3 color = diffuse * (1.0 - u_transmission) + specular + reflection + emission;
     if (u_fog > 0.0) color = mix(color, u_fog_light, 1.0 - exp(-u_fog * length(u_eye - v_world)));  // a simple haze
     frag_color = vec4(display(color) * (1.0 - 0.5 * u_transmission), 1.0);
 }
@@ -492,6 +535,15 @@ Renderer::Renderer() {
         mesh_image_mode_ = gl::GetUniformLocation(mesh_program_, "u_image_mode");
         mesh_image_scale_ = gl::GetUniformLocation(mesh_program_, "u_image_scale");
         mesh_image_aspect_ = gl::GetUniformLocation(mesh_program_, "u_image_aspect");
+        mesh_has_image_ = gl::GetUniformLocation(mesh_program_, "u_has_image");
+        mesh_image_tint_ = gl::GetUniformLocation(mesh_program_, "u_image_tint");
+        static const char* const kMapNames[5] = {"normal", "roughness", "metallic", "occlusion", "emission"};
+        for (int i = 0; i < 5; ++i) {
+            mesh_map_[i] = gl::GetUniformLocation(mesh_program_, (std::string("u_") + kMapNames[i] + "_map").c_str());
+            mesh_has_map_[i] = gl::GetUniformLocation(mesh_program_, (std::string("u_has_") + kMapNames[i] + "_map").c_str());
+        }
+        mesh_normal_strength_ = gl::GetUniformLocation(mesh_program_, "u_normal_strength");
+        mesh_occlusion_strength_ = gl::GetUniformLocation(mesh_program_, "u_occlusion_strength");
         mesh_bounds_min_ = gl::GetUniformLocation(mesh_program_, "u_bounds_min");
         mesh_bounds_size_ = gl::GetUniformLocation(mesh_program_, "u_bounds_size");
         mesh_sun_direction_ = gl::GetUniformLocation(mesh_program_, "u_sun_direction");
@@ -573,6 +625,10 @@ void Renderer::release() {
     for (auto& [key, entry] : images_) {
         gl::DeleteTextures(1, &entry.texture);
     }
+    for (auto& [key, entry] : maps_) {
+        gl::DeleteTextures(1, &entry.texture);
+    }
+    maps_.clear();
     images_.clear();
     if (shadow_framebuffer_ != 0) {
         gl::DeleteFramebuffers(1, &shadow_framebuffer_);
@@ -793,6 +849,24 @@ gl::GLuint Renderer::texture_for(const std::shared_ptr<const Image>& image) {
         gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<gl::GLint>(gl::LINEAR_MIPMAP_LINEAR));
         gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<gl::GLint>(gl::LINEAR));
         it = images_.emplace(image.get(), std::move(entry)).first;
+    }
+    it->second.used = true;
+    return it->second.texture;
+}
+
+gl::GLuint Renderer::map_texture_for(const std::shared_ptr<const Image>& image) {
+    auto it = maps_.find(image.get());
+    if (it == maps_.end()) {
+        ImageEntry entry{image, 0, false};
+        gl::GenTextures(1, &entry.texture);
+        gl::BindTexture(gl::TEXTURE_2D, entry.texture);
+        gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
+        gl::TexImage2D(gl::TEXTURE_2D, 0, static_cast<gl::GLint>(gl::RGBA8), image->width, image->height, 0, gl::RGBA,
+                       gl::UNSIGNED_BYTE, image->rgba.data());
+        gl::GenerateMipmap(gl::TEXTURE_2D);
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<gl::GLint>(gl::LINEAR_MIPMAP_LINEAR));
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<gl::GLint>(gl::LINEAR));
+        it = maps_.emplace(image.get(), std::move(entry)).first;
     }
     it->second.used = true;
     return it->second.texture;
@@ -1087,6 +1161,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     for (auto& [key, entry] : cache_) entry.used = false;
     for (auto& [key, entry] : textures_) entry.used = false;
     for (auto& [key, entry] : images_) entry.used = false;
+    for (auto& [key, entry] : maps_) entry.used = false;
 
     const SunShadow light = fit_light(scene);
     if (light.enabled) draw_shadow_map(scene, light);
@@ -1120,6 +1195,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     gl::Uniform3fv(mesh_eye_, 1, glm::value_ptr(eye));
     gl::Uniform1i(mesh_pattern_, 0);
     gl::Uniform1i(mesh_image_, 0);
+    for (int i = 0; i < 5; ++i) gl::Uniform1i(mesh_map_[i], 4 + i);  // texture units 4-8
     gl::Uniform1i(mesh_shadow_map_, 1);
     gl::Uniform1i(mesh_use_shadow_, light.enabled ? 1 : 0);
     gl::UniformMatrix4fv(mesh_light_view_proj_, 1, 0, glm::value_ptr(light.view_proj));
@@ -1194,15 +1270,34 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         gl::Uniform3fv(mesh_object_scale_, 1, glm::value_ptr(object.transform.scale));
         const Material& material = object.material;
         int image_mode = 0;
-        if (material.image) {
+        const Image* first_picture = material.first_picture();
+        int has_map[5] = {0, 0, 0, 0, 0};
+        if (first_picture != nullptr) {
             image_mode = material.image_mapping == ImageMapping::Tile ? 1 : material.image_mapping == ImageMapping::Fit ? 2 : 3;
-            if (image_mode == 3 && mesh->uvs.empty()) image_mode = 2;  // no uvs of its own: fit instead
-            gl::BindTexture(gl::TEXTURE_2D, texture_for(material.image));
+            if (image_mode == 3 && mesh->uvs.size() != mesh->positions.size()) image_mode = 2;  // no uvs of its own: fit instead
             const auto wrap = static_cast<gl::GLint>(image_mode == 2 ? gl::CLAMP_TO_EDGE : gl::REPEAT);
-            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, wrap);
-            gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, wrap);
+            const std::shared_ptr<const Image>* maps[5] = {&material.normal_map, &material.roughness_map, &material.metallic_map,
+                                                            &material.occlusion_map, &material.emission_map};
+            for (int i = 0; i < 5; ++i) {
+                if (!*maps[i] || (*maps[i])->width <= 0) continue;
+                has_map[i] = 1;
+                gl::ActiveTexture(gl::TEXTURE4 + static_cast<gl::GLenum>(i));
+                // The emission map is a color; the others are numbers.
+                gl::BindTexture(gl::TEXTURE_2D, i == 4 ? texture_for(*maps[i]) : map_texture_for(*maps[i]));
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, wrap);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, wrap);
+            }
+            gl::ActiveTexture(gl::TEXTURE0);
+            if (material.image) {
+                gl::BindTexture(gl::TEXTURE_2D, texture_for(material.image));
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, wrap);
+                gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, wrap);
+            }
+            gl::Uniform3fv(mesh_image_tint_, 1, glm::value_ptr(material.image_tint));
+            gl::Uniform1f(mesh_normal_strength_, material.normal_strength);
+            gl::Uniform1f(mesh_occlusion_strength_, material.occlusion_strength);
             gl::Uniform1f(mesh_image_scale_, std::max(material.image_scale, 0.001f));
-            gl::Uniform1f(mesh_image_aspect_, static_cast<float>(material.image->height) / static_cast<float>(material.image->width));
+            gl::Uniform1f(mesh_image_aspect_, static_cast<float>(first_picture->height) / static_cast<float>(std::max(first_picture->width, 1)));
             const Bounds local = mesh->bounds();
             const glm::vec3 a = local.min * object.transform.scale, b = local.max * object.transform.scale;
             const glm::vec3 low = glm::min(a, b), size = glm::max(a, b) - low;
@@ -1210,7 +1305,9 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
             gl::Uniform3fv(mesh_bounds_size_, 1, glm::value_ptr(size));
         }
         gl::Uniform1i(mesh_image_mode_, image_mode);
-        const bool patterned = image_mode == 0 && material.pattern != Pattern::None;
+        gl::Uniform1i(mesh_has_image_, material.image ? 1 : 0);
+        for (int i = 0; i < 5; ++i) gl::Uniform1i(mesh_has_map_[i], has_map[i]);
+        const bool patterned = !material.image && material.pattern != Pattern::None;
         gl::Uniform1i(mesh_has_pattern_, patterned ? 1 : 0);
         if (patterned) {
             gl::BindTexture(gl::TEXTURE_2D, texture_for(object.material));
@@ -1289,12 +1386,14 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
             ++it;
         }
     }
-    for (auto it = images_.begin(); it != images_.end();) {
-        if (!it->second.used) {
-            gl::DeleteTextures(1, &it->second.texture);
-            it = images_.erase(it);
-        } else {
-            ++it;
+    for (auto* cache : {&images_, &maps_}) {
+        for (auto it = cache->begin(); it != cache->end();) {
+            if (!it->second.used) {
+                gl::DeleteTextures(1, &it->second.texture);
+                it = cache->erase(it);
+            } else {
+                ++it;
+            }
         }
     }
     for (auto it = textures_.begin(); it != textures_.end();) {

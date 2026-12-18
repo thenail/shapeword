@@ -10,6 +10,8 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
@@ -23,6 +25,7 @@
 #include "denoise.hpp"
 #include "shapeword/ops/bvh.hpp"
 #include "shapeword/ops/pattern.hpp"
+#include "shapeword/ops/tangents.hpp"
 #include "shapeword/core/display.hpp"
 #include "shapeword/core/sky.hpp"
 
@@ -157,6 +160,44 @@ const std::array<float, 256>& srgb_table() {
 }
 
 // Bilinear lookup in an sRGB image, returning linear color. glTF convention: v = 0 is the top row.
+// Bilinear lookup of a picture: colors decoded from sRGB, or with `data` the bytes as they are (0..1),
+// for maps that hold numbers rather than colors.
+glm::vec4 sample_picture(const Image& image, glm::vec2 uv, bool clamp, bool data) {
+    const auto& table = srgb_table();
+    const float x = uv.x * static_cast<float>(image.width) - 0.5f;
+    const float y = uv.y * static_cast<float>(image.height) - 0.5f;
+    if (!std::isfinite(x) || !std::isfinite(y)) return glm::vec4(0.0f);
+    const float fx = std::floor(x), fy = std::floor(y);
+    const float tx = x - fx, ty = y - fy;
+    const auto texel = [&](long px, long py) {
+        if (clamp) {
+            px = std::clamp(px, 0L, static_cast<long>(image.width) - 1);
+            py = std::clamp(py, 0L, static_cast<long>(image.height) - 1);
+        } else {
+            px = ((px % image.width) + image.width) % image.width;
+            py = ((py % image.height) + image.height) % image.height;
+        }
+        const std::uint8_t* p = &image.rgba[(static_cast<std::size_t>(py) * static_cast<std::size_t>(image.width) +
+                                             static_cast<std::size_t>(px)) * 4];
+        if (data) return glm::vec4(p[0], p[1], p[2], p[3]) * (1.0f / 255.0f);
+        return glm::vec4(table[p[0]], table[p[1]], table[p[2]], static_cast<float>(p[3]) * (1.0f / 255.0f));
+    };
+    const long x0 = static_cast<long>(std::clamp(fx, -1e9f, 1e9f)), y0 = static_cast<long>(std::clamp(fy, -1e9f, 1e9f));
+    return glm::mix(glm::mix(texel(x0, y0), texel(x0 + 1, y0), tx), glm::mix(texel(x0, y0 + 1), texel(x0 + 1, y0 + 1), tx), ty);
+}
+
+// The average brightness of a color picture (linear), for weighing glowing surfaces as lights.
+float mean_luminance(const Image& image) {
+    const auto& table = srgb_table();
+    double sum = 0.0;
+    const std::size_t n = static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::uint8_t* p = &image.rgba[4 * i];
+        sum += 0.2126 * table[p[0]] + 0.7152 * table[p[1]] + 0.0722 * table[p[2]];
+    }
+    return n > 0 ? static_cast<float>(sum / static_cast<double>(n)) : 0.0f;
+}
+
 glm::vec3 sample_image(const Image& image, glm::vec2 uv, bool clamp) {
     const auto& table = srgb_table();
     const float x = uv.x * static_cast<float>(image.width) - 0.5f;
@@ -179,6 +220,29 @@ glm::vec3 sample_image(const Image& image, glm::vec2 uv, bool clamp) {
     return glm::mix(glm::mix(texel(x0, y0), texel(x0 + 1, y0), tx), glm::mix(texel(x0, y0 + 1), texel(x0 + 1, y0 + 1), tx), ty);
 }
 
+// A shading normal tilted so far (by a normal map) that mirror reflections would point into the
+// surface is turned back just enough that they graze it instead, as Cycles does
+// (ensure_valid_specular_reflection): no black rims where bumps face away from the viewer.
+glm::vec3 valid_reflection(const glm::vec3& ng, const glm::vec3& wo, const glm::vec3& n) {
+    const glm::vec3 r = 2.0f * glm::dot(n, wo) * n - wo;
+    const float iz = glm::dot(wo, ng);
+    const float threshold = std::min(0.9f * iz, 0.01f);
+    if (glm::dot(ng, r) >= threshold) return n;
+    glm::vec3 x = n - glm::dot(n, ng) * ng;
+    const float lx = glm::length(x);
+    if (!(lx > 1e-9f)) return n;
+    x /= lx;
+    const float ix = glm::dot(wo, x);
+    const float a = ix * ix + iz * iz;
+    const float b = 2.0f * (a + iz * threshold);
+    const float c = (threshold + iz) * (threshold + iz);
+    const float root = std::sqrt(std::max(b * b - 4.0f * a * c, 0.0f));
+    const float nz2 = ix < 0.0f ? 0.25f * (b + root) / a : 0.25f * (b - root) / a;
+    if (!(a > 0.0f) || !std::isfinite(nz2)) return n;
+    const float nx = std::sqrt(std::max(1.0f - nz2, 0.0f)), nz = std::sqrt(std::max(nz2, 0.0f));
+    return glm::normalize(nx * x + nz * ng);
+}
+
 // ---- the scene, prepared for tracing ----
 
 struct SurfaceObject {
@@ -191,7 +255,11 @@ struct SurfaceObject {
     bool swap_xy = false;
     ImageMapping mapping = ImageMapping::Tile;
     Bounds sized_bounds;
+    bool textured = false;   // an image or a map is laid on it: texture coordinates are needed
+    float aspect = 1.0f;     // height / width of the first picture, for tile and fit
+    const std::vector<glm::vec4>* tangents = nullptr;  // MikkTSpace frames per corner, for a normal map on UVs
     glm::vec3 emission{0.0f};  // radiance, already times its strength
+    float emission_mean = 1.0f;  // the emission map's average, for weighing it as a light
     std::uint32_t slice = ops::kEverySlice;  // a moving thing's copy for one slice of the shutter time
 };
 
@@ -317,10 +385,26 @@ private:
             const Bounds local = mesh->bounds();
             s.sized_bounds.expand(local.min * s.scale);
             s.sized_bounds.expand(local.max * s.scale);
-            if (o.material.image) {
+            const Material& m = o.material;
+            if (m.image || m.has_maps()) {
+                s.textured = true;
+                s.mapping = m.image_mapping == ImageMapping::UV && mesh->uvs.size() != mesh->positions.size() ? ImageMapping::Fit : m.image_mapping;
+                const Image* first = m.first_picture();
+                s.aspect = static_cast<float>(first->height) / static_cast<float>(std::max(first->width, 1));
+                if (m.normal_map && s.mapping == ImageMapping::UV) {
+                    auto it = tangents_.find(mesh.get());
+                    if (it == tangents_.end()) it = tangents_.emplace(mesh.get(), ops::shared_mikk_tangents(*mesh)).first;
+                    if (it->second->size() == mesh->indices.size()) s.tangents = it->second.get();
+                }
+                if (m.emission_map && m.emission_map->width > 0) {
+                    auto it = emission_means_.find(m.emission_map.get());
+                    if (it == emission_means_.end()) it = emission_means_.emplace(m.emission_map.get(), mean_luminance(*m.emission_map)).first;
+                    s.emission_mean = it->second;
+                }
+            }
+            if (m.image) {
                 s.look = SurfaceObject::Look::Image;
-                s.mapping = o.material.image_mapping == ImageMapping::UV && mesh->uvs.empty() ? ImageMapping::Fit : o.material.image_mapping;
-            } else if (o.material.pattern != Pattern::None) {
+            } else if (m.pattern != Pattern::None) {
                 s.look = SurfaceObject::Look::Pattern;
                 s.swap_xy = ops::grain_along_x(o.material, local.size() * glm::abs(s.scale));
             }
@@ -372,7 +456,7 @@ private:
             for (std::uint32_t t = 0; t < count; ++t) {
                 const std::array<glm::vec3, 3> c = bvh_->corners(i, t);
                 const float area = 0.5f * glm::length(glm::cross(c[1] - c[0], c[2] - c[0]));
-                const float power = luminance(objects_[i].emission) * area;
+                const float power = luminance(objects_[i].emission) * objects_[i].emission_mean * area;
                 if (!(power > 0.0f)) {
                     emitter_slot_.push_back(-1);
                     continue;
@@ -853,7 +937,7 @@ private:
 
         const Material& m = so.object->material;
         glm::vec3 sized(0.0f), face(0.0f);
-        if (so.look != SurfaceObject::Look::Plain) {
+        if (so.look != SurfaceObject::Look::Plain || so.textured) {
             const glm::vec3 local = mesh.positions[i0] * w + mesh.positions[i1] * hit.u + mesh.positions[i2] * hit.v;
             sized = local * so.scale;
             face = glm::cross((mesh.positions[i1] - mesh.positions[i0]) * so.scale, (mesh.positions[i2] - mesh.positions[i0]) * so.scale);
@@ -879,12 +963,20 @@ private:
                 }
             }
         }
+        glm::vec2 uv(0.0f);
+        const bool clamp = so.mapping == ImageMapping::Fit;
+        if (so.textured) {
+            uv = so.mapping == ImageMapping::UV ? mesh.uvs[i0] * w + mesh.uvs[i1] * hit.u + mesh.uvs[i2] * hit.v
+                                                : ops::image_uv(sized, face, so.mapping, std::max(m.image_scale, 0.001f), so.aspect, so.sized_bounds);
+            if (m.normal_map && m.normal_map->width > 0 && m.normal_strength > 0.0f) ns = mapped_normal(so, mesh, first, hit, uv, ns);
+        }
         s.front = glm::dot(ng, wo) >= 0.0f;
         if (!s.front) {  // seen from behind (or from inside glass): light the back too, as the viewer does
             ng = -ng;
             ns = -ns;
         }
         if (glm::dot(ns, wo) <= 0.0f) ns = ng;  // smooth normal facing away from the viewer: use the face
+        if (m.normal_map) ns = valid_reflection(ng, wo, ns);
         s.geometric_normal = ng;
         s.normal = ns;
 
@@ -894,27 +986,96 @@ private:
                 s.albedo = ops::pattern_color(m, pattern_at.x, pattern_at.y);
             } else {
                 const Image& image = *m.image;
-                glm::vec2 uv;
-                if (so.mapping == ImageMapping::UV) {
-                    uv = mesh.uvs[i0] * w + mesh.uvs[i1] * hit.u + mesh.uvs[i2] * hit.v;
-                } else {
-                    const float aspect = static_cast<float>(image.height) / static_cast<float>(std::max(image.width, 1));
-                    uv = ops::image_uv(sized, face, so.mapping, std::max(m.image_scale, 0.001f), aspect, so.sized_bounds);
-                }
-                if (image.width > 0 && image.height > 0) s.albedo = sample_image(image, uv, so.mapping == ImageMapping::Fit);
+                if (image.width > 0 && image.height > 0) s.albedo = sample_image(image, uv, clamp) * m.image_tint;
             }
         }
-        const float roughness = std::clamp(m.roughness, 0.0f, 1.0f);
+        float roughness = std::clamp(m.roughness, 0.0f, 1.0f);
+        if (m.roughness_map && m.roughness_map->width > 0) roughness *= sample_picture(*m.roughness_map, uv, clamp, true).g;
         s.alpha = std::max(roughness * roughness, kMinAlpha);
         s.metallic = std::clamp(m.metallic, 0.0f, 1.0f);
+        if (m.metallic_map && m.metallic_map->width > 0) s.metallic *= sample_picture(*m.metallic_map, uv, clamp, true).b;
         s.transmission = std::clamp(m.transmission, 0.0f, 1.0f);
         s.ior = std::clamp(m.ior, 1.0f, 3.0f);
         s.emission = so.emission;
+        if (m.emission_map && m.emission_map->width > 0 && so.emission != glm::vec3(0.0f)) {
+            s.emission *= glm::vec3(sample_picture(*m.emission_map, uv, clamp, false));
+        }
         if (s.transmission <= 0.0f && m.subsurface > 0.0f) {
             s.subsurface = std::clamp(m.subsurface, 0.0f, 1.0f);
             s.subsurface_radius = std::max(m.subsurface_radius, 1e-4f);
         }
         return s;
+    }
+
+    // The shading normal tilted by the material's normal map. On the mesh's own texture coordinates the
+    // frame is MikkTSpace's, as the map was baked against; on tiled or fitted pictures it follows the
+    // picture's axes across the face. `ns` faces the same way as the triangle's winding.
+    glm::vec3 mapped_normal(const SurfaceObject& so, const Mesh& mesh, std::size_t first, const ops::InstanceHit& hit, glm::vec2 uv,
+                            glm::vec3 ns) const {
+        const Material& m = so.object->material;
+        glm::vec3 tangent(0.0f);
+        float sign = 1.0f;
+        if (so.tangents != nullptr) {
+            const float w = 1.0f - hit.u - hit.v;
+            const glm::vec4& a = (*so.tangents)[first];
+            const glm::vec4& b = (*so.tangents)[first + 1];
+            const glm::vec4& c = (*so.tangents)[first + 2];
+            tangent = so.linear * (glm::vec3(a) * w + glm::vec3(b) * hit.u + glm::vec3(c) * hit.v);
+            sign = a.w < 0.0f ? -1.0f : 1.0f;
+        } else {
+            // The picture's axes on this triangle: solve the corners' positions against their uvs.
+            std::array<glm::vec3, 3> p;
+            std::array<glm::vec2, 3> t;
+            const glm::vec3 face = glm::cross((mesh.positions[mesh.indices[first + 1]] - mesh.positions[mesh.indices[first]]) * so.scale,
+                                              (mesh.positions[mesh.indices[first + 2]] - mesh.positions[mesh.indices[first]]) * so.scale);
+            for (int k = 0; k < 3; ++k) {
+                const std::uint32_t i = mesh.indices[first + static_cast<std::size_t>(k)];
+                p[static_cast<std::size_t>(k)] = mesh.positions[i] * so.scale;
+                t[static_cast<std::size_t>(k)] = so.mapping == ImageMapping::UV ? mesh.uvs[i]
+                    : ops::image_uv(p[static_cast<std::size_t>(k)], face, so.mapping, std::max(m.image_scale, 0.001f), so.aspect, so.sized_bounds);
+            }
+            const glm::vec3 e1 = p[1] - p[0], e2 = p[2] - p[0];
+            const glm::vec2 d1 = t[1] - t[0], d2 = t[2] - t[0];
+            const float det = d1.x * d2.y - d2.x * d1.y;
+            if (!(std::abs(det) > 1e-12f)) return ns;
+            const glm::vec3 along_u = (e1 * d2.y - e2 * d1.y) / det;   // sized meters per unit of u
+            const glm::vec3 along_v = (e2 * d1.x - e1 * d2.x) / det;   // per unit of v (down the picture)
+            tangent = so.linear * (along_u / so.scale);
+            const glm::vec3 up = so.linear * (-along_v / so.scale);
+            sign = glm::dot(glm::cross(ns, tangent), up) < 0.0f ? -1.0f : 1.0f;
+        }
+        tangent -= ns * glm::dot(ns, tangent);
+        const float length = glm::length(tangent);
+        if (!(length > 1e-12f)) return ns;
+        tangent /= length;
+        const glm::vec3 bitangent = glm::cross(ns, tangent) * sign;
+        const glm::vec4 texel = sample_picture(*m.normal_map, uv, so.mapping == ImageMapping::Fit, true);
+        glm::vec3 local(texel.r * 2.0f - 1.0f, texel.g * 2.0f - 1.0f, texel.b * 2.0f - 1.0f);
+        local.x *= m.normal_strength;
+        local.y *= m.normal_strength;
+        const glm::vec3 tilted = tangent * local.x + bitangent * local.y + ns * std::max(local.z, 0.0f);
+        const float tl = glm::length(tilted);
+        return tl > 1e-12f && std::isfinite(tl) ? tilted / tl : ns;
+    }
+
+    // Where a point of a triangle lies on the material's pictures (u, v as in hits).
+    glm::vec2 texture_uv(const SurfaceObject& so, std::uint32_t triangle, float u, float v) const {
+        const Mesh& mesh = *so.mesh;
+        const std::size_t first = 3 * static_cast<std::size_t>(triangle);
+        const std::uint32_t i0 = mesh.indices[first], i1 = mesh.indices[first + 1], i2 = mesh.indices[first + 2];
+        const float w = 1.0f - u - v;
+        if (so.mapping == ImageMapping::UV) return mesh.uvs[i0] * w + mesh.uvs[i1] * u + mesh.uvs[i2] * v;
+        const glm::vec3 sized = (mesh.positions[i0] * w + mesh.positions[i1] * u + mesh.positions[i2] * v) * so.scale;
+        const glm::vec3 face = glm::cross((mesh.positions[i1] - mesh.positions[i0]) * so.scale, (mesh.positions[i2] - mesh.positions[i0]) * so.scale);
+        return ops::image_uv(sized, face, so.mapping, std::max(so.object->material.image_scale, 0.001f), so.aspect, so.sized_bounds);
+    }
+
+    // The light a glowing surface gives off at a point: its emission map there, if it has one.
+    glm::vec3 emission_at(std::uint32_t instance, std::uint32_t triangle, float u, float v) const {
+        const SurfaceObject& so = objects_[instance];
+        const Material& m = so.object->material;
+        if (!m.emission_map || m.emission_map->width <= 0) return so.emission;
+        return so.emission * glm::vec3(sample_picture(*m.emission_map, texture_uv(so, triangle, u, v), so.mapping == ImageMapping::Fit, false));
     }
 
     // Metallic-roughness BRDF: Lambert diffuse plus GGX specular with Smith shadowing.
@@ -1296,7 +1457,7 @@ private:
                     if (light_pdf > 0.0f && f.r + f.g + f.b > 0.0f) {
                         const float bsdf_pdf = pdf(s, wo, wi);
                         const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bsdf_pdf * bsdf_pdf);
-                        const glm::vec3 unshadowed = f * objects_[e.instance].emission * (cosine(s, wi) * weight / light_pdf);
+                        const glm::vec3 unshadowed = f * emission_at(e.instance, e.triangle, a, b) * (cosine(s, wi) * weight / light_pdf);
                         if (worth(unshadowed, scale)) {
                             const glm::vec3 origin = offset(s, wi);
                             light += unshadowed * visibility(origin, wi, glm::length(point - origin) * 0.999f) * scale;
@@ -1313,6 +1474,8 @@ private:
     std::unique_ptr<ops::InstancedBvh> opaque_bvh_, glass_bvh_;  // with glass: for shadow rays
     std::vector<std::uint32_t> glass_object_;                    // glass_bvh_ instance -> objects_
     std::vector<SurfaceObject> objects_;
+    std::unordered_map<const Mesh*, std::shared_ptr<const std::vector<glm::vec4>>> tangents_;  // MikkTSpace frames of normal-mapped meshes
+    std::unordered_map<const Image*, float> emission_means_;
     std::vector<Lamp> lamps_;
     std::vector<AreaLamp> area_lamps_;
     // Fog: how much it scatters per meter (0 for none), its color, and the box it fills.

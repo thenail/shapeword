@@ -16,6 +16,7 @@ add_library(shapeword_ops
     src/shapes.cpp
     src/skin.cpp
     src/subdivide.cpp
+    src/tangents.cpp
     src/sweep.cpp
     src/text.cpp
     src/uv_project.cpp)
@@ -25,5 +26,5 @@ target_include_directories(shapeword_ops PUBLIC include)
 target_include_directories(shapeword_ops SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
 target_link_libraries(shapeword_ops
     PUBLIC shapeword::core
-    PRIVATE manifold)
+    PRIVATE manifold mikktspace)
 shapeword_configure_target(shapeword_ops)

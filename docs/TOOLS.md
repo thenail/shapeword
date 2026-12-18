@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.22.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.23.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -102,6 +102,7 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 | `depth` | number |  | cylinder, cone: height along Z in meters. Default 2. |
 | `dimensions` | number[3] |  | box: [x, y, z] size in meters. Default [2, 2, 2]. |
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
+| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
@@ -114,9 +115,14 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 | `major_segments` | integer |  | torus: divisions around the ring. Default 48. |
 | `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
 | `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
+| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
 | `minor_radius` | number |  | torus: tube radius. Default 0.25. |
 | `minor_segments` | integer |  | torus: divisions around the tube. Default 12. |
 | `name` | string |  | Object name. Defaults to the shape name, e.g. "Cube". |
+| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
+| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
+| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
+| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
@@ -124,6 +130,7 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 | `rings` | integer |  | uv_sphere: divisions from pole to pole. Default 16. |
 | `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
+| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
 | `segments` | integer |  | uv_sphere, cylinder, cone: divisions around Z. Default 32. |
 | `shape` | `box`, `cube`, `plane`, `uv_sphere`, `cylinder`, `cone`, `torus` | yes |  |
@@ -154,6 +161,7 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
+| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
@@ -163,11 +171,17 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 | `ior` | number (1 to 3) |  | Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond. |
 | `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
 | `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
+| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
 | `names` | string[] | yes | Names of the objects to change. |
+| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
+| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
+| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
+| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
+| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
@@ -244,6 +258,7 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
+| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
@@ -255,13 +270,19 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 | `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
 | `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
 | `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
+| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
 | `name` | string |  | Object name. |
+| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
+| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
+| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
+| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `points` | number[2][] | yes | Outline as [[x, y], ...] in meters. |
 | `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
+| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
@@ -276,6 +297,7 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
+| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
@@ -286,13 +308,19 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 | `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
 | `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
 | `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
+| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
 | `name` | string |  | Object name. |
+| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
+| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
+| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
+| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `profile` | number[2][] | yes | Profile as [[radius, z], ...] in meters, radius >= 0. |
 | `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
+| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
 | `segments` | integer |  | Divisions around Z. Default 48. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
@@ -309,6 +337,7 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `closed` | boolean |  | Join the end back to the start (a ring). Default false. |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
+| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
@@ -319,7 +348,12 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
 | `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
 | `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
+| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
 | `name` | string |  | Object name. |
+| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
+| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
+| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
+| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
@@ -328,6 +362,7 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `radius` | number |  | Round tube radius in meters. Default 0.05. |
 | `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
+| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
 | `sides` | integer |  | Divisions around a round tube. Default 16. |
 | `smooth` | boolean |  | Curve through the points. Default true. |
@@ -346,6 +381,7 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `depth` | number |  | Thickness in meters. Default 0.1 times the size. |
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
+| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
@@ -359,12 +395,18 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
 | `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
 | `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
+| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
 | `name` | string |  | Object name. |
+| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
+| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
+| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
+| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
 | `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
 | `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
+| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
 | `size` | number |  | Font size (em height) in meters; capital letters are about 0.7 of it. Default 1. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |

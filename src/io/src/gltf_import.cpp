@@ -374,7 +374,54 @@ private:
         }
     }
 
-    Material material(const json& primitive) {
+    // A texture reference (baseColorTexture, normalTexture, ...): its picture, with its texture transform
+    // gathered so the coordinates can carry it. Null for references this importer cannot follow.
+    std::shared_ptr<const Image> map(const json& owner, const char* key, std::optional<glm::mat3>& transform, bool& mixed) {
+        if (!owner.is_object() || !owner.contains(key)) return nullptr;
+        const json& info = owner.at(key);
+        if (!info.is_object()) bad(std::string("'") + key + "' must be an object");
+        if (info.value("texCoord", 0) != 0) {
+            warn_once("skipped textures that use a second set of texture coordinates");
+            return nullptr;
+        }
+        glm::mat3 t(1.0f);
+        if (const json ext = info.value("extensions", json::object()); ext.is_object() && ext.contains("KHR_texture_transform")) {
+            const json& x = ext.at("KHR_texture_transform");
+            if (!x.is_object() || x.value("texCoord", 0) != 0) {
+                warn_once("skipped textures that use a second set of texture coordinates");
+                return nullptr;
+            }
+            const json offset = x.value("offset", json::array()), scale = x.value("scale", json::array());
+            const glm::vec2 o = offset.is_array() && offset.size() == 2 ? glm::vec2(number(offset[0], 0), number(offset[1], 0)) : glm::vec2(0.0f);
+            const glm::vec2 k = scale.is_array() && scale.size() == 2 ? glm::vec2(number(scale[0], 1), number(scale[1], 1)) : glm::vec2(1.0f);
+            const float r = number(x.value("rotation", json(0.0)), 0.0f);
+            // glTF: offset, then rotation, then scale, as 3x3 matrices on (u, v, 1); glm is column-major.
+            const glm::mat3 translation(1, 0, 0, 0, 1, 0, o.x, o.y, 1);
+            const glm::mat3 rotation(std::cos(r), -std::sin(r), 0, std::sin(r), std::cos(r), 0, 0, 0, 1);
+            const glm::mat3 scaling(k.x, 0, 0, 0, k.y, 0, 0, 0, 1);
+            t = translation * rotation * scaling;
+            for (int c = 0; c < 3; ++c) {
+                for (int row = 0; row < 3; ++row) {
+                    if (!std::isfinite(t[c][row])) bad("a texture transform is not finite");
+                }
+            }
+        }
+        std::shared_ptr<const Image> image = texture_image(index_field(info, "index"));
+        if (!image) return nullptr;
+        if (!transform) {
+            transform = t;
+        } else if (*transform != t) {
+            mixed = true;
+        }
+        return image;
+    }
+
+    float map_number(const json& owner, const char* key, const char* field, float fallback) {
+        if (!owner.is_object() || !owner.contains(key) || !owner.at(key).is_object()) return fallback;
+        return number(owner.at(key).value(field, json(fallback)), fallback);
+    }
+
+    Material material(const json& primitive, std::optional<glm::mat3>& uv_transform) {
         Material m;
         m.base_color = glm::vec3(0.6038f);  // Shapeword's default #cccccc
         if (!primitive.contains("material")) return m;
@@ -391,22 +438,24 @@ private:
             }
             m.metallic = std::clamp(number(pbr.value("metallicFactor", json(1.0)), 1.0f), 0.0f, 1.0f);
             m.roughness = std::clamp(number(pbr.value("roughnessFactor", json(1.0)), 1.0f), 0.0f, 1.0f);
-            if (pbr.contains("metallicRoughnessTexture") || mat.contains("normalTexture") || mat.contains("occlusionTexture") ||
-                mat.contains("emissiveTexture")) {
-                warn_once("only base color textures are imported; metallic, roughness, normal and other maps are not");
-            }
-            if (pbr.contains("baseColorTexture")) {
-                const json& info = pbr.at("baseColorTexture");
-                if (!info.is_object() || info.value("texCoord", 0) != 0) {
-                    warn_once("skipped textures that use a second set of texture coordinates");
-                } else if (info.contains("extensions")) {
-                    warn_once("skipped textures with texture transforms");
-                } else if (std::shared_ptr<const Image> image = texture_image(index_field(info, "index"))) {
-                    m.image = std::move(image);
-                    m.image_mapping = ImageMapping::UV;
-                }
-            }
         }
+        bool mixed = false;
+        if (pbr.is_object()) {
+            if ((m.image = map(pbr, "baseColorTexture", uv_transform, mixed))) {
+                m.image_tint = m.base_color;  // the factor multiplies the picture
+            }
+            m.roughness_map = map(pbr, "metallicRoughnessTexture", uv_transform, mixed);
+            m.metallic_map = m.roughness_map;  // one picture: green roughness, blue metallic
+        }
+        m.normal_map = map(mat, "normalTexture", uv_transform, mixed);
+        m.normal_strength = std::clamp(map_number(mat, "normalTexture", "scale", 1.0f), 0.0f, 10.0f);
+        m.occlusion_map = map(mat, "occlusionTexture", uv_transform, mixed);
+        m.occlusion_strength = std::clamp(map_number(mat, "occlusionTexture", "strength", 1.0f), 0.0f, 1.0f);
+        m.emission_map = map(mat, "emissiveTexture", uv_transform, mixed);
+        if (mixed) {
+            warn_once("textures of one material with different texture transforms all use the first one");
+        }
+        if (m.image || m.has_maps()) m.image_mapping = ImageMapping::UV;
         // Glow and glass, including the Khronos extensions for strength, transmission and IOR.
         if (const json emissive = mat.value("emissiveFactor", json::array()); emissive.is_array() && emissive.size() == 3) {
             m.emission = glm::clamp(glm::vec3(number(emissive[0], 0), number(emissive[1], 0), number(emissive[2], 0)), 0.0f, 1.0f);
@@ -564,10 +613,20 @@ private:
             }
 
             Primitive item;
-            item.material = material(primitive);
-            if (item.material.image && out.uvs.empty()) {
+            std::optional<glm::mat3> uv_transform;
+            item.material = material(primitive, uv_transform);
+            if ((item.material.image || item.material.has_maps()) && out.uvs.empty()) {
                 warn_once("skipped textures on meshes without texture coordinates");
-                item.material.image.reset();
+                Material& m = item.material;
+                m.image.reset();
+                m.normal_map.reset();
+                m.roughness_map.reset();
+                m.metallic_map.reset();
+                m.occlusion_map.reset();
+                m.emission_map.reset();
+            }
+            if (uv_transform && *uv_transform != glm::mat3(1.0f)) {
+                for (glm::vec2& uv : out.uvs) uv = glm::vec2(*uv_transform * glm::vec3(uv, 1.0f));
             }
             item.mesh = std::make_shared<const Mesh>(std::move(out));
             if (skinnable) read_weights(attributes, item);

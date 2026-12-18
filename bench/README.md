@@ -83,3 +83,21 @@ H.264 `.mp4` of frames 0-47 at 320x240:
 
 Shapeword's time is from the request to the finished file; Blender's is its `render(animation=True)`
 call (the whole run, with start-up and import, is printed too).
+
+## Texture maps: `maps.py`
+
+```powershell
+python bench/maps.py build/release/app/shapeword.exe "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --size 2048 --samples 64
+```
+
+Five 2048x2048 pictures are painted with numpy: a color, a normal, a roughness, a metallic and an
+emission map of metal panels with grooves, rivets, worn edges and glowing strips. They go on a ball
+(UVs from `uv_project` sphere) and are tiled on a floor with `set_material`, and the scene is exported
+as `.glb`. Then:
+
+- **import**: that `.glb` read into an empty scene, `import_gltf` against Blender's glTF importer.
+- **render**: the imported scene at 640x480, `render_image` against Cycles (CPU, the same samples,
+  adaptive sampling and denoiser on both), and how far the two pictures are apart.
+
+Last run: import 0.26 s against 0.62 s, render 6.3 s against 17.2 s, the pictures 3.7/255 apart on
+average. The visible difference is the far floor, slightly softer in Shapeword. Needs numpy and Pillow.
