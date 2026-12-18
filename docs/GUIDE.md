@@ -1,0 +1,701 @@
+# Shapeword guide
+
+The full user guide: installing, every tool family with examples, rendering, the viewer, the command
+line, building, robustness and performance. Back to the [README](../README.md); every tool and argument is in
+[TOOLS.md](TOOLS.md); the phase history is in [ROADMAP.md](ROADMAP.md).
+
+## Install
+
+1. Download `Shapeword-1.22.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+   (or build it: `./build.ps1 release -Package`) and unpack it.
+2. In the unpacked folder run:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File install.ps1
+   ```
+
+   This needs no administrator rights. It copies Shapeword to `%LOCALAPPDATA%\Programs\Shapeword`,
+   adds **Shapeword** to the Start menu and runs `shapeword --setup`, which registers it with:
+   - **Claude Desktop**: adds a `shapeword` entry to `claude_desktop_config.json`, keeping your other
+     settings (the previous file is kept as `.bak`). Restart Claude Desktop from its tray icon afterwards.
+   - **Claude Code**: runs `claude mcp add --scope user shapeword -- <path>\shapeword.exe --mcp --headless`
+     if the `claude` command is installed, so Shapeword is available in every project; otherwise it prints
+     that command.
+
+   Options: `-Window` (Shapeword opens its own window whenever the AI starts it, instead of you opening
+   it from the Start menu), `-AddToPath`, `-NoSetup` (copy only), `-Uninstall`.
+3. Open **Shapeword** from the Start menu and ask for something: *"Build a small wooden table with a red
+   ball on it."* The window fills in as the AI works (see [Watching the AI build](#watching-the-ai-build)).
+
+`shapeword --setup --dry-run` shows what setup would change without changing it, and
+`shapeword --setup --remove` takes Shapeword out of both clients again. For another MCP client,
+configure a stdio server that runs `shapeword.exe --mcp`.
+
+When working in this repository, Claude Code also picks up the project's `.mcp.json`, which runs the
+release build (`./build.ps1 release`).
+
+## Examples
+
+`examples/` holds scripts: lists of the same tool calls an AI makes, run with `shapeword --run`.
+They are a quick way to see what Shapeword can do and a starting point for your own scenes.
+
+```powershell
+shapeword --run examples/still_life.json --out renders
+```
+
+| Example | Shows |
+|---|---|
+| `still_life.json` | A wooden table (bevels, wood pattern, mirrored legs) with a lathed vase, glass and chrome, a spot lamp, `capture_view` and `render_image` |
+| `forest.json` | Terrain from a displaced, subdivided plane, 150 trees and 60 rocks scattered over it, a daylight sky |
+| `turntable.json` | A drilled, beveled block turning in two seconds, rendered as 48 numbered frames |
+| `pile.json` | Apples dropped into a bowl, dice thrown and books dropped on a table, rocks heaped beside it, all settled by `drop_objects` |
+| `street.json` | Two townhouses and a chest of drawers shaped with `edit_faces`: grids of recessed windows, a gable roof pinched to a ridge, a parapet, raised drawer fronts |
+| `walk.json` | A smooth figure bound to a mirrored skeleton of 13 bones, keyed through a walk cycle while its hips travel, rendered as a GIF |
+| `race.json` | A car lapping a closed track on a path while a camera on a pole tracks it, rendered as a GIF |
+| `sign.json` | Glowing 3D text on a brick wall at night, exported to glTF |
+
+A script is `{"description": "...", "steps": [{"tool": "...", "arguments": {...}}]}`; a step with
+`"save_image": "name.png"` saves the image `capture_view` returns. Steps run in order and the script
+stops at the first failure. Every example is run by the tests, so they keep working.
+
+The full reference of tools and arguments is in [docs/TOOLS.md](TOOLS.md), generated from the
+same descriptions the AI sees (`shapeword --tool-docs`).
+
+## MCP tools
+
+| Tool | What it does |
+|---|---|
+| `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names, collection or parent, or `summary` counts |
+| `create_primitive` | Adds a box (with optional rounded edges), cube, plane, uv_sphere, cylinder, cone or torus |
+| `create_extrusion` | Extrudes a flat `[x, y]` outline along Z (L-shapes, brackets, floor plans) |
+| `create_lathe` | Spins a `[radius, z]` profile around Z (vases, bottles, cups, columns) |
+| `create_text` | Extruded 3D text in an installed font, with alignment, line and letter spacing |
+| `list_fonts` | Lists installed font families and their styles |
+| `create_tree` / `create_rock` | A finished tree (round, pine, low_poly) or bush with its crown as a child, or a rock with a flat base; the seed picks the shape |
+| `create_furniture` | A table, chair, stool, bench, bookcase, sofa, armchair, crate, table lamp or floor lamp (lamps with a glowing shade and a light), at default or given dimensions, optionally in a material preset (walnut, leather, brass, ...) |
+| `create_backdrop` | A seamless photo-studio sweep: a floor curving up into a wall, no horizon line |
+| `create_tube` | Sweeps a circle or custom profile along a smooth or cornered 3D path, open or closed (pipes, rails, handles, rings) |
+| `boolean` | Difference, union or intersect of closed solids (Manifold); the target keeps its name |
+| `array_object` | Repeats an object's shape along a world-space offset |
+| `mirror_object` | Adds the mirror image across a world plane |
+| `edit_faces` | Picks faces (by direction, box, nearest point, outermost) and insets, extrudes, scales or moves them, optionally split into a grid of cells first |
+| `add_modifier` | Adds a bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate or remesh modifier; stays adjustable |
+| `set_collection` | Puts objects (and their children) into a named collection; `set_visibility`, `delete_objects`, `export_gltf` and `get_scene` take `collection` |
+| `set_modifier` / `move_modifier` / `remove_modifier` | Adjusts, reorders, enables/disables or removes a modifier |
+| `apply_modifiers` | Bakes the modified shape into the object and clears its stack |
+| `set_visibility` | Shows or hides objects (hidden boolean tools still cut) |
+| `set_transform` | Sets location, rotation (XYZ Euler degrees) and/or scale, relative to the parent if there is one |
+| `set_parent` | Attaches objects to a parent (or detaches them) so they move, turn and animate with it |
+| `place_on` | Drops objects onto whatever is below (or onto one object, or against a wall), optionally tilted to the surface; puts cameras and lights a `height` above it; warns when something resting on or fixed to a moved object stays behind |
+| `drop_objects` | Lets things fall and settle on everything else and each other (fruit into a bowl, a heap of rocks), optionally keyed |
+| `align_objects` / `distribute_objects` | Lines objects up by their bounding boxes and spaces them evenly or by an exact gap |
+| `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, kept clear of other objects (also of a road or path that follows hilly ground) |
+| `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
+| `raycast` / `measure` | What lies along a line (object, point, normal, distance); gaps and distances between two objects |
+| `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, or `subsurface` scattering |
+| `create_light` / `set_light` | Point, spot and area (rectangle `size` x `size_y`) lights, power in watts as in Blender, aimed with `look_at` |
+| `create_camera` / `set_camera` | Cameras with lens in mm and depth of field (`fstop`, `focus_on` an object or `focus_distance`); the active one is used by `capture_view` view `camera` |
+| `set_environment` | What surrounds the scene (`sky`: studio, a daylight sky that follows the sun, or an HDRI `image`), sun direction, color and strength, ambient strength, background or visible sky, shadows on or off, `fog` density and color |
+| `set_keyframe` / `delete_keyframes` | Animates location, rotation and scale over time (smooth, linear or step) |
+| `follow_path` | Sends an object or camera along a curve through points, facing the way it goes |
+| `track_object` | Keeps objects facing another one wherever either moves (a camera on a moving car) |
+| `create_bones` | Makes a skeleton: bones from joint to joint, each turning with its parent, the other side mirrored if asked, rigid parts hung on bones |
+| `bind_skin` | Binds meshes to bones with automatic weights so they bend at the joints; reports the vertices each bone moves and triangles too long to bend |
+| `pose_bones` | Turns bones by degrees from rest, or lets a chain reach for a point or object (an arm, a leg, a tail), as a still pose or keyed at a time |
+| `create_clip` | Makes a named clip from keyframes (a walk cycle, a wave) to play any number of times; reports how fast a walk or run moves over the ground |
+| `play_clip` | Plays a clip on the timeline: repeated or looped until a time, at a speed, blended in from what played before; `pace_path` fits a walk to the path its character follows so the feet do not slide |
+| `create_shape_key` | Gives a mesh a shape key (a smile, a bulge, a squash): from its deformers, from another mesh with the same vertices, or by pulling the surface around a point |
+| `set_shape_key` | Sets how much of each shape key shows, now or keyed at a time, so faces talk and blobs breathe; clips and glTF carry them |
+| `set_time` | Moves the scene to a moment of its animation |
+| `rename_object` | Renames an object |
+| `duplicate_object` | Copies an object, optionally placing the copy |
+| `delete_objects` | Deletes objects (all or nothing) |
+| `clear_scene` | Deletes everything |
+| `undo` / `redo` | Steps through history (200 steps) |
+| `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
+| `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file and opens it again |
+| `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
+| `import_gltf` | Loads meshes from `.glb` / `.gltf` with PBR factors, base color textures and UVs, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale |
+| `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
+| `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials and textures; reports the size and names parts that are not watertight |
+| `import_mesh` | Loads an OBJ (objects, groups, materials, textures, UVs) or an ASCII or binary STL (millimeters by default) |
+
+`boolean`, `array_object` and `mirror_object` are one-off, destructive versions; the modifiers do the
+same thing but stay editable. Relative import and export paths are resolved against the directory
+Shapeword was started in.
+
+## Modifiers
+
+Each object keeps its own shape and a stack of modifiers applied on top, re-evaluated automatically
+(and cached) whenever an input changes: the object's shape or transform, a modifier setting, or a
+boolean tool object. Modifiers work in meters along the object's own axes, so scaling an object does
+not stretch its bevel or array spacing. Mirror planes are fixed in the world, so moving a mirrored leg
+outward moves its twin too. A modifier that stops working (its tool was deleted, a bevel no longer
+fits) is skipped, and every command result lists it under `warnings`.
+
+The bevel rounds (or with one segment, chamfers) every edge sharper than an angle, convex and
+concave, on any closed solid made of flat faces, including boolean results, and on curved ones whose
+sharp edges form loops: holes drilled into a ball or through the side of a can, a cylinder's rims. On a
+curved surface the round runs at a constant distance from the edge across the surface's facets, and the
+surface stays smooth right up to it. If the width does not fit, it is reduced until it does and the used
+width is reported.
+
+Three modifiers clean up meshes rather than shape them: `weld` merges vertices closer than `distance`
+(an STL made of loose triangles becomes one surface; Blender's merge by distance), `decimate` keeps a
+`ratio` of the triangles with the least change of shape (quadric edge collapse; borders and creases
+hold), and `remesh` rebuilds the surface from cells `voxel_size` across (default 1% of the object) into
+one closed, even shell: overlapping parts merge, inner walls and cracks narrower than a cell disappear,
+and holes close, so the result always prints.
+
+Subdivision is Catmull-Clark (1 to 5 levels). Triangulated flat faces are first merged back into quads,
+so a box subdivides into a smooth rounded shape rather than a lumpy one; open borders stay in place and
+their corners stay sharp.
+
+The deformers reshape what comes before them in the stack:
+
+| Modifier | Settings | For |
+|---|---|---|
+| `bend` | `axis`, `angle` (degrees; 360 closes a ring), `toward` | bent pipes, horns, arches, hooks |
+| `twist` | `axis`, `angle` at the top | twisted columns, drill bits, candy, ropes |
+| `taper` | `axis`, `factor` at the top (0 makes a point, 2 flares) | table legs, spires, vases, tree trunks |
+| `displace` | `strength` and `size` in meters, `seed` | rocks, terrain, bark, worn stone |
+| `solidify` | `thickness` in meters | lampshades, bowls, cups, slabs from planes, hollow shells |
+| `conform` | `object` (the surface), `direction` (default down), `gap` | paths and roads over hills, rugs, labels and lettering on curved bottles |
+
+Bend, twist and taper run from the low end of the shape (which stays put) to the high end, along the
+object's own axis. They split long edges along that axis by themselves (about 32 slices, by halving, so
+no cracks open), so a plain box bends smoothly without extra steps. Displace moves the surface along its
+normals with smooth noise; corners split for sharp edges move together, so it never tears, but it needs
+vertices to move: subdivide first. Solidify grows the wall inward, against the normals, and closes open
+edges with a rim. Conform lays the shape onto another object like a sheet: each vertex moves along
+`direction` until the shape's leading side touches the surface, and the rest keep their distance from
+it, so a path keeps its thickness and letters their depth. It splits long edges first (about 48 pieces
+across the shape) so it can bend, and it follows the surface when that moves or changes.
+
+`uv_project` gives the shape texture coordinates, so an image with `image_mapping: "uv"` follows it (it
+switches the mapping when added). Put it last: bevels, booleans and subdivision rebuild the surface and
+drop coordinates, but the projection after them restores them. Projections: `cylinder` (a label around a
+bottle or a can, the image's middle facing the front), `sphere` (a globe), `plane` (one image seen along
+an axis), `box` (each face from its side, optionally tiled every `tile_size` meters) and `smart` (the
+default: the surface split into nearly flat patches, laid out without stretching and packed into one
+square, like Blender's Smart UV Project). Images always read upright and unmirrored from outside.
+Exported glTF files carry the coordinates.
+
+## Face editing
+
+`edit_faces` does what Blender's edit mode does with whole faces. A face is a flat region: a box has six,
+a cylinder a top, a bottom and one per side strip. Pick faces by the way they point in the world
+(`facing: "up"`, `"front"`, ..., or a direction, within `angle` degrees), by a box their centers lie in
+(`within`), or the one nearest a point (`at`); `outermost` keeps only the farthest ones, the very top
+rather than every upward ledge or window sill. Without an operation the call only reports what it picked.
+
+The operations run in a fixed order on the picked faces where they end up:
+
+| Step | Does | For |
+|---|---|---|
+| `grid: [columns, rows]` | splits each picked four-sided face into cells, each edited on its own | a facade of windows, drawers, tiles, keys |
+| `inset` | cuts a border this wide inside the faces | the frame around a panel, a window or a door |
+| `extrude` | pulls them out along their normals, walls joining them to the rest; negative pushes them in | towers, plinths, recesses, pockets |
+| `scale` | about their center, one factor or per world axis (0 makes a point or a ridge) | roofs, spires, tapers, overhangs |
+| `move` | by a world offset, stretching the faces around them | slanted tops, raised steps |
+
+Touching faces move together as one region (the corner between them stays square, every face the same
+distance out) unless `individual` is set. All values are in world meters, whatever the object's rotation
+and scale. The result is tidied so walls that continue a side join it into one face, so a bevel modifier
+still rounds every edge. Modifiers stay on the object and apply on top of the edited shape.
+
+## Bones and posing
+
+A skeleton makes one smooth mesh bend like a body: a character, an animal's tail, a tentacle, a
+hose. `create_bones` makes bones from a head point to a tail point (from one joint to the next), each
+joined to a parent bone so it turns with it; `mirror` makes the right side from the left, swapping
+`Left`/`Right`, `.L`/`.R` or `_L`/`_R` in the names. Bones are objects, so they can be parented,
+keyed, sent along paths and saved like anything else; the viewer draws them as Blender does, and they
+do not show in renders.
+
+`bind_skin` binds meshes to the bones with automatic weights, as Blender's *with automatic weights*
+does: each part of the surface follows the bones nearest to it that it can reach without leaving the
+mesh, so the inside of one leg does not follow the other leg, and the bones blend over about one limb's
+width at each joint. The shape after its modifiers is what bends, so a remeshed or subdivided body
+bends smoothly. The result counts the vertices each bone moves and warns about long triangles that
+reach across a joint, which cannot bend. Rigid pieces (a robot's segments, a hat, a sword) are hung
+on a bone instead, with `parts` or `set_parent`.
+
+`pose_bones` turns bones by XYZ degrees from their rest pose, about their parent's axes, so a forearm
+bends the same way however the upper arm is turned. `reach` turns a chain so its end gets to a point or
+an object: two bones (an arm or a leg) bend at the middle joint toward `bend`, longer chains (a spine,
+a tail) curl evenly. With `time` the pose is keyed, so a few poses make an animation; moving the root
+bone moves the whole character.
+
+Exported glTF files carry the skeleton as a skin: joints, weights and the bones' animation, which
+Blender imports as an armature with a vertex group per bone and plays back the same.
+
+`import_gltf` brings rigged characters in from other programs (Mixamo, Blender, Maya, game assets):
+each joint of a skin becomes a bone, parented as in the file and turned so that it has no rotation of
+its own at rest (so `pose_bones` angles are from the file's rest pose), and the skinned meshes are
+bound to them with the file's own weights (up to eight per vertex, the strongest four kept). Each of
+the file's animations becomes a [clip](#animation-clips) for the bones and any object it moves,
+sampled at the file's keys, at least 30 times a second and every 2 degrees of turning where it
+interpolates, then thinned where straight lines between keys give the same motion. The first one
+plays from time 0; `animation` picks another (a walk, a run), or `"none"`.
+On the Khronos sample characters (Fox, CesiumMan, BrainStem, RiggedFigure) every posed vertex is
+within 0.01% of the model's size of where the glTF specification puts it (BrainStem, the fastest
+mover, 0.18 mm on a 2.4 m figure), at every time tried; Blender's import is within 0.03%.
+
+## Animation clips
+
+A clip is a named piece of animation kept with the scene: one walk cycle, a wave, a jump, a door
+swinging open. `create_clip` makes one from keyframes (it moves the keys of every keyed object, or of
+the objects named, into the clip), and `play_clip` puts it on the timeline: from a `start`, `repeat`
+times through or looped `until` a time, at a `speed`, fading in over `blend` seconds from whatever
+played before. Plays without a start follow the last one and blend in over 0.3 s, so walk, then run,
+then stand is three calls. A clip that travels (a walk that carries its root forward) keeps going on
+each repeat, and the play after it carries on from where it got to instead of jumping back. An
+object's own keys override a clip on the channels they key, as an action does over NLA strips in
+Blender.
+
+Walk and run cycles report their `ground_speed`: how fast what touches the ground slides back under
+the character while it is down, measured on the mesh the bones bend (or for a bare skeleton, at the
+tips of its feet). `pace_path: true` fits a walk to a path with it: send the root bone, or whatever
+carries the character, along `follow_path`, and the walk plays at the speed that keeps the feet
+planted for as long as the path lasts. On the Khronos sample characters the ground speeds are within
+3% of an independent measurement from the skinned mesh (the Fox's walk 1.22 m/s and run 2.83 m/s,
+CesiumMan 0.92 m/s), and the Fox paced along a 12 m path drifts 0.06 m/s at its planted paws where
+its walk at its own speed drifts 0.29 m/s.
+
+Imported glTF files bring every animation in as a clip. Export writes the timeline as the first
+animation and each clip as a named one after it, which Blender imports as actions; scene files keep
+the clips and their plays, and the viewer plays them.
+
+## Shape keys
+
+A shape key is another shape of the same mesh: a smile on a face, a squashed ball, a bulge in a
+pipe. Each has a weight: 0 is the mesh as it is, 1 the whole shape, 0.5 halfway, and weights add, so
+a smile and a blink show together. `create_shape_key` makes one from the object's deformers (a twist,
+bend, taper or displace becomes a key, and the modifier is set to do nothing, so the object looks the
+same with the key at 1), from another object with the same number of vertices (Blender's Join as
+Shapes), or with `pull`: the surface around a point moves by an offset, fading smoothly to nothing at
+a radius, for a nose, a cheek or a knot in a rope. `set_shape_key` sets weights, or keys them at a
+time, which `create_clip` takes into clips with the rest of the motion.
+
+Keys are made on the mesh after its modifiers and before its skin, so a character's mouth opens and
+then its head turns with the bones, as in Blender. A modifier change that alters the vertex count
+(more subdivision) stops the keys fitting; `get_scene` says so, and they do nothing until the count
+is back. Scene files and the viewer keep them. glTF morph targets come in as shape keys (with their
+names from `extras.targetNames`, sparse targets and STEP, LINEAR or CUBICSPLINE weight animation), and
+export writes them back, with the weights keyed. On the Khronos morph samples (AnimatedMorphCube,
+MorphStressTest, MorphPrimitivesTest, SimpleMorph), the imported mesh matches the glTF specification's
+own result to 0.000 mm at every time tried, and the same files exported by Shapeword and read by
+Blender stay within 0.001 mm.
+
+## Collections
+
+Collections organize a scene without moving anything: `set_collection` puts objects (with their
+children) into one, and `set_visibility`, `delete_objects`, `export_gltf` and `get_scene` accept
+`collection` in place of or next to `names`. Large scenes stay readable for agents: `get_scene` lists at
+most 150 objects unless filtered by `names`, `collection` or `parent`, and `summary: true` returns only
+counts by collection, kind and large group.
+
+## Ready-made things
+
+`create_tree`, `create_rock`, `create_furniture` and `create_backdrop` build finished objects from simple
+shapes in one call. Each stands on the ground: its origin is the middle of its footprint at z = 0, so a
+location on the floor puts it on the floor, and `place_on` and `scatter_objects` work as with anything
+else. Parts with their own material (a tree's crown, a sofa's cushions and legs, a lamp's shade and light)
+are children named after the object, such as `Oak crown`, so they move, scale and scatter with it and can
+be restyled with `set_material`. The same seed always gives the same tree or rock; scatter two or three
+different ones for a natural wood. Chairs, sofas, armchairs and benches face -Y, and the backdrop's wall stands at +Y.
+`create_furniture` takes a `material` preset for its main part: a walnut table, a leather sofa (cushions
+included, unless `accent_color` gives them their own), a brass lamp.
+
+## Material presets
+
+`material` on `set_material` and every create tool sets a whole real surface at once: color, roughness,
+metallic, pattern, relief and glass. Ground and stone: grass, soil, sand, snow, stone, concrete, asphalt,
+brick, marble, plaster, tiles. Wood: oak, walnut, pine. Soft and plain: fabric, leather, rubber, plastic,
+ceramic, paper, wax. Metal: brushed_steel, chrome, aluminum, gold, brass, copper, iron. Glass: glass,
+frosted_glass, water. Other arguments given with it adjust it (`material: "plastic"` with a color).
+
+## Patterns
+
+A material can carry a procedural pattern in a second color: checker, stripes, bricks, tiles, wood,
+marble or noise, with `pattern_scale` the size of one repeat in meters. Patterns are box-projected in the object's
+own frame, so they move and scale with the object without stretching. Wood is boards, four across each
+repeat, with staggered ends, a shade of their own and dark joints; the grain runs along the object's
+longer horizontal side (`pattern_scale` 0.5 gives 12.5 cm floorboards). Tiles are square, two across
+each repeat like checker squares (`pattern_scale` 0.3 gives 15 cm kitchen tiles), each glazed a slightly
+different shade, with grout lines in the second color. One C++ implementation bakes a seamless tile used both by the viewer
+and by glTF export (as an embedded PNG with matching UVs), so exported files look like the viewer.
+
+`flat_shading: true` lights every face as one flat plane, the faceted look of low-poly trees, rocks and
+islands. It is applied to the shown mesh (after any modifiers), so the viewer, renders and glTF export
+all show it; scattered copies share one faceted mesh.
+
+`bump` (meters, up to 0.1) gives a pattern relief: mortar sits back from the bricks, board joints and
+tile gaps are grooves, marble veins and noise become shallow dents. The surface stays flat; only the
+light follows the relief, in the viewer, in renders and in glTF export (as a baked normal map, which
+Blender reads).
+
+## Text, images, lights and animation
+
+- **Text** uses fonts installed on the computer (only the system font folders are read). Missing glyphs
+  are skipped and reported. Text is an ordinary mesh: bevel, booleans and patterns work on it.
+- **Images** are PNG or JPEG files (at most 64 MB and 8192 pixels a side). `tile` repeats the picture
+  every `image_scale` meters, `fit` stretches it once over each side, `uv` uses the mesh's own
+  coordinates (imported models). The original file is embedded in exported glTF.
+- **Lights** follow Blender: power in watts, spot cone size and blend, pointing along their -Z axis.
+  The sun (`set_environment`) casts the viewer's shadows; up to 8 lamps are drawn, all are exported.
+- **Cameras** use a focal length on a 36 mm sensor. Press C in the viewer to look through the active one.
+- **Animation** keys an object's location, rotation and scale at times in seconds. Smooth keys ease in
+  and out without overshoot (like Blender's auto-clamped curves); `ease_in` speeds up into the next key
+  (a fall), `ease_out` slows into it (a throw), and keys set only the channels given, so squash can be
+  keyed around a contact on its own. An object's own transform is its rest
+  pose; keyed channels override it, and modifiers use the rest pose. Export bakes smooth curves at
+  30 fps. Keys can be gathered into [clips](#animation-clips) that loop, follow each other and blend.
+- **Paths** (`follow_path`) send an object along a smooth curve through points (or straight from point
+  to point) between two times: a car on a road, a train on a track, a camera fly-through, a bird
+  circling (`closed: true` makes laps). It moves at an even speed along the curve, easing in and out
+  unless `timing` is `linear`, and turns to face the way it goes while staying upright, tilting up and
+  down slopes. Its front is -Z for cameras and lights and -Y for anything else (what Blender's front
+  view sees); `facing` names another axis for models built pointing elsewhere. The path is in the
+  parent's space, so a path on a moving parent rides along with it.
+- **Tracking** (`track_object`) keeps objects facing another one: a camera that keeps a moving car in
+  the frame, a spot following a dancer, a turret watching a target. It aims at the middle of the
+  target's shape and stays upright, from any parent; combined with a path it makes a tracking shot.
+  Paths replace location keys and tracking replaces rotation keys while they last. Scene files keep
+  both; glTF export samples them at 30 fps, so other programs play the same motion.
+
+## Scene files and parents
+
+`save_scene` writes everything needed to continue later into one `.shapeword` file: each object's own
+shape, modifier stack, material (images embedded as their original files), lights, cameras, environment,
+animation, parents, the active camera and the time. Modifier results are recomputed on opening. Without
+a path it saves to the scene's current file; replacing any other existing file needs `overwrite: true`.
+Saves write a temporary file first, so a failed save never damages the old one. Opened files are
+treated as untrusted and fully checked. `shapeword scene.shapeword` or `shapeword --mcp scene.shapeword`
+starts with a saved scene; the window title marks unsaved changes with `*`.
+
+A child's location, rotation and scale are relative to its parent, and it follows the parent's movement
+and animation. `set_parent` keeps children where they are by default. Deleting a parent keeps its
+children in place. Exported glTF files keep the hierarchy; a hidden parent becomes an empty node.
+Modifiers keep measuring in the object's own scale, but mirror planes and boolean cutters are in the
+world, so moving a cutter's parent moves the cut.
+
+## STL and OBJ (3D printing)
+
+`export_mesh` with a `.stl` path writes a binary STL with Z up in millimeters (`units` cm or m if the
+slicer wants them), the posed shapes of the named objects, a collection or everything visible, each
+with its modifiers applied. The result gives the printed size and warns about each part that is not
+watertight (an open plane, a lathe without a bottom), since slicers cannot fill those. With
+`repair: true` those parts are mended in the file (the scene stays as it is): hairline gaps are welded
+shut, and a part with real holes is rebuilt as one closed shell from cells 1/200 of its size. With a `.obj`
+path it writes Y-up OBJ in meters with a `.mtl` file: colors, roughness, metallic, glass and glow as
+Blender reads them, and image textures next to it.
+
+`import_mesh` reads OBJ files with their objects, groups, materials, UVs and textures (only from the
+OBJ's own folder) and ASCII or binary STL files, taken as millimeters unless `scale` says otherwise.
+Imported shapes get their origin at their middle, and the file's normals or, without them, smooth or crisp
+normals by the angles between faces.
+
+## Final rendering
+
+`render_image` path-traces the scene on the CPU, using all cores and no GPU, so it also works with
+`--headless`. Every lamp casts soft shadows (lamps have Blender's 10 cm radius and the sun a 1.5 degree
+disk), light bounces between surfaces, and metals and glossy surfaces reflect the other objects. Materials,
+patterns, images, the environment and light units are the viewer's, so a render looks like a cleaner
+version of `capture_view`. Samples per pixel trade time for noise: 16 for a quick look, 64 by default,
+256 or more for a clean result. Sampling is adaptive: every 8x8 block of pixels takes at least an eighth
+of the samples and stops once it is smooth, so walls and sky finish early and the time goes to shadows,
+glass and lit corners. `max_seconds` stops early with fewer samples; the warning then says how long all
+of them would take and what to change. Rooms render quickly too: a light
+that could add only a little at a point (a far lamp, a faint glow, a deep bounce) has its shadow tested
+only now and then and counts for more when it is, which is the same on average for far fewer rays;
+shadow rays rule out opaque surfaces before stepping through glass; and the sky is sampled from a
+table read in one step. Images are the same
+whatever the number of threads. Renders larger than 2048 pixels are saved to a PNG and returned
+shrunk. While a render runs, the MCP server and its window wait for it.
+
+`set_environment` `exposure` brightens or darkens the picture in stops, like a camera (+1 doubles the
+light), in renders and the viewer alike. `view_transform` chooses how light becomes screen colors:
+`standard` (default) clips everything brighter than white, and `agx`, Blender's default view, rolls
+bright light off softly and desaturates it toward white like film, so a white product under strong
+light keeps its shading. Renders and camera captures that come out mostly white or black warn, and say
+which of these to change.
+
+### Glass, glow and denoising
+
+- **Glowing surfaces** (`emission` color, `emission_strength`) are light sources in renders: a light
+  panel, a lamp shade or a neon ring lights what is around it. Light from them is found both by aiming
+  at them and by bouncing (combined with multiple importance sampling), so small and large glowing
+  surfaces both render cleanly. In the viewer they glow but do not light other objects.
+- **Glass** (`transmission` 1, `ior` 1.0-3.0, 1.45 by default) refracts and reflects by its Fresnel
+  term; `color` tints the light passing through and `roughness` frosts it (a GGX microfacet model).
+  Shadows of glass are lighter and tinted. The viewer draws glass see-through and tinted, without
+  refraction.
+- **Denoising** (`denoise`, on by default) filters the remaining grain with an edge-aware a-trous
+  wavelet filter guided by each pixel's surface color, normal, depth and measured noise. Textures and
+  edges stay sharp, so 32-64 samples usually look clean. Its noise test is wide, so the rare bright
+  bounces of lamp-lit rooms are spread out instead of left as soft blotches on the walls.
+  `denoise: false` shows the raw samples.
+
+glTF export writes these as `emissiveFactor`, `KHR_materials_emissive_strength`,
+`KHR_materials_transmission` and `KHR_materials_ior`, which Blender, three.js and others read;
+import reads them back.
+
+### Sky, depth of field and animation
+
+- **Surroundings** (`set_environment` `sky`): `studio` is the soft grey photo studio (the default).
+  `sky` is a daylight sky that follows `sun_direction`: deep blue overhead and pale at the horizon at
+  noon, orange around a low sun, dark at night. `image` surrounds the scene with an equirectangular
+  panorama: a Radiance `.hdr` HDRI (keeps real light levels, so a sun in it casts sharp shadows) or a
+  PNG/JPEG panorama, turned with `sky_rotation`. The middle of the picture faces +X, as in Blender.
+  `ambient` sets how strongly the surroundings light the scene. `show_sky` shows them behind the scene
+  instead of the background color (on by default for sky and image). Choosing a picture aims the sun at
+  its brightest spot so viewer shadows match; set `sun_strength` 0 to light renders by the picture
+  alone. Renders sample the panorama by brightness (combined with bounce sampling by multiple
+  importance sampling), so a small bright sun gives little noise. The viewer shows the surroundings in
+  reflections (blurred by roughness) and as soft fill light. Panoramas are untrusted files: at most
+  256 MB and 8192 x 4096 pixels, shrunk to 4096 wide; scene files embed the original file.
+- **Depth of field** (`set_camera` `fstop`): a thin lens whose opening is the focal length over the
+  f-number, as on a real camera, so long lenses close up blur most. The focus is on `focus_on` (an
+  object's center), else `focus_distance` meters along the view, else whatever is in the middle of the
+  picture; `render_image` reports the distance it used. Only renders show it.
+- **Animation frames**: `render_image` with `frame_start`, `frame_end` and `fps` (default 24) renders
+  each frame at time frame / fps to numbered PNGs (`walk_####.png`, # for the digits; at most 1000
+  frames) and returns a contact sheet of up to 16 frames spread over the range. `gif: true` also writes
+  a looping GIF beside them (`walk.gif`, at most 800 pixels wide, a fixed palette with ordered
+  dithering so colors hold still between frames). Existing files are kept unless `overwrite` is given.
+  Without `frame_end` the frames run to the end of the animation.
+- **Video**: `video: true` also writes an H.264 `.mp4` beside the frames (`walk.mp4`), playable
+  anywhere, at the frames' size (made even; tiny frames are scaled up) and fps. It is written to a
+  `.partial.mp4` first, so a stopped render never leaves a broken file. Windows' own encoder (Media
+  Foundation) makes it, so nothing else needs installing.
+- **Motion blur** (`motion_blur` 0-1, the fraction of a frame the shutter stays open, 0.5 like a film
+  camera): moving objects, bones, shape keys and a moving camera smear along their path. Each sample
+  sees the scene at its own moment of the shutter (up to 16 moments, spread so even a few samples cover
+  it all); only what moves is set up again for each moment. The result says how many objects moved.
+- **Resume** (`skip_existing: true`): frames already on disk are kept and only the missing ones are
+  rendered, so a long render that was stopped picks up where it left off; the contact sheet and video
+  still cover every frame.
+- **Previews**: `capture_view` takes `frame_start`, `frame_end` and `fps` too and draws the frames
+  with the viewer's renderer in a fraction of a second, from a view that holds still over the whole
+  move; `path` saves them as an `.mp4` or `.gif`. Check the timing this way before a final render.
+- **Area lights** (`create_light` `type: "area"`, `size`, `size_y`) are glowing rectangles shining from
+  their -Z side, like Blender's: soft light and soft shadows, highlights shaped like the panel. glTF has
+  no area lights, so export writes a half-space spot light with the panel's size in the node's `extras`.
+- **Fog** (`set_environment` `fog` density per meter, `fog_color`) fills the box around the scene and
+  its lights: far things fade, and lamps light the air around them, so beams and glows show. Lamp light
+  in the fog is sampled along each ray where it is brightest, which keeps beams smooth. The viewer shows
+  a matching haze.
+- **Subsurface scattering** (`subsurface` 0-1, `subsurface_radius` in meters) lets light into a material,
+  where it wanders before coming out elsewhere: candles glow where a lamp is behind them, jade and soap
+  look soft, thin parts light up. It is a random walk with Blender's own color mapping (a thick block
+  keeps the surface color) and refracted entry, checked against Blender 5.2 Cycles on the same scene.
+- **Glass** has its own allowance of 12 surfaces besides `max_bounces`, so a bottle with liquid inside
+  (eight surfaces deep) stays clear instead of turning dark and grainy. Lamps show as highlights in
+  glass and mirror-smooth surfaces (their 10 cm sphere), as in Blender; the camera does not see them
+  directly. A glass color tints the light through a closed piece once, so `#f0b860` perfume looks
+  `#f0b860`, as in Blender.
+
+## Layout
+
+Agents place things best when they do not have to compute heights and spacings themselves:
+
+- `place_on` moves objects until they touch a surface: a cup onto a table, books onto a shelf (later
+  objects rest on earlier ones, so a list stacks), a picture against a wall with `direction`. Contact is
+  tested at the vertices of both shapes, both ways, so a small object lands on a large face and a pole
+  tip under a large object stops it. Objects that start partly inside something are moved out of it.
+  `align` tilts them to the surface; `onto` limits the surface to one object and first brings them
+  over it. Children travel with their parent.
+- `align_objects` and `distribute_objects` work on world bounding boxes, like Blender's align tools.
+- `scatter_objects` places copies over the parts of a surface that face up within `max_slope`, weighted
+  by area, at least `min_distance` apart, not under other objects (`uncovered_only`) and not into
+  them (`avoid_objects`: every object, or only the ones named, such as a path or a house), and only where the surface holds them up, not over an edge or on a rim (fruit lands in a crate, not on its walls). When copies do not fit, the warning names what covered or blocked the spots. Objects attached to the source (its children) are copied with it, so a tree
+  built from a trunk and a crown scatters whole. The copies share the original's meshes and hang from
+  one group object, so a thousand trees are cheap and move as one. The same `seed` always gives the same layout.
+- `drop_objects` lets things fall under gravity and settle on everything else and on each other:
+  fruit into a bowl, a heap of rocks, dice on a table, books tipping over. Each falling object (with its
+  children) collides as its convex hull, as Blender's rigid bodies do by default; everything else that
+  is visible collides as its exact triangles, so things land inside bowls and under tables. Friction
+  and bounce follow Blender's defaults (0.5 and 0), with its damping, 240 steps a second and ten solver
+  passes. It stops once everything has been still for half a second, then nudges touching faces a
+  fraction of a millimeter apart so they do not show through each other. `animate: true` records the
+  fall as keys (Euler angles kept continuous, so tumbling plays back smoothly).
+- `raycast` and `measure` answer "what is under this point" and "do these touch or float".
+
+## Several agents on one scene
+
+Commands run one at a time, so agents that share a connection (for example Claude Code subagents) never
+interleave half-done changes. Every result reports the scene's `revision`, which goes up with each
+change. A changing command can pass `expected_revision`: if the scene changed since that revision, the
+command does nothing and fails, so the agent can call `get_scene` and decide again instead of overwriting
+another agent's work. Undo history and the animation time are shared by all agents.
+
+Every command checks its arguments and either succeeds completely or changes nothing.
+Error messages are written for the AI: they name the bad argument and what was expected.
+
+## Watching the AI build
+
+The **Shapeword** entry in the Start menu (or `shapeword --watch`, or just `shapeword`) opens a window
+that shows the scene of a running AI session and follows it as it changes. Open it before or after the
+AI starts; close and reopen it at any time, the session goes on without it.
+
+- Until a session has a scene, the window says it is waiting.
+- With several sessions (say Claude Desktop and two Claude Code projects) it stays on the one it shows
+  while that one keeps changing, and moves to another once the shown one has been quiet for 10 seconds
+  and the other changes. **Tab** picks one to stay on; after the last one it goes back to following
+  automatically. The title names the session, its scene file and its object count.
+- Several agents working on one scene (such as Claude Code subagents, which share their session's
+  Shapeword) show up as one session: the window shows every change, whoever made it.
+- When the AI client stops, the last scene stays with *(session ended)* in the title until another
+  session starts building.
+- The window only watches: orbit, zoom, look through the camera (C) and play the animation (Space) as in
+  any viewer, while the AI's commands stay the only changes to the scene.
+- Opening it a second time brings the open window to the front.
+
+The session shares its scene over a local named pipe that only your Windows account can open; nothing
+goes over the network. The first update carries the scene as shown (modifier results included), later
+ones only what changed: moving an object sends a few kilobytes, however large the scene. A window that
+falls behind gets the latest state, not a backlog. Every update is checked like a scene file before it
+is shown.
+
+## Command line
+
+```
+shapeword                          watch the AI build (the Start menu entry; same as --watch)
+shapeword scene.shapeword          viewer with a saved scene
+shapeword --demo                   viewer with the demo scene
+shapeword --screenshot out.png     render the demo scene to a PNG and exit
+shapeword --mcp                    MCP server on stdin/stdout, with its own viewer window
+shapeword --mcp --headless         MCP server without a window (capture_view still works); what
+                                   --setup registers, so you watch through the Start menu entry
+shapeword --mcp --demo             MCP server starting from the demo scene
+shapeword --mcp scene.shapeword    MCP server starting from a saved scene
+shapeword --setup                  register with Claude Desktop and Claude Code
+          [--client desktop|code|all] [--window] [--remove] [--dry-run] [--config <file>]
+shapeword --run script.json        run a list of tool calls, saving files in the current folder
+          [--out <folder>]
+shapeword --tool-docs              print the tool reference as Markdown
+shapeword --version
+```
+
+In MCP mode stdout carries only protocol messages; logs go to stderr. The server exits when the client
+disconnects or the window is closed.
+
+## Viewer controls
+
+| Input | Action |
+|---|---|
+| Left or middle drag | Orbit |
+| Right drag, or Shift + drag | Pan |
+| Scroll | Zoom |
+| F / Home | Frame the scene and follow it again |
+| C | Look through the active camera (any orbit or zoom leaves it) |
+| Space | Play or pause the animation in a loop |
+| Tab | Watch window: switch between AI sessions |
+| Esc | Quit |
+
+The camera follows the scene as the AI adds things, until you move it yourself.
+
+## Build
+
+Requirements (Windows): Visual Studio 2022 or newer with the *Desktop development with C++* workload,
+CMake 3.25+, Ninja and Git. GLM, GLFW, nlohmann/json and Manifold are downloaded on the first configure;
+`stb_image`, `stb_image_write` and `stb_truetype` are vendored in `third_party/`.
+
+```powershell
+./build.ps1 -Test              # debug build + tests
+./build.ps1 release -Run       # release build, then start the viewer
+./build.ps1 release -Package   # release build + build/release/package/Shapeword-<version>-windows-x64.zip
+./build.ps1 asan -Test         # AddressSanitizer build + tests (needs Visual Studio's "C++ AddressSanitizer" component)
+```
+
+## Robustness and performance
+
+Every file Shapeword reads is treated as untrusted: glTF (`.glb`, `.gltf` and its buffers), OBJ and its
+`.mtl`, STL, scene files, PNG, JPEG and HDR images. `shapeword_fuzz` (built with the tests) feeds each reader, every tool and the
+MCP protocol thousands of mutated inputs made from a rich seed scene, and checks that each is either
+read or refused with a clear error, never a crash; scene states the tools produce must also save and
+open again. A short run of every target is part of the tests; longer campaigns:
+
+```powershell
+build/release/tests/shapeword_fuzz.exe all --iterations 5000
+build/release/tests/shapeword_fuzz.exe glb --seed 7 --from 1200 --iterations 1   # repeat one finding
+```
+
+Large scenes stay interactive: names and lookups are near-constant time, and ray queries (layout tools
+and the path tracer) use a two-level index in which each distinct mesh is indexed once and shared by all
+its copies, so scattering 5,000 objects takes about 0.5 s and resting objects on them about 10 ms.
+Imported glTF files share meshes the same way. Meshes used once are baked into one world-space tree;
+both levels are 4-wide trees whose boxes are tested four at a time with SSE.
+
+### Against Blender
+
+`bench/` runs the same work in Shapeword (driven over MCP, as an AI drives it) and in Blender 5.2
+(through bpy, timing the evaluated result); see [bench/README.md](../bench/README.md). Medians of three
+to five runs on one desktop CPU:
+
+| Work | Shapeword 1.22 | Blender 5.2 |
+|---|---|---|
+| 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
+| Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
+| Subdivide a torus, level 4 (295k triangles) | 27 ms | 35 ms |
+| Array of 1,000 spheres (960k triangles) | 29 ms | 29 ms |
+| Terrain: subdivide a plane 5 levels and displace | 1.4 ms | 2.3 ms |
+| Export and import those 960k triangles as glTF | 0.9 s | 7.4 s |
+| Bevel the cut edges of the 40 holes (3 segments) | 0.25 s | 90 ms |
+| Decimate a subdivided ball (262k triangles) to a tenth | 0.58 s | 1.9 s |
+| Weld 1,000 touching cubes into one bar | 14 ms | 15 ms |
+| Remesh the 40-hole ball from 2 cm voxels (181k triangles) | 0.16 s | 0.12 s |
+| Drop 100 cubes and balls onto the ground and each other (5 s of falling) | 1.1 s | 6.3 s |
+| Inset and extrude the top of a 64k-triangle ball (edit mode, bmesh in Blender) | 0.16 s | 0.15 s |
+| Bind a 32k-vertex capsule to 16 bones with automatic weights | 0.07 s | 3.2 s |
+| Bend all 16 joints and evaluate the bent mesh | 2 ms | 0.8 ms |
+| Import a rigged capsule (32k vertices, 16 bones, 2 s of keys) from glTF | 27 ms | 0.19 s |
+| Loop a rig's animation 4 times, then 4 more at double speed blended in, baked to glTF | 25 ms | 0.58 s |
+| Import a 32k-vertex ball with 8 shape keys and their keyed weights (glTF) | 73 ms | 0.15 s |
+| Render 48 frames (320x240, 16 samples) with motion blur to an H.264 .mp4 (Cycles CPU) | 20 s | 60 s |
+| Preview those 48 frames as an .mp4 (`capture_view`; Blender's Workbench) | 0.3-0.6 s | 0.8 s |
+
+The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
+Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier
+machine than the rest of the table. Things Blender has no single step for: scattering 5,000 stones
+0.5 s, the full scene check over them 0.1 s, a `capture_view` of them 0.25 s, and a small edit in that
+scene about 3 ms per command.
+
+## Source layout
+
+```
+src/core       Mesh, Bounds, Transform, Scene, lights, cameras, keyframe animation. Pure data, no GPU or I/O.
+src/ops        Geometry operations: primitives, box/extrusion/lathe/tube, text, booleans, bevel,
+               subdivision, pattern baking, modifier evaluation, BVH and scene ray queries.
+src/io         glTF: binary export with textures, lights, cameras, hierarchy and animation; import of
+               .glb and .gltf (untrusted input, bounds-checked); STL and OBJ in and out; .shapeword
+               scene files; PNG/JPEG decoding; system font discovery.
+src/render     CPU path tracer: metallic-roughness BRDF, glass, glowing surfaces as lights, soft
+               lamp and sun shadows, multi-threaded, and the edge-aware denoiser.
+src/commands   Named commands with JSON arguments, validation and undo/redo.
+src/mcp        MCP (JSON-RPC 2.0) protocol handling, independent of transport.
+src/viewer     GLFW window, orbit camera, OpenGL 3.3 renderer with sun shadows, lamps and textures,
+               animation playback, off-screen PNG capture.
+app            The shapeword executable: viewer and watch window, MCP stdio server, live sharing over a
+               local pipe, client setup, scripts, tool docs; shapeword-viewer.exe, the Start menu launcher.
+tests          Headless tests for core, ops, commands, export and MCP; the fuzzer (shapeword_fuzz).
+examples       Scripts run with shapeword --run (and by the tests).
+docs           TOOLS.md (generated tool reference), GUIDE.md (this guide), ROADMAP.md, images.
+bench          Timing tests: the same work in Shapeword and in Blender, and path tracer against Cycles.
+packaging      install.ps1, the per-user installer packed into the ZIP; the icon (icon/make_icon.py draws it).
+.github        The GitHub Actions workflow: release and debug builds with tests, and the ZIP, on every push.
+```
+
+## Conventions
+
+- Z is up, units are meters, the ground is the XY plane at z = 0.
+- Rotations are XYZ Euler angles in degrees (as in Blender).
+- Primitive defaults match Blender's (cube size 2, sphere radius 1 with 32 segments and 16 rings, ...).
+- Materials are metallic/roughness with emission and transmission, as in glTF and Blender's Principled BSDF.
+- Lights and cameras look along their local -Z axis with +Y up, as in Blender and glTF.
+- Colors are sRGB hex at the API and linear inside.
+- Hidden objects are not drawn, captured or exported.
+- Generated and boolean meshes get auto-smooth normals: edges sharper than 40 degrees stay crisp.
+- Meshes are immutable once shared: copies share geometry, and undo snapshots are cheap.

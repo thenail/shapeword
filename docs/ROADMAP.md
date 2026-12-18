@@ -1,0 +1,106 @@
+# Shapeword roadmap
+
+Each phase is one release of new capability; see the [README](../README.md) and the [guide](GUIDE.md).
+
+1. **Foundation**: data model, primitives, viewer *(done)*
+2. **MCP control**: command layer, undo/redo, MCP server, capture_view *(done)*
+3. **Modeling**: booleans (Manifold), extrusion, lathe, rounded boxes, array, mirror, materials, glTF export *(done)*
+4. **Non-destructive stack**: modifier stack the AI can adjust, general edge bevel, glTF import *(done)*
+5. **Advanced**: Catmull-Clark subdivision, tubes along paths, procedural patterns with textured export,
+   sun shadows, focused captures *(done)*
+6. **Scenes**: 3D text, point and spot lights, cameras, environment, image textures, glTF texture
+   import, keyframe animation with playback and export *(done)*
+7. **Saving and structure**: `.shapeword` scene files, parenting with hierarchical glTF export,
+   change checks for several agents *(done)*
+8. **Final rendering**: CPU path tracer behind `render_image`, matching the viewer's materials and lights *(done)*
+9. **Glass, glow and clean renders**: emissive materials that light the scene, refractive glass with
+   tinted shadows, an edge-aware denoiser, glTF material extensions *(done)*
+10. **Layout**: resting objects on surfaces, align and distribute, scattering with shared meshes,
+   raycasts and measurements *(done)*
+11. **Deformers**: bend, twist, taper, displace and solidify modifiers *(done)*
+12. **Surfaces and organization**: uv_project (box, plane, cylinder, sphere, smart unwrapping),
+    collections, filtered and summarized scene listings *(done)*
+13. **Light and camera**: HDRI and procedural sky lighting with importance sampling, depth of field,
+    rendering animation frames *(done)*
+14. **Release 1.0**: installer and client setup, performance on large scenes, fuzzing of every reader
+    and tool, examples and the tool reference *(done)*
+15. **Faster renders and finish**: 4-wide SIMD ray index and adaptive sampling (1.5-2x faster renders),
+    flat shading, wooden boards, tubes with their origin at their middle *(done)*
+16. **Second test drive fixes**: scattering multi-part objects, the conform modifier, clear glass through
+    many surfaces, ease_in/ease_out keys, animated GIF output *(done)*; 1.2.1 after a side-by-side test
+    with Blender 5.2 Cycles (same scenes: Shapeword 1.3-2.4x faster at the same sample limit): lamp
+    highlights in glass and mirrors, and `export_gltf` `aspect_ratio` so cameras frame the same in Blender;
+    1.2.2: tinted glass colors light once per piece (the square root at each surface), as Blender does;
+    1.2.3: light reaching a surface through glass (from lamps, glowing surfaces and sky pictures) is
+    counted once, not twice
+17. **Light, surface and checks**: area lights, bump from patterns (also as glTF normal maps), fog with
+    lit beams, subsurface scattering, each compared with Blender 5.2 Cycles on the same scene (average
+    pixel differences 2-5 of 255, Shapeword 2-6x faster); `check_scene` and warnings on capture, render
+    and export for z-fighting, floating and hidden objects, lights and cameras inside objects, and
+    glass without thickness *(done)*
+18. **Second look**: warnings when a render or camera capture is mostly blown-out white or black; a
+    tiles pattern with grout; `scatter_objects` `avoid_objects` takes a list of names; the viewer's
+    ground shadow no longer doubles shadows on terrain, its reflections at grazing angles follow the
+    same curve as renders, and its fog glows as brightly as in renders under a daylight sky *(done)*
+19. **Ready-made things**: trees in four styles, rocks, eight kinds of furniture and a seamless studio
+    backdrop, each in one call *(done)*
+20. **Third look**: exposure and an AgX view transform (white products no longer burn out), 31 material
+    presets, the ground plane no longer hides terrain below z = 0 from `raycast` and `place_on`, cameras
+    and lights placed at a height above uneven ground, scatter warnings that name what covers or blocks
+    spots, copies kept off edges and rims, armchair and crate *(done)*
+21. **Faster rooms**: shadow rays only now and then for light that adds little, opaque surfaces and glass
+    tested apart, the sky sampled from an alias table, adaptive sampling checked more often; the
+    test-drive living room (two shaded lamps, a sunlit window) renders 1.6x faster at the same quality,
+    other scenes 1.1-1.3x *(done)*
+22. **Clean walls, clearer warnings**: the denoiser no longer leaves soft blotches on lamp-lit walls,
+    an out-of-time render says how long it would need, `check_scene` finds objects buried under
+    uneven ground and cameras blocked by something right in front of them (or standing among scattered
+    trees), furniture takes material presets, a finer plaster, and `place_on` names what an object
+    was inside *(done)*
+23. **Test drive 6 fixes**: scattered copies kept off roads laid over hills, check_scene finds objects
+    left hanging above what they belong on, place_on says what it left behind, and the emission advice
+    keeps screens and signs in their color (0.5-1) *(done)*
+24. **Watch the AI build**: a Start menu entry opens a window that follows a running AI session live
+    (several sessions: the busy one, or Tab to pick), over a local pipe only your account can open, sending
+    only what changed; Shapeword now starts without its own window by default, and has an icon *(done)*
+25. **Test drive 7 fixes** (watching as a new user would): the window shows `set_time`, watching no
+    longer slows the AI's commands on huge meshes (the update is encoded off the main thread), the grid
+    no longer shows through floors at z = 0 in the window and in `capture_view`, a single `name` is
+    accepted where a command takes `names`, overlapping scattered copies get advice that fits them, and
+    every push is built and tested on GitHub Actions *(done)*
+26. **Files for 3D printing and timing against Blender**: STL and OBJ export (millimeters, open parts
+    named) and import, a benchmark suite that runs the same work in Blender, and the slow parts made
+    fast: subdivision 12x, boolean with many tools 5x (also as modifiers), the scene check 4x and
+    captures of big scenes 3x, arrays 2x, glTF, OBJ and STL export of big meshes 3-7x *(done)*
+27. **Bevel anywhere and mesh repair**: bevel on curved surfaces (holes drilled into balls and through
+    cans), `weld`, `decimate` and `remesh` modifiers timed against Blender's (decimate 3x faster),
+    `export_mesh` `repair: true` that makes every part watertight, and auto-smooth normals 3x faster *(done)*
+28. **Curves and paths**: `follow_path` sends objects and cameras along smooth curves facing the way
+    they go, and `track_object` keeps a camera, light or anything else facing an object as both move,
+    saved in scene files and baked into glTF *(done)*
+29. **Physics drop**: `drop_objects` lets things fall and settle on each other and on everything else
+    (convex hull bodies against exact scenery, Blender's defaults), 6x faster than Blender's rigid
+    body bake, optionally recorded as keyframes *(done)*
+30. **Face editing**: `edit_faces` picks faces by direction, box or point and insets, extrudes,
+    scales or moves them, with grids of cells for windows and drawers, as fast as Blender's bmesh *(done)*
+31. **A leaner curved bevel**: rounds on curved surfaces with half the triangles (54k for the 40
+    holes, from 105k) and faster to make *(done)*
+32. **Bones and posing**: `create_bones` (mirror, parts), `bind_skin` with automatic weights
+    (visibility-limited, Blender-width blend), `pose_bones` (Euler from rest, two-bone and FABRIK reach,
+    keyed), glTF skins that Blender plays back, binding 40x faster than Blender's bone heat *(done)*
+33. **Rigged glTF in**: skins' joints as bones (no rest rotation of their own), the file's
+    weights kept, one animation (by name) as keys sampled at 30 fps and every 2 degrees, then thinned; the
+    Khronos sample characters within 0.01% of the spec's pose; 7x faster than Blender's importer *(done)*
+34. **Animation clips**: `create_clip` and `play_clip` loop, sequence, speed up and blend
+    named clips (NLA strips without the editor), every glTF animation imported as a clip and clips
+    exported as named animations, and walks paced to their path from the ground speed measured on the
+    mesh, so feet stay planted *(done)*
+35. **Shape keys**: `create_shape_key` from deformers, another mesh or a pull around a
+    point, `set_shape_key` weights set or keyed, played in clips, applied before the skin, kept in scene
+    files and the viewer, and glTF morph targets in and out (sparse, CUBICSPLINE) matching the spec to
+    0.000 mm *(done)*
+36. **Animation rendering**: `render_image` motion blur (each sample at its own moment of the
+    shutter: objects, bones, shape keys and the camera), H.264 `.mp4` video through Windows' own encoder,
+    `skip_existing` to resume a stopped render, frames to the end of the animation by default, and
+    `capture_view` previews of the frames as `.mp4` or `.gif` in a fraction of a second; 3x faster than
+    Cycles to a finished video *(done)*
