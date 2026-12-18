@@ -3,6 +3,7 @@ add_library(shapeword_commands
     src/args.cpp
     src/command_processor.cpp
     src/file_commands.cpp
+    src/frames.cpp
     src/generator_commands.cpp
     src/layout_commands.cpp
     src/render_commands.cpp

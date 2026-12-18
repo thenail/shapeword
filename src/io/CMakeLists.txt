@@ -6,7 +6,8 @@ add_library(shapeword_io
     src/image.cpp
     src/gif.cpp
     src/png.cpp
-    src/scene_file.cpp)
+    src/scene_file.cpp
+    src/video.cpp)
 add_library(shapeword::io ALIAS shapeword_io)
 
 target_include_directories(shapeword_io PUBLIC include)
@@ -14,4 +15,8 @@ target_include_directories(shapeword_io SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/thi
 target_link_libraries(shapeword_io
     PUBLIC shapeword::core
     PRIVATE shapeword::ops nlohmann_json::nlohmann_json)
+if(WIN32)
+    # Media Foundation, part of Windows: the H.264 encoder for .mp4 video.
+    target_link_libraries(shapeword_io PRIVATE mfplat mfreadwrite mfuuid ole32)
+endif()
 shapeword_configure_target(shapeword_io)

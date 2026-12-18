@@ -23,6 +23,12 @@ struct RenderSettings {
     // goes where the noise is (shadows, glass, lit corners). Every pixel gets at least an eighth
     // of the samples.
     bool adaptive = true;
+    // Motion blur: how long the shutter stays open, as a share of one frame at `fps` (Blender's
+    // default is 0.5), centered on `time`; 0 for none. Things that move, turn, bend or change shape
+    // in that time are smeared along their motion, and so is everything when the camera moves.
+    float shutter = 0.0f;
+    float fps = 24.0f;
+    int motion_steps = 0;  // moments the shutter time is cut into; 0: one per sample, at most 16
 };
 
 struct RenderResult {
@@ -36,6 +42,9 @@ struct RenderResult {
     bool denoised = false;
     std::size_t triangles = 0;
     float focus_distance = 0.0f;    // meters along the view kept sharp; 0 without depth of field
+    int motion_steps = 0;           // with motion blur: the moments rendered; 0 without
+    std::size_t moving_objects = 0; // with motion blur: the shown objects that move while the shutter is open
+    bool camera_moves = false;      // with motion blur: the camera moves while the shutter is open
 };
 
 // Renders the scene through a camera by path tracing: soft shadows from the sun and every lamp,

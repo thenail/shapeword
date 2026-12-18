@@ -61,6 +61,8 @@ public:
     // Renders the scene off-screen and returns PNG file bytes. Sizes are clamped to 64..2048.
     // `rgb`, if given, also receives the picture's pixels (8-bit sRGB rows, top row first).
     std::vector<std::uint8_t> capture_png(const Scene& scene, const CaptureOptions& options = {}, std::vector<std::uint8_t>* rgb = nullptr);
+    // The same picture's pixels only (8-bit sRGB rows, top row first), for frames of a preview.
+    std::vector<std::uint8_t> capture_rgb(const Scene& scene, const CaptureOptions& options = {});
 
 private:
     struct Impl;

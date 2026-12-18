@@ -459,7 +459,8 @@ InstancedBvh::InstancedBvh(std::vector<Instance> instances) {
         e.instance = std::move(instance);
         e.min = glm::vec3(std::numeric_limits<float>::max());
         e.max = glm::vec3(-std::numeric_limits<float>::max());
-        if (flat || (placed_once && triangles <= kCopyIntoWorldTriangles)) {
+        // Instances of one time slice stay out of the world index: rays of other slices skip them whole.
+        if (instance.slice == kEverySlice && (flat || (placed_once && triangles <= kCopyIntoWorldTriangles))) {
             // Into the world index: exact world corners.
             for (std::size_t t = 0; t < triangles; ++t) {
                 for (std::size_t k = 0; k < 3; ++k) {
@@ -527,7 +528,7 @@ std::uint32_t InstancedBvh::build(std::uint32_t begin, std::uint32_t end, int de
 }
 
 template <bool AnyHit>
-bool InstancedBvh::traverse(const Ray& ray, InstanceHit* hit) const {
+bool InstancedBvh::traverse(const Ray& ray, InstanceHit* hit, std::uint32_t slice) const {
     bool found = false;
     float t_max = ray.t_max;
     if (world_) {
@@ -545,6 +546,7 @@ bool InstancedBvh::traverse(const Ray& ray, InstanceHit* hit) const {
     walk(nodes_, BoxRay(ray), t_max, [&](const Node& node, float& limit) {
         for (std::uint32_t i = node.first; i < node.first + node.count; ++i) {
             const Entry& e = entries_[order_[i]];
+            if (e.instance.slice != kEverySlice && e.instance.slice != slice) continue;
             // The ray in the mesh's own space; its direction keeps its length, so distances match.
             const Ray local{glm::vec3(e.inverse * glm::vec4(ray.origin, 1.0f)), glm::mat3(e.inverse) * ray.direction, limit};
             if constexpr (AnyHit) {
@@ -566,12 +568,12 @@ bool InstancedBvh::traverse(const Ray& ray, InstanceHit* hit) const {
     return found;
 }
 
-bool InstancedBvh::intersect(const Ray& ray, InstanceHit& hit) const {
-    return traverse<false>(ray, &hit);
+bool InstancedBvh::intersect(const Ray& ray, InstanceHit& hit, std::uint32_t slice) const {
+    return traverse<false>(ray, &hit, slice);
 }
 
-bool InstancedBvh::occluded(const Ray& ray) const {
-    return traverse<true>(ray, nullptr);
+bool InstancedBvh::occluded(const Ray& ray, std::uint32_t slice) const {
+    return traverse<true>(ray, nullptr, slice);
 }
 
 std::array<glm::vec3, 3> InstancedBvh::corners(std::uint32_t instance, std::uint32_t triangle) const {

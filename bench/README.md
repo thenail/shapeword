@@ -64,3 +64,22 @@ Run timing tests on a quiet machine: other programs using the CPU change the res
 most of all.
 
 Results and temporary files go to `%TEMP%\shapeword_bench`.
+
+## Animation: `animation.py`
+
+```powershell
+python bench/animation.py build/release/app/shapeword.exe "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --frames 48 --samples 16
+```
+
+Six balls and boxes hop, roll and turn across a floor for two seconds in front of a fixed camera. The
+scene is built in Shapeword through MCP and exported as `.glb`, so Blender renders the same keyframes
+(its glTF importer puts second 1 at frame 24, as Shapeword does at 24 fps). Both engines then make an
+H.264 `.mp4` of frames 0-47 at 320x240:
+
+- **final**: `render_image` with `motion_blur` 0.5 and `video` true, against Cycles (CPU, the same
+  samples, adaptive sampling and denoiser on, motion blur with shutter 0.5, FFMPEG H.264).
+- **preview**: `capture_view` over the frames into an `.mp4`, against Blender's Workbench engine
+  (the solid viewport look) rendering the same frames to H.264.
+
+Shapeword's time is from the request to the finished file; Blender's is its `render(animation=True)`
+call (the whole run, with start-up and import, is printed too).

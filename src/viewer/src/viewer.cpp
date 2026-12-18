@@ -355,6 +355,13 @@ void Viewer::update(const Scene& scene) {
 }
 
 std::vector<std::uint8_t> Viewer::capture_png(const Scene& rest_scene, const CaptureOptions& options, std::vector<std::uint8_t>* rgb) {
+    std::vector<std::uint8_t> pixels = capture_rgb(rest_scene, options);
+    std::vector<std::uint8_t> png = io::encode_png_rgb(std::clamp(options.width, 64, 2048), std::clamp(options.height, 64, 2048), pixels.data());
+    if (rgb != nullptr) *rgb = std::move(pixels);
+    return png;
+}
+
+std::vector<std::uint8_t> Viewer::capture_rgb(const Scene& rest_scene, const CaptureOptions& options) {
     Impl& m = *impl_;
     const Scene scene = posed(rest_scene, options.time.value_or(rest_scene.time()));
     const int width = std::clamp(options.width, 64, 2048);
@@ -377,10 +384,7 @@ std::vector<std::uint8_t> Viewer::capture_png(const Scene& rest_scene, const Cap
         }
         m.renderer->draw(scene, orbit_view(camera, aspect_of(width, height)), width, height);
     }
-    const std::vector<std::uint8_t> pixels = target.read_rgb();
-    std::vector<std::uint8_t> png = io::encode_png_rgb(width, height, pixels.data());
-    if (rgb != nullptr) *rgb = pixels;
-    return png;
+    return target.read_rgb();
 }
 
 }  // namespace shapeword

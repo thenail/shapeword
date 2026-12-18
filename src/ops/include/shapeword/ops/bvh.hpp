@@ -81,10 +81,15 @@ private:
 // immutable once shared). Triangle t is the one made by indices 3t, 3t+1 and 3t+2.
 std::shared_ptr<const Bvh> mesh_bvh(const std::shared_ptr<const Mesh>& mesh);
 
-// A mesh placed in the world.
+// Every moment: an instance without a time slice, seen by every ray.
+constexpr std::uint32_t kEverySlice = 0xffffffffu;
+
+// A mesh placed in the world. With motion blur, a thing that moves while the shutter is open is
+// placed once per slice of that time, and a ray of one slice sees only its own copy.
 struct Instance {
     std::shared_ptr<const Mesh> mesh;
     glm::mat4 world{1.0f};
+    std::uint32_t slice = kEverySlice;
 };
 
 struct InstanceHit {
@@ -104,8 +109,9 @@ class InstancedBvh {
 public:
     explicit InstancedBvh(std::vector<Instance> instances);
 
-    bool intersect(const Ray& ray, InstanceHit& hit) const;  // closest hit
-    bool occluded(const Ray& ray) const;                      // any hit before t_max
+    // Closest hit and any hit before t_max, among the instances without a slice and those of `slice`.
+    bool intersect(const Ray& ray, InstanceHit& hit, std::uint32_t slice = kEverySlice) const;
+    bool occluded(const Ray& ray, std::uint32_t slice = kEverySlice) const;
     std::size_t triangle_count() const { return triangle_count_; }
     std::size_t instance_count() const { return entries_.size(); }
     // The instance as given, except that a flattened one (scaled to zero along an axis) has its
@@ -131,7 +137,7 @@ private:
 
     std::uint32_t build(std::uint32_t begin, std::uint32_t end, int depth);
     template <bool AnyHit>
-    bool traverse(const Ray& ray, InstanceHit* hit) const;
+    bool traverse(const Ray& ray, InstanceHit* hit, std::uint32_t slice) const;
 
     std::vector<Entry> entries_;
     std::unique_ptr<Bvh> world_;                  // the meshes copied into the world

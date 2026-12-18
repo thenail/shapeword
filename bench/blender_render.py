@@ -128,7 +128,7 @@ for obj in scene.objects:  # subsurface: glTF has none, so the cfg names the obj
             bsdf.inputs["Subsurface Radius"].default_value = (1.0, 1.0, 1.0)
             bsdf.inputs["Subsurface Scale"].default_value = sss[1]
 
-scene.render.engine = "CYCLES"
+scene.render.engine = cfg.get("engine", "CYCLES")
 scene.cycles.device = "CPU"
 scene.cycles.samples = cfg["samples"]
 # "fixed": every pixel gets every sample and nothing is denoised, to compare the tracers alone.
@@ -142,8 +142,28 @@ scene.view_settings.view_transform = "Standard"
 scene.render.image_settings.file_format = "PNG"
 scene.render.filepath = cfg["out"]
 
+if cfg.get("frames"):  # an animation: frames at fps, optionally motion blurred, into an H.264 .mp4
+    scene.frame_start, scene.frame_end = cfg["frames"]
+    scene.render.fps = int(cfg.get("fps", 24))
+    scene.render.fps_base = 1.0
+    scene.render.use_motion_blur = cfg.get("motion_blur", 0) > 0
+    scene.render.motion_blur_shutter = cfg.get("motion_blur", 0.5) or 0.5
+    if scene.render.engine == "BLENDER_EEVEE_NEXT" or scene.render.engine == "BLENDER_EEVEE":
+        scene.eevee.taa_render_samples = cfg["samples"]
+    if hasattr(scene.render.image_settings, "media_type"):  # Blender 5: pick video before the format
+        scene.render.image_settings.media_type = "VIDEO"
+    scene.render.image_settings.file_format = "FFMPEG"
+    scene.render.ffmpeg.format = "MPEG4"
+    scene.render.ffmpeg.codec = "H264"
+    scene.render.ffmpeg.constant_rate_factor = "MEDIUM"
+    scene.render.filepath = cfg["out"]
+    print("FRAMES", scene.frame_start, scene.frame_end)
+
 t_render = time.perf_counter()
-bpy.ops.render.render(write_still=True)
+if cfg.get("frames"):
+    bpy.ops.render.render(animation=True)
+else:
+    bpy.ops.render.render(write_still=True)
 t_done = time.perf_counter()
 print("RESULT", json.dumps({"import_s": round(t_imported - t_start, 2), "render_s": round(t_done - t_render, 2),
                             "total_s": round(t_done - t_start, 2), "samples": cfg["samples"],

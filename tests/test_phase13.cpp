@@ -383,7 +383,9 @@ void test_frames(const std::filesystem::path& dir) {
     r = p.execute("render_image", {{"width", 32}, {"height", 24}, {"samples", 1}, {"frame_start", 5}, {"frame_end", 5}, {"path", "shot.png"}});
     CHECK(r.ok && std::filesystem::exists(dir / "shot_0005.png"));
     CHECK(contains(error_of(p.execute("render_image", {{"frame_start", 0}, {"frame_end", 3}})), "path"));
-    CHECK(contains(error_of(p.execute("render_image", {{"frame_start", 0}, {"path", "a.png"}})), "frame_end"));
+    // Without frame_end: to the end of the animation (phase 36).
+    r = p.execute("render_image", {{"width", 16}, {"height", 16}, {"samples", 1}, {"denoise", false}, {"frame_start", 0}, {"path", "to_end.png"}});
+    CHECK(r.ok && r.data["frame_end"].get<int>() > 0);
     CHECK(!p.execute("render_image", {{"frame_start", 4}, {"frame_end", 1}, {"path", "a.png"}}).ok);
     CHECK(contains(error_of(p.execute("render_image", {{"frame_start", 0}, {"frame_end", 2000}, {"path", "a.png"}})), "1000"));
     // Many frames: the sheet shows 16 spread evenly, first and last included.

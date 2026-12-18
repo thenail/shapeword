@@ -3,6 +3,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -12,8 +13,11 @@
 #include "args.hpp"
 #include "scene_commands.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/commands/frames.hpp"
 #include "shapeword/core/exposure.hpp"
 #include "shapeword/io/gif.hpp"
+#include "shapeword/io/image.hpp"
+#include "shapeword/io/video.hpp"
 #include "shapeword/io/png.hpp"
 #include "shapeword/ops/modifiers.hpp"
 #include "shapeword/render/path_tracer.hpp"
@@ -58,29 +62,6 @@ int integer_in(const json& args, const char* key, int fallback, int low, int hig
     return value;
 }
 
-// Averages blocks of factor x factor pixels.
-std::vector<std::uint8_t> shrink(const std::vector<std::uint8_t>& rgb, int width, int height, int factor, int& out_w, int& out_h) {
-    out_w = width / factor;
-    out_h = height / factor;
-    std::vector<std::uint8_t> out(static_cast<std::size_t>(out_w) * static_cast<std::size_t>(out_h) * 3);
-    for (int y = 0; y < out_h; ++y) {
-        for (int x = 0; x < out_w; ++x) {
-            for (int c = 0; c < 3; ++c) {
-                int total = 0;
-                for (int dy = 0; dy < factor; ++dy) {
-                    for (int dx = 0; dx < factor; ++dx) {
-                        total += rgb[((static_cast<std::size_t>(y * factor + dy) * static_cast<std::size_t>(width)) +
-                                      static_cast<std::size_t>(x * factor + dx)) * 3 + static_cast<std::size_t>(c)];
-                    }
-                }
-                out[(static_cast<std::size_t>(y) * static_cast<std::size_t>(out_w) + static_cast<std::size_t>(x)) * 3 +
-                    static_cast<std::size_t>(c)] = static_cast<std::uint8_t>((total + factor * factor / 2) / (factor * factor));
-            }
-        }
-    }
-    return out;
-}
-
 void write_png(const std::filesystem::path& path, const render::RenderResult& image) {
     const std::vector<std::uint8_t> png = io::encode_png_rgb(image.width, image.height, image.rgb.data());
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -105,45 +86,34 @@ std::filesystem::path frame_path(const std::filesystem::path& pattern, int frame
     return pattern.parent_path() / std::filesystem::path(std::u8string(name.begin(), name.end()));
 }
 
-// "walk_####.png" gives "walk.gif": the frame number and the separator before it are dropped.
-std::filesystem::path gif_path(const std::filesystem::path& pattern) {
-    std::string name = utf8(pattern.filename());
-    const std::size_t dot = name.rfind('.');
-    if (dot != std::string::npos) name.erase(dot);
-    name.erase(std::remove(name.begin(), name.end(), '#'), name.end());
-    while (!name.empty() && (name.back() == '_' || name.back() == '-' || name.back() == '.' || name.back() == ' ')) name.pop_back();
-    if (name.empty()) name = "animation";
-    name += ".gif";
-    return pattern.parent_path() / std::filesystem::path(std::u8string(name.begin(), name.end()));
-}
-
-// Small copies of the frames side by side, in rows, so a sequence can be checked at a glance.
-std::vector<std::uint8_t> contact_sheet(const std::vector<render::RenderResult>& frames, int& out_w, int& out_h) {
-    const int columns = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(frames.size()))));
-    const int rows = (static_cast<int>(frames.size()) + columns - 1) / columns;
-    int factor = 1;
-    while (frames[0].width / factor > 384 || frames[0].height / factor > 384) ++factor;
-    const int tw = frames[0].width / factor, th = frames[0].height / factor, gap = 4;
-    out_w = columns * tw + (columns - 1) * gap;
-    out_h = rows * th + (rows - 1) * gap;
-    std::vector<std::uint8_t> sheet(static_cast<std::size_t>(out_w) * static_cast<std::size_t>(out_h) * 3, 255);
-    for (std::size_t i = 0; i < frames.size(); ++i) {
-        int w = 0, h = 0;
-        const std::vector<std::uint8_t> small = shrink(frames[i].rgb, frames[i].width, frames[i].height, factor, w, h);
-        const int ox = static_cast<int>(i) % columns * (tw + gap), oy = static_cast<int>(i) / columns * (th + gap);
-        for (int y = 0; y < std::min(h, th); ++y) {
-            for (int x = 0; x < std::min(w, tw); ++x) {
-                for (int c = 0; c < 3; ++c) {
-                    sheet[(static_cast<std::size_t>(oy + y) * static_cast<std::size_t>(out_w) + static_cast<std::size_t>(ox + x)) * 3 + static_cast<std::size_t>(c)] =
-                        small[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * 3 + static_cast<std::size_t>(c)];
-                }
-            }
-        }
+// A frame saved earlier, if it is a picture of this size.
+render::RenderResult read_frame(const std::filesystem::path& file, int width, int height) {
+    render::RenderResult image;
+    std::ifstream in(file, std::ios::binary);
+    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::shared_ptr<const Image> decoded;
+    try {
+        decoded = io::decode_image(std::move(bytes), utf8(file));
+    } catch (const std::exception&) {
+        return image;
     }
-    return sheet;
+    if (!decoded || decoded->width != width || decoded->height != height) return image;
+    image.width = width;
+    image.height = height;
+    image.rgb.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3);
+    for (std::size_t i = 0; i < image.rgb.size() / 3; ++i) {
+        for (std::size_t c = 0; c < 3; ++c) image.rgb[3 * i + c] = decoded->rgba[4 * i + c];
+    }
+    return image;
 }
 
-constexpr int kMaxFrames = 1000;
+json motion_json(const render::RenderSettings& settings, int moments, std::size_t moving, bool camera_moves) {
+    json j = {{"shutter", settings.shutter}, {"moments", moments}, {"moving_objects", moving}};
+    if (camera_moves) j["camera_moves"] = true;
+    if (moving == 0 && !camera_moves) j["note"] = "nothing moves while the shutter is open, so nothing is blurred";
+    return j;
+}
+
 constexpr int kSheetFrames = 16;  // frames shown in the returned contact sheet
 
 }  // namespace
@@ -176,8 +146,11 @@ void register_render_commands(CommandProcessor& processor) {
             "frame_start": {"type": "integer", "minimum": 0, "description": "Render an animation from this frame (time = frame / fps). Needs frame_end and path."},
             "frame_end": {"type": "integer", "minimum": 0, "description": "The last frame to render, inclusive. At most 1000 frames at a time."},
             "fps": {"type": "number", "minimum": 1, "maximum": 240, "description": "Frames per second of the animation. Default 24."},
+            "motion_blur": {"type": "number", "minimum": 0, "maximum": 1, "description": "Smear what moves during the shot, as a real camera does: how long the shutter stays open, as a share of one frame at fps (0.5 as in Blender and film; 1 smears the whole frame). Objects, bones, shape keys and the camera itself blur along their motion. Default 0: sharp."},
             "overwrite": {"type": "boolean", "description": "Replace existing files at 'path'. Default false."},
-            "gif": {"type": "boolean", "description": "Frames: also save the animation as one looping GIF next to them (\"renders/walk_####.png\" gives \"renders/walk.gif\"), at most 800 pixels wide, to watch or share it. Default false."}
+            "gif": {"type": "boolean", "description": "Frames: also save the animation as one looping GIF next to them (\"renders/walk_####.png\" gives \"renders/walk.gif\"), at most 800 pixels wide, to watch or share it. Default false."},
+            "video": {"type": "boolean", "description": "Frames: also save the animation as an H.264 .mp4 video next to them (\"renders/walk_####.png\" gives \"renders/walk.mp4\"), full size, which plays in any player, browser or video editor. Default false."},
+            "skip_existing": {"type": "boolean", "description": "Frames: keep frames already saved at 'path' instead of rendering them again, to finish a long sequence over several calls (render 0-99, then 0-199 with skip_existing...). The GIF and video still get every frame. Default false."}
         },
         "additionalProperties": false
     })");
@@ -202,6 +175,10 @@ void register_render_commands(CommandProcessor& processor) {
             settings.denoise = args.at("denoise").get<bool>();
         }
         if (!(settings.time >= 0.0f && settings.time <= 3600.0f)) throw std::invalid_argument("'time' must be between 0 and 3600 seconds");
+        settings.fps = optional_number(args, "fps").value_or(24.0f);
+        if (!(settings.fps >= 1.0f && settings.fps <= 240.0f)) throw std::invalid_argument("'fps' must be between 1 and 240");
+        settings.shutter = optional_number(args, "motion_blur").value_or(0.0f);
+        if (!(settings.shutter >= 0.0f && settings.shutter <= 1.0f)) throw std::invalid_argument("'motion_blur' must be from 0 to 1 (a share of one frame)");
 
         std::filesystem::path path;
         if (auto text = optional_string(args, "path")) {
@@ -229,24 +206,37 @@ void register_render_commands(CommandProcessor& processor) {
         }
 
         const bool sequence = args.contains("frame_start") || args.contains("frame_end");
+        const auto flag = [&](const char* key) {
+            if (!args.contains(key)) return false;
+            if (!args.at(key).is_boolean()) throw std::invalid_argument(std::string("'") + key + "' must be true or false");
+            return args.at(key).get<bool>();
+        };
         if (sequence) {
-            if (!args.contains("frame_start") || !args.contains("frame_end")) throw std::invalid_argument("give both 'frame_start' and 'frame_end'");
             if (path.empty()) throw std::invalid_argument("rendering frames needs a 'path' for the files, such as \"frames/shot_####.png\"");
             if (args.contains("time")) throw std::invalid_argument("give either 'time' or frames, not both");
-            const int first = integer_in(args, "frame_start", 0, 0, 1000000);
-            const int last = integer_in(args, "frame_end", 0, 0, 1000000);
-            if (last < first) throw std::invalid_argument("'frame_end' must not be before 'frame_start'");
-            if (last - first + 1 > kMaxFrames) throw std::invalid_argument("render at most 1000 frames at a time");
-            const float fps = optional_number(args, "fps").value_or(24.0f);
-            if (!(fps >= 1.0f && fps <= 240.0f)) throw std::invalid_argument("'fps' must be between 1 and 240");
-            if (static_cast<float>(last) / fps > 3600.0f) throw std::invalid_argument("the last frame is more than an hour into the animation");
-            bool overwrite = args.contains("overwrite") && args.at("overwrite").get<bool>();
+            const FrameRange range = frame_range(scene, args);
+            const float fps = range.fps;
+            const int first = range.first, last = range.last;
+            const bool overwrite = flag("overwrite");
+            const bool skip_existing = flag("skip_existing");
+            if (overwrite && skip_existing) throw std::invalid_argument("give 'overwrite' or 'skip_existing', not both");
             std::vector<std::filesystem::path> paths;
+            std::vector<std::uint8_t> kept;  // per frame: already saved, read back instead of rendered
             std::error_code error;
             for (int frame = first; frame <= last; ++frame) {
                 paths.push_back(frame_path(path, frame));
-                if (!overwrite && std::filesystem::exists(paths.back(), error)) {
-                    throw std::invalid_argument("'" + utf8(paths.back()) + "' already exists; pass overwrite: true to replace the frames");
+                const bool exists = std::filesystem::exists(paths.back(), error);
+                if (exists && !overwrite && !skip_existing) {
+                    throw std::invalid_argument("'" + utf8(paths.back()) + "' already exists; pass overwrite: true to replace the frames, or skip_existing: true to keep them");
+                }
+                kept.push_back(exists && skip_existing ? 1 : 0);
+            }
+            const bool video_wanted = flag("video");
+            std::filesystem::path video_file;
+            if (video_wanted) {
+                video_file = movie_path(path, ".mp4");
+                if (!overwrite && !skip_existing && std::filesystem::exists(video_file, error)) {
+                    throw std::invalid_argument("'" + utf8(video_file) + "' already exists; pass overwrite: true to replace it");
                 }
             }
             std::unique_ptr<io::GifWriter> gif;
@@ -254,26 +244,49 @@ void register_render_commands(CommandProcessor& processor) {
             if (args.contains("gif")) {
                 if (!args.at("gif").is_boolean()) throw std::invalid_argument("'gif' must be true or false");
                 if (args.at("gif").get<bool>()) {
-                    gif_file = gif_path(path);
-                    if (!overwrite && std::filesystem::exists(gif_file, error)) {
+                    gif_file = movie_path(path, ".gif");
+                    if (!overwrite && !skip_existing && std::filesystem::exists(gif_file, error)) {
                         throw std::invalid_argument("'" + utf8(gif_file) + "' already exists; pass overwrite: true to replace it");
                     }
                 }
             }
             ops::evaluate_modifiers(scene);
             if (!gif_file.empty()) gif = std::make_unique<io::GifWriter>(gif_file, settings.width, settings.height, fps);
+            std::unique_ptr<io::VideoWriter> video;
+            if (!video_file.empty()) {
+                try {
+                    video = std::make_unique<io::VideoWriter>(video_file, settings.width, settings.height, fps);
+                } catch (const std::runtime_error& e) {
+                    throw std::invalid_argument(e.what());
+                }
+            }
+            int rendered = 0;
+            std::vector<std::string> skipped;  // kept frames of the wrong size, rendered again
             const int count = last - first + 1;
             const int shown = std::min(count, kSheetFrames);
             std::vector<render::RenderResult> sheet_frames;
             json files = json::array();
             double seconds = 0.0;
             int fewest_samples = settings.samples;
+            int moments = 0;          // for the motion blur report
+            std::size_t moving = 0;   // the most objects moving in one frame
+            bool camera_moved = false;
             for (int k = 0; k < count; ++k) {
                 settings.time = static_cast<float>(first + k) / fps;
-                render::RenderResult image = render::render(scene, settings);
-                write_png(paths[static_cast<std::size_t>(k)], image);
+                render::RenderResult image;
+                if (kept[static_cast<std::size_t>(k)]) image = read_frame(paths[static_cast<std::size_t>(k)], settings.width, settings.height);
+                if (image.rgb.empty()) {
+                    if (kept[static_cast<std::size_t>(k)]) skipped.push_back(utf8(paths[static_cast<std::size_t>(k)].filename()));
+                    image = render::render(scene, settings);
+                    write_png(paths[static_cast<std::size_t>(k)], image);
+                    ++rendered;
+                }
                 if (gif) gif->add_frame(image.rgb.data());
+                if (video) video->add_frame(image.rgb.data());
                 seconds += image.seconds;
+                moments = image.motion_steps;
+                moving = std::max(moving, image.moving_objects);
+                camera_moved = camera_moved || image.camera_moves;
                 if (image.out_of_time) fewest_samples = std::min(fewest_samples, image.samples);
                 if (count <= 24 || k == 0 || k == count - 1) files.push_back(utf8(paths[static_cast<std::size_t>(k)]));
                 // Evenly spread frames for the sheet, always the first and the last.
@@ -291,17 +304,33 @@ void register_render_commands(CommandProcessor& processor) {
                            {"height", settings.height},
                            {"seconds", std::round(seconds * 10.0) / 10.0},
                            {"files", files}};
+            if (settings.shutter > 0.0f && rendered > 0) result["motion_blur"] = motion_json(settings, moments, moving, camera_moved);
+            if (skip_existing) {
+                result["rendered"] = rendered;
+                result["kept"] = count - rendered;
+            }
+            if (!skipped.empty()) {
+                result["warnings"] = json::array({"kept frames of another size were rendered again: " + skipped.front() +
+                                                  (skipped.size() > 1 ? " and " + std::to_string(skipped.size() - 1) + " more" : std::string())});
+            }
+            if (video) {
+                video->finish();
+                result["video"] = {{"file", utf8(video_file)}, {"width", video->width()}, {"height", video->height()}, {"frames", video->frames()},
+                                   {"seconds", std::round(video->frames() / static_cast<double>(fps) * 100.0) / 100.0}};
+            }
             if (gif) {
                 gif->finish();
                 result["gif"] = {{"file", utf8(gif_file)}, {"width", gif->width()}, {"height", gif->height()}};
             }
             if (count > 24) result["files_note"] = "showing the first and last of " + std::to_string(count) + " files";
             if (fewest_samples < settings.samples) {
-                result["warnings"] = json::array({out_of_time_warning(fewest_samples, settings.samples, settings.max_seconds,
-                                                                      settings.max_seconds, true)});
+                if (!result.contains("warnings")) result["warnings"] = json::array();
+                result["warnings"].push_back(out_of_time_warning(fewest_samples, settings.samples, settings.max_seconds, settings.max_seconds, true));
             }
             int w = 0, h = 0;
-            const std::vector<std::uint8_t> sheet = contact_sheet(sheet_frames, w, h);
+            std::vector<std::vector<std::uint8_t>> sheet_rgb;
+            for (render::RenderResult& frame : sheet_frames) sheet_rgb.push_back(std::move(frame.rgb));
+            const std::vector<std::uint8_t> sheet = contact_sheet(sheet_rgb, settings.width, settings.height, w, h);
             json shown_frames = json::array();
             for (int slot = 0; slot < shown; ++slot) {
                 shown_frames.push_back(first + (shown == 1 ? 0 : static_cast<int>(std::lround(static_cast<double>(slot) * (count - 1) / (shown - 1)))));
@@ -312,7 +341,7 @@ void register_render_commands(CommandProcessor& processor) {
             return command;
         }
 
-        if (args.contains("gif") && args.at("gif") == true) throw std::invalid_argument("'gif' needs frames: give frame_start and frame_end");
+        if (flag("gif") || flag("video") || flag("skip_existing")) throw std::invalid_argument("'gif', 'video' and 'skip_existing' need frames: give frame_start (and frame_end)");
         ops::evaluate_modifiers(scene);
         const render::RenderResult image = render::render(scene, settings);
         json result = {{"camera", settings.camera ? scene.find(*settings.camera)->name : scene.active_camera()->name},
@@ -324,6 +353,7 @@ void register_render_commands(CommandProcessor& processor) {
                        {"seconds", std::round(image.seconds * 10.0) / 10.0},
                        {"triangles", image.triangles},
                        {"time", settings.time}};
+        if (settings.shutter > 0.0f) result["motion_blur"] = motion_json(settings, image.motion_steps, image.moving_objects, image.camera_moves);
         if (image.focus_distance > 0.0f) result["focus_distance"] = std::round(image.focus_distance * 1000.0f) / 1000.0f;
         if (image.out_of_time) {
             result["warnings"] = json::array({out_of_time_warning(image.samples, settings.samples, image.seconds, settings.max_seconds, false)});
@@ -343,7 +373,7 @@ void register_render_commands(CommandProcessor& processor) {
             command.images.push_back({"image/png", io::encode_png_rgb(image.width, image.height, image.rgb.data())});
         } else {
             int w = 0, h = 0;
-            const std::vector<std::uint8_t> small = shrink(image.rgb, image.width, image.height, factor, w, h);
+            const std::vector<std::uint8_t> small = shrink_rgb(image.rgb, image.width, image.height, factor, w, h);
             command.images.push_back({"image/png", io::encode_png_rgb(w, h, small.data())});
             command.data["returned_size"] = json::array({w, h});
         }

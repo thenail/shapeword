@@ -1,11 +1,22 @@
 #include "mcp_tools.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "shapeword/commands/frames.hpp"
 #include "shapeword/core/exposure.hpp"
+#include "shapeword/io/gif.hpp"
+#include "shapeword/io/png.hpp"
+#include "shapeword/io/video.hpp"
 
 namespace shapeword::app {
 namespace {
@@ -136,7 +147,10 @@ constexpr const char* kInstructions =
     "areas stop early, so asking for more costs time only where the image is still noisy. It takes "
     "seconds to minutes, so build and check with capture_view and render when "
     "the scene is done. frame_start and frame_end render an animation to numbered PNG files and return a "
-    "contact sheet to check it; gif true also saves a looping GIF to watch or share.\n"
+    "contact sheet to check it; gif true also saves a looping GIF and video true an H.264 .mp4 to watch or "
+    "share, motion_blur 0.5 smears what moves like a film camera, and skip_existing true resumes a stopped "
+    "render. Before a long animation render, check the motion with capture_view frame_start/frame_end "
+    "(a preview .mp4 in seconds).\n"
     "Large scenes: group objects with set_collection (furniture, walls, trees) and hide, delete or export a "
     "collection at once; get_scene with 'summary', 'collection' or 'parent' keeps listings short.\n"
     "Several agents: every result reports the scene's 'revision'. When other agents may edit the same "
@@ -152,6 +166,117 @@ std::string dump(const json& value) {
     return value.dump(2, ' ', false, json::error_handler_t::replace);
 }
 
+std::string utf8(const std::filesystem::path& path) {
+    const std::u8string text = path.u8string();
+    return std::string(text.begin(), text.end());
+}
+
+// capture_view over a range of frames: a quick preview of the animation as a video or GIF, drawn by
+// the viewer (as Blender's viewport render of an animation), with a contact sheet to look at.
+CommandResult capture_frames(const CommandProcessor& processor, Viewer& viewer, const Scene& scene, const json& args, CaptureOptions options,
+                             const std::string& view) {
+    const auto start = std::chrono::steady_clock::now();
+    if (args.contains("time")) throw std::invalid_argument("give either 'time' or frames, not both");
+    const FrameRange range = frame_range(scene, args);
+    if (!args.contains("path") || !args["path"].is_string() || args["path"].get<std::string>().empty()) {
+        throw std::invalid_argument("a preview of frames needs a 'path' for the file, such as \"previews/walk.mp4\" (or .gif)");
+    }
+    const std::string text = args["path"].get<std::string>();
+    std::filesystem::path path(std::u8string(text.begin(), text.end()));
+    std::string extension = utf8(path.extension());
+    for (char& ch : extension) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (extension != ".mp4" && extension != ".gif") throw std::invalid_argument("'path' must end in .mp4 (a video) or .gif");
+    if (path.is_relative()) path = processor.export_directory() / path;
+    path = path.lexically_normal();
+    bool overwrite = false;
+    if (args.contains("overwrite")) {
+        if (!args["overwrite"].is_boolean()) throw std::invalid_argument("'overwrite' must be true or false");
+        overwrite = args["overwrite"].get<bool>();
+    }
+    std::error_code error;
+    if (!overwrite && std::filesystem::exists(path, error)) throw std::invalid_argument("'" + utf8(path) + "' already exists; pass overwrite: true to replace it");
+    if (!std::filesystem::is_directory(path.parent_path(), error)) throw std::invalid_argument("the folder '" + utf8(path.parent_path()) + "' does not exist");
+
+    // A steady view: frame everything the animation passes through, not each moment on its own.
+    if (!options.camera && (options.view != ViewPreset::Current || !viewer.visible() || options.focus)) {
+        std::vector<ObjectId> focus;
+        if (args.contains("focus")) {
+            for (const json& name : args["focus"]) {
+                if (const Object* o = scene.find_by_name(name.get<std::string>())) focus.push_back(o->id);
+            }
+        }
+        Bounds all;
+        const int looks = std::min(range.count(), 48);
+        for (int i = 0; i < looks; ++i) {
+            const int k = looks == 1 ? 0 : static_cast<int>(std::lround(static_cast<double>(i) * (range.count() - 1) / (looks - 1)));
+            const Scene at = posed(scene, range.time(k));
+            if (focus.empty()) {
+                const Bounds b = at.world_bounds();
+                if (!b.empty) {
+                    all.expand(b.min);
+                    all.expand(b.max);
+                }
+            }
+            for (const ObjectId id : focus) {
+                const Bounds b = at.world_bounds(*at.find(id));
+                if (!b.empty) {
+                    all.expand(b.min);
+                    all.expand(b.max);
+                }
+            }
+        }
+        if (!all.empty) options.focus = all;
+    }
+
+    const int width = std::clamp(options.width, 64, 2048), height = std::clamp(options.height, 64, 2048);
+    std::unique_ptr<io::VideoWriter> video;
+    std::unique_ptr<io::GifWriter> gif;
+    if (extension == ".mp4") {
+        try {
+            video = std::make_unique<io::VideoWriter>(path, width, height, range.fps);
+        } catch (const std::runtime_error& e) {
+            throw std::invalid_argument(std::string(e.what()) + "; save a .gif instead");
+        }
+    } else {
+        gif = std::make_unique<io::GifWriter>(path, width, height, range.fps);
+    }
+    const std::vector<int> shown = sheet_frames(range.count());
+    std::vector<std::vector<std::uint8_t>> sheet_rgb;
+    for (int k = 0; k < range.count(); ++k) {
+        options.time = range.time(k);
+        std::vector<std::uint8_t> rgb = viewer.capture_rgb(scene, options);
+        if (video) video->add_frame(rgb.data());
+        if (gif) gif->add_frame(rgb.data());
+        if (std::find(shown.begin(), shown.end(), k) != shown.end()) sheet_rgb.push_back(std::move(rgb));
+    }
+    json file = {{"file", utf8(path)}};
+    if (video) {
+        video->finish();
+        file["width"] = video->width();
+        file["height"] = video->height();
+    } else {
+        gif->finish();
+        file["width"] = gif->width();
+        file["height"] = gif->height();
+    }
+    file["seconds"] = std::round(range.count() / static_cast<double>(range.fps) * 100.0) / 100.0;
+    json frames_shown = json::array();
+    for (const int k : shown) frames_shown.push_back(range.first + k);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    CommandResult result = CommandResult::success({{"view", view},
+                                                   {"frames", range.count()},
+                                                   {"frame_start", range.first},
+                                                   {"frame_end", range.last},
+                                                   {"fps", range.fps},
+                                                   {extension == ".mp4" ? "video" : "gif", file},
+                                                   {"seconds", std::round(seconds * 10.0) / 10.0},
+                                                   {"contact_sheet", {{"frames", frames_shown}, {"layout", "left to right, top to bottom"}}}});
+    int w = 0, h = 0;
+    const std::vector<std::uint8_t> sheet = contact_sheet(sheet_rgb, width, height, w, h);
+    result.images.push_back({"image/png", io::encode_png_rgb(w, h, sheet.data())});
+    return result;
+}
+
 }  // namespace
 
 void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
@@ -164,7 +289,10 @@ void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
         "the other views look from that side and frame the whole scene, or only the 'focus' objects. Front looks along +Y, right looks "
         "along -X, top looks down. 'camera' renders through the scene's active camera (or the one named in "
         "'camera') as a final image, without the grid and the markers that show lights and cameras. "
-        "'time' shows a moment of the animation (default: the scene's time, see set_time).";
+        "'time' shows a moment of the animation (default: the scene's time, see set_time). "
+        "Frames: frame_start (and frame_end, default the end of the animation) with a 'path' ending in .mp4 or .gif save a quick "
+        "preview of the animation drawn this way, in seconds where render_image takes minutes, to check timing and motion "
+        "before the final render; it returns a contact sheet of up to 16 frames.";
     c.input_schema = json::parse(R"({
         "type": "object",
         "properties": {
@@ -176,12 +304,17 @@ void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
             "height": {"type": "integer", "minimum": 64, "maximum": 2048, "description": "Image height in pixels. Default 768."},
             "time": {"type": "number", "minimum": 0, "description": "Seconds into the animation to show. Default: the scene's time."},
             "focus": {"type": "array", "items": {"type": "string"}, "minItems": 1,
-                      "description": "Names of objects to zoom in on (framed from the chosen view) instead of the whole scene. Use it to inspect details."}
+                      "description": "Names of objects to zoom in on (framed from the chosen view) instead of the whole scene. Use it to inspect details."},
+            "frame_start": {"type": "integer", "minimum": 0, "description": "Preview the animation from this frame (time = frame / fps) into the video or GIF at 'path'."},
+            "frame_end": {"type": "integer", "minimum": 0, "description": "The preview's last frame, inclusive. Default: the end of the animation. At most 1000 frames."},
+            "fps": {"type": "number", "minimum": 1, "maximum": 240, "description": "Frames per second of the preview. Default 24."},
+            "path": {"type": "string", "description": "Frames: the preview file, ending in .mp4 (H.264 video) or .gif."},
+            "overwrite": {"type": "boolean", "description": "Replace an existing file at 'path'. Default false."}
         },
         "additionalProperties": false
     })");
     c.read_only = true;
-    c.run = [viewer](Scene& scene, const json& args) {
+    c.run = [viewer, &processor](Scene& scene, const json& args) {
         if (viewer == nullptr) {
             return CommandResult::failure("rendering is not available: Shapeword could not create an OpenGL context");
         }
@@ -241,6 +374,10 @@ void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
             }
             if (focus.empty) return CommandResult::failure("'focus': those objects have no geometry");
             options.focus = focus;
+        }
+        if (args.contains("frame_start") || args.contains("frame_end")) return capture_frames(processor, *viewer, scene, args, options, view);
+        if (args.contains("path") || args.contains("fps") || args.contains("overwrite")) {
+            return CommandResult::failure("'path', 'fps' and 'overwrite' go with frames: give frame_start for a preview video");
         }
         std::vector<std::uint8_t> pixels;
         ImageResult image{"image/png", viewer->capture_png(scene, options, &pixels)};

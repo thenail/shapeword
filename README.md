@@ -33,7 +33,7 @@ One small Windows executable, written in C++20: no Python, no Blender, no API ke
 
 ## What it can do
 
-**Status: 1.21.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows), bones with automatic skinning and posing, rigged and animated glTF import, animation clips (loop, sequence, blend), shape keys,
+**Status: 1.22.0.** Primitives and rounded boxes, extrusions, lathes, tubes along 3D paths, face editing (extrude, inset, scale, move, grids of windows), bones with automatic skinning and posing, rigged and animated glTF import, animation clips (loop, sequence, blend), shape keys, animation rendered to H.264 video with motion blur,
 3D text in installed fonts, ready-made trees, rocks, furniture and a studio backdrop, an adjustable modifier stack (bevel, array, mirror, boolean, subdivision,
 bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh),
 metallic/roughness materials with 31 ready-made presets (grass, oak, concrete, brushed steel, glass, ...), procedural patterns (wood, bricks, marble, ...) or image textures,
@@ -49,7 +49,7 @@ and a Start menu window that shows what the AI is building as it works.
 
 ## Install
 
-1. Download `Shapeword-1.21.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.22.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -155,9 +155,9 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `delete_objects` | Deletes objects (all or nothing) |
 | `clear_scene` | Deletes everything |
 | `undo` / `redo` | Steps through history (200 steps) |
-| `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation |
+| `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
 | `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file and opens it again |
-| `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet |
+| `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
 | `import_gltf` | Loads meshes from `.glb` / `.gltf` with PBR factors, base color textures and UVs, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
 | `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials and textures; reports the size and names parts that are not watertight |
@@ -508,6 +508,21 @@ import reads them back.
   frames) and returns a contact sheet of up to 16 frames spread over the range. `gif: true` also writes
   a looping GIF beside them (`walk.gif`, at most 800 pixels wide, a fixed palette with ordered
   dithering so colors hold still between frames). Existing files are kept unless `overwrite` is given.
+  Without `frame_end` the frames run to the end of the animation.
+- **Video**: `video: true` also writes an H.264 `.mp4` beside the frames (`walk.mp4`), playable
+  anywhere, at the frames' size (made even; tiny frames are scaled up) and fps. It is written to a
+  `.partial.mp4` first, so a stopped render never leaves a broken file. Windows' own encoder (Media
+  Foundation) makes it, so nothing else needs installing.
+- **Motion blur** (`motion_blur` 0-1, the fraction of a frame the shutter stays open, 0.5 like a film
+  camera): moving objects, bones, shape keys and a moving camera smear along their path. Each sample
+  sees the scene at its own moment of the shutter (up to 16 moments, spread so even a few samples cover
+  it all); only what moves is set up again for each moment. The result says how many objects moved.
+- **Resume** (`skip_existing: true`): frames already on disk are kept and only the missing ones are
+  rendered, so a long render that was stopped picks up where it left off; the contact sheet and video
+  still cover every frame.
+- **Previews**: `capture_view` takes `frame_start`, `frame_end` and `fps` too and draws the frames
+  with the viewer's renderer in a fraction of a second, from a view that holds still over the whole
+  move; `path` saves them as an `.mp4` or `.gif`. Check the timing this way before a final render.
 - **Area lights** (`create_light` `type: "area"`, `size`, `size_y`) are glowing rectangles shining from
   their -Z side, like Blender's: soft light and soft shadows, highlights shaped like the panel. glTF has
   no area lights, so export writes a half-space spot light with the panel's size in the node's `extras`.
@@ -663,7 +678,7 @@ both levels are 4-wide trees whose boxes are tested four at a time with SSE.
 (through bpy, timing the evaluated result); see [bench/README.md](bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.21 | Blender 5.2 |
+| Work | Shapeword 1.22 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -682,6 +697,8 @@ to five runs on one desktop CPU:
 | Import a rigged capsule (32k vertices, 16 bones, 2 s of keys) from glTF | 27 ms | 0.19 s |
 | Loop a rig's animation 4 times, then 4 more at double speed blended in, baked to glTF | 25 ms | 0.58 s |
 | Import a 32k-vertex ball with 8 shape keys and their keyed weights (glTF) | 73 ms | 0.15 s |
+| Render 48 frames (320x240, 16 samples) with motion blur to an H.264 .mp4 (Cycles CPU) | 20 s | 60 s |
+| Preview those 48 frames as an .mp4 (`capture_view`; Blender's Workbench) | 0.3-0.6 s | 0.8 s |
 
 The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
 Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier
@@ -825,6 +842,11 @@ packaging      install.ps1, the per-user installer packed into the ZIP; the icon
     point, `set_shape_key` weights set or keyed, played in clips, applied before the skin, kept in scene
     files and the viewer, and glTF morph targets in and out (sparse, CUBICSPLINE) matching the spec to
     0.000 mm *(done)*
+36. **Animation rendering**: `render_image` motion blur (each sample at its own moment of the
+    shutter: objects, bones, shape keys and the camera), H.264 `.mp4` video through Windows' own encoder,
+    `skip_existing` to resume a stopped render, frames to the end of the animation by default, and
+    `capture_view` previews of the frames as `.mp4` or `.gif` in a fraction of a second; 3x faster than
+    Cycles to a finished video *(done)*
 
 ## License
 

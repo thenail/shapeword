@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.21.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.22.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -867,10 +867,13 @@ Read-only: it does not change the scene.
 | `gif` | boolean |  | Frames: also save the animation as one looping GIF next to them ("renders/walk_####.png" gives "renders/walk.gif"), at most 800 pixels wide, to watch or share it. Default false. |
 | `height` | integer (16 to 4096) |  | Image height in pixels. Default 768. |
 | `max_seconds` | number (1 to 600) |  | Stop early, with fewer samples, after this long. Default 60. |
+| `motion_blur` | number (0 to 1) |  | Smear what moves during the shot, as a real camera does: how long the shutter stays open, as a share of one frame at fps (0.5 as in Blender and film; 1 smears the whole frame). Objects, bones, shape keys and the camera itself blur along their motion. Default 0: sharp. |
 | `overwrite` | boolean |  | Replace existing files at 'path'. Default false. |
 | `path` | string |  | Also save the image here, as a .png file. With frames: the file name pattern, # marking the frame number ("walk_####.png"); without #, "_####" is added before .png. |
 | `samples` | integer (1 to 4096) |  | Samples per pixel at most: 16 for a quick look, 64 (default) for a good image, 256+ for a clean final one. Smooth parts of the picture (walls, sky) stop early, so the time goes where the noise is. |
+| `skip_existing` | boolean |  | Frames: keep frames already saved at 'path' instead of rendering them again, to finish a long sequence over several calls (render 0-99, then 0-199 with skip_existing...). The GIF and video still get every frame. Default false. |
 | `time` | number (at least 0) |  | Seconds into the animation. Default: the scene's time. |
+| `video` | boolean |  | Frames: also save the animation as an H.264 .mp4 video next to them ("renders/walk_####.png" gives "renders/walk.mp4"), full size, which plays in any player, browser or video editor. Default false. |
 | `width` | integer (16 to 4096) |  | Image width in pixels. Default 1024. |
 
 ## drop_objects
@@ -1090,7 +1093,7 @@ Redo changes that were undone. Only possible until a new change is made.
 
 ## capture_view
 
-Render the scene to an image so you can see it. Use it after building or changing something to check shapes, proportions, placement and colors. 'current' shows the scene from a three-quarter view above (or, when Shapeword was started with its own window, what that window shows); the other views look from that side and frame the whole scene, or only the 'focus' objects. Front looks along +Y, right looks along -X, top looks down. 'camera' renders through the scene's active camera (or the one named in 'camera') as a final image, without the grid and the markers that show lights and cameras. 'time' shows a moment of the animation (default: the scene's time, see set_time).
+Render the scene to an image so you can see it. Use it after building or changing something to check shapes, proportions, placement and colors. 'current' shows the scene from a three-quarter view above (or, when Shapeword was started with its own window, what that window shows); the other views look from that side and frame the whole scene, or only the 'focus' objects. Front looks along +Y, right looks along -X, top looks down. 'camera' renders through the scene's active camera (or the one named in 'camera') as a final image, without the grid and the markers that show lights and cameras. 'time' shows a moment of the animation (default: the scene's time, see set_time). Frames: frame_start (and frame_end, default the end of the animation) with a 'path' ending in .mp4 or .gif save a quick preview of the animation drawn this way, in seconds where render_image takes minutes, to check timing and motion before the final render; it returns a contact sheet of up to 16 frames.
 
 Read-only: it does not change the scene.
 
@@ -1098,7 +1101,12 @@ Read-only: it does not change the scene.
 |---|---|---|---|
 | `camera` | string |  | Render through this camera object (implies view "camera"). |
 | `focus` | string[] |  | Names of objects to zoom in on (framed from the chosen view) instead of the whole scene. Use it to inspect details. |
+| `fps` | number (1 to 240) |  | Frames per second of the preview. Default 24. |
+| `frame_end` | integer (at least 0) |  | The preview's last frame, inclusive. Default: the end of the animation. At most 1000 frames. |
+| `frame_start` | integer (at least 0) |  | Preview the animation from this frame (time = frame / fps) into the video or GIF at 'path'. |
 | `height` | integer (64 to 2048) |  | Image height in pixels. Default 768. |
+| `overwrite` | boolean |  | Replace an existing file at 'path'. Default false. |
+| `path` | string |  | Frames: the preview file, ending in .mp4 (H.264 video) or .gif. |
 | `time` | number (at least 0) |  | Seconds into the animation to show. Default: the scene's time. |
 | `view` | `current`, `perspective`, `front`, `back`, `left`, `right`, `top`, `bottom`, `camera` |  | Viewpoint. Default "current". |
 | `width` | integer (64 to 2048) |  | Image width in pixels. Default 1024. |

@@ -31,6 +31,24 @@ namespace {
 
 using ops::Ray;
 
+// With motion blur: the slice of the shutter time the sample this thread traces belongs to. Each
+// thread traces one sample at a time, so every ray of a path sees the scene at one moment.
+thread_local std::uint32_t t_slice = ops::kEverySlice;
+
+// The moment of the shutter time sample k is taken at: spread by the bit-reversed sample number, so
+// the first few samples already cover the whole shutter time (adaptive sampling stops smooth parts
+// of the picture after a few).
+std::size_t moment_of(int k, std::size_t moments) {
+    std::uint32_t bits = static_cast<std::uint32_t>(k);
+    bits = (bits << 16) | (bits >> 16);
+    bits = ((bits & 0x00ff00ffu) << 8) | ((bits & 0xff00ff00u) >> 8);
+    bits = ((bits & 0x0f0f0f0fu) << 4) | ((bits & 0xf0f0f0f0u) >> 4);
+    bits = ((bits & 0x33333333u) << 2) | ((bits & 0xccccccccu) >> 2);
+    bits = ((bits & 0x55555555u) << 1) | ((bits & 0xaaaaaaaau) >> 1);
+    const double fraction = static_cast<double>(bits) / 4294967296.0;
+    return std::min(moments - 1, static_cast<std::size_t>(fraction * static_cast<double>(moments)));
+}
+
 constexpr float kPi = glm::pi<float>();
 // Light units match the viewer's: it shows a sun of strength S as 0.2 S of plain diffuse light,
 // which a Lambert surface gets from an irradiance of 0.2 pi S.
@@ -174,7 +192,21 @@ struct SurfaceObject {
     ImageMapping mapping = ImageMapping::Tile;
     Bounds sized_bounds;
     glm::vec3 emission{0.0f};  // radiance, already times its strength
+    std::uint32_t slice = ops::kEverySlice;  // a moving thing's copy for one slice of the shutter time
 };
+
+// The glowing triangles a ray of one time slice can find: every still one and those of its slice.
+struct EmitterTable {
+    std::vector<std::uint32_t> emitters;  // into Tracer::emitters_
+    std::vector<float> cdf;
+    float total = 0.0f;
+};
+
+bool same_mesh(const std::shared_ptr<const Mesh>& a, const std::shared_ptr<const Mesh>& b) {
+    if (a == b) return true;
+    if (!a || !b || a->positions.size() != b->positions.size() || a->indices != b->indices) return false;
+    return a->positions == b->positions;
+}
 
 struct Lamp {
     glm::vec3 position;
@@ -236,19 +268,51 @@ struct Feature {
 
 class Tracer {
 public:
-    Tracer(const Scene& scene, const RenderSettings& settings) : environment_(scene.environment()) {
+    // `slices`: with motion blur, the scene at each slice of the shutter time (the same objects in
+    // the same order). What moves between them is placed once per slice; the rest once, from `scene`.
+    Tracer(const Scene& scene, const RenderSettings& settings, const std::vector<Scene>& slices = {}) : environment_(scene.environment()) {
         const std::vector<glm::mat4> world = scene.world_matrices();
+        std::vector<std::vector<glm::mat4>> slice_world;
+        for (const Scene& s : slices) slice_world.push_back(s.world_matrices());
         std::vector<ops::Instance> instances;
         for (std::size_t i = 0; i < scene.objects().size(); ++i) {
             const Object& o = scene.objects()[i];
             if (o.type == ObjectType::Light && o.visible) add_lamp(o, world[i]);
             const std::shared_ptr<const Mesh>& mesh = o.shown_mesh();
             if (o.type != ObjectType::Mesh || !o.visible || !mesh || mesh->indices.size() < 3) continue;
+            triangles_ += mesh->indices.size() / 3;
+            bool moving = false;
+            for (std::size_t j = 0; j < slices.size() && !moving; ++j) {
+                const Object& then = slices[j].objects()[i];
+                moving = slice_world[j][i] != world[i] || !same_mesh(then.shown_mesh(), mesh) || !then.visible;
+            }
+            if (!moving) {
+                add_surface(o, world[i], ops::kEverySlice, instances);
+                continue;
+            }
+            ++moving_;
+            for (std::size_t j = 0; j < slices.size(); ++j) {
+                const Object& then = slices[j].objects()[i];
+                const std::shared_ptr<const Mesh>& shape = then.shown_mesh();
+                if (!then.visible || !shape || shape->indices.size() < 3) continue;
+                add_surface(then, slice_world[j][i], static_cast<std::uint32_t>(j), instances);
+            }
+        }
+        build(scene, settings, std::move(instances), std::max<std::size_t>(slices.size(), 1));
+    }
+
+    std::size_t moving() const { return moving_; }
+
+private:
+    void add_surface(const Object& o, const glm::mat4& placement, std::uint32_t slice, std::vector<ops::Instance>& instances) {
+        const std::shared_ptr<const Mesh>& mesh = o.shown_mesh();
+        {
             SurfaceObject s;
+            s.slice = slice;
             s.object = &o;
             s.mesh = mesh.get();
-            s.normal_matrix = glm::transpose(glm::inverse(glm::mat3(world[i])));
-            s.linear = glm::mat3(world[i]);
+            s.normal_matrix = glm::transpose(glm::inverse(glm::mat3(placement)));
+            s.linear = glm::mat3(placement);
             s.scale = o.transform.scale;
             const Bounds local = mesh->bounds();
             s.sized_bounds.expand(local.min * s.scale);
@@ -263,8 +327,11 @@ public:
             if (o.material.emits()) s.emission = o.material.emission * o.material.emission_strength;
             has_glass_ = has_glass_ || o.material.transmission > 0.0f;
             objects_.push_back(s);
-            instances.push_back({mesh, world[i]});
+            instances.push_back({mesh, placement, slice});
         }
+    }
+
+    void build(const Scene& scene, const RenderSettings& settings, std::vector<ops::Instance> instances, std::size_t slice_count) {
         if (has_glass_) {
             // Shadow rays test the opaque surfaces first, any hit at all being enough, and only then
             // step through the glass: much cheaper than finding every surface in turn.
@@ -297,7 +364,7 @@ public:
 
         // Glowing triangles are lights too: pick one in proportion to the light it gives off.
         emitter_first_.assign(objects_.size(), -1);
-        float total = 0.0f;
+        tables_.assign(slice_count, EmitterTable{});
         for (std::uint32_t i = 0; i < objects_.size(); ++i) {
             if (objects_[i].emission == glm::vec3(0.0f)) continue;
             const auto count = static_cast<std::uint32_t>(objects_[i].mesh->indices.size() / 3);
@@ -311,12 +378,16 @@ public:
                     continue;
                 }
                 emitter_slot_.push_back(static_cast<int>(emitters_.size()));
+                for (std::size_t k = 0; k < tables_.size(); ++k) {
+                    if (objects_[i].slice != ops::kEverySlice && objects_[i].slice != k) continue;
+                    EmitterTable& table = tables_[k];
+                    table.emitters.push_back(static_cast<std::uint32_t>(emitters_.size()));
+                    table.total += power;
+                    table.cdf.push_back(table.total);
+                }
                 emitters_.push_back({i, t, area, power, c});
-                total += power;
-                emitter_cdf_.push_back(total);
             }
         }
-        emitter_total_ = total;
 
         max_bounces_ = std::clamp(settings.max_bounces, 0, 32);
         if (environment_.sun_strength > 0.0f && glm::length(environment_.sun_direction) > 0.0f) {
@@ -329,12 +400,15 @@ public:
         if (panorama_ && environment_.ambient > 0.0f) build_sky_sampling();
     }
 
-    std::size_t triangles() const { return bvh_->triangle_count(); }
+public:
+    std::size_t triangles() const { return triangles_; }
+
+    const EmitterTable& table() const { return tables_[t_slice == ops::kEverySlice || t_slice >= tables_.size() ? 0 : t_slice]; }
 
     // How far along `ray` the first surface is, if there is one.
     std::optional<float> first_hit(const Ray& ray) const {
         ops::InstanceHit hit;
-        if (!bvh_->intersect(ray, hit)) return std::nullopt;
+        if (!bvh_->intersect(ray, hit, t_slice)) return std::nullopt;
         return hit.t;
     }
 
@@ -362,7 +436,7 @@ public:
         int glass_since_sampled = 0;
         for (;;) {
             ops::InstanceHit hit;
-            bool found = bvh_->intersect(ray, hit);
+            bool found = bvh_->intersect(ray, hit, t_slice);
             // Fog: the ray may scatter on its way, at a distance that grows rarer the thicker it is.
             float scatter_at = -1.0f;
             if (fog_ > 0.0f) {
@@ -741,12 +815,12 @@ private:
     }
 
     glm::vec3 surfaces_between(glm::vec3 origin, const glm::vec3& direction, float distance) const {
-        if (!has_glass_) return bvh_->occluded({origin, direction, distance}) ? glm::vec3(0.0f) : glm::vec3(1.0f);
-        if (opaque_bvh_ && opaque_bvh_->occluded({origin, direction, distance})) return glm::vec3(0.0f);
+        if (!has_glass_) return bvh_->occluded({origin, direction, distance}, t_slice) ? glm::vec3(0.0f) : glm::vec3(1.0f);
+        if (opaque_bvh_ && opaque_bvh_->occluded({origin, direction, distance}, t_slice)) return glm::vec3(0.0f);
         glm::vec3 through(1.0f);
         for (int layer = 0; layer <= kMaxGlassLayers; ++layer) {
             ops::InstanceHit hit;
-            if (!glass_bvh_->intersect({origin, direction, distance}, hit)) return through;
+            if (!glass_bvh_->intersect({origin, direction, distance}, hit, t_slice)) return through;
             const Material& m = objects_[glass_object_[hit.instance]].object->material;
             if (layer == kMaxGlassLayers) return glm::vec3(0.0f);
             through *= m.transmission * glm::sqrt(glm::clamp(m.base_color, 0.0f, 1.0f));  // once per closed piece, as for paths
@@ -933,7 +1007,8 @@ private:
     // the glowing triangle.
     float emitter_pdf(std::uint32_t instance, std::uint32_t triangle, const glm::vec3& from, const glm::vec3& to) const {
         const int first = emitter_first_[instance];
-        if (first < 0 || emitter_total_ <= 0.0f) return 0.0f;
+        const float emitter_total = table().total;
+        if (first < 0 || emitter_total <= 0.0f) return 0.0f;
         const int index = emitter_slot_[static_cast<std::size_t>(first) + triangle];
         if (index < 0) return 0.0f;
         const Emitter& e = emitters_[static_cast<std::size_t>(index)];
@@ -942,7 +1017,7 @@ private:
         const float distance2 = glm::dot(d, d);
         const float cos_light = std::abs(glm::dot(n, d)) / std::sqrt(std::max(distance2, 1e-12f));
         if (cos_light <= 1e-6f) return 0.0f;
-        return (e.power / emitter_total_) / e.area * distance2 / cos_light;
+        return (e.power / emitter_total) / e.area * distance2 / cos_light;
     }
 
     // Light entering at `entry` wanders inside the object (a random walk through a scattering medium
@@ -985,7 +1060,7 @@ private:
             const float distance = -std::log(1.0f - random.uniform()) / sigma_t[c];
             ops::InstanceHit hit;
             const Ray ray{position, direction, distance};
-            if (bvh_->intersect(ray, hit)) {
+            if (bvh_->intersect(ray, hit, t_slice)) {
                 const glm::vec3 through = glm::exp(-sigma_t * hit.t);
                 weight *= through / ((through.r + through.g + through.b) / 3.0f);
                 const Surface at = surface(ray, hit, -direction);  // its normals face back inside
@@ -1199,11 +1274,11 @@ private:
                 }
             }
         }
-        if (emitter_total_ > 0.0f) {
+        if (const EmitterTable& table = this->table(); table.total > 0.0f) {
             // One point on one glowing triangle, weighed against finding it by bouncing.
-            const float pick = random.uniform() * emitter_total_;
-            const auto it = std::upper_bound(emitter_cdf_.begin(), emitter_cdf_.end(), pick);
-            const Emitter& e = emitters_[std::min<std::size_t>(static_cast<std::size_t>(it - emitter_cdf_.begin()), emitters_.size() - 1)];
+            const float pick = random.uniform() * table.total;
+            const auto it = std::upper_bound(table.cdf.begin(), table.cdf.end(), pick);
+            const Emitter& e = emitters_[table.emitters[std::min<std::size_t>(static_cast<std::size_t>(it - table.cdf.begin()), table.emitters.size() - 1)]];
             if (e.instance != s.instance || e.triangle != s.triangle) {
                 float a = random.uniform(), b = random.uniform();
                 if (a + b > 1.0f) {
@@ -1245,10 +1320,11 @@ private:
     glm::vec3 fog_albedo_{1.0f};
     glm::vec3 fog_min_{0.0f}, fog_max_{0.0f};
     std::vector<Emitter> emitters_;
-    std::vector<float> emitter_cdf_;
+    std::vector<EmitterTable> tables_;  // one per time slice (one without motion blur)
     std::vector<int> emitter_first_;  // per object: where its triangles start in emitter_slot_, or -1
     std::vector<int> emitter_slot_;   // per triangle of a glowing object: its place in emitters_, or -1
-    float emitter_total_ = 0.0f;
+    std::size_t triangles_ = 0;       // shown, each counted once
+    std::size_t moving_ = 0;          // objects that move while the shutter is open
     bool has_glass_ = false;
     glm::vec3 sun_direction_{0, 0, 1};
     glm::vec3 sun_irradiance_{0.0f};
@@ -1282,16 +1358,41 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
     const int height = std::clamp(settings.height, 16, 8192);
     const int samples = std::clamp(settings.samples, 1, 65536);
 
-    const Tracer tracer(scene, settings);
-
-    // The camera: its world placement without scale, looking along -Z with +Y up.
-    glm::mat4 world = scene.world_matrix(*camera);
-    for (int axis = 0; axis < 3; ++axis) {
-        const float length = glm::length(glm::vec3(world[axis]));
-        if (length > 0.0f) world[axis] /= length;
+    // Motion blur: the scene at moments spread evenly over the time the shutter is open; sample k
+    // is taken at moment k mod steps.
+    std::vector<Scene> slices;
+    if (settings.shutter > 0.0f) {
+        const int steps = settings.motion_steps > 0 ? std::clamp(settings.motion_steps, 2, 64) : std::clamp(samples, 2, 16);
+        const float open = std::min(settings.shutter, 10.0f) / std::clamp(settings.fps, 1.0f, 1000.0f);
+        slices.reserve(static_cast<std::size_t>(steps));
+        for (int j = 0; j < steps; ++j) {
+            const float at = settings.time + open * ((static_cast<float>(j) + 0.5f) / static_cast<float>(steps) - 0.5f);
+            slices.push_back(posed(rest_scene, std::clamp(at, 0.0f, 3600.0f)));
+        }
     }
-    const glm::vec3 eye(world[3]);
-    const glm::mat3 basis(world);
+    const Tracer tracer(scene, settings, slices);
+
+    // The camera: its world placement without scale, looking along -Z with +Y up; with motion
+    // blur, at each moment.
+    struct View {
+        glm::vec3 eye;
+        glm::mat3 basis;
+    };
+    const auto view_of = [&](const Scene& at) {
+        const Object* lens = at.find(camera->id);
+        glm::mat4 world = at.world_matrix(lens != nullptr ? *lens : *camera);
+        for (int axis = 0; axis < 3; ++axis) {
+            const float length = glm::length(glm::vec3(world[axis]));
+            if (length > 0.0f) world[axis] /= length;
+        }
+        return View{glm::vec3(world[3]), glm::mat3(world)};
+    };
+    std::vector<View> views;
+    if (slices.empty()) views.push_back(view_of(scene));
+    for (const Scene& at : slices) views.push_back(view_of(at));
+    const View middle = view_of(scene);
+    const glm::vec3 eye = middle.eye;
+    const glm::mat3 basis = middle.basis;
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
     const float tan_half = std::tan(vertical_fov(camera->camera, aspect) * 0.5f);
     const float clip_start = camera->camera.clip_start, clip_end = camera->camera.clip_end;
@@ -1300,6 +1401,7 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
     // focus distance (measured along the view axis, like the clip distances).
     const Camera& lens = camera->camera;
     float aperture = 0.0f, focus = 0.0f;
+    t_slice = slices.empty() ? ops::kEverySlice : static_cast<std::uint32_t>(slices.size() / 2);  // focus on the middle moment
     if (lens.fstop > 0.0f) {
         aperture = 0.5f * (lens.lens / 1000.0f) / lens.fstop;
         const Object* target = lens.focus_object != 0 ? scene.find(lens.focus_object) : nullptr;
@@ -1316,6 +1418,7 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
         }
         focus = std::max(focus, std::max(clip_start, 1e-3f));
     }
+    t_slice = ops::kEverySlice;
 
     const std::size_t pixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     std::vector<glm::vec3> sum(pixels, glm::vec3(0.0f));
@@ -1363,19 +1466,22 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
                         taken[pixel] += pass;
                         for (int k = done; k < done + pass; ++k) {
                             Random random(mix_seed(pixel, static_cast<std::uint64_t>(k)));
+                            const std::size_t moment = views.size() > 1 ? moment_of(k, views.size()) : 0;
+                            const View& view = views[moment];
+                            t_slice = slices.empty() ? ops::kEverySlice : static_cast<std::uint32_t>(moment);
                             const float px = (2.0f * (static_cast<float>(x) + random.uniform()) / static_cast<float>(width) - 1.0f) * tan_half * aspect;
                             const float py = (1.0f - 2.0f * (static_cast<float>(y) + random.uniform()) / static_cast<float>(height)) * tan_half;
-                            glm::vec3 direction = glm::normalize(basis * glm::vec3(px, py, -1.0f));
-                            glm::vec3 origin = eye;
+                            glm::vec3 direction = glm::normalize(view.basis * glm::vec3(px, py, -1.0f));
+                            glm::vec3 origin = view.eye;
                             if (aperture > 0.0f) {
                                 // A point on the lens, aimed at where this pixel's ray meets the plane in focus.
                                 const float r = aperture * std::sqrt(random.uniform()), phi = 2.0f * kPi * random.uniform();
-                                const glm::vec3 sharp = eye + direction * (focus / std::max(-glm::dot(direction, basis[2]), 1e-6f));
-                                origin = eye + basis[0] * (r * std::cos(phi)) + basis[1] * (r * std::sin(phi));
+                                const glm::vec3 sharp = view.eye + direction * (focus / std::max(-glm::dot(direction, view.basis[2]), 1e-6f));
+                                origin = view.eye + view.basis[0] * (r * std::cos(phi)) + view.basis[1] * (r * std::sin(phi));
                                 direction = glm::normalize(sharp - origin);
                             }
                             // Clip distances are along the view axis, like the viewer's.
-                            const float along = std::max(-glm::dot(direction, basis[2]), 1e-6f);
+                            const float along = std::max(-glm::dot(direction, view.basis[2]), 1e-6f);
                             const Ray ray{origin + direction * (clip_start / along), direction, (clip_end - clip_start) / along};
                             Feature feature;
                             glm::vec3 c = tracer.trace(ray, random, feature);
@@ -1390,6 +1496,7 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
                     }
                 }
             }
+            t_slice = ops::kEverySlice;
         };
         std::vector<std::thread> pool;
         for (unsigned i = 1; i < threads; ++i) pool.emplace_back(work);
@@ -1457,6 +1564,12 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
     result.denoised = settings.denoise;
     result.triangles = tracer.triangles();
     result.focus_distance = focus;
+    result.motion_steps = static_cast<int>(slices.size());
+    result.moving_objects = tracer.moving();
+    for (const View& v : views) {
+        result.camera_moves = result.camera_moves || glm::length(v.eye - views[0].eye) > 1e-6f ||
+                              glm::length(v.basis[0] - views[0].basis[0]) + glm::length(v.basis[1] - views[0].basis[1]) > 1e-6f;
+    }
     result.rgb.resize(pixels * 3);
     for (std::size_t i = 0; i < pixels; ++i) {
         const glm::vec3 c = display_color(image[i], rest_scene.environment().view_transform, rest_scene.environment().exposure);
