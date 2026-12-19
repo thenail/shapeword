@@ -403,6 +403,18 @@ bool apply_material_args(Material& material, const json& args) {
         }
         changed = true;
     }
+    if (auto wrap = optional_string(args, "image_wrap")) {
+        if (*wrap == "repeat") {
+            material.image_wrap = ImageWrap::Repeat;
+        } else if (*wrap == "clamp") {
+            material.image_wrap = ImageWrap::Clamp;
+        } else if (*wrap == "mirror") {
+            material.image_wrap = ImageWrap::Mirror;
+        } else {
+            fail("'image_wrap' must be repeat, clamp or mirror");
+        }
+        changed = true;
+    }
     if (auto scale = optional_number(args, "image_scale")) {
         if (*scale < 0.001f || *scale > 1000.0f) fail("'image_scale' must be between 0.001 and 1000 meters");
         material.image_scale = *scale;
@@ -699,6 +711,7 @@ const char* const kMaterialProperties = R"(
     "image": {"type": "string", "description": "PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); \"none\" removes it. A relative path is read from Shapeword's working folder."},
     "image_mapping": {"type": "string", "enum": ["tile", "fit", "uv"], "description": "tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models)."},
     "image_scale": {"type": "number", "description": "tile: width in meters of one copy of the image. Default 1."},
+    "image_wrap": {"type": "string", "enum": ["repeat", "clamp", "mirror"], "description": "uv: what shows where the model's texture coordinates run past the picture's edge: repeat (default), clamp (the edge pixels stretch on) or mirror (every other copy flipped), as glTF's wrap modes."},
     "normal_map": {"type": "string", "description": "PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. \"none\" removes it."},
     "normal_strength": {"type": "number", "minimum": 0, "maximum": 10, "description": "How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep."},
     "roughness_map": {"type": "string", "description": "PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. \"none\" removes it."},
@@ -980,6 +993,9 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
                            {"pixels", json::array({image->width, image->height})},
                            {"mapping", to_string(object.material.image_mapping)}};
         if (object.material.image_mapping == ImageMapping::Tile) result["image"]["scale"] = round4(object.material.image_scale);
+        if (object.material.image_mapping == ImageMapping::UV && object.material.image_wrap != ImageWrap::Repeat) {
+            result["image"]["wrap"] = to_string(object.material.image_wrap);
+        }
         if (object.material.image_tint != glm::vec3(1.0f)) result["image"]["tint"] = color_to_hex(object.material.image_tint);
     }
     if (object.material.has_maps() && object.type == ObjectType::Mesh) {

@@ -15,6 +15,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "shapeword/io/image.hpp"
+#include "shapeword/io/png.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 
 namespace shapeword::io {
@@ -342,21 +343,37 @@ ObjFiles export_obj(const Scene& scene, const std::vector<ObjectId>& objects, fl
             const glm::vec3 e = mat.emission * mat.emission_strength;
             mtl << "Ke " << number(e.r) << ' ' << number(e.g) << ' ' << number(e.b) << "\n";
         }
+        const float dissolve = mat.alpha_mode == AlphaMode::Blend ? std::clamp(mat.opacity, 0.0f, 1.0f) : 1.0f;
         if (mat.transmission > 0.0f) {
             mtl << "Tf " << number(mat.base_color.r) << ' ' << number(mat.base_color.g) << ' ' << number(mat.base_color.b) << "\n";
             mtl << "illum 7\nd 1\n";
         } else {
-            mtl << "illum 2\nd 1\n";
+            mtl << "illum 2\nd " << number(dissolve) << "\n";
         }
-        if (mat.image && !mat.image->encoded.empty() && !m.uvs.empty()) {
-            auto it = image_files.find(mat.image.get());
+        // The pictures, each written once: as it came, or as PNG when it was made here.
+        const auto picture_file = [&](const std::shared_ptr<const Image>& image) {
+            auto it = image_files.find(image.get());
             if (it == image_files.end()) {
-                const std::string ext = mat.image->mime_type == "image/jpeg" ? ".jpg" : ".png";
-                const std::string file = token(stem) + "_" + std::to_string(image_files.size() + 1) + ext;
-                it = image_files.emplace(mat.image.get(), file).first;
-                files.images.emplace_back(file, mat.image->encoded);
+                const bool jpeg = !image->encoded.empty() && image->mime_type == "image/jpeg";
+                const std::string file = token(stem) + "_" + std::to_string(image_files.size() + 1) + (jpeg ? ".jpg" : ".png");
+                it = image_files.emplace(image.get(), file).first;
+                files.images.emplace_back(file, !image->encoded.empty() ? image->encoded : encode_png_rgba(image->width, image->height, image->rgba.data()));
             }
-            mtl << "map_Kd " << it->second << "\n";
+            return it->second;
+        };
+        if (!m.uvs.empty() && mat.image_mapping == ImageMapping::UV) {
+            if (mat.image) {
+                mtl << "map_Kd " << picture_file(mat.image) << "\n";
+                if (mat.alpha_mode != AlphaMode::Opaque && mat.image->has_transparency()) mtl << "map_d " << picture_file(mat.image) << "\n";
+            }
+            if (mat.normal_map) mtl << "norm " << picture_file(mat.normal_map) << "\n";
+            // One glTF picture often packs both (green roughness, blue metallic), which OBJ readers
+            // cannot pick apart: only separate pictures are written.
+            if (mat.roughness_map && mat.roughness_map != mat.metallic_map) mtl << "map_Pr " << picture_file(mat.roughness_map) << "\n";
+            if (mat.metallic_map && mat.roughness_map != mat.metallic_map) mtl << "map_Pm " << picture_file(mat.metallic_map) << "\n";
+            if (mat.emission_map) mtl << "map_Ke " << picture_file(mat.emission_map) << "\n";
+        } else if (mat.image && !mat.image->encoded.empty() && !m.uvs.empty()) {
+            mtl << "map_Kd " << picture_file(mat.image) << "\n";
         }
 
         obj.out.reserve(obj.out.size() + m.positions.size() * 100 + m.indices.size() * 12);
@@ -403,8 +420,31 @@ namespace {
 
 struct ObjMaterial {
     Material material;
-    std::string texture;  // map_Kd file name
+    std::string texture;            // map_Kd file name
+    std::string alpha_texture;      // map_d: how much of the surface is there
+    std::string normal_texture;     // norm, or map_Bump / bump when it holds normals
+    std::string roughness_texture;  // map_Pr
+    std::string metallic_texture;   // map_Pm
+    std::string emission_texture;   // map_Ke
 };
+
+// The file name of a map line (the last word; options such as -s and -bm come before it) and the
+// value of one option, if given.
+std::string map_file(std::string_view rest, const char* option = nullptr, float* value = nullptr) {
+    std::string_view last;
+    std::string_view previous;
+    for (std::string_view part = word(rest); !part.empty(); part = word(rest)) {
+        if (option && value && previous == option) {
+            try {
+                *value = std::stof(std::string(part));
+            } catch (const std::exception&) {
+            }
+        }
+        previous = part;
+        last = part;
+    }
+    return std::string(last);
+}
 
 std::map<std::string, ObjMaterial> read_mtl(const std::vector<std::uint8_t>& bytes, std::vector<std::string>& warnings) {
     std::map<std::string, ObjMaterial> out;
@@ -448,16 +488,94 @@ std::map<std::string, ObjMaterial> read_mtl(const std::vector<std::uint8_t>& byt
                 const std::string_view v = word(rest);
                 if (v == "4" || v == "6" || v == "7" || v == "9") current->material.transmission = 1.0f;
             } else if (w == "map_Kd") {
-                // The file name is the last word; options such as -s come before it.
-                std::string_view last;
-                for (std::string_view part = word(rest); !part.empty(); part = word(rest)) last = part;
-                current->texture = std::string(last);
+                current->texture = map_file(rest);
+            } else if (w == "d" || w == "Tr") {
+                // Dissolve: 1 is solid; Tr is its opposite.
+                float d = std::clamp(parse_float(word(rest), "number", lines.number), 0.0f, 1.0f);
+                if (w == "Tr") d = 1.0f - d;
+                current->material.opacity = d;
+                if (d < 1.0f && current->material.transmission <= 0.0f) current->material.alpha_mode = AlphaMode::Blend;
+            } else if (w == "map_d") {
+                current->alpha_texture = map_file(rest);
+            } else if (w == "norm" || w == "map_Bump" || w == "map_bump" || w == "bump") {
+                float strength = 1.0f;
+                current->normal_texture = map_file(rest, "-bm", &strength);
+                current->material.normal_strength = std::clamp(strength, 0.0f, 10.0f);
+            } else if (w == "map_Pr") {
+                current->roughness_texture = map_file(rest);
+            } else if (w == "map_Pm") {
+                current->metallic_texture = map_file(rest);
+            } else if (w == "map_Ke") {
+                current->emission_texture = map_file(rest);
             }
         } catch (const std::invalid_argument& e) {
             warnings.push_back(std::string("material file: ") + e.what());
         }
     }
     return out;
+}
+
+// A copy of `color` (or of a plain picture of `fallback` when there is none) whose alpha is the
+// brightness of `alpha`, read at the same place.
+std::shared_ptr<const Image> with_alpha_of(const std::shared_ptr<const Image>& color, const Image& alpha, const glm::vec3& fallback) {
+    auto out = std::make_shared<Image>();
+    if (color) {
+        *out = *color;
+    } else {
+        out->width = alpha.width;
+        out->height = alpha.height;
+        out->rgba.assign(static_cast<std::size_t>(alpha.width) * static_cast<std::size_t>(alpha.height) * 4, 255);
+        const auto encode = [](float c) {
+            c = std::clamp(c, 0.0f, 1.0f);
+            return static_cast<std::uint8_t>(std::lround((c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f) * 255.0f));
+        };
+        for (std::size_t i = 0; i < out->rgba.size(); i += 4) {
+            out->rgba[i] = encode(fallback.r);
+            out->rgba[i + 1] = encode(fallback.g);
+            out->rgba[i + 2] = encode(fallback.b);
+        }
+    }
+    out->encoded.clear();  // changed: written anew as PNG
+    out->mime_type = "image/png";
+    if (out->width <= 0 || out->height <= 0 || alpha.width <= 0 || alpha.height <= 0) return color;
+    for (int y = 0; y < out->height; ++y) {
+        const int ay = y * alpha.height / out->height;
+        for (int x = 0; x < out->width; ++x) {
+            const int ax = x * alpha.width / out->width;
+            const std::uint8_t* a = &alpha.rgba[(static_cast<std::size_t>(ay) * static_cast<std::size_t>(alpha.width) + static_cast<std::size_t>(ax)) * 4];
+            // A grey picture's brightness, or its own alpha where it has one.
+            const int value = a[3] < 255 ? a[3] : (a[0] * 54 + a[1] * 183 + a[2] * 19) / 256;
+            out->rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(out->width) + static_cast<std::size_t>(x)) * 4 + 3] =
+                static_cast<std::uint8_t>(value);
+        }
+    }
+    return out;
+}
+
+// Whether nearly all the see-through pixels are fully see-through (a leaf, a fence): cut out, not blended.
+bool mostly_cut_out(const Image& image) {
+    std::size_t partial = 0, clear = 0;
+    for (std::size_t i = 3; i < image.rgba.size(); i += 4) {
+        partial += image.rgba[i] > 8 && image.rgba[i] < 247;
+        clear += image.rgba[i] <= 8;
+    }
+    return partial * 10 < clear;
+}
+
+// A tangent-space normal map is mostly light blue (128, 128, 255); a height map is grey.
+bool looks_like_normal_map(const Image& image) {
+    double r = 0.0, g = 0.0, b = 0.0;
+    const std::size_t pixels = image.rgba.size() / 4;
+    if (pixels == 0) return false;
+    for (std::size_t i = 0; i < image.rgba.size(); i += 4) {
+        r += image.rgba[i];
+        g += image.rgba[i + 1];
+        b += image.rgba[i + 2];
+    }
+    r /= static_cast<double>(pixels) * 255.0;
+    g /= static_cast<double>(pixels) * 255.0;
+    b /= static_cast<double>(pixels) * 255.0;
+    return b > 0.7 && std::abs(r - 0.5) < 0.15 && std::abs(g - 0.5) < 0.15;
 }
 
 }  // namespace
@@ -512,26 +630,51 @@ ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoad
         object.name = uses == 0 ? current.name : current.name + "." + std::to_string(uses);
         object.material.base_color = glm::vec3(0.6038f);
         if (const auto it = materials.find(current.material); it != materials.end()) {
-            object.material = it->second.material;
-            if (!it->second.texture.empty()) {
-                if (!mesh.uvs.empty()) {
-                    auto tex = textures.find(it->second.texture);
-                    if (tex == textures.end()) {
-                        std::shared_ptr<const Image> image;
-                        try {
-                            image = decode_image(load_sibling(it->second.texture), it->second.texture);
-                        } catch (const std::exception& e) {
-                            warn("texture '" + it->second.texture + "' was not loaded: " + e.what());
-                        }
-                        tex = textures.emplace(it->second.texture, image).first;
+            const ObjMaterial& source = it->second;
+            object.material = source.material;
+            const auto load = [&](const std::string& name) -> std::shared_ptr<const Image> {
+                if (name.empty()) return nullptr;
+                auto tex = textures.find(name);
+                if (tex == textures.end()) {
+                    std::shared_ptr<const Image> image;
+                    try {
+                        image = decode_image(load_sibling(name), name);
+                    } catch (const std::exception& e) {
+                        warn("texture '" + name + "' was not loaded: " + e.what());
                     }
-                    if (tex->second) {
-                        object.material.image = tex->second;
-                        object.material.image_mapping = ImageMapping::UV;
-                    }
-                } else {
-                    warn("textures need texture coordinates ('vt'), which some objects do not have");
+                    tex = textures.emplace(name, image).first;
                 }
+                return tex->second;
+            };
+            const bool any = !source.texture.empty() || !source.alpha_texture.empty() || !source.normal_texture.empty() ||
+                             !source.roughness_texture.empty() || !source.metallic_texture.empty() || !source.emission_texture.empty();
+            if (any && mesh.uvs.empty()) {
+                warn("textures need texture coordinates ('vt'), which some objects do not have");
+            } else if (any) {
+                Material& m = object.material;
+                m.image = load(source.texture);
+                // See-through: the alpha of a separate map_d picture (its brightness), or of the color picture.
+                if (std::shared_ptr<const Image> alpha = load(source.alpha_texture)) {
+                    m.image = with_alpha_of(m.image, *alpha, m.base_color);
+                }
+                if (m.image && m.image->has_transparency() && m.transmission <= 0.0f) {
+                    m.alpha_mode = mostly_cut_out(*m.image) ? AlphaMode::Mask : AlphaMode::Blend;
+                }
+                if (std::shared_ptr<const Image> normals = load(source.normal_texture)) {
+                    if (looks_like_normal_map(*normals)) {
+                        m.normal_map = normals;
+                    } else {
+                        warn("bump maps that hold heights, not normals, are not used ('" + source.normal_texture + "')");
+                    }
+                }
+                m.roughness_map = load(source.roughness_texture);
+                m.metallic_map = load(source.metallic_texture);
+                if ((m.emission_map = load(source.emission_texture)) && !m.emits()) {
+                    m.emission = glm::vec3(1.0f);
+                    m.emission_strength = 1.0f;
+                }
+                if (m.image) m.image_tint = glm::vec3(1.0f);
+                if (m.image || m.has_maps()) m.image_mapping = ImageMapping::UV;
             }
         } else if (!current.material.empty()) {
             warn("material '" + current.material + "' is not in the material library");

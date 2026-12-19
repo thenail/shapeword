@@ -303,7 +303,8 @@ void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
         "the other views look from that side and frame the whole scene, or only the 'focus' objects. Front looks along +Y, right looks "
         "along -X, top looks down. 'camera' renders through the scene's active camera (or the one named in "
         "'camera') as a final image, without the grid and the markers that show lights and cameras. "
-        "'time' shows a moment of the animation (default: the scene's time, see set_time). "
+        "'time' shows a moment of the animation (default: the scene's time, see set_time). 'shading' wireframe or xray "
+        "shows the edges of the meshes, or sees through the surfaces. "
         "Frames: frame_start (and frame_end, default the end of the animation) with a 'path' ending in .mp4 or .gif save a quick "
         "preview of the animation drawn this way, in seconds where render_image takes minutes, to check timing and motion "
         "before the final render; it returns a contact sheet of up to 16 frames.";
@@ -317,6 +318,8 @@ void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
             "width": {"type": "integer", "minimum": 64, "maximum": 2048, "description": "Image width in pixels. Default 1024."},
             "height": {"type": "integer", "minimum": 64, "maximum": 2048, "description": "Image height in pixels. Default 768."},
             "time": {"type": "number", "minimum": 0, "description": "Seconds into the animation to show. Default: the scene's time."},
+            "shading": {"type": "string", "enum": ["solid", "wireframe", "xray"],
+                        "description": "solid (default): lit surfaces. wireframe: only the edges, those behind surfaces faint, to check how a mesh is built (where it is dense, where a bevel or subdivision went). xray: surfaces see-through with every edge over them, to find what is hidden inside or behind something."},
             "focus": {"type": "array", "items": {"type": "string"}, "minItems": 1,
                       "description": "Names of objects to zoom in on (framed from the chosen view) instead of the whole scene. Use it to inspect details."},
             "frame_start": {"type": "integer", "minimum": 0, "description": "Preview the animation from this frame (time = frame / fps) into the video or GIF at 'path'."},
@@ -338,6 +341,16 @@ void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
                 return CommandResult::failure("'time' must be between 0 and 3600 seconds");
             }
             options.time = args["time"].get<float>();
+        }
+        if (args.contains("shading")) {
+            const std::string shading = args["shading"].is_string() ? args["shading"].get<std::string>() : "";
+            if (shading == "wireframe") {
+                options.shading = ViewShading::Wireframe;
+            } else if (shading == "xray") {
+                options.shading = ViewShading::XRay;
+            } else if (shading != "solid") {
+                return CommandResult::failure("'shading' must be solid, wireframe or xray");
+            }
         }
         const float time = options.time.value_or(scene.time());
         const Scene posed_scene = posed(scene, time);  // parents move their children
@@ -401,6 +414,7 @@ void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
             {"height", options.height},
             {"object_count", scene.objects().size()},
         });
+        if (options.shading != ViewShading::Solid) result.data["shading"] = args["shading"];
         if (scene.animation_end() > 0.0f || options.time) result.data["time"] = time;
         // Through a camera the capture is the final picture's look: say if it is badly exposed.
         if (options.camera) {

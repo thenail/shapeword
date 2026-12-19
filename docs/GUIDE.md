@@ -113,13 +113,13 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `delete_objects` | Deletes objects (all or nothing) |
 | `clear_scene` | Deletes everything |
 | `undo` / `redo` | Steps through history (200 steps) |
-| `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
+| `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `shading` draws it solid, as a wireframe or as x-ray; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
 | `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file and opens it again |
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
-| `import_gltf` | Loads meshes from `.glb` / `.gltf` with PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, cut-out and see-through materials, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale |
+| `import_gltf` | Loads meshes from `.glb` / `.gltf` with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
-| `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials and textures; reports the size and names parts that are not watertight |
-| `import_mesh` | Loads an OBJ (objects, groups, materials, textures, UVs) or an ASCII or binary STL (millimeters by default) |
+| `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials, textures and maps; reports the size and names parts that are not watertight |
+| `import_mesh` | Loads an OBJ (objects, groups, materials, textures, see-through, normal, roughness, metallic and glow maps, UVs) or an ASCII or binary STL (millimeters by default) |
 
 `boolean`, `array_object` and `mirror_object` are one-off, destructive versions; the modifiers do the
 same thing but stay editable. Relative import and export paths are resolved against the directory
@@ -385,8 +385,10 @@ Blender reads).
   strength, transmission, IOR) and quantized meshes (`KHR_mesh_quantization`, as optimizers write);
   it refuses only files that require something else, such as Draco compression.
   `import_gltf` reads all five maps with their texture transforms (`KHR_texture_transform`) and
-  texture coordinate sets, and `export_gltf` writes them back, packing separate roughness and metallic
-  pictures into one. Scene files keep them.
+  their samplers' repeat, clamp or mirror wrapping, and `export_gltf` writes them back, packing
+  separate roughness and metallic pictures into one. Scene files keep them. A map on a second set of
+  texture coordinates (`TEXCOORD_1`, where baked occlusion often lives) is skipped with a warning.
+  `image_wrap` (`repeat`, `clamp`, `mirror`) sets the wrapping of pictures on the mesh's own UVs.
 - **See-through parts** come from the image's alpha channel times `opacity`, as `alpha_mode` says:
   - `mask` cuts the surface out where alpha is below `alpha_cutoff` (default 0.5): a leaf, a fence,
     lace, a stencil or a decal on a plain plane. Rays pass through the holes, so shadows have them
@@ -394,7 +396,7 @@ Blender reads).
   - `blend` lets light through in proportion: a sheer curtain or veil, tinted film, smoke and cloud
     cards. `opacity` below 1 sets it by default. In renders a ray passes such a surface as often as
     it lets light through, spread evenly over each pixel's samples, and shadows are dimmed by exactly
-    its share, so it renders without extra grain. The viewer blends it over what is behind and casts
+    its share, so it renders without extra grain. The viewer blends it over what is behind, inner faces first so a glass's far side shows through its near side, and casts
     its shadow where it is at least half there.
   - For glass use `transmission` instead: it bends and tints light, which blend does not.
 
@@ -402,8 +404,18 @@ Blender reads).
   `export_gltf`; scene files keep them. The viewer keeps thin cut-out details such as twigs, wire
   and lettering from fading out at a distance.
 - **Lights** follow Blender: power in watts, spot cone size and blend, pointing along their -Z axis.
-  The sun (`set_environment`) casts the viewer's shadows; up to 8 lamps are drawn, all are exported.
+  In the viewer the sun (`set_environment`) casts shadows over the whole scene and, close to what
+  the view is on, a second sharper set; up to 8 lamps are drawn and the 4 brightest cast shadows of
+  their own; all are exported. The viewer also darkens corners and contacts a little (ambient
+  occlusion from the depth of the picture).
 - **Cameras** use a focal length on a 36 mm sensor. Press C in the viewer to look through the active one.
+- **Imported scenes** keep their shape: `import_gltf` parents each part to the one above it in the
+  file (a lid stays on its crate when the crate moves, and an animated parent carries its children),
+  makes a group of a node that holds several parts, and brings in the file's point, spot, area and
+  sun lights (`KHR_lights_punctual`, its candela turned back into watts) and perspective cameras. The
+  first sun light sets the scene's sun. Vertex colors (`COLOR_0`) become a small color picture on
+  the mesh, so they render, export and save like any image; tinted glass (`KHR_materials_volume`)
+  takes its color from the thickness and the attenuation color.
 - **Animation** keys an object's location, rotation and scale at times in seconds. Smooth keys ease in
   and out without overshoot (like Blender's auto-clamped curves); `ease_in` speeds up into the next key
   (a fall), `ease_out` slows into it (a throw), and keys set only the channels given, so squash can be
@@ -448,10 +460,12 @@ watertight (an open plane, a lathe without a bottom), since slicers cannot fill 
 `repair: true` those parts are mended in the file (the scene stays as it is): hairline gaps are welded
 shut, and a part with real holes is rebuilt as one closed shell from cells 1/200 of its size. With a `.obj`
 path it writes Y-up OBJ in meters with a `.mtl` file: colors, roughness, metallic, glass and glow as
-Blender reads them, and image textures next to it.
+Blender reads them, and image textures next to it: the color picture (`map_Kd`), see-through
+(`d`, `map_d`), normal (`norm`), roughness and metallic (`map_Pr`, `map_Pm`) and glow (`map_Ke`) maps.
 
 `import_mesh` reads OBJ files with their objects, groups, materials, UVs and textures (only from the
-OBJ's own folder) and ASCII or binary STL files, taken as millimeters unless `scale` says otherwise.
+OBJ's own folder), the same maps and `map_Bump` when it holds normals (a height bump map is
+reported and left out), and ASCII or binary STL files, taken as millimeters unless `scale` says otherwise.
 Imported shapes get their origin at their middle, and the file's normals or, without them, smooth or crisp
 normals by the angles between faces.
 
@@ -739,6 +753,7 @@ disconnects or the window is closed.
 | F / Home | Frame the scene and follow it again |
 | C | Look through the active camera (any orbit or zoom leaves it) |
 | Space | Play or pause the animation in a loop |
+| Z | Solid, wireframe (edges behind faint) or x-ray (see-through surfaces, all edges) |
 | Tab | Watch window: switch between AI sessions |
 | Esc | Quit |
 

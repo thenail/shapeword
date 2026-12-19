@@ -373,6 +373,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                          {"pattern_color", vec3_json(m.pattern_color)},
                          {"pattern_scale", m.pattern_scale},
                          {"image_mapping", to_string(m.image_mapping)},
+                         {"image_wrap", to_string(m.image_wrap)},
                          {"image_scale", m.image_scale},
                          {"emission", vec3_json(m.emission)},
                          {"emission_strength", m.emission_strength},
@@ -744,6 +745,10 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         o.material.image_mapping = enum_field(m, "image_mapping", kMappings);
         o.material.image_scale = number_field(m, "image_scale", 1e-6f, 1e6f);
         // Added after the first files were written: optional.
+        if (m.contains("image_wrap")) {
+            constexpr ImageWrap kWraps[] = {ImageWrap::Repeat, ImageWrap::Clamp, ImageWrap::Mirror};
+            o.material.image_wrap = enum_field(m, "image_wrap", kWraps);
+        }
         if (m.contains("emission")) o.material.emission = vec3_field(m, "emission");
         if (m.contains("emission_strength")) o.material.emission_strength = number_field(m, "emission_strength", 0.0f, 1000.0f);
         if (m.contains("transmission")) o.material.transmission = number_field(m, "transmission", 0.0f, 1.0f);

@@ -39,6 +39,8 @@ inline constexpr GLenum RGB = 0x1907;
 inline constexpr GLenum RGBA = 0x1908;
 inline constexpr GLenum NEAREST = 0x2600;
 inline constexpr GLenum RGBA8 = 0x8058;
+inline constexpr GLenum TEXTURE10 = 0x84CA;
+inline constexpr GLenum TEXTURE11 = 0x84CB;
 inline constexpr GLenum DEPTH_COMPONENT24 = 0x81A6;
 inline constexpr GLenum READ_FRAMEBUFFER = 0x8CA8;
 inline constexpr GLenum DRAW_FRAMEBUFFER = 0x8CA9;
@@ -75,6 +77,7 @@ inline constexpr GLenum LINEAR = 0x2601;
 inline constexpr GLenum LINEAR_MIPMAP_LINEAR = 0x2703;
 inline constexpr GLenum REPEAT = 0x2901;
 inline constexpr GLenum CLAMP_TO_EDGE = 0x812F;
+inline constexpr GLenum MIRRORED_REPEAT = 0x8370;
 inline constexpr GLenum SRGB8_ALPHA8 = 0x8C43;
 inline constexpr GLenum DEPTH_COMPONENT = 0x1902;
 inline constexpr GLenum TEXTURE_COMPARE_MODE = 0x884C;
@@ -88,6 +91,11 @@ inline constexpr GLenum SRC_ALPHA = 0x0302;
 inline constexpr GLenum ONE_MINUS_SRC_ALPHA = 0x0303;
 inline constexpr GLenum DRAW_FRAMEBUFFER_BINDING = 0x8CA6;
 inline constexpr GLenum CULL_FACE = 0x0B44;
+inline constexpr GLenum CONSTANT_ALPHA = 0x8003;
+inline constexpr GLenum ONE_MINUS_CONSTANT_ALPHA = 0x8004;
+inline constexpr GLenum GREATER = 0x0204;
+inline constexpr GLenum FRONT = 0x0404;
+inline constexpr GLenum BACK = 0x0405;
 
 // X(return type, name without "gl", parameter list)
 #define SHAPEWORD_GL_FUNCTIONS(X)                                                          \
@@ -152,12 +160,15 @@ inline constexpr GLenum CULL_FACE = 0x0B44;
     X(void, DrawBuffer, (GLenum))                                                          \
     X(void, ReadBuffer, (GLenum))                                                          \
     X(void, Uniform1i, (GLint, GLint))                                                     \
+    X(void, Uniform1iv, (GLint, GLsizei, const GLint*))                                    \
     X(void, Uniform2f, (GLint, GLfloat, GLfloat))                                          \
     X(void, Uniform2fv, (GLint, GLsizei, const GLfloat*))                                  \
     X(void, PolygonOffset, (GLfloat, GLfloat))                                             \
     X(void, BlendFunc, (GLenum, GLenum))                                                   \
     X(void, BlendColor, (GLfloat, GLfloat, GLfloat, GLfloat))                              \
     X(void, DepthMask, (GLboolean))                                                        \
+    X(void, ColorMask, (GLboolean, GLboolean, GLboolean, GLboolean))                       \
+    X(void, CullFace, (GLenum))                                                            \
     X(void, GetIntegerv, (GLenum, GLint*))
 
 #define SHAPEWORD_GL_DECLARE(ret, name, params)      \

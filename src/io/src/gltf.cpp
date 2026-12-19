@@ -41,6 +41,7 @@ constexpr int kLinear = 9729;
 constexpr int kLinearMipmapLinear = 9987;
 constexpr int kRepeat = 10497;
 constexpr int kClampToEdge = 33071;
+constexpr int kMirroredRepeat = 33648;
 constexpr int kPatternImageSize = 512;
 
 json vec3(const glm::vec3& v) {
@@ -433,7 +434,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
     json textures = json::array();
     std::map<std::tuple<int, float, float, float, float, float, float>, int> texture_index;
     std::map<std::pair<const Image*, int>, int> image_texture_index;
-    bool clamped_sampler = false;
+    int widest_sampler = 0;  // samplers 0 repeat, 1 clamp, 2 mirror: written up to the last one used
 
     const auto add_geometry = [&builder](const std::vector<glm::vec3>& positions, const std::vector<glm::vec3>& normals,
                                          const std::vector<glm::vec2>* uvs, const std::vector<std::uint32_t>& indices) {
@@ -463,9 +464,18 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                 {"type", "VEC2"},
             });
         }
+        // Meshes of up to 65,535 vertices are indexed with 16-bit numbers: half the size.
+        int view = 0;
+        const bool narrow = positions.size() <= 65535;
+        if (narrow) {
+            std::vector<std::uint16_t> small(indices.begin(), indices.end());
+            view = builder.add_buffer_view(small.data(), small.size() * sizeof(std::uint16_t), kElementArrayBuffer);
+        } else {
+            view = builder.add_buffer_view(indices.data(), indices.size() * sizeof(std::uint32_t), kElementArrayBuffer);
+        }
         a.indices = builder.add_accessor({
-            {"bufferView", builder.add_buffer_view(indices.data(), indices.size() * sizeof(std::uint32_t), kElementArrayBuffer)},
-            {"componentType", kUnsignedInt},
+            {"bufferView", view},
+            {"componentType", narrow ? kUnsignedShort : kUnsignedInt},
             {"count", indices.size()},
             {"type", "SCALAR"},
         });
@@ -525,8 +535,8 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         return index;
     };
     // Pictures are embedded as their original PNG or JPEG files, once per sampler (fit uses clamped edges).
-    const auto image_texture_for = [&](const std::shared_ptr<const Image>& image, bool clamp) {
-        const auto key = std::make_pair(image.get(), clamp ? 1 : 0);
+    const auto image_texture_for = [&](const std::shared_ptr<const Image>& image, int wrap) {
+        const auto key = std::make_pair(image.get(), wrap);
         if (auto found = image_texture_index.find(key); found != image_texture_index.end()) return found->second;
         int source = -1;
         for (const auto& [other, index] : image_texture_index) {
@@ -545,8 +555,8 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
             }
             source = static_cast<int>(images.size() - 1);
         }
-        clamped_sampler = clamped_sampler || clamp;
-        textures.push_back({{"source", source}, {"sampler", clamp ? 1 : 0}});
+        widest_sampler = std::max(widest_sampler, wrap);
+        textures.push_back({{"source", source}, {"sampler", wrap}});
         const int index = static_cast<int>(textures.size() - 1);
         image_texture_index.emplace(key, index);
         return index;
@@ -739,7 +749,8 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         }
 
         const bool pictured = surface == Surface::ImageUV || surface == Surface::ImageTile || surface == Surface::ImageFit;
-        const bool clamp = surface == Surface::ImageFit;
+        // Fit stretches one copy to the edges; the model's own coordinates wrap as the material says.
+        const int clamp = surface == Surface::ImageFit ? 1 : surface == Surface::ImageUV ? static_cast<int>(m.image_wrap) : 0;
         const int texture = surface == Surface::Pattern ? texture_for(m) : pictured && m.image ? image_texture_for(m.image, clamp) : -1;
         int normal_texture = surface == Surface::Pattern && m.bump > 0.0f ? normal_texture_for(m) : -1;
         if (pictured && m.normal_map) normal_texture = image_texture_for(m.normal_map, clamp);
@@ -1020,11 +1031,9 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                                              {"minFilter", kLinearMipmapLinear},
                                              {"wrapS", kRepeat},
                                              {"wrapT", kRepeat}}});
-        if (clamped_sampler) {
-            document["samplers"].push_back({{"magFilter", kLinear},
-                                            {"minFilter", kLinearMipmapLinear},
-                                            {"wrapS", kClampToEdge},
-                                            {"wrapT", kClampToEdge}});
+        for (int wrap = 1; wrap <= widest_sampler; ++wrap) {
+            const int mode = wrap == 1 ? kClampToEdge : kMirroredRepeat;
+            document["samplers"].push_back({{"magFilter", kLinear}, {"minFilter", kLinearMipmapLinear}, {"wrapS", mode}, {"wrapT", mode}});
         }
     }
     return builder.finish(std::move(document));

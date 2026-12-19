@@ -13,6 +13,8 @@
 #include <vector>
 
 #include <glm/common.hpp>
+#include <glm/exponential.hpp>
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -119,7 +121,8 @@ public:
         if (version.rfind("2.", 0) != 0) bad("only glTF 2.0 is supported (asset.version is '" + version + "')");
         // Extensions a file may require that are read here; any other required one is refused.
         static const std::set<std::string> understood = {"KHR_texture_transform", "KHR_mesh_quantization", "KHR_materials_emissive_strength",
-                                                         "KHR_materials_transmission", "KHR_materials_ior"};
+                                                         "KHR_materials_transmission", "KHR_materials_ior", "KHR_lights_punctual",
+                                                         "KHR_materials_volume"};
         const json required = doc_.value("extensionsRequired", json::array());
         if (required.is_array()) {
             for (const json& name : required) {
@@ -150,9 +153,15 @@ public:
                 if (!children.count(i)) roots.push_back(i);
             }
         }
-        for (std::size_t root : roots) visit(root, SIZE_MAX, to_z_up_, 0);
+        for (const json& skin : doc_.value("skins", json::array())) {
+            if (!skin.is_object()) continue;
+            for (const json& j : skin.value("joints", json::array())) {
+                if (j.is_number_unsigned()) joints_.insert(j.get<std::size_t>());
+            }
+        }
+        for (std::size_t root : roots) visit(root, SIZE_MAX, to_z_up_, 0, SIZE_MAX);
         if (result_.objects.empty()) {
-            throw std::invalid_argument("the file contains no triangle meshes to import");
+            throw std::invalid_argument("the file contains no triangle meshes, lights or cameras to import");
         }
         make_bones();
         bind_skins();
@@ -358,26 +367,234 @@ private:
         return glm::translate(glm::mat4(1.0f), t) * glm::mat4_cast(r) * glm::scale(glm::mat4(1.0f), s);
     }
 
-    void visit(std::size_t index, std::size_t parent_node, const glm::mat4& parent, int depth) {
+    // `parent_object`: the object made for the nearest node above that has one (SIZE_MAX: none),
+    // which the objects of this node hang from.
+    void visit(std::size_t index, std::size_t parent_node, const glm::mat4& parent, int depth, std::size_t parent_object) {
         if (depth > kMaxNodeDepth) bad("the node hierarchy is too deep or loops");
         const json& node = element(doc_, "nodes", index);
         const glm::mat4 local = local_matrix(node);
         const glm::mat4 world = parent * local;
-        if (!nodes_.count(index)) {  // a node listed twice keeps its first place for bones and motion
+        const bool first = !nodes_.count(index);
+        if (first) {  // a node listed twice keeps its first place for bones and motion
             nodes_[index] = {parent_node, local, world};
             order_.push_back(index);
         }
+        std::size_t own = SIZE_MAX;
+        const std::string node_name = node.value("name", "");
         if (node.contains("mesh")) {
             const std::size_t mesh = index_field(node, "mesh");
-            std::string name = node.value("name", "");
+            std::string name = node_name;
             if (name.empty()) name = element(doc_, "meshes", mesh).value("name", "");
             if (name.empty()) name = "Imported";
-            add_mesh(mesh, world, name, index, node.contains("skin") ? index_field(node, "skin") : SIZE_MAX);
+            own = add_mesh(mesh, world, name, index, node.contains("skin") ? index_field(node, "skin") : SIZE_MAX, parent_object);
         }
+        if (node.contains("camera")) {
+            const std::size_t made = add_camera(index_field(node, "camera"), world, node_name, index, parent_object);
+            if (own == SIZE_MAX) own = made;
+        }
+        if (const json ext = node.value("extensions", json::object()); ext.is_object() && ext.contains("KHR_lights_punctual")) {
+            const json& use = ext.at("KHR_lights_punctual");
+            if (!use.is_object()) bad("a node's KHR_lights_punctual must be an object");
+            const std::size_t made = add_light(index_field(use, "light"), world, node, index, parent_object);
+            if (own == SIZE_MAX) own = made;
+        }
+        // A node without anything of its own that holds two or more parts becomes a group, as an empty
+        // does in Blender, unless it only turns the file upright (a root that leaves the world as it is).
+        if (own == SIZE_MAX && first && !joints_.count(index) && branches(index, depth) >= 2 &&
+            !(parent_node == SIZE_MAX && near_identity(world))) {
+            own = add_group(world, node_name.empty() ? "Group" : node_name, index, parent_object);
+        }
+        // Objects under a joint stay in the world, moved by it as before.
+        const std::size_t below = joints_.count(index) ? SIZE_MAX : own != SIZE_MAX ? own : parent_object;
         for (const json& c : node.value("children", json::array())) {
             if (!c.is_number_unsigned()) bad("node children must be integers");
-            visit(c.get<std::size_t>(), index, world, depth + 1);
+            visit(c.get<std::size_t>(), index, world, depth + 1, below);
         }
+    }
+
+    static bool near_identity(const glm::mat4& m) {
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 4; ++r) {
+                if (std::abs(m[c][r] - (c == r ? 1.0f : 0.0f)) > 1e-4f) return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether a node or anything below it becomes an object that can hang from a group: a mesh that
+    // is not bent by a skin, a light or a camera, not under a joint.
+    bool leads(std::size_t index, int depth) {
+        if (depth > kMaxNodeDepth) bad("the node hierarchy is too deep or loops");
+        if (const auto it = leads_.find(index); it != leads_.end()) return it->second;
+        const json& node = element(doc_, "nodes", index);
+        bool result = false;
+        if (!joints_.count(index)) {
+            const json ext = node.value("extensions", json::object());
+            result = (node.contains("mesh") && !node.contains("skin")) || node.contains("camera") ||
+                     (ext.is_object() && ext.contains("KHR_lights_punctual"));
+            for (const json& c : node.value("children", json::array())) {
+                if (result) break;
+                if (c.is_number_unsigned()) result = leads(c.get<std::size_t>(), depth + 1);
+            }
+        }
+        leads_[index] = result;
+        return result;
+    }
+
+    int branches(std::size_t index, int depth) {
+        int count = 0;
+        for (const json& c : element(doc_, "nodes", index).value("children", json::array())) {
+            if (c.is_number_unsigned() && leads(c.get<std::size_t>(), depth + 1)) ++count;
+        }
+        return count;
+    }
+
+    // Where an object made earlier is in the world at rest, as the scene will place it.
+    glm::mat4 object_world(std::size_t object) const {
+        return object == SIZE_MAX ? glm::mat4(1.0f) : object_world_.at(object);
+    }
+
+    // The same while an animation plays: the file's motion of its node, with only the location for
+    // an object whose shear went into its mesh.
+    glm::mat4 object_world_at(std::size_t object, float time) const {
+        if (object == SIZE_MAX) return glm::mat4(1.0f);
+        const Placed& p = placed_.at(object);
+        const glm::mat4 world = world_at(p.node, time);
+        if (p.exact) return world;
+        return glm::translate(glm::mat4(1.0f), glm::vec3(world[3]));
+    }
+
+    // Records where an object ended up, for the objects that hang from it and for its keys.
+    void record(std::size_t object, std::size_t node, bool exact, std::size_t parent_object) {
+        const ImportedObject& o = result_.objects[object];
+        const glm::mat4 own = exact ? o.transform.matrix() : glm::translate(glm::mat4(1.0f), o.transform.translation);
+        object_world_[object] = object_world(parent_object) * own;
+        placed_[object] = {node, exact, parent_object};
+    }
+
+    // A transform relative to `parent_object` for a light, camera or group: a light or camera keeps
+    // only its place and turn (they are not scaled), and hangs from its parent only when that is
+    // not scaled either. Returns whether the split was exact.
+    bool place_rigid(ImportedObject& object, const glm::mat4& world, std::size_t& parent_object, bool scaled) {
+        if (!scaled && parent_object != SIZE_MAX) {
+            const glm::mat3 p(object_world(parent_object));
+            for (int c = 0; c < 3; ++c) {
+                if (std::abs(glm::length(p[c]) - 1.0f) > 1e-3f) parent_object = SIZE_MAX;
+            }
+        }
+        const glm::mat4 relative = glm::inverse(object_world(parent_object)) * world;
+        bool exact = true;
+        object.transform = transform_from_matrix(relative, &exact);
+        if (!scaled) {
+            object.transform.scale = glm::vec3(1.0f);
+            exact = true;
+        } else if (!exact) {
+            object.transform = Transform{};
+            object.transform.translation = glm::vec3(relative[3]);
+        }
+        object.parent = parent_object;
+        return exact;
+    }
+
+    std::size_t add_group(const glm::mat4& world, const std::string& name, std::size_t node, std::size_t parent_object) {
+        ImportedObject object;
+        object.name = name;
+        object.group = true;
+        const bool exact = place_rigid(object, world, parent_object, true);
+        const std::size_t index = result_.objects.size();
+        result_.objects.push_back(std::move(object));
+        record(index, node, exact, parent_object);
+        others_.push_back({index, node, SIZE_MAX, exact, nullptr, parent_object});
+        return index;
+    }
+
+    std::size_t add_camera(std::size_t camera_index, const glm::mat4& world, const std::string& node_name, std::size_t node,
+                           std::size_t parent_object) {
+        const json& source = element(doc_, "cameras", camera_index);
+        if (source.value("type", "") != "perspective" || !source.contains("perspective") || !source.at("perspective").is_object()) {
+            warn_once("skipped orthographic cameras");
+            return SIZE_MAX;
+        }
+        const json& p = source.at("perspective");
+        const float yfov = std::clamp(number(p.value("yfov", json()), 0.8f), 0.01f, 3.1f);
+        const float aspect = std::clamp(number(p.value("aspectRatio", json()), 16.0f / 9.0f), 0.1f, 10.0f);
+        // The angle across the wider side of the picture, which the lens is measured on (36 mm).
+        const float half_wide = aspect >= 1.0f ? std::atan(std::tan(yfov * 0.5f) * aspect) : yfov * 0.5f;
+        ImportedObject object;
+        object.type = ObjectType::Camera;
+        object.name = !node_name.empty() ? node_name : source.value("name", "") != "" ? source.value("name", "") : "Camera";
+        object.camera.lens = std::clamp(18.0f / std::tan(half_wide), 1.0f, 5000.0f);
+        object.camera.clip_start = std::clamp(number(p.value("znear", json()), 0.1f), 1e-4f, 1e4f);
+        object.camera.clip_end = std::clamp(number(p.value("zfar", json()), 1000.0f), object.camera.clip_start * 2.0f, 1e7f);
+        const bool exact = place_rigid(object, world, parent_object, false);
+        const std::size_t index = result_.objects.size();
+        result_.objects.push_back(std::move(object));
+        record(index, node, exact, parent_object);
+        others_.push_back({index, node, SIZE_MAX, exact, nullptr, parent_object});
+        return index;
+    }
+
+    std::size_t add_light(std::size_t light_index, const glm::mat4& world, const json& node, std::size_t node_index, std::size_t parent_object) {
+        const json ext = doc_.value("extensions", json::object());
+        const json all = ext.is_object() && ext.contains("KHR_lights_punctual") && ext.at("KHR_lights_punctual").is_object()
+                             ? ext.at("KHR_lights_punctual").value("lights", json::array())
+                             : json::array();
+        if (!all.is_array() || light_index >= all.size() || !all.at(light_index).is_object()) bad("a node names a light that is not in the file");
+        const json& source = all.at(light_index);
+        const std::string type = source.value("type", "");
+        glm::vec3 color(1.0f);
+        if (const json c = source.value("color", json()); c.is_array() && c.size() == 3) {
+            for (int i = 0; i < 3; ++i) color[i] = std::clamp(number(c[static_cast<std::size_t>(i)], 1.0f), 0.0f, 1e3f);
+        }
+        const float intensity = std::clamp(number(source.value("intensity", json()), 1.0f), 0.0f, 1e9f);
+        std::string name = node.value("name", "");
+        if (name.empty()) name = source.value("name", "");
+        if (type == "directional") {
+            if (result_.sun) {
+                warn_once("kept only the first directional light, as the sun");
+            } else {
+                const glm::vec3 toward = glm::vec3(world[2]);  // it shines along its node's -Z axis
+                result_.sun = ImportedSun{glm::length(toward) > 0.0f ? glm::normalize(toward) : glm::vec3(0, 0, 1), color, std::min(intensity, 1e3f)};
+            }
+            return SIZE_MAX;
+        }
+        if (type != "point" && type != "spot") {
+            warn_once("skipped lights of unknown types");
+            return SIZE_MAX;
+        }
+        ImportedObject object;
+        object.type = ObjectType::Light;
+        object.name = name.empty() ? "Light" : name;
+        Light& light = object.light;
+        light.color = color;
+        // Candela to watts of radiant power, with 683 lm/W, spread over the whole sphere (as exported).
+        light.power = std::min(intensity * 4.0f * glm::pi<float>() / 683.0f, 1e7f);
+        light.type = LightType::Point;
+        if (type == "spot") {
+            light.type = LightType::Spot;
+            const json spot = source.value("spot", json::object());
+            const float outer = std::clamp(number(spot.is_object() ? spot.value("outerConeAngle", json()) : json(), glm::quarter_pi<float>()), 0.01f,
+                                           glm::half_pi<float>());
+            const float inner = std::clamp(number(spot.is_object() ? spot.value("innerConeAngle", json()) : json(), 0.0f), 0.0f, outer);
+            light.spot_size = std::clamp(glm::degrees(2.0f * outer), 1.0f, 180.0f);
+            light.spot_blend = std::clamp(1.0f - inner / outer, 0.0f, 1.0f);
+        }
+        // Shapeword's own area lights, written as spots with their real shape kept in extras.
+        if (const json extras = node.value("extras", json::object()); extras.is_object() && extras.contains("shapeword_area_light")) {
+            const json& area = extras.at("shapeword_area_light");
+            if (area.is_object()) {
+                light.type = LightType::Area;
+                light.size_x = std::clamp(number(area.value("size_x", json()), 1.0f), 1e-3f, 1e3f);
+                light.size_y = std::clamp(number(area.value("size_y", json()), 1.0f), 1e-3f, 1e3f);
+                light.power = std::clamp(number(area.value("power", json()), light.power), 0.0f, 1e7f);
+            }
+        }
+        const bool exact = place_rigid(object, world, parent_object, false);
+        const std::size_t index = result_.objects.size();
+        result_.objects.push_back(std::move(object));
+        record(index, node_index, exact, parent_object);
+        others_.push_back({index, node_index, SIZE_MAX, exact, nullptr, parent_object});
+        return index;
     }
 
     // A texture reference (baseColorTexture, normalTexture, ...): its picture, with its texture transform
@@ -449,6 +666,7 @@ private:
         if (pbr.is_object()) {
             if ((m.image = map(pbr, "baseColorTexture", uv_transform, mixed))) {
                 m.image_tint = m.base_color;  // the factor multiplies the picture
+                m.image_wrap = wrap_of(pbr.at("baseColorTexture"));
             }
             m.roughness_map = map(pbr, "metallicRoughnessTexture", uv_transform, mixed);
             m.metallic_map = m.roughness_map;  // one picture: green roughness, blue metallic
@@ -488,6 +706,19 @@ private:
             if (transmission.is_object()) m.transmission = std::clamp(number(transmission.value("transmissionFactor", json(0.0)), 0.0f), 0.0f, 1.0f);
             const json ior = extensions.value("KHR_materials_ior", json::object());
             if (ior.is_object()) m.ior = std::clamp(number(ior.value("ior", json(1.5)), 1.5f), 1.0f, 3.0f);
+            // Thick glass that colors the light it carries the farther it goes (KHR_materials_volume):
+            // attenuationColor is what is left after attenuationDistance. Shapeword's glass tints by its
+            // color once per piece, so the color becomes what is left across the typical thickness.
+            const json volume = extensions.value("KHR_materials_volume", json::object());
+            if (volume.is_object() && m.transmission > 0.0f) {
+                const float thickness = std::clamp(number(volume.value("thicknessFactor", json(0.0)), 0.0f), 0.0f, 1e3f);
+                const float distance = number(volume.value("attenuationDistance", json()), 0.0f);
+                const json color = volume.value("attenuationColor", json::array());
+                if (thickness > 0.0f && distance > 0.0f && std::isfinite(distance) && color.is_array() && color.size() == 3) {
+                    const glm::vec3 left = glm::clamp(glm::vec3(number(color[0], 1), number(color[1], 1), number(color[2], 1)), 0.0f, 1.0f);
+                    m.base_color *= glm::pow(left, glm::vec3(std::min(thickness / distance, 50.0f)));
+                }
+            }
         }
         // A Shapeword volume, written as a see-through stand-in: the volume again.
         if (const json extras = mat.value("extras", json::object()); extras.is_object() && extras.contains("shapeword_volume")) {
@@ -508,6 +739,17 @@ private:
 
     // Decodes a texture's image once, however many materials use it. Returns null (with a warning)
     // for images that cannot be used; a broken picture does not stop the import.
+    // The wrap mode of a texture reference's sampler (its S direction; Shapeword has one for both).
+    ImageWrap wrap_of(const json& info) {
+        if (!info.is_object() || !info.contains("index")) return ImageWrap::Repeat;
+        const json& texture = element(doc_, "textures", index_field(info, "index"));
+        if (!texture.contains("sampler")) return ImageWrap::Repeat;
+        const json& sampler = element(doc_, "samplers", index_field(texture, "sampler"));
+        const int s = static_cast<int>(size_field(sampler, "wrapS", 10497)), t = static_cast<int>(size_field(sampler, "wrapT", 10497));
+        if (s != t) warn_once("textures that wrap differently across and down were given one wrap mode");
+        return s == 33071 ? ImageWrap::Clamp : s == 33648 ? ImageWrap::Mirror : ImageWrap::Repeat;
+    }
+
     std::shared_ptr<const Image> texture_image(std::size_t texture_index) {
         const json& texture = element(doc_, "textures", texture_index);
         if (!texture.contains("source")) {
@@ -661,6 +903,7 @@ private:
             if (uv_transform && *uv_transform != glm::mat3(1.0f)) {
                 for (glm::vec2& uv : out.uvs) uv = glm::vec2(*uv_transform * glm::vec3(uv, 1.0f));
             }
+            if (attributes.contains("COLOR_0")) vertex_colors(attributes, out, item.material, skinnable || morphs);
             item.mesh = std::make_shared<const Mesh>(std::move(out));
             if (skinnable) read_weights(attributes, item);
             if (morphs) read_targets(mesh, primitive, item);
@@ -669,17 +912,24 @@ private:
         return primitives_.emplace(mesh_index, std::move(list)).first->second;
     }
 
-    void add_mesh(std::size_t mesh_index, const glm::mat4& world, const std::string& name, std::size_t node, std::size_t skin) {
+    // Returns the first object made, the one that the node's children hang from (SIZE_MAX for a skinned
+    // mesh, which stays in the world).
+    std::size_t add_mesh(std::size_t mesh_index, const glm::mat4& world, const std::string& name, std::size_t node, std::size_t skin,
+                         std::size_t parent_object) {
+        if (skin != SIZE_MAX) parent_object = SIZE_MAX;
+        const glm::mat4 relative = glm::inverse(object_world(parent_object)) * world;
+        std::size_t first = SIZE_MAX;
         for (const Primitive& primitive : primitives(mesh_index)) {
             ImportedObject object;
             object.name = name;
             object.material = primitive.material;
+            object.parent = parent_object;
             // A skinned mesh is placed by its joints alone (glTF ignores its node's transform), but it
             // keeps the node's place as its own: binding takes it into account.
-            bool shared = place(object, primitive.mesh, world);
+            bool shared = place(object, primitive.mesh, relative);
             if (!shared && skin != SIZE_MAX) shared = place(object, primitive.mesh, to_z_up_);  // weights need the file's vertices
             if (primitive.shapes) {
-                object.shapes = shared ? primitive.shapes : reshaped(*primitive.shapes, *primitive.mesh, glm::mat3(world));
+                object.shapes = shared ? primitive.shapes : reshaped(*primitive.shapes, *primitive.mesh, glm::mat3(relative));
                 object.shape_values = rest_weights(element(doc_, "nodes", node), element(doc_, "meshes", mesh_index), primitive.shapes->keys.size());
             }
             if (!shared) {
@@ -688,9 +938,110 @@ private:
                     throw std::invalid_argument("the file has more than " + std::to_string(max_vertices_) + " vertices");
                 }
             }
-            meshes_.push_back({result_.objects.size(), node, skin, shared, &primitive});
+            const std::size_t index = result_.objects.size();
+            meshes_.push_back({index, node, skin, shared, &primitive, parent_object});
             result_.objects.push_back(std::move(object));
+            record(index, node, shared, parent_object);
+            if (first == SIZE_MAX) first = index;
         }
+        return skin != SIZE_MAX ? SIZE_MAX : first;
+    }
+
+    // Vertex colors (COLOR_0), which low-poly and scanned models carry instead of a texture. Shapeword
+    // meshes have no colors of their own, so each face's color goes into a small palette picture laid
+    // on with texture coordinates: a face whose corners differ gets their average. A mesh with a
+    // texture already, or whose vertices must stay as they are (skins, shape keys), gets one color.
+    void vertex_colors(const json& attributes, Mesh& mesh, Material& material, bool fixed_vertices) {
+        std::vector<float> values;
+        int width = 4;
+        try {
+            values = read_accessor<float>(index_field(attributes, "COLOR_0"), 4, {5126, 5121, 5123});
+        } catch (const std::invalid_argument&) {
+            width = 3;
+            values = read_accessor<float>(index_field(attributes, "COLOR_0"), 3, {5126, 5121, 5123});
+        }
+        const std::size_t vertices = mesh.positions.size();
+        if (values.size() != vertices * static_cast<std::size_t>(width)) bad("COLOR_0 has a different count than POSITION");
+        const auto color = [&](std::uint32_t v) {
+            const float* c = &values[static_cast<std::size_t>(v) * static_cast<std::size_t>(width)];
+            const glm::vec3 rgb(c[0], c[1], c[2]);
+            return std::isfinite(rgb.x) && std::isfinite(rgb.y) && std::isfinite(rgb.z) ? glm::clamp(rgb, 0.0f, 1.0f) : glm::vec3(1.0f);
+        };
+        const auto srgb8 = [](float linear) {
+            const float c = linear <= 0.0031308f ? linear * 12.92f : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
+            return static_cast<std::uint32_t>(std::lround(std::clamp(c, 0.0f, 1.0f) * 255.0f));
+        };
+        const std::size_t triangles = mesh.indices.size() / 3;
+        std::vector<glm::vec3> face(triangles);
+        bool blended = false;
+        glm::vec3 sum(0.0f);
+        for (std::size_t t = 0; t < triangles; ++t) {
+            const glm::vec3 a = color(mesh.indices[3 * t]), b = color(mesh.indices[3 * t + 1]), c = color(mesh.indices[3 * t + 2]);
+            face[t] = (a + b + c) / 3.0f;
+            sum += face[t];
+            blended = blended || glm::length(a - b) > 0.01f || glm::length(b - c) > 0.01f;
+        }
+        if (blended) warn_once("vertex colors that blend across a face were given one color per face");
+        if (material.image || material.has_maps() || fixed_vertices || triangles == 0) {
+            if (triangles > 0) material.base_color *= sum / static_cast<float>(triangles);
+            if (triangles > 0 && !material.image) warn_once("vertex colors of skinned or shape-keyed meshes were averaged into one color");
+            return;
+        }
+        // The palette: each color a 4x4 block, read at its middle so no neighbor bleeds in.
+        std::map<std::uint32_t, std::uint32_t> palette;
+        std::vector<std::uint32_t> face_entry(triangles);
+        for (std::size_t t = 0; t < triangles; ++t) {
+            const std::uint32_t key = srgb8(face[t].r) << 16 | srgb8(face[t].g) << 8 | srgb8(face[t].b);
+            face_entry[t] = palette.emplace(key, static_cast<std::uint32_t>(palette.size())).first->second;
+        }
+        if (palette.size() > 16384) {
+            warn_once("vertex colors with more than 16384 different colors were averaged into one color");
+            material.base_color *= sum / static_cast<float>(triangles);
+            return;
+        }
+        const int cells = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(palette.size()))));
+        auto picture = std::make_shared<Image>();
+        picture->width = picture->height = cells * 4;
+        picture->mime_type = "image/png";
+        picture->source = "vertex colors";
+        picture->rgba.assign(static_cast<std::size_t>(picture->width) * static_cast<std::size_t>(picture->height) * 4, 255);
+        for (const auto& [key, entry] : palette) {
+            const int cx = static_cast<int>(entry) % cells, cy = static_cast<int>(entry) / cells;
+            for (int y = 0; y < 4; ++y) {
+                for (int x = 0; x < 4; ++x) {
+                    std::uint8_t* px = &picture->rgba[(static_cast<std::size_t>(cy * 4 + y) * static_cast<std::size_t>(picture->width) +
+                                                       static_cast<std::size_t>(cx * 4 + x)) * 4];
+                    px[0] = static_cast<std::uint8_t>(key >> 16);
+                    px[1] = static_cast<std::uint8_t>(key >> 8);
+                    px[2] = static_cast<std::uint8_t>(key);
+                }
+            }
+        }
+        // A vertex shared by faces of different colors is split, one copy per color.
+        Mesh out;
+        std::map<std::uint64_t, std::uint32_t> copies;
+        const float size = static_cast<float>(picture->width);
+        for (std::size_t t = 0; t < triangles; ++t) {
+            const std::uint32_t entry = face_entry[t];
+            const glm::vec2 uv((static_cast<float>(entry % static_cast<std::uint32_t>(cells)) * 4.0f + 2.0f) / size,
+                               (static_cast<float>(entry / static_cast<std::uint32_t>(cells)) * 4.0f + 2.0f) / size);
+            for (int k = 0; k < 3; ++k) {
+                const std::uint32_t v = mesh.indices[3 * t + static_cast<std::size_t>(k)];
+                const auto [it, added] = copies.emplace(std::uint64_t{v} << 32 | entry, static_cast<std::uint32_t>(out.positions.size()));
+                if (added) {
+                    out.positions.push_back(mesh.positions[v]);
+                    out.normals.push_back(mesh.normals[v]);
+                    out.uvs.push_back(uv);
+                }
+                out.indices.push_back(it->second);
+            }
+        }
+        total_vertices_ += out.positions.size() - vertices;
+        if (total_vertices_ > max_vertices_) throw std::invalid_argument("the file has more than " + std::to_string(max_vertices_) + " vertices");
+        mesh = std::move(out);
+        material.image_tint = material.base_color;
+        material.image = std::move(picture);
+        material.image_mapping = ImageMapping::UV;
     }
 
     // A primitive's morph targets as shape keys, named after the mesh's extras.targetNames (the
@@ -1293,11 +1644,22 @@ private:
             clip.tracks.emplace_back(index, std::move(track));
         };
         bool sheared = false;
-        for (const MeshUse& use : meshes_) {
-            if (result_.objects[use.object].skin.weights) continue;  // bent by its bones instead
-            const std::size_t before = clip.tracks.size();
-            key_object(use.object, use.node, SIZE_MAX, !use.shared, [&](float t) { return world_at(use.node, t); });
-            sheared = sheared || (!use.shared && clip.tracks.size() > before);
+        for (const std::vector<MeshUse>* list : {&meshes_, &others_}) {
+            for (const MeshUse& use : *list) {
+                if (result_.objects[use.object].skin.weights) continue;  // bent by its bones instead
+                const std::size_t before = clip.tracks.size();
+                const ImportedObject& object = result_.objects[use.object];
+                const bool rigid = object.type == ObjectType::Light || object.type == ObjectType::Camera;
+                const std::size_t stop = use.parent_object == SIZE_MAX ? SIZE_MAX : placed_.at(use.parent_object).node;
+                key_object(use.object, use.node, stop, !use.shared, [&](float t) {
+                    glm::mat4 m = glm::inverse(object_world_at(use.parent_object, t)) * world_at(use.node, t);
+                    if (rigid) {  // lights and cameras are turned, never scaled
+                        for (int c = 0; c < 3; ++c) m[c] = glm::vec4(glm::normalize(glm::vec3(m[c])), 0.0f);
+                    }
+                    return m;
+                });
+                sheared = sheared || (!use.shared && clip.tracks.size() > before);
+            }
         }
         for (const auto& [joint, index] : bone_object_) {
             const std::size_t node = joint;
@@ -1445,7 +1807,13 @@ private:
         std::size_t node;
         std::size_t skin;    // SIZE_MAX: none
         bool shared;         // false: the node's shear is baked into a copy of the mesh
-        const Primitive* primitive;
+        const Primitive* primitive;    // null for a light, camera or group
+        std::size_t parent_object = SIZE_MAX;
+    };
+    struct Placed {
+        std::size_t node;
+        bool exact;  // false: only its location follows the node
+        std::size_t parent_object;
     };
 
     // glTF is Y-up; Shapeword is Z-up.
@@ -1454,6 +1822,11 @@ private:
     std::map<std::size_t, NodeInfo> nodes_;  // the nodes of the scene, by index
     std::vector<std::size_t> order_;         // the same, parents before children
     std::vector<MeshUse> meshes_;
+    std::vector<MeshUse> others_;                     // lights, cameras and groups
+    std::set<std::size_t> joints_;                    // nodes that are joints of a skin
+    std::map<std::size_t, bool> leads_;               // see leads()
+    std::map<std::size_t, glm::mat4> object_world_;   // object -> where it is at rest
+    std::map<std::size_t, Placed> placed_;            // object -> its node
     std::map<std::size_t, NodeChannels> channels_;    // the animation being read, by node
     std::size_t sampled_keys_ = 0;                    // keys made for all the clips
     std::map<std::size_t, glm::mat4> bone_rest_;      // each joint's rotation at rest

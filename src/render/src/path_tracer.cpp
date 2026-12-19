@@ -272,7 +272,17 @@ const std::array<float, 256>& srgb_table() {
 // Bilinear lookup in an sRGB image, returning linear color. glTF convention: v = 0 is the top row.
 // Bilinear lookup of a picture: colors decoded from sRGB, or with `data` the bytes as they are (0..1),
 // for maps that hold numbers rather than colors.
-glm::vec4 sample_picture(const Image& image, glm::vec2 uv, bool clamp, bool data) {
+// A texel index wrapped into 0..size-1: 0 repeats, 1 clamps to the edge, 2 mirrors every other repeat.
+inline long wrap_texel(long p, long size, int wrap) {
+    if (wrap == 1) return std::clamp(p, 0L, size - 1);
+    if (wrap == 2) {
+        const long m = ((p % (2 * size)) + 2 * size) % (2 * size);
+        return m < size ? m : 2 * size - 1 - m;
+    }
+    return ((p % size) + size) % size;
+}
+
+glm::vec4 sample_picture(const Image& image, glm::vec2 uv, int clamp, bool data) {
     const auto& table = srgb_table();
     const float x = uv.x * static_cast<float>(image.width) - 0.5f;
     const float y = uv.y * static_cast<float>(image.height) - 0.5f;
@@ -280,13 +290,8 @@ glm::vec4 sample_picture(const Image& image, glm::vec2 uv, bool clamp, bool data
     const float fx = std::floor(x), fy = std::floor(y);
     const float tx = x - fx, ty = y - fy;
     const auto texel = [&](long px, long py) {
-        if (clamp) {
-            px = std::clamp(px, 0L, static_cast<long>(image.width) - 1);
-            py = std::clamp(py, 0L, static_cast<long>(image.height) - 1);
-        } else {
-            px = ((px % image.width) + image.width) % image.width;
-            py = ((py % image.height) + image.height) % image.height;
-        }
+        px = wrap_texel(px, image.width, clamp);
+        py = wrap_texel(py, image.height, clamp);
         const std::uint8_t* p = &image.rgba[(static_cast<std::size_t>(py) * static_cast<std::size_t>(image.width) +
                                              static_cast<std::size_t>(px)) * 4];
         if (data) return glm::vec4(p[0], p[1], p[2], p[3]) * (1.0f / 255.0f);
@@ -331,20 +336,15 @@ float mean_luminance(const Image& image) {
     return n > 0 ? static_cast<float>(sum / static_cast<double>(n)) : 0.0f;
 }
 
-glm::vec3 sample_image(const Image& image, glm::vec2 uv, bool clamp) {
+glm::vec3 sample_image(const Image& image, glm::vec2 uv, int clamp) {
     const auto& table = srgb_table();
     const float x = uv.x * static_cast<float>(image.width) - 0.5f;
     const float y = uv.y * static_cast<float>(image.height) - 0.5f;
     const float fx = std::floor(x), fy = std::floor(y);
     const float tx = x - fx, ty = y - fy;
     const auto texel = [&](long px, long py) {
-        if (clamp) {
-            px = std::clamp(px, 0L, static_cast<long>(image.width) - 1);
-            py = std::clamp(py, 0L, static_cast<long>(image.height) - 1);
-        } else {
-            px = ((px % image.width) + image.width) % image.width;
-            py = ((py % image.height) + image.height) % image.height;
-        }
+        px = wrap_texel(px, image.width, clamp);
+        py = wrap_texel(py, image.height, clamp);
         const std::uint8_t* p = &image.rgba[(static_cast<std::size_t>(py) * static_cast<std::size_t>(image.width) +
                                              static_cast<std::size_t>(px)) * 4];
         return glm::vec3(table[p[0]], table[p[1]], table[p[2]]);
@@ -387,6 +387,7 @@ struct SurfaceObject {
     enum class Look { Plain, Pattern, Image } look = Look::Plain;
     bool swap_xy = false;
     ImageMapping mapping = ImageMapping::Tile;
+    int wrap = 0;  // see wrap_texel
     Bounds sized_bounds;
     bool textured = false;   // an image or a map is laid on it: texture coordinates are needed
     float aspect = 1.0f;     // height / width of the first picture, for tile and fit
@@ -584,6 +585,7 @@ private:
             if (m.image || m.has_maps()) {
                 s.textured = true;
                 s.mapping = m.image_mapping == ImageMapping::UV && mesh->uvs.size() != mesh->positions.size() ? ImageMapping::Fit : m.image_mapping;
+                s.wrap = s.mapping == ImageMapping::Fit ? 1 : s.mapping == ImageMapping::UV ? static_cast<int>(m.image_wrap) : 0;
                 const Image* first = m.first_picture();
                 s.aspect = static_cast<float>(first->height) / static_cast<float>(std::max(first->width, 1));
                 if (m.normal_map && s.mapping == ImageMapping::UV) {
@@ -1418,7 +1420,7 @@ private:
             }
         }
         glm::vec2 uv(0.0f);
-        const bool clamp = so.mapping == ImageMapping::Fit;
+        const int clamp = so.wrap;
         if (so.textured) {
             uv = so.mapping == ImageMapping::UV ? mesh.uvs[i0] * w + mesh.uvs[i1] * hit.u + mesh.uvs[i2] * hit.v
                                                 : ops::image_uv(sized, face, so.mapping, std::max(m.image_scale, 0.001f), so.aspect, so.sized_bounds);
@@ -1518,7 +1520,7 @@ private:
         if (!(length > 1e-12f)) return ns;
         tangent /= length;
         const glm::vec3 bitangent = glm::cross(ns, tangent) * sign;
-        const glm::vec4 texel = sample_picture(*m.normal_map, uv, so.mapping == ImageMapping::Fit, true);
+        const glm::vec4 texel = sample_picture(*m.normal_map, uv, so.wrap, true);
         glm::vec3 local(texel.r * 2.0f - 1.0f, texel.g * 2.0f - 1.0f, texel.b * 2.0f - 1.0f);
         local.x *= m.normal_strength;
         local.y *= m.normal_strength;
@@ -1544,7 +1546,7 @@ private:
         const SurfaceObject& so = objects_[instance];
         const Material& m = so.object->material;
         if (!m.emission_map || m.emission_map->width <= 0) return so.emission;
-        return so.emission * glm::vec3(sample_picture(*m.emission_map, texture_uv(so, triangle, u, v), so.mapping == ImageMapping::Fit, false));
+        return so.emission * glm::vec3(sample_picture(*m.emission_map, texture_uv(so, triangle, u, v), so.wrap, false));
     }
 
     // How much of a see-through surface is there at a point: its image's alpha times its opacity.
@@ -1552,7 +1554,7 @@ private:
         const Material& m = so.object->material;
         float alpha = std::clamp(m.opacity, 0.0f, 1.0f);
         if (m.image && m.image->width > 0 && so.textured) {
-            alpha *= sample_picture(*m.image, texture_uv(so, triangle, u, v), so.mapping == ImageMapping::Fit, true).a;
+            alpha *= sample_picture(*m.image, texture_uv(so, triangle, u, v), so.wrap, true).a;
         }
         return alpha;
     }

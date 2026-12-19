@@ -26,6 +26,7 @@ struct InputState {
     bool camera_toggled = false;
     bool play_toggled = false;
     bool switch_requested = false;
+    bool shading_cycled = false;
 };
 
 class GlfwSession {
@@ -81,6 +82,8 @@ void on_key(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mod
         input_of(window).play_toggled = true;
     } else if (key == GLFW_KEY_TAB) {
         input_of(window).switch_requested = true;
+    } else if (key == GLFW_KEY_Z) {
+        input_of(window).shading_cycled = true;
     }
 }
 
@@ -93,7 +96,7 @@ float aspect_of(int width, int height) {
 }
 
 detail::RenderView orbit_view(const detail::OrbitCamera& camera, float aspect) {
-    return {camera.view(), camera.projection(aspect), camera.eye()};
+    return {camera.view(), camera.projection(aspect), camera.eye(), camera.distance};
 }
 
 // The view through a scene camera; its scale is ignored.
@@ -239,6 +242,7 @@ struct Viewer::Impl {
     bool follow_scene = true;  // reframe automatically until the user moves the camera
     bool through_camera = false;  // looking through the scene's active camera (C)
     Bounds last_bounds;
+    detail::Shading shading = detail::Shading::Solid;  // Z: solid, wireframe, x-ray
     bool playing = false;       // looping the scene's animation (Space)
     double play_started = 0.0;  // glfwGetTime() when playback last started at time 0
 };
@@ -344,12 +348,17 @@ void Viewer::update(const Scene& scene) {
     }
     const Scene& shown = posed_scene ? *posed_scene : scene;
 
+    if (std::exchange(m.input.shading_cycled, false)) {
+        m.shading = m.shading == detail::Shading::Solid       ? detail::Shading::Wireframe
+                    : m.shading == detail::Shading::Wireframe ? detail::Shading::XRay
+                                                              : detail::Shading::Solid;
+    }
     const Object* camera = m.through_camera ? shown.active_camera() : nullptr;
     m.through_camera = camera != nullptr;
     if (camera != nullptr) {
-        m.renderer->draw(shown, camera_view(shown, *camera, aspect), fb_width, fb_height, {.grid = false, .helpers = false});
+        m.renderer->draw(shown, camera_view(shown, *camera, aspect), fb_width, fb_height, {.grid = false, .helpers = false, .shading = m.shading});
     } else {
-        m.renderer->draw(shown, orbit_view(m.camera, aspect), fb_width, fb_height);
+        m.renderer->draw(shown, orbit_view(m.camera, aspect), fb_width, fb_height, {.shading = m.shading});
     }
     glfwSwapBuffers(w);
 }
@@ -368,13 +377,16 @@ std::vector<std::uint8_t> Viewer::capture_rgb(const Scene& rest_scene, const Cap
     const int height = std::clamp(options.height, 64, 2048);
 
     OffscreenTarget target(width, height);
+    const detail::Shading shading = options.shading == ViewShading::Wireframe ? detail::Shading::Wireframe
+                                    : options.shading == ViewShading::XRay    ? detail::Shading::XRay
+                                                                              : detail::Shading::Solid;
     const Object* scene_camera = options.camera ? scene.find(*options.camera) : nullptr;
     if (options.camera && (scene_camera == nullptr || scene_camera->type != ObjectType::Camera)) {
         throw std::invalid_argument("the capture camera is not a camera in this scene");
     }
     if (scene_camera != nullptr) {
         m.renderer->draw(scene, camera_view(scene, *scene_camera, aspect_of(width, height)), width, height,
-                         {.grid = false, .helpers = false});
+                         {.grid = false, .helpers = false, .shading = shading});
     } else {
         detail::OrbitCamera camera = m.camera;
         if (options.view != ViewPreset::Current || !m.options.visible || options.focus) {
@@ -382,7 +394,7 @@ std::vector<std::uint8_t> Viewer::capture_rgb(const Scene& rest_scene, const Cap
             camera.set_direction(options.view);
             camera.frame(options.focus ? *options.focus : scene.world_bounds(), aspect_of(width, height));
         }
-        m.renderer->draw(scene, orbit_view(camera, aspect_of(width, height)), width, height);
+        m.renderer->draw(scene, orbit_view(camera, aspect_of(width, height)), width, height, {.shading = shading});
     }
     return target.read_rgb();
 }

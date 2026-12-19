@@ -19,11 +19,17 @@ struct RenderView {
     glm::mat4 view{1.0f};
     glm::mat4 projection{1.0f};
     glm::vec3 eye{0.0f};
+    float focus = 0.0f;  // how far away what the view looks at is (0: unknown), for the near sun shadow
 };
+
+enum class Shading { Solid, Wireframe, XRay };
 
 struct RenderOptions {
     bool grid = true;     // the ground grid
     bool helpers = true;  // line markers showing where lights and cameras are
+    // Wireframe: only the edges, those in front strong and those behind faint. X-ray: the surfaces
+    // see-through with every edge over them, so what is inside or behind shows.
+    Shading shading = Shading::Solid;
 };
 
 // Draws a scene with its environment lighting, lamps, sun shadows, pattern textures and a ground grid.
@@ -46,6 +52,9 @@ private:
         gl::GLuint index_buffer = 0;
         gl::GLuint uv_buffer = 0;
         gl::GLsizei index_count = 0;
+        gl::GLuint edge_vao = 0;     // the edges as lines, made when first drawn as a wireframe
+        gl::GLuint edge_buffer = 0;
+        gl::GLsizei edge_count = -1;  // -1: not made yet
     };
     struct CacheEntry {
         std::shared_ptr<const Mesh> mesh;  // keeps the key's address valid
@@ -67,14 +76,43 @@ private:
         glm::vec3 center{0.0f};
         float radius = 0.0f;
         bool enabled = false;
+        // The near cascade, over the part of the scene the view looks at closely.
+        glm::mat4 near_view_proj{1.0f};
+        glm::vec3 near_center{0.0f};
+        float near_radius = 0.0f;
+        float near_depth = 1.0f;  // meters from its near plane to its far one
+        bool near_enabled = false;
     };
 
     const GpuMesh& gpu_mesh_for(const std::shared_ptr<const Mesh>& mesh);
+    const GpuMesh& wire_mesh_for(const std::shared_ptr<const Mesh>& mesh);  // with its edges
+    void draw_wires(const Scene& scene, const glm::mat4& view_proj, const RenderOptions& options);
     gl::GLuint texture_for(const Material& material);
     gl::GLuint texture_for(const std::shared_ptr<const Image>& image);
     gl::GLuint map_texture_for(const std::shared_ptr<const Image>& image);  // numbers, not colors: no sRGB
-    SunShadow fit_light(const Scene& scene) const;
+    // Lamps that cast shadows: up to kShadowLamps of the lamps the shader lights with, each with six
+    // views (a cube around it) in one atlas of tiles: a row per lamp, a column per side.
+    static constexpr int kShadowLamps = 4;
+    static constexpr int kLampTile = 512;
+    struct LampShadows {
+        int slot[8] = {-1, -1, -1, -1, -1, -1, -1, -1};  // by light index: its row in the atlas, or -1
+        glm::mat4 faces[kShadowLamps * 6];
+        float far[kShadowLamps] = {};
+        bool drawn[kShadowLamps * 6] = {};
+        int count = 0;
+    };
+    SunShadow fit_light(const Scene& scene, const RenderView& view) const;
     void draw_shadow_map(const Scene& scene, const SunShadow& light);
+    void draw_casters(const Scene& scene, const glm::mat4& view_proj, bool for_lamps);
+    LampShadows plan_lamp_shadows(const Scene& scene) const;
+    void draw_lamp_shadows(const Scene& scene, const LampShadows& lamps);
+    void build_lamp_target();
+    void build_depth_target(gl::GLuint& framebuffer, gl::GLuint& texture);
+    // Screen-space ambient occlusion: the view's depth, how much of the open sky around each
+    // pixel nearby surfaces hide, and that softened. The fill light is dimmed by it.
+    bool draw_ambient_occlusion(const Scene& scene, const RenderView& view, int width, int height);
+    void build_ao_targets(int width, int height);
+    void release_ao_targets();
     void draw_ground_shadow(const glm::mat4& view_proj, const SunShadow& light);
     void build_shadow_target();
     void build_catcher();
@@ -177,6 +215,37 @@ private:
     gl::GLint shadow_bounds_size_ = -1;
     gl::GLuint shadow_framebuffer_ = 0;
     gl::GLuint shadow_texture_ = 0;
+    gl::GLuint ao_program_ = 0;
+    gl::GLuint blur_program_ = 0;
+    gl::GLint ao_inverse_projection_ = -1;
+    gl::GLint ao_projection_ = -1;
+    gl::GLint ao_texel_ = -1;
+    gl::GLint ao_radius_ = -1;
+    gl::GLint ao_depth_ = -1;
+    gl::GLint blur_texel_ = -1;
+    gl::GLint blur_source_ = -1;
+    gl::GLint mesh_ao_ = -1;
+    gl::GLint mesh_use_ao_ = -1;
+    gl::GLint mesh_screen_texel_ = -1;
+    int ao_width_ = 0;
+    int ao_height_ = 0;
+    gl::GLuint ao_depth_framebuffer_ = 0;
+    gl::GLuint ao_depth_texture_ = 0;
+    gl::GLuint ao_framebuffer_[2] = {0, 0};  // the raw occlusion, then the softened one
+    gl::GLuint ao_texture_[2] = {0, 0};
+    gl::GLuint near_framebuffer_ = 0;
+    gl::GLuint near_texture_ = 0;
+    gl::GLint mesh_near_shadow_map_ = -1;
+    gl::GLint mesh_use_near_ = -1;
+    gl::GLint mesh_near_view_proj_ = -1;
+    gl::GLint mesh_near_offset_ = -1;
+    gl::GLint mesh_near_bias_ = -1;
+    gl::GLuint lamp_framebuffer_ = 0;
+    gl::GLuint lamp_texture_ = 0;
+    gl::GLint mesh_lamp_shadows_ = -1;
+    gl::GLint mesh_lamp_slot_ = -1;
+    gl::GLint mesh_lamp_faces_ = -1;
+    gl::GLint mesh_lamp_texel_ = -1;
     static constexpr int kShadowSize = 2048;
 
     gl::GLuint catcher_program_ = 0;
@@ -193,6 +262,11 @@ private:
     gl::GLuint line_program_ = 0;
     gl::GLint line_view_proj_ = -1;
     gl::GLint line_depth_push_ = -1;
+    gl::GLuint wire_program_ = 0;
+    gl::GLint wire_model_ = -1;
+    gl::GLint wire_view_proj_ = -1;
+    gl::GLint wire_color_ = -1;
+    gl::GLint wire_depth_push_ = -1;
     gl::GLuint grid_vao_ = 0;
     gl::GLuint grid_buffer_ = 0;
     gl::GLsizei grid_vertex_count_ = 0;

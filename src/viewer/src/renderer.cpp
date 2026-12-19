@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <glm/exponential.hpp>
@@ -14,6 +17,7 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/matrix.hpp>
 #include <glm/trigonometric.hpp>
+#include <glm/vector_relational.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 
@@ -90,6 +94,14 @@ uniform int u_use_shadow;
 uniform mat4 u_light_view_proj;
 uniform float u_shadow_texel;   // one shadow-map texel, in shadow-map coordinates
 uniform float u_normal_offset;  // one shadow-map texel, in meters
+uniform sampler2DShadow u_near_shadow_map;  // the near cascade, when the view looks closely at a small part
+uniform int u_use_near;
+uniform mat4 u_near_view_proj;
+uniform float u_near_offset;    // one of its texels, in meters
+uniform float u_near_bias;      // its depth bias, as a share of its depth
+uniform sampler2D u_ao;         // screen-space ambient occlusion, per pixel of the picture
+uniform int u_use_ao;
+uniform vec2 u_screen_texel;
 uniform vec3 u_eye;
 uniform float u_roughness;
 uniform float u_metallic;
@@ -104,6 +116,10 @@ uniform vec3 u_light_position[kMaxLights];
 uniform vec3 u_light_radiance[kMaxLights];   // at 1 m
 uniform vec3 u_light_direction[kMaxLights];  // spot axis
 uniform vec2 u_light_cone[kMaxLights];       // cosines of the outer and inner cone angles
+uniform sampler2DShadow u_lamp_shadows;     // the lamps' shadow atlas: a row of six cube sides per lamp
+uniform int u_lamp_slot[kMaxLights];        // the lamp's row, or -1 when it casts no shadow
+uniform mat4 u_lamp_faces[24];              // row * 6 + side: world to that side's view
+uniform float u_lamp_texel;                 // one texel of a side, in that side's 0..1 coordinates
 uniform int u_sky_mode;         // 0 the studio, 1 a panorama (daylight sky or picture)
 uniform sampler2D u_sky;        // the panorama, linear, with mipmaps
 uniform sampler2D u_sky_light;  // the light a matte surface facing each way receives from it
@@ -260,6 +276,20 @@ vec3 mapped(vec3 n, vec2 uv) {
 // 1 = in sunlight, 0 = in shadow, softened by sampling a 4 x 4 neighbourhood.
 float sunlit(vec3 n) {
     if (u_use_shadow == 0) return 1.0;
+    if (u_use_near != 0) {
+        vec4 c = u_near_view_proj * vec4(v_world + n * u_near_offset * 1.5, 1.0);
+        vec3 q = c.xyz / c.w * 0.5 + 0.5;
+        float edge = 3.0 * u_shadow_texel;
+        if (q.x > edge && q.x < 1.0 - edge && q.y > edge && q.y < 1.0 - edge && q.z <= 1.0) {
+            float sum = 0.0;
+            for (int x = -2; x < 2; ++x) {
+                for (int y = -2; y < 2; ++y) {
+                    sum += texture(u_near_shadow_map, vec3(q.xy + (vec2(x, y) + 0.5) * u_shadow_texel, q.z - u_near_bias));
+                }
+            }
+            return sum / 16.0;
+        }
+    }
     vec4 l = u_light_view_proj * vec4(v_world + n * u_normal_offset * 1.5, 1.0);
     vec3 p = l.xyz / l.w * 0.5 + 0.5;
     if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
@@ -270,6 +300,30 @@ float sunlit(vec3 n) {
         }
     }
     return sum / 16.0;
+}
+
+)"  // split: MSVC limits one string literal to 16 KB
+R"(
+// 1 = lit by lamp i, 0 = something is between: the cube side the point is seen from, 2 x 2 samples.
+float lamp_lit(int i, vec3 n) {
+    int slot = u_lamp_slot[i];
+    if (slot < 0) return 1.0;
+    vec3 d = v_world - u_light_position[i];
+    vec3 a = abs(d);
+    int side = a.x >= a.y && a.x >= a.z ? (d.x > 0.0 ? 0 : 1) : a.y >= a.z ? (d.y > 0.0 ? 2 : 3) : (d.z > 0.0 ? 4 : 5);
+    float texel_size = 2.0 * max(max(a.x, a.y), a.z) * u_lamp_texel;  // a texel's width in meters there
+    vec4 c = u_lamp_faces[slot * 6 + side] * vec4(v_world + n * texel_size * 1.5, 1.0);
+    vec3 p = c.xyz / c.w * 0.5 + 0.5;
+    if (p.z > 1.0) return 1.0;
+    vec2 tile = vec2(float(side), float(slot));
+    float sum = 0.0;
+    for (int x = 0; x < 2; ++x) {
+        for (int y = 0; y < 2; ++y) {
+            vec2 q = clamp(p.xy + (vec2(x, y) - 0.5) * u_lamp_texel, 0.5 * u_lamp_texel, 1.0 - 0.5 * u_lamp_texel);
+            sum += texture(u_lamp_shadows, vec3((tile + q) / vec2(6.0, 4.0), p.z - 0.0002));
+        }
+    }
+    return sum * 0.25;
 }
 
 void main() {
@@ -289,6 +343,10 @@ void main() {
     float metallic = u_metallic;
     if (u_has_metallic_map != 0) metallic *= texture(u_metallic_map, uv).b;
     float occlusion = u_has_occlusion_map != 0 ? mix(1.0, texture(u_occlusion_map, uv).r, u_occlusion_strength) : 1.0;
+    // Creases and contacts the screen shows (glass, see-through surfaces and volumes are not in it).
+    if (u_use_ao != 0 && u_transmission < 0.5 && u_alpha_mode != 2 && u_volume <= 0.0) {
+        occlusion *= texture(u_ao, gl_FragCoord.xy * u_screen_texel).r;
+    }
     vec3 emission = u_emission;
     if (u_has_emission_map != 0) emission *= texture(u_emission_map, uv).rgb;
     vec3 to_eye = normalize(u_eye - v_world);
@@ -317,6 +375,7 @@ void main() {
         float cone = u_light_cone[i].x < -2.5 ? 4.0 * max(dot(-l, u_light_direction[i]), 0.0)
                                               : smoothstep(u_light_cone[i].x, u_light_cone[i].y, dot(-l, u_light_direction[i]));
         vec3 light = u_light_radiance[i] * (cone * max(dot(n, l), 0.0) / distance2);
+        if (u_lamp_slot[i] >= 0 && dot(light, light) > 0.0) light *= lamp_lit(i, n);
         direct += light;
         highlights += light * pow(max(dot(n, normalize(l + to_eye)), 0.0), shininess);
         scattered += u_light_radiance[i] * (cone / distance2);
@@ -469,6 +528,103 @@ void main() {
 }
 )";
 
+// Mesh edges for the wireframe and x-ray views: one flat color, pulled a little toward the eye so
+// edges lying on a surface are not hidden by it.
+constexpr const char* kWireVertexShader = R"(#version 330 core
+layout(location = 0) in vec3 a_position;
+uniform mat4 u_model;
+uniform mat4 u_view_proj;
+uniform float u_depth_push;
+void main() {
+    gl_Position = u_view_proj * u_model * vec4(a_position, 1.0);
+    gl_Position.z -= u_depth_push * gl_Position.w;
+}
+)";
+
+constexpr const char* kWireFragmentShader = R"(#version 330 core
+uniform vec3 u_color;
+out vec4 frag_color;
+void main() {
+    frag_color = vec4(u_color, 1.0);
+}
+)";
+
+// The edges to draw of a mesh, as pairs of vertex indices. Vertices split for normals or texture
+// seams are joined by position, and the diagonal splitting each quad into two triangles is left out
+// (the longest side of both, between faces turned less than 15 degrees), as Blender shows quads.
+std::vector<std::uint32_t> wire_edges(const Mesh& mesh) {
+    const std::size_t n = mesh.positions.size();
+    std::vector<std::uint32_t> weld(n);
+    {
+        struct Key {
+            std::uint32_t x, y, z;
+            bool operator==(const Key&) const = default;
+        };
+        struct Hash {
+            std::size_t operator()(const Key& k) const {
+                return (std::size_t{k.x} * 73856093u) ^ (std::size_t{k.y} * 19349663u) ^ (std::size_t{k.z} * 83492791u);
+            }
+        };
+        std::unordered_map<Key, std::uint32_t, Hash> first;
+        first.reserve(n);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const glm::vec3 p = mesh.positions[i] + glm::vec3(0.0f);  // -0 and 0 alike
+            Key k{};
+            std::memcpy(&k.x, &p.x, 4);
+            std::memcpy(&k.y, &p.y, 4);
+            std::memcpy(&k.z, &p.z, 4);
+            weld[i] = first.emplace(k, i).first->second;
+        }
+    }
+    struct Edge {
+        std::uint32_t a, b, t0, t1;
+        int count;
+    };
+    const std::size_t triangles = mesh.indices.size() / 3;
+    std::unordered_map<std::uint64_t, std::uint32_t> lookup;
+    lookup.reserve(triangles * 2);
+    std::vector<Edge> edges;
+    edges.reserve(triangles * 3 / 2 + 1);
+    std::vector<glm::vec3> normals(triangles);
+    std::vector<float> longest(triangles, 0.0f);
+    for (std::size_t t = 0; t < triangles; ++t) {
+        const std::uint32_t* v = &mesh.indices[3 * t];
+        if (v[0] >= n || v[1] >= n || v[2] >= n) continue;
+        const glm::vec3 &p0 = mesh.positions[v[0]], &p1 = mesh.positions[v[1]], &p2 = mesh.positions[v[2]];
+        const glm::vec3 c = glm::cross(p1 - p0, p2 - p0);
+        normals[t] = glm::length(c) > 0.0f ? glm::normalize(c) : glm::vec3(0.0f);
+        longest[t] = std::max({glm::dot(p1 - p0, p1 - p0), glm::dot(p2 - p1, p2 - p1), glm::dot(p0 - p2, p0 - p2)});
+        for (int k = 0; k < 3; ++k) {
+            const std::uint32_t ia = v[k], ib = v[(k + 1) % 3];
+            const std::uint32_t wa = weld[ia], wb = weld[ib];
+            if (wa == wb) continue;
+            const std::uint64_t key = (std::uint64_t{std::min(wa, wb)} << 32) | std::max(wa, wb);
+            const auto [it, added] = lookup.emplace(key, static_cast<std::uint32_t>(edges.size()));
+            if (added) {
+                edges.push_back({ia, ib, static_cast<std::uint32_t>(t), UINT32_MAX, 1});
+            } else if (++edges[it->second].count == 2) {
+                edges[it->second].t1 = static_cast<std::uint32_t>(t);
+            }
+        }
+    }
+    std::vector<char> paired(triangles, 0);
+    std::vector<std::uint32_t> out;
+    out.reserve(edges.size() * 2);
+    for (const Edge& e : edges) {
+        if (e.count == 2 && !paired[e.t0] && !paired[e.t1]) {
+            const glm::vec3 d = mesh.positions[e.b] - mesh.positions[e.a];
+            const float length = glm::dot(d, d);
+            if (length >= 0.999f * longest[e.t0] && length >= 0.999f * longest[e.t1] && glm::dot(normals[e.t0], normals[e.t1]) > 0.966f) {
+                paired[e.t0] = paired[e.t1] = 1;
+                continue;
+            }
+        }
+        out.push_back(e.a);
+        out.push_back(e.b);
+    }
+    return out;
+}
+
 // The surroundings behind everything: one triangle covering the screen, looking up each pixel's
 // direction in the panorama (or the studio, as shapeword::studio_sky).
 constexpr const char* kSkyVertexShader = R"(#version 330 core
@@ -477,6 +633,63 @@ void main() {
     vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
     v_ndc = p;
     gl_Position = vec4(p, 0.0, 1.0);
+}
+)";
+
+// Ambient occlusion from the view's depth (after McGuire's "Alchemy" estimator): points around each
+// pixel, on a spiral turned by a per-pixel noise, that rise above its surface hide the sky.
+constexpr const char* kAoFragmentShader = R"(#version 330 core
+in vec2 v_ndc;
+uniform sampler2D u_depth;
+uniform mat4 u_inverse_projection;
+uniform mat4 u_projection;
+uniform vec2 u_texel;
+uniform float u_radius;  // meters
+out vec4 frag_color;
+vec3 view_position(vec2 uv) {
+    float d = texture(u_depth, uv).r;
+    vec4 p = u_inverse_projection * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    return p.xyz / p.w;
+}
+void main() {
+    vec2 uv = v_ndc * 0.5 + 0.5;
+    if (texture(u_depth, uv).r >= 1.0) {
+        frag_color = vec4(1.0);
+        return;
+    }
+    vec3 p = view_position(uv);
+    vec3 n = normalize(cross(dFdx(p), dFdy(p)));
+    float pixels = clamp(u_radius * u_projection[1][1] / max(-p.z, 1e-4) * 0.5 / u_texel.y, 3.0, 64.0);
+    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    const int kSamples = 12;
+    float sum = 0.0;
+    for (int i = 0; i < kSamples; ++i) {
+        float t = (float(i) + 0.5) / float(kSamples);
+        float angle = (7.0 * t + noise) * 6.2831853;
+        vec3 q = view_position(uv + vec2(cos(angle), sin(angle)) * (t * pixels) * u_texel);
+        vec3 v = q - p;
+        float vv = dot(v, v);
+        float falloff = max(0.0, 1.0 - vv / (u_radius * u_radius));
+        sum += max(0.0, dot(v, n) - 0.002 * -p.z) / (vv + 1e-3 * u_radius * u_radius) * falloff;
+    }
+    float ao = clamp(1.0 - 1.5 * sum / float(kSamples), 0.0, 1.0);
+    frag_color = vec4(vec3(ao), 1.0);
+}
+)";
+
+// A 4 x 4 average, which takes out the noise the turned spirals leave.
+constexpr const char* kBlurFragmentShader = R"(#version 330 core
+in vec2 v_ndc;
+uniform sampler2D u_source;
+uniform vec2 u_texel;
+out vec4 frag_color;
+void main() {
+    vec2 uv = v_ndc * 0.5 + 0.5;
+    float sum = 0.0;
+    for (int x = -2; x < 2; ++x) {
+        for (int y = -2; y < 2; ++y) sum += texture(u_source, uv + (vec2(x, y) + 0.5) * u_texel).r;
+    }
+    frag_color = vec4(vec3(sum / 16.0), 1.0);
 }
 )";
 
@@ -667,12 +880,33 @@ Renderer::Renderer() {
         mesh_light_radiance_ = gl::GetUniformLocation(mesh_program_, "u_light_radiance");
         mesh_light_direction_ = gl::GetUniformLocation(mesh_program_, "u_light_direction");
         mesh_light_cone_ = gl::GetUniformLocation(mesh_program_, "u_light_cone");
+        mesh_lamp_shadows_ = gl::GetUniformLocation(mesh_program_, "u_lamp_shadows");
+        mesh_near_shadow_map_ = gl::GetUniformLocation(mesh_program_, "u_near_shadow_map");
+        mesh_use_near_ = gl::GetUniformLocation(mesh_program_, "u_use_near");
+        mesh_near_view_proj_ = gl::GetUniformLocation(mesh_program_, "u_near_view_proj");
+        mesh_near_offset_ = gl::GetUniformLocation(mesh_program_, "u_near_offset");
+        mesh_near_bias_ = gl::GetUniformLocation(mesh_program_, "u_near_bias");
+        mesh_lamp_slot_ = gl::GetUniformLocation(mesh_program_, "u_lamp_slot");
+        mesh_lamp_faces_ = gl::GetUniformLocation(mesh_program_, "u_lamp_faces");
+        mesh_lamp_texel_ = gl::GetUniformLocation(mesh_program_, "u_lamp_texel");
         mesh_sky_mode_ = gl::GetUniformLocation(mesh_program_, "u_sky_mode");
         mesh_sky_ = gl::GetUniformLocation(mesh_program_, "u_sky");
         mesh_sky_light_ = gl::GetUniformLocation(mesh_program_, "u_sky_light");
         mesh_sky_lod_ = gl::GetUniformLocation(mesh_program_, "u_sky_lod");
         mesh_sky_rotation_ = gl::GetUniformLocation(mesh_program_, "u_sky_rotation");
 
+        ao_program_ = link_program(kSkyVertexShader, kAoFragmentShader);
+        ao_inverse_projection_ = gl::GetUniformLocation(ao_program_, "u_inverse_projection");
+        ao_projection_ = gl::GetUniformLocation(ao_program_, "u_projection");
+        ao_texel_ = gl::GetUniformLocation(ao_program_, "u_texel");
+        ao_radius_ = gl::GetUniformLocation(ao_program_, "u_radius");
+        ao_depth_ = gl::GetUniformLocation(ao_program_, "u_depth");
+        blur_program_ = link_program(kSkyVertexShader, kBlurFragmentShader);
+        blur_texel_ = gl::GetUniformLocation(blur_program_, "u_texel");
+        blur_source_ = gl::GetUniformLocation(blur_program_, "u_source");
+        mesh_ao_ = gl::GetUniformLocation(mesh_program_, "u_ao");
+        mesh_use_ao_ = gl::GetUniformLocation(mesh_program_, "u_use_ao");
+        mesh_screen_texel_ = gl::GetUniformLocation(mesh_program_, "u_screen_texel");
         sky_program_ = link_program(kSkyVertexShader, kSkyFragmentShader);
         sky_inverse_view_proj_ = gl::GetUniformLocation(sky_program_, "u_inverse_view_proj");
         sky_mode_ = gl::GetUniformLocation(sky_program_, "u_sky_mode");
@@ -710,6 +944,12 @@ Renderer::Renderer() {
         line_view_proj_ = gl::GetUniformLocation(line_program_, "u_view_proj");
         line_depth_push_ = gl::GetUniformLocation(line_program_, "u_depth_push");
 
+        wire_program_ = link_program(kWireVertexShader, kWireFragmentShader);
+        wire_model_ = gl::GetUniformLocation(wire_program_, "u_model");
+        wire_view_proj_ = gl::GetUniformLocation(wire_program_, "u_view_proj");
+        wire_color_ = gl::GetUniformLocation(wire_program_, "u_color");
+        wire_depth_push_ = gl::GetUniformLocation(wire_program_, "u_depth_push");
+
         build_grid();
         gl::GenVertexArrays(1, &helper_vao_);
         gl::BindVertexArray(helper_vao_);
@@ -722,6 +962,7 @@ Renderer::Renderer() {
         gl::VertexAttribPointer(1, 3, gl::FLOAT, 0, stride, reinterpret_cast<const void*>(sizeof(glm::vec3)));
         gl::BindVertexArray(0);
         build_shadow_target();
+        build_lamp_target();
         build_catcher();
     } catch (...) {
         release();
@@ -757,6 +998,27 @@ void Renderer::release() {
     if (shadow_texture_ != 0) {
         gl::DeleteTextures(1, &shadow_texture_);
         shadow_texture_ = 0;
+    }
+    release_ao_targets();
+    for (gl::GLuint* program : {&ao_program_, &blur_program_}) {
+        if (*program != 0) gl::DeleteProgram(*program);
+        *program = 0;
+    }
+    if (near_framebuffer_ != 0) {
+        gl::DeleteFramebuffers(1, &near_framebuffer_);
+        near_framebuffer_ = 0;
+    }
+    if (near_texture_ != 0) {
+        gl::DeleteTextures(1, &near_texture_);
+        near_texture_ = 0;
+    }
+    if (lamp_framebuffer_ != 0) {
+        gl::DeleteFramebuffers(1, &lamp_framebuffer_);
+        lamp_framebuffer_ = 0;
+    }
+    if (lamp_texture_ != 0) {
+        gl::DeleteTextures(1, &lamp_texture_);
+        lamp_texture_ = 0;
     }
     if (catcher_buffer_ != 0) {
         gl::DeleteBuffers(1, &catcher_buffer_);
@@ -798,6 +1060,10 @@ void Renderer::release() {
     if (line_program_ != 0) {
         gl::DeleteProgram(line_program_);
         line_program_ = 0;
+    }
+    if (wire_program_ != 0) {
+        gl::DeleteProgram(wire_program_);
+        wire_program_ = 0;
     }
     if (mesh_program_ != 0) {
         gl::DeleteProgram(mesh_program_);
@@ -874,9 +1140,10 @@ Renderer::GpuMesh Renderer::upload(const Mesh& mesh) {
 }
 
 void Renderer::destroy(GpuMesh& gpu) {
-    const gl::GLuint buffers[] = {gpu.position_buffer, gpu.normal_buffer, gpu.index_buffer, gpu.uv_buffer};
-    gl::DeleteBuffers(4, buffers);
+    const gl::GLuint buffers[] = {gpu.position_buffer, gpu.normal_buffer, gpu.index_buffer, gpu.uv_buffer, gpu.edge_buffer};
+    gl::DeleteBuffers(5, buffers);
     gl::DeleteVertexArrays(1, &gpu.vao);
+    if (gpu.edge_vao != 0) gl::DeleteVertexArrays(1, &gpu.edge_vao);
     gpu = {};
 }
 
@@ -889,9 +1156,79 @@ const Renderer::GpuMesh& Renderer::gpu_mesh_for(const std::shared_ptr<const Mesh
     return it->second.gpu;
 }
 
+const Renderer::GpuMesh& Renderer::wire_mesh_for(const std::shared_ptr<const Mesh>& mesh) {
+    gpu_mesh_for(mesh);
+    GpuMesh& gpu = cache_.at(mesh.get()).gpu;
+    if (gpu.edge_count < 0) {
+        const std::vector<std::uint32_t> edges = wire_edges(*mesh);
+        gl::GenVertexArrays(1, &gpu.edge_vao);
+        gl::BindVertexArray(gpu.edge_vao);
+        gl::BindBuffer(gl::ARRAY_BUFFER, gpu.position_buffer);
+        gl::EnableVertexAttribArray(0);
+        gl::VertexAttribPointer(0, 3, gl::FLOAT, 0, static_cast<gl::GLsizei>(sizeof(glm::vec3)), nullptr);
+        gl::GenBuffers(1, &gpu.edge_buffer);
+        gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, gpu.edge_buffer);
+        gl::BufferData(gl::ELEMENT_ARRAY_BUFFER, byte_size(edges), edges.data(), gl::STATIC_DRAW);
+        gpu.edge_count = static_cast<gl::GLsizei>(edges.size());
+        gl::BindVertexArray(0);
+    }
+    return gpu;
+}
+
+void Renderer::draw_wires(const Scene& scene, const glm::mat4& view_proj, const RenderOptions& options) {
+    // Dark edges over a light background, light ones over a dark one, a little of each object's color.
+    const glm::vec3 bg = scene.environment().background;
+    const bool light_background = 0.2126f * bg.r + 0.7152f * bg.g + 0.0722f * bg.b > 0.18f;
+    const glm::vec3 ink = light_background ? glm::vec3(0.05f) : glm::vec3(0.92f);
+    gl::UseProgram(wire_program_);
+    gl::UniformMatrix4fv(wire_view_proj_, 1, 0, glm::value_ptr(view_proj));
+    gl::Enable(gl::BLEND);
+    gl::BlendFunc(gl::CONSTANT_ALPHA, gl::ONE_MINUS_CONSTANT_ALPHA);
+    gl::DepthMask(0);
+    const auto pass = [&](float alpha) {
+        gl::BlendColor(0.0f, 0.0f, 0.0f, alpha);
+        for (const Object& object : scene.objects()) {
+            const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
+            if (!object.visible || !mesh || mesh->indices.empty()) continue;
+            const GpuMesh& gpu = wire_mesh_for(mesh);
+            if (gpu.edge_count == 0) continue;
+            const glm::mat4 model = scene.world_matrix(object);
+            const glm::vec3 tint = glm::pow(glm::clamp(object.material.base_color, 0.0f, 1.0f), glm::vec3(1.0f / 2.2f));
+            const glm::vec3 color = glm::mix(ink, tint, 0.3f);
+            gl::UniformMatrix4fv(wire_model_, 1, 0, glm::value_ptr(model));
+            gl::Uniform3fv(wire_color_, 1, glm::value_ptr(color));
+            gl::BindVertexArray(gpu.edge_vao);
+            gl::DrawElements(gl::LINES, gpu.edge_count, gl::UNSIGNED_INT, nullptr);
+        }
+    };
+    if (options.shading == Shading::Wireframe) {
+        // Edges in front strong, those behind the surfaces faint, as in Blender's wireframe view.
+        gl::Uniform1f(wire_depth_push_, 5e-5f);
+        gl::DepthFunc(gl::LEQUAL);
+        pass(1.0f);
+        gl::DepthFunc(gl::GREATER);
+        pass(0.22f);
+        gl::DepthFunc(gl::LEQUAL);
+    } else {
+        gl::Uniform1f(wire_depth_push_, 0.0f);
+        gl::Disable(gl::DEPTH_TEST);
+        pass(0.6f);
+        gl::Enable(gl::DEPTH_TEST);
+    }
+    gl::BindVertexArray(0);
+    gl::DepthMask(1);
+    gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+    gl::Disable(gl::BLEND);
+}
+
 void Renderer::build_shadow_target() {
-    gl::GenTextures(1, &shadow_texture_);
-    gl::BindTexture(gl::TEXTURE_2D, shadow_texture_);
+    build_depth_target(shadow_framebuffer_, shadow_texture_);
+    build_depth_target(near_framebuffer_, near_texture_);
+}
+
+void Renderer::build_depth_target(gl::GLuint& framebuffer, gl::GLuint& texture) {
+    gl::GenTextures(1, &texture);
+    gl::BindTexture(gl::TEXTURE_2D, texture);
     gl::TexImage2D(gl::TEXTURE_2D, 0, static_cast<gl::GLint>(gl::DEPTH_COMPONENT24), kShadowSize, kShadowSize, 0,
                    gl::DEPTH_COMPONENT, gl::FLOAT, nullptr);
     gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<gl::GLint>(gl::LINEAR));
@@ -904,9 +1241,9 @@ void Renderer::build_shadow_target() {
 
     gl::GLint previous = 0;
     gl::GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &previous);
-    gl::GenFramebuffers(1, &shadow_framebuffer_);
-    gl::BindFramebuffer(gl::FRAMEBUFFER, shadow_framebuffer_);
-    gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::TEXTURE_2D, shadow_texture_, 0);
+    gl::GenFramebuffers(1, &framebuffer);
+    gl::BindFramebuffer(gl::FRAMEBUFFER, framebuffer);
+    gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::TEXTURE_2D, texture, 0);
     gl::DrawBuffer(gl::NONE);
     gl::ReadBuffer(gl::NONE);
     const bool complete = gl::CheckFramebufferStatus(gl::FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE;
@@ -914,11 +1251,102 @@ void Renderer::build_shadow_target() {
     gl::BindTexture(gl::TEXTURE_2D, 0);
     if (!complete) {
         // Shadows are a nicety: render without them rather than fail.
-        gl::DeleteFramebuffers(1, &shadow_framebuffer_);
-        gl::DeleteTextures(1, &shadow_texture_);
-        shadow_framebuffer_ = 0;
-        shadow_texture_ = 0;
+        gl::DeleteFramebuffers(1, &framebuffer);
+        gl::DeleteTextures(1, &texture);
+        framebuffer = 0;
+        texture = 0;
     }
+}
+
+void Renderer::release_ao_targets() {
+    if (ao_depth_framebuffer_ != 0) gl::DeleteFramebuffers(1, &ao_depth_framebuffer_);
+    if (ao_depth_texture_ != 0) gl::DeleteTextures(1, &ao_depth_texture_);
+    for (int i = 0; i < 2; ++i) {
+        if (ao_framebuffer_[i] != 0) gl::DeleteFramebuffers(1, &ao_framebuffer_[i]);
+        if (ao_texture_[i] != 0) gl::DeleteTextures(1, &ao_texture_[i]);
+        ao_framebuffer_[i] = ao_texture_[i] = 0;
+    }
+    ao_depth_framebuffer_ = ao_depth_texture_ = 0;
+    ao_width_ = ao_height_ = 0;
+}
+
+void Renderer::build_ao_targets(int width, int height) {
+    release_ao_targets();
+    gl::GLint previous = 0;
+    gl::GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &previous);
+    bool complete = true;
+    const auto texture = [&](gl::GLuint& id, gl::GLenum internal, gl::GLenum format, gl::GLenum type, gl::GLenum filter) {
+        gl::GenTextures(1, &id);
+        gl::BindTexture(gl::TEXTURE_2D, id);
+        gl::TexImage2D(gl::TEXTURE_2D, 0, static_cast<gl::GLint>(internal), width, height, 0, format, type, nullptr);
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<gl::GLint>(filter));
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<gl::GLint>(filter));
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<gl::GLint>(gl::CLAMP_TO_EDGE));
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<gl::GLint>(gl::CLAMP_TO_EDGE));
+    };
+    texture(ao_depth_texture_, gl::DEPTH_COMPONENT24, gl::DEPTH_COMPONENT, gl::FLOAT, gl::NEAREST);
+    gl::GenFramebuffers(1, &ao_depth_framebuffer_);
+    gl::BindFramebuffer(gl::FRAMEBUFFER, ao_depth_framebuffer_);
+    gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::TEXTURE_2D, ao_depth_texture_, 0);
+    gl::DrawBuffer(gl::NONE);
+    gl::ReadBuffer(gl::NONE);
+    complete = complete && gl::CheckFramebufferStatus(gl::FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE;
+    for (int i = 0; i < 2; ++i) {
+        texture(ao_texture_[i], gl::RGBA8, gl::RGBA, gl::UNSIGNED_BYTE, gl::LINEAR);
+        gl::GenFramebuffers(1, &ao_framebuffer_[i]);
+        gl::BindFramebuffer(gl::FRAMEBUFFER, ao_framebuffer_[i]);
+        gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, ao_texture_[i], 0);
+        gl::DrawBuffer(gl::COLOR_ATTACHMENT0);
+        complete = complete && gl::CheckFramebufferStatus(gl::FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE;
+    }
+    gl::BindFramebuffer(gl::FRAMEBUFFER, static_cast<gl::GLuint>(previous));
+    gl::BindTexture(gl::TEXTURE_2D, 0);
+    if (!complete) {
+        release_ao_targets();  // the picture is drawn without it
+        return;
+    }
+    ao_width_ = width;
+    ao_height_ = height;
+}
+
+bool Renderer::draw_ambient_occlusion(const Scene& scene, const RenderView& view, int width, int height) {
+    if (ao_program_ == 0 || blur_program_ == 0 || width <= 0 || height <= 0) return false;
+    const Bounds bounds = scene.world_bounds();
+    if (bounds.empty) return false;
+    if (width != ao_width_ || height != ao_height_) build_ao_targets(width, height);
+    if (ao_depth_framebuffer_ == 0) return false;
+    const glm::mat4 view_proj = view.projection * view.view;
+    gl::BindFramebuffer(gl::FRAMEBUFFER, ao_depth_framebuffer_);
+    gl::Viewport(0, 0, width, height);
+    gl::Clear(gl::DEPTH_BUFFER_BIT);
+    draw_casters(scene, view_proj, false);
+    // How far around a point to look: a share of how far away the view looks, or of the scene.
+    const float radius = view.focus > 0.0f ? std::clamp(view.focus * 0.05f, 0.02f, 2.0f) : std::clamp(0.03f * glm::length(bounds.size()), 0.02f, 2.0f);
+    gl::Disable(gl::DEPTH_TEST);
+    gl::DepthMask(0);
+    gl::BindVertexArray(catcher_vao_);  // any vertex array: the triangle comes from gl_VertexID
+    gl::BindFramebuffer(gl::FRAMEBUFFER, ao_framebuffer_[0]);
+    gl::UseProgram(ao_program_);
+    const glm::mat4 inverse_projection = glm::inverse(view.projection);
+    gl::UniformMatrix4fv(ao_inverse_projection_, 1, 0, glm::value_ptr(inverse_projection));
+    gl::UniformMatrix4fv(ao_projection_, 1, 0, glm::value_ptr(view.projection));
+    gl::Uniform2f(ao_texel_, 1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height));
+    gl::Uniform1f(ao_radius_, radius);
+    gl::Uniform1i(ao_depth_, 0);
+    gl::ActiveTexture(gl::TEXTURE0);
+    gl::BindTexture(gl::TEXTURE_2D, ao_depth_texture_);
+    gl::DrawArrays(gl::TRIANGLES, 0, 3);
+    gl::BindFramebuffer(gl::FRAMEBUFFER, ao_framebuffer_[1]);
+    gl::UseProgram(blur_program_);
+    gl::Uniform2f(blur_texel_, 1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height));
+    gl::Uniform1i(blur_source_, 0);
+    gl::BindTexture(gl::TEXTURE_2D, ao_texture_[0]);
+    gl::DrawArrays(gl::TRIANGLES, 0, 3);
+    gl::BindTexture(gl::TEXTURE_2D, 0);
+    gl::BindVertexArray(0);
+    gl::DepthMask(1);
+    gl::Enable(gl::DEPTH_TEST);
+    return true;
 }
 
 void Renderer::build_catcher() {
@@ -992,7 +1420,104 @@ gl::GLuint Renderer::map_texture_for(const std::shared_ptr<const Image>& image) 
     return it->second.texture;
 }
 
-Renderer::SunShadow Renderer::fit_light(const Scene& scene) const {
+void Renderer::build_lamp_target() {
+    gl::GenTextures(1, &lamp_texture_);
+    gl::BindTexture(gl::TEXTURE_2D, lamp_texture_);
+    gl::TexImage2D(gl::TEXTURE_2D, 0, static_cast<gl::GLint>(gl::DEPTH_COMPONENT24), 6 * kLampTile, kShadowLamps * kLampTile, 0,
+                   gl::DEPTH_COMPONENT, gl::FLOAT, nullptr);
+    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<gl::GLint>(gl::LINEAR));
+    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<gl::GLint>(gl::LINEAR));
+    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<gl::GLint>(gl::CLAMP_TO_EDGE));
+    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<gl::GLint>(gl::CLAMP_TO_EDGE));
+    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_COMPARE_MODE, static_cast<gl::GLint>(gl::COMPARE_REF_TO_TEXTURE));
+    gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_COMPARE_FUNC, static_cast<gl::GLint>(gl::LEQUAL));
+    gl::GLint previous = 0;
+    gl::GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &previous);
+    gl::GenFramebuffers(1, &lamp_framebuffer_);
+    gl::BindFramebuffer(gl::FRAMEBUFFER, lamp_framebuffer_);
+    gl::FramebufferTexture2D(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::TEXTURE_2D, lamp_texture_, 0);
+    gl::DrawBuffer(gl::NONE);
+    gl::ReadBuffer(gl::NONE);
+    const bool complete = gl::CheckFramebufferStatus(gl::FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE;
+    gl::BindFramebuffer(gl::FRAMEBUFFER, static_cast<gl::GLuint>(previous));
+    gl::BindTexture(gl::TEXTURE_2D, 0);
+    if (!complete) {  // lamps then light without shadows
+        gl::DeleteFramebuffers(1, &lamp_framebuffer_);
+        gl::DeleteTextures(1, &lamp_texture_);
+        lamp_framebuffer_ = 0;
+        lamp_texture_ = 0;
+    }
+}
+
+Renderer::LampShadows Renderer::plan_lamp_shadows(const Scene& scene) const {
+    LampShadows plan;
+    const Bounds bounds = scene.world_bounds();
+    if (lamp_framebuffer_ == 0 || !scene.environment().shadows || bounds.empty) return plan;
+    // The lamps in the shader's order (as set_lights), the strongest kShadowLamps of them shadowed.
+    struct Lamp {
+        int index;
+        float power;
+        glm::vec3 position;
+        glm::vec3 axis;
+        float half_angle;  // radians; pi for all around
+    };
+    std::vector<Lamp> lamps;
+    int index = 0;
+    for (const Object& o : scene.objects()) {
+        if (o.type != ObjectType::Light || !o.visible || index == 8) continue;
+        const glm::mat4 m = scene.world_matrix(o);
+        const glm::vec3 axis = glm::vec3(m * glm::vec4(0, 0, -1, 0));
+        const float half = o.light.type == LightType::Spot ? glm::radians(std::clamp(o.light.spot_size, 1.0f, 180.0f) * 0.5f)
+                           : o.light.type == LightType::Area ? glm::half_pi<float>()
+                                                              : glm::pi<float>();
+        if (o.light.power > 0.0f) {
+            lamps.push_back({index, o.light.power, glm::vec3(m[3]), glm::length(axis) > 0.0f ? glm::normalize(axis) : glm::vec3(0, 0, -1), half});
+        }
+        ++index;
+    }
+    std::stable_sort(lamps.begin(), lamps.end(), [](const Lamp& a, const Lamp& b) { return a.power > b.power; });
+    if (lamps.size() > static_cast<std::size_t>(kShadowLamps)) lamps.resize(kShadowLamps);
+    static const glm::vec3 kAxes[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    static const glm::vec3 kUps[6] = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
+    for (const Lamp& lamp : lamps) {
+        const int slot = plan.count++;
+        plan.slot[lamp.index] = slot;
+        float far = 0.0f;
+        for (int c = 0; c < 8; ++c) {
+            const glm::vec3 corner((c & 1) ? bounds.max.x : bounds.min.x, (c & 2) ? bounds.max.y : bounds.min.y, (c & 4) ? bounds.max.z : bounds.min.z);
+            far = std::max(far, glm::distance(corner, lamp.position));
+        }
+        far = std::max(far * 1.05f, 0.1f);
+        const float near = std::clamp(far * 1e-4f, 0.002f, 0.05f);
+        plan.far[slot] = far;
+        const glm::mat4 projection = glm::perspective(glm::half_pi<float>(), 1.0f, near, far);
+        for (int side = 0; side < 6; ++side) {
+            plan.faces[slot * 6 + side] = projection * glm::lookAt(lamp.position, lamp.position + kAxes[side], kUps[side]);
+            // A side reaches 54.7 degrees from its axis: skip it when the spot's cone misses it.
+            const float apart = std::acos(std::clamp(glm::dot(kAxes[side], lamp.axis), -1.0f, 1.0f));
+            plan.drawn[slot * 6 + side] = apart < lamp.half_angle + glm::radians(56.0f);
+        }
+    }
+    return plan;
+}
+
+void Renderer::draw_lamp_shadows(const Scene& scene, const LampShadows& lamps) {
+    gl::BindFramebuffer(gl::FRAMEBUFFER, lamp_framebuffer_);
+    gl::Viewport(0, 0, 6 * kLampTile, kShadowLamps * kLampTile);
+    gl::Clear(gl::DEPTH_BUFFER_BIT);
+    for (int slot = 0; slot < lamps.count; ++slot) {
+        for (int side = 0; side < 6; ++side) {
+            if (!lamps.drawn[slot * 6 + side]) continue;
+            gl::Viewport(side * kLampTile, slot * kLampTile, kLampTile, kLampTile);
+            draw_casters(scene, lamps.faces[slot * 6 + side], true);
+        }
+    }
+}
+
+// The sun's shadow in two cascades: one over the whole scene, as it always was, and, when the view
+// looks closely at a small part of a large scene, one over that part alone (the view's frustum out
+// to a few times the distance it looks at, within the scene's box) at the same resolution.
+Renderer::SunShadow Renderer::fit_light(const Scene& scene, const RenderView& view) const {
     SunShadow light;
     const Bounds bounds = scene.world_bounds();
     const Environment& environment = scene.environment();
@@ -1002,12 +1527,51 @@ Renderer::SunShadow Renderer::fit_light(const Scene& scene) const {
     light.center = bounds.center();
     light.radius = std::max(0.5f * glm::length(bounds.size()), 0.05f) * 1.02f;
     const float distance = light.radius * 3.0f;
-    const glm::mat4 view = glm::lookAt(light.center + sun * distance, light.center, glm::vec3(0, 0, 1));
+    const glm::mat4 sun_view = glm::lookAt(light.center + sun * distance, light.center, glm::vec3(0, 0, 1));
     // Deep enough to reach the ground beyond the objects, where their shadows fall.
     const glm::mat4 projection =
         glm::ortho(-light.radius, light.radius, -light.radius, light.radius, distance - light.radius * 1.5f, distance + light.radius * 4.0f);
-    light.view_proj = projection * view;
+    light.view_proj = projection * sun_view;
     light.enabled = true;
+
+    if (near_framebuffer_ == 0 || !(view.focus > 0.0f)) return light;
+    const glm::mat4 inverse = glm::inverse(view.projection * view.view);
+    const float reach = view.focus * 2.5f;
+    Bounds frustum;
+    for (int c = 0; c < 4; ++c) {
+        const glm::vec2 ndc((c & 1) ? 1.0f : -1.0f, (c & 2) ? 1.0f : -1.0f);
+        const glm::vec4 a = inverse * glm::vec4(ndc, -1.0f, 1.0f), b = inverse * glm::vec4(ndc, 1.0f, 1.0f);
+        if (std::abs(a.w) < 1e-12f || std::abs(b.w) < 1e-12f) return light;
+        const glm::vec3 near_point = glm::vec3(a) / a.w, far_point = glm::vec3(b) / b.w;
+        const glm::vec3 along = far_point - near_point;
+        const float length = glm::length(along);
+        frustum.expand(near_point);
+        frustum.expand(length > reach ? near_point + along * (reach / length) : far_point);
+    }
+    const glm::vec3 low = glm::max(bounds.min, frustum.min), high = glm::min(bounds.max, frustum.max);
+    if (!glm::all(glm::lessThan(low, high))) return light;
+    Bounds seen;
+    seen.expand(low);
+    seen.expand(high);
+    const float radius = std::max(0.5f * glm::length(seen.size()), 0.05f) * 1.05f;
+    if (radius > 0.4f * light.radius) return light;  // little to gain: the whole-scene map is sharp enough
+    light.near_center = seen.center();
+    light.near_radius = radius;
+    // Deep enough for the whole scene along the sun, so whatever stands between the sun and that
+    // part casts, and no deeper: the depth bias below is a share of this depth.
+    float lowest = 0.0f, highest = 0.0f;
+    for (int c = 0; c < 8; ++c) {
+        const glm::vec3 corner((c & 1) ? bounds.max.x : bounds.min.x, (c & 2) ? bounds.max.y : bounds.min.y, (c & 4) ? bounds.max.z : bounds.min.z);
+        const float along = glm::dot(corner - light.near_center, sun);
+        lowest = std::min(lowest, along);
+        highest = std::max(highest, along);
+    }
+    const float margin = 0.05f * (highest - lowest) + 0.1f;
+    const float back = highest + margin;
+    const glm::mat4 near_view = glm::lookAt(light.near_center + sun * back, light.near_center, glm::vec3(0, 0, 1));
+    light.near_depth = (back - lowest + margin) - 0.01f;
+    light.near_view_proj = glm::ortho(-radius, radius, -radius, radius, 0.01f, back - lowest + margin) * near_view;
+    light.near_enabled = true;
     return light;
 }
 
@@ -1015,16 +1579,29 @@ void Renderer::draw_shadow_map(const Scene& scene, const SunShadow& light) {
     gl::BindFramebuffer(gl::FRAMEBUFFER, shadow_framebuffer_);
     gl::Viewport(0, 0, kShadowSize, kShadowSize);
     gl::Clear(gl::DEPTH_BUFFER_BIT);
+    draw_casters(scene, light.view_proj, false);
+    if (light.near_enabled) {
+        gl::BindFramebuffer(gl::FRAMEBUFFER, near_framebuffer_);
+        gl::Viewport(0, 0, kShadowSize, kShadowSize);
+        gl::Clear(gl::DEPTH_BUFFER_BIT);
+        draw_casters(scene, light.near_view_proj, false);
+    }
+}
+
+// Everything that casts a shadow, as depth seen from a light. A lamp is not shadowed by a glowing
+// surface (its bulb or a lit shade around it).
+void Renderer::draw_casters(const Scene& scene, const glm::mat4& view_proj, bool for_lamps) {
     gl::Enable(gl::DEPTH_TEST);
     gl::Enable(gl::POLYGON_OFFSET_FILL);
     gl::PolygonOffset(2.0f, 4.0f);  // keeps surfaces from shadowing themselves ("acne")
     gl::UseProgram(shadow_program_);
-    gl::UniformMatrix4fv(shadow_light_view_proj_, 1, 0, glm::value_ptr(light.view_proj));
+    gl::UniformMatrix4fv(shadow_light_view_proj_, 1, 0, glm::value_ptr(view_proj));
     gl::Uniform1i(shadow_image_, 0);
     gl::ActiveTexture(gl::TEXTURE0);
     for (const Object& object : scene.objects()) {
         const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
         if (!object.visible || !mesh || mesh->indices.empty() || object.material.transmission > 0.5f) continue;
+        if (for_lamps && object.material.emits()) continue;
         if (object.material.volume_only()) {  // as a see-through surface: a shadow where it hides half or more
             float density = 0.0f;
             if (volume_opacity(scene, object, density) < 0.5f) continue;
@@ -1315,8 +1892,12 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     for (auto& [key, entry] : images_) entry.used = false;
     for (auto& [key, entry] : maps_) entry.used = false;
 
-    const SunShadow light = fit_light(scene);
+    const bool solid = options.shading == Shading::Solid;
+    const SunShadow light = solid ? fit_light(scene, view) : SunShadow{};
     if (light.enabled) draw_shadow_map(scene, light);
+    const LampShadows lamps = solid ? plan_lamp_shadows(scene) : LampShadows{};
+    if (lamps.count > 0) draw_lamp_shadows(scene, lamps);
+    const bool occlusion = solid && draw_ambient_occlusion(scene, view, width, height);
 
     gl::BindFramebuffer(gl::FRAMEBUFFER, static_cast<gl::GLuint>(target));
     gl::Viewport(0, 0, width, height);
@@ -1353,6 +1934,22 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     gl::UniformMatrix4fv(mesh_light_view_proj_, 1, 0, glm::value_ptr(light.view_proj));
     gl::Uniform1f(mesh_shadow_texel_, 1.0f / static_cast<float>(kShadowSize));
     gl::Uniform1f(mesh_normal_offset_, 2.0f * light.radius / static_cast<float>(kShadowSize));
+    gl::Uniform1i(mesh_use_ao_, occlusion ? 1 : 0);
+    gl::Uniform1i(mesh_ao_, 11);
+    gl::Uniform2f(mesh_screen_texel_, 1.0f / static_cast<float>(std::max(width, 1)), 1.0f / static_cast<float>(std::max(height, 1)));
+    gl::ActiveTexture(gl::TEXTURE11);
+    gl::BindTexture(gl::TEXTURE_2D, occlusion ? ao_texture_[1] : 0);
+    gl::ActiveTexture(gl::TEXTURE0);
+    gl::Uniform1i(mesh_use_near_, light.near_enabled ? 1 : 0);
+    gl::UniformMatrix4fv(mesh_near_view_proj_, 1, 0, glm::value_ptr(light.near_view_proj));
+    gl::Uniform1f(mesh_near_offset_, 2.0f * light.near_radius / static_cast<float>(kShadowSize));
+    // Two texels' width in meters, or 2 mm at least, as a share of the cascade's depth.
+    const float near_texel = 2.0f * light.near_radius / static_cast<float>(kShadowSize);
+    gl::Uniform1f(mesh_near_bias_, light.near_enabled ? std::max(2.0f * near_texel, 0.002f) / std::max(light.near_depth, 1e-3f) : 0.0f);
+    gl::Uniform1i(mesh_near_shadow_map_, 10);
+    gl::ActiveTexture(gl::TEXTURE0 + 10);
+    gl::BindTexture(gl::TEXTURE_2D, near_texture_ != 0 ? near_texture_ : shadow_texture_);
+    gl::ActiveTexture(gl::TEXTURE0);
     const glm::vec3 sun_direction = glm::length(environment.sun_direction) > 0.0f ? glm::normalize(environment.sun_direction)
                                                                                   : glm::vec3(0, 0, 1);
     const glm::vec3 sun_radiance = environment.sun_color * (environment.sun_strength * 0.2f);
@@ -1405,6 +2002,12 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     gl::Uniform1f(mesh_sky_lod_, sky_lod_);
     gl::Uniform1f(mesh_sky_rotation_, environment.sky == SkyMode::Image ? glm::radians(environment.sky_rotation) : 0.0f);
     set_lights(scene);
+    gl::Uniform1iv(mesh_lamp_slot_, 8, lamps.slot);
+    gl::Uniform1i(mesh_lamp_shadows_, 9);
+    gl::Uniform1f(mesh_lamp_texel_, 1.0f / static_cast<float>(kLampTile));
+    if (lamps.count > 0) gl::UniformMatrix4fv(mesh_lamp_faces_, lamps.count * 6, 0, glm::value_ptr(lamps.faces[0]));
+    gl::ActiveTexture(gl::TEXTURE0 + 9);
+    gl::BindTexture(gl::TEXTURE_2D, lamp_texture_);  // a depth texture even when no lamp uses it
     gl::ActiveTexture(gl::TEXTURE1);
     gl::BindTexture(gl::TEXTURE_2D, shadow_texture_);
     gl::ActiveTexture(gl::TEXTURE0);
@@ -1428,7 +2031,10 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         if (first_picture != nullptr) {
             image_mode = material.image_mapping == ImageMapping::Tile ? 1 : material.image_mapping == ImageMapping::Fit ? 2 : 3;
             if (image_mode == 3 && mesh->uvs.size() != mesh->positions.size()) image_mode = 2;  // no uvs of its own: fit instead
-            const auto wrap = static_cast<gl::GLint>(image_mode == 2 ? gl::CLAMP_TO_EDGE : gl::REPEAT);
+            const gl::GLenum own = material.image_wrap == ImageWrap::Clamp    ? gl::CLAMP_TO_EDGE
+                                   : material.image_wrap == ImageWrap::Mirror ? gl::MIRRORED_REPEAT
+                                                                              : gl::REPEAT;
+            const auto wrap = static_cast<gl::GLint>(image_mode == 2 ? gl::CLAMP_TO_EDGE : image_mode == 3 ? own : gl::REPEAT);
             const std::shared_ptr<const Image>* maps[5] = {&material.normal_map, &material.roughness_map, &material.metallic_map,
                                                             &material.occlusion_map, &material.emission_map};
             for (int i = 0; i < 5; ++i) {
@@ -1486,7 +2092,33 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         draw_ground_shadow(view_proj, light);
         gl::UseProgram(mesh_program_);
     }
+    if (options.shading == Shading::Wireframe) {
+        // Only the depth of the surfaces, so the edges they hide can be drawn faint.
+        gl::ColorMask(0, 0, 0, 0);
+        for (const Object& object : scene.objects()) {
+            const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
+            if (object.visible && mesh && !mesh->indices.empty()) draw_object(object);
+        }
+        gl::ColorMask(1, 1, 1, 1);
+    } else if (options.shading == Shading::XRay) {
+        // Every surface a third opaque, farthest first, hiding nothing.
+        std::vector<std::pair<float, const Object*>> order;
+        for (const Object& object : scene.objects()) {
+            const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
+            if (object.visible && mesh && !mesh->indices.empty()) order.emplace_back(glm::length(scene.world_bounds(object).center() - eye), &object);
+        }
+        std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        gl::Enable(gl::BLEND);
+        gl::BlendFunc(gl::CONSTANT_ALPHA, gl::ONE_MINUS_CONSTANT_ALPHA);
+        gl::BlendColor(0.0f, 0.0f, 0.0f, 0.35f);
+        gl::DepthMask(0);
+        for (const auto& [distance, object] : order) draw_object(*object);
+        gl::DepthMask(1);
+        gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        gl::Disable(gl::BLEND);
+    }
     for (const Object& object : scene.objects()) {
+        if (!solid) break;
         const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
         if (!object.visible || !mesh || mesh->indices.empty()) continue;
         if (object.material.transmission > 0.0f || object.material.alpha_mode == AlphaMode::Blend || object.material.volume_only()) {
@@ -1516,7 +2148,14 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
             // Both sides of the glass are drawn, so each applies the square root: once in all, like renders.
             if (object->material.transmission <= 0.0f) {
                 gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);  // see-through (blend): over what is behind by its alpha
+                // Its far side first, then its near side over it, so a see-through shape shows its
+                // front in front whatever order its triangles come in.
+                gl::Enable(gl::CULL_FACE);
+                gl::CullFace(gl::FRONT);
                 draw_object(*object);
+                gl::CullFace(gl::BACK);
+                draw_object(*object);
+                gl::Disable(gl::CULL_FACE);
                 continue;
             }
             const float t = std::clamp(object->material.transmission, 0.0f, 1.0f);
@@ -1529,6 +2168,8 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
         gl::Disable(gl::BLEND);
     }
+
+    if (!solid) draw_wires(scene, view_proj, options);
 
     if (options.grid) {
         gl::UseProgram(line_program_);

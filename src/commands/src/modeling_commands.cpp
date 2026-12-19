@@ -554,8 +554,9 @@ void register_modeling_commands(CommandProcessor& processor) {
         c.name = "import_gltf";
         c.description =
             "Load the meshes of a glTF file (.glb or .gltf) as new objects, converted to Z-up. Colors, metallic "
-            "and roughness are kept, and base color textures with the model's own texture coordinates; other texture "
-            "maps, lights and cameras are not. Rigged characters come with their skeleton: each joint becomes a bone "
+            "and roughness are kept, with the model's textures and texture coordinates. Parts keep their parents "
+            "from the file (wheels hang from a car's body; a node that only holds parts together becomes a group). "
+            "Point and spot lights and perspective cameras come too, and a directional light becomes the sun. Rigged characters come with their skeleton: each joint becomes a bone "
             "(parented as in the file, with no rotation of its own at rest, so pose_bones angles are from the file's "
             "rest pose) and skinned meshes bend with them using the file's own weights. Each of the file's animations "
             "(a walk, a run, an idle) becomes a clip in the scene's clip library, and the first (or the one named by "
@@ -602,23 +603,31 @@ void register_modeling_commands(CommandProcessor& processor) {
             const glm::mat4 placement = glm::translate(glm::mat4(1.0f), offset) * glm::scale(glm::mat4(1.0f), glm::vec3(factor));
             json created = json::array();
             std::vector<ObjectId> ids;
-            std::size_t bones = 0, skinned = 0;
+            std::size_t bones = 0, skinned = 0, lights = 0, cameras = 0;
             for (const io::ImportedObject& source : imported.objects) {
                 Object object;
                 object.name = source.name;
                 object.type = source.type;
-                object.kind = source.type == ObjectType::Bone ? "bone" : "imported";
+                object.kind = source.type == ObjectType::Bone     ? "bone"
+                              : source.type == ObjectType::Camera ? "camera"
+                              : source.type == ObjectType::Light  ? std::string(to_string(source.light.type)) + "_light"
+                              : source.group                      ? "group"
+                                                                  : "imported";
                 object.mesh = source.mesh;
                 object.bone = source.bone;
+                object.light = source.light;
+                object.camera = source.camera;
                 object.material = source.material;
                 object.transform = source.transform;
                 object.shapes = source.shapes;
                 object.shape_values = source.shape_values;
                 if (source.parent == SIZE_MAX) {
                     object.transform.translation = object.transform.translation * factor + offset;
-                    object.transform.scale *= factor;
+                    if (source.type != ObjectType::Light && source.type != ObjectType::Camera) object.transform.scale *= factor;
                 }
                 bones += source.type == ObjectType::Bone;
+                lights += source.type == ObjectType::Light;
+                cameras += source.type == ObjectType::Camera;
                 const ObjectId id = scene.add(std::move(object));
                 ids.push_back(id);
                 created.push_back(scene.find(id)->name);
@@ -670,6 +679,16 @@ void register_modeling_commands(CommandProcessor& processor) {
             json result = {{"created", created}, {"object_count", created.size()}};
             if (bones > 0) result["bones"] = bones;
             if (skinned > 0) result["skinned_meshes"] = skinned;
+            if (lights > 0) result["lights"] = lights;
+            if (cameras > 0) result["cameras"] = cameras;
+            if (imported.sun) {
+                Environment& environment = scene.environment();
+                environment.sun_direction = imported.sun->direction;
+                environment.sun_color = imported.sun->color;
+                environment.sun_strength = imported.sun->strength;
+                result["sun"] = {{"direction", json::array({imported.sun->direction.x, imported.sun->direction.y, imported.sun->direction.z})},
+                                 {"strength", imported.sun->strength}};
+            }
             if (!clips.empty()) {
                 result["clips"] = clips;
                 if (!played.empty()) result["playing"] = played;

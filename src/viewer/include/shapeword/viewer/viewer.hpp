@@ -20,6 +20,10 @@ struct ViewerOptions {
 
 enum class ViewPreset { Current, Perspective, Front, Back, Left, Right, Top, Bottom };
 
+// How surfaces are drawn: lit (solid), as edges only (wireframe, those behind faint) or see-through
+// with every edge over them (x-ray), as Blender's viewport shading.
+enum class ViewShading { Solid, Wireframe, XRay };
+
 // Parses "current", "perspective", "front", "back", "left", "right", "top" or "bottom".
 bool parse_view_preset(std::string_view text, ViewPreset& preset);
 
@@ -34,6 +38,7 @@ struct CaptureOptions {
     std::optional<ObjectId> camera;
     // The moment of the animation to show, in seconds. Default: the scene's time.
     std::optional<float> time;
+    ViewShading shading = ViewShading::Solid;
 };
 
 // A window with an OpenGL view of a scene. All calls must come from the thread that created it.

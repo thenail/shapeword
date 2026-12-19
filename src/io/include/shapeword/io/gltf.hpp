@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,9 +31,12 @@ struct ImportedSkin {
 
 struct ImportedObject {
     std::string name;
-    ObjectType type = ObjectType::Mesh;  // Mesh or Bone
-    std::shared_ptr<const Mesh> mesh;    // null for a bone
+    ObjectType type = ObjectType::Mesh;  // Mesh, Light, Camera or Bone
+    std::shared_ptr<const Mesh> mesh;    // null for a bone, a light, a camera or a group
+    bool group = false;                  // a node without a mesh that holds others together
     Bone bone;
+    Light light;
+    Camera camera;
     Transform transform;          // relative to the parent, or to the world when there is none
     std::size_t parent = SIZE_MAX;  // index into ImportResult::objects (always an earlier one), or none
     Material material;
@@ -49,8 +53,16 @@ struct ImportedClip {
     std::vector<std::pair<std::size_t, ClipTrack>> tracks;  // by index into ImportResult::objects
 };
 
+// The file's first directional light, which becomes the scene's sun.
+struct ImportedSun {
+    glm::vec3 direction{0.0f, 0.0f, 1.0f};  // toward the sun, Z-up
+    glm::vec3 color{1.0f};
+    float strength = 1.0f;
+};
+
 struct ImportResult {
     std::vector<ImportedObject> objects;
+    std::optional<ImportedSun> sun;
     std::vector<std::string> warnings;  // things that were skipped, e.g. line primitives or textures
     std::vector<ImportedClip> clips;      // every animation of the file
     std::size_t play = SIZE_MAX;          // the clip chosen to play (index into clips), if any
@@ -62,7 +74,10 @@ using BufferLoader = std::function<std::vector<std::uint8_t>(const std::string& 
 
 // Reads a glTF 2.0 file, binary (.glb) or JSON (.gltf, with embedded data: URIs or external
 // buffers fetched through `load_buffer`). Every triangle primitive of every node in the default
-// scene becomes an object, converted from glTF's Y-up to Shapeword's Z-up. Base color, metallic
+// scene becomes an object, converted from glTF's Y-up to Shapeword's Z-up, parented as in the file
+// (a node without a mesh that holds two or more parts becomes a group). Point and spot lights
+// (KHR_lights_punctual) and perspective cameras come too, and the first directional light is
+// returned as the sun. Base color, metallic
 // and roughness factors and base color textures are kept. The joints of skins become bones
 // (parented as in the file, turned so that each has no rotation of its own at rest), and skinned
 // meshes are bound to them with the file's own weights. Every animation becomes a clip, keys for the

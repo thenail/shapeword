@@ -483,6 +483,15 @@ const char* to_string(ImageMapping mapping) {
     return "tile";
 }
 
+const char* to_string(ImageWrap wrap) {
+    switch (wrap) {
+        case ImageWrap::Repeat: return "repeat";
+        case ImageWrap::Clamp: return "clamp";
+        case ImageWrap::Mirror: return "mirror";
+    }
+    return "repeat";
+}
+
 const char* to_string(ViewTransform view) {
     return view == ViewTransform::AgX ? "agx" : "standard";
 }

@@ -54,7 +54,11 @@ enum class ImageMapping {
     UV,    // the mesh's own texture coordinates (imported models); Fit if it has none
 };
 
+// What a picture laid on with texture coordinates shows outside 0..1 (glTF's wrap modes).
+enum class ImageWrap { Repeat, Clamp, Mirror };
+
 const char* to_string(ImageMapping mapping);
+const char* to_string(ImageWrap wrap);
 
 // Physically based material, matching glTF's metallic-roughness model.
 struct Material {
@@ -70,6 +74,7 @@ struct Material {
     // Optional picture replacing the base color (and any pattern) where it is set.
     std::shared_ptr<const Image> image;
     ImageMapping image_mapping = ImageMapping::Tile;
+    ImageWrap image_wrap = ImageWrap::Repeat;  // UV mapping only: tile and fit lay pictures out themselves
     float image_scale = 1.0f;  // Tile: meters covered by the image's width
     glm::vec3 image_tint{1.0f};  // linear RGB multiplying the image (glTF's baseColorFactor with a texture)
 
