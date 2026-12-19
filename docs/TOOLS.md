@@ -64,6 +64,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [play_clip](#play_clip)
 - [create_shape_key](#create_shape_key)
 - [set_shape_key](#set_shape_key)
+- [simulate_cloth](#simulate_cloth)
 - [undo](#undo)
 - [redo](#redo)
 - [capture_view](#capture_view)
@@ -1158,6 +1159,28 @@ Set how much of each shape key a mesh shows: 0 none, 1 the whole shape (a full s
 | `remove_keys` | string[] |  | Delete the keyframes of these shape keys. |
 | `time` | number (at least 0) |  | Keyframe the weights at this time in seconds. |
 | `values` | object |  | Key name -> weight, e.g. {"Smile": 1, "Blink": 0}. |
+
+## simulate_cloth
+
+Make objects cloth and let them fall, drape and fold over everything else: a tablecloth over a table, a blanket or sheet on a bed, a towel over a chair, a curtain hanging from its rail (pin 'top'), a flag on a pole (pin the side at the pole, add wind). Start from a plane or a few planes placed above or where they hang (a curtain: a plane stood upright); the mesh is refined to 'resolution' first, so a plain plane is fine. fabric sets weight and stiffness like Blender's presets: silk flows, cotton (default) drapes, denim and leather fold in wide stiff curves, rubber is heavy and springy. Everything else visible holds it up as its exact shape, as does the ground. The objects end up draped (their modifiers applied); animate: true instead records the motion as shape keys from 'start' to play, render or export.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `animate` | boolean |  | Record the motion as shape keys from 'start' instead of just ending up draped. Default false. |
+| `collection` | string |  | Every object in this collection (with or instead of 'names'). |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `fabric` | `cotton`, `silk`, `denim`, `leather`, `rubber` |  | What the cloth is like. Default cotton. |
+| `fps` | number (1 to 60) |  | With animate: recorded shapes per second. Default 24. |
+| `friction` | number (0 to 2) |  | How much it grips what it lies on: 0 slides off, 0.5 (default), 1 sticks. |
+| `ground` | boolean |  | The ground plane z = 0 catches it. Default true. |
+| `names` | string[] |  | Objects by name. |
+| `pin` | `top`, `bottom`, `+x`, `-x`, `+y`, `-y` |  | Hold one side of each cloth where it is: 'top' for a curtain on its rail or a towel on a hook, the side at the pole for a flag. Default none. |
+| `resolution` | number (0.005 to 1) |  | Spacing of the cloth's vertices in meters: smaller folds finer and takes longer. Default: about 5,000 vertices over all the cloths (a 2 m tablecloth: 3 cm). |
+| `self_collision` | boolean |  | Folds keep apart instead of passing through each other. Default true. |
+| `start` | number (at least 0) |  | With animate: when the motion begins, in seconds. Default 0. |
+| `thickness` | number (0.001 to 0.1) |  | How far it stays from what it lies on, in meters. Default 0.008. |
+| `time` | number (0.1 to 30) |  | Seconds simulated at most; without wind it stops sooner once the cloth is still. Default 8. |
+| `wind` | number[3] |  | Wind in meters per second, with gusts, e.g. [6, 0, 0]: a flag streams and ripples in 4-10. |
 
 ## undo
 

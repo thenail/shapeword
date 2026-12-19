@@ -88,6 +88,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `set_parent` | Attaches objects to a parent (or detaches them) so they move, turn and animate with it |
 | `place_on` | Drops objects onto whatever is below (or onto one object, or against a wall), optionally tilted to the surface; puts cameras and lights a `height` above it; warns when something resting on or fixed to a moved object stays behind |
 | `drop_objects` | Lets things fall and settle on everything else and each other (fruit into a bowl, a heap of rocks), optionally keyed |
+| `simulate_cloth` | Makes meshes cloth that falls, drapes and folds over the scene (a tablecloth, a blanket), hangs from a pinned side (a curtain, a flag) and blows in the wind; silk, cotton, denim, leather or rubber; left draped or recorded as shape keys |
 | `align_objects` / `distribute_objects` | Lines objects up by their bounding boxes and spaces them evenly or by an exact gap |
 | `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) |
 | `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
@@ -571,6 +572,56 @@ Agents place things best when they do not have to compute heights and spacings t
   fall as keys (Euler angles kept continuous, so tumbling plays back smoothly).
 - `raycast` and `measure` answer "what is under this point" and "do these touch or float".
 
+## Cloth
+
+`simulate_cloth` makes meshes into cloth and lets it fall: a tablecloth over a table, a blanket on a
+bed, a towel over a chair, a curtain hanging from its rail, a flag streaming from a pole. Start from a
+plane placed above where it should land, or where it hangs. The mesh is refined first, into triangles
+about `resolution` apart (by default about 5,000 vertices over all the cloths: 3 cm on a 2 m
+tablecloth), so a plain plane is enough. Everything else that is visible holds it up as its exact
+shape, as does the ground. The cloth stops when it is still or `time` runs out (8 s by default). It
+then replaces the mesh, smooth-shaded, with any modifiers applied.
+
+- `fabric`: silk, cotton (the default), denim, leather or rubber, after Blender's presets.
+  - Silk flows in fine folds.
+  - Cotton drapes.
+  - Denim folds in wider curves.
+  - Leather holds a 25 cm overhang out stiffly.
+  - Rubber is heavy.
+- `pin` holds one side where it is: `top` for a curtain on its rail, or the side at the pole for a
+  flag. `wind` [x, y, z] in m/s blows on it with gusts, and a flag streams and ripples at 4-10 m/s.
+- `friction` (0.5) and `thickness` (8 mm, the gap kept to what it lies on) are as in Blender's
+  collision settings. `self_collision` (on by default) keeps folds from passing through each other.
+- `animate: true` records the motion from `start` as shape keys, `fps` (24) of them a second, each
+  fading into the next. The fall or the flapping then plays in the viewer, renders, saves and exports
+  to glTF as morph targets.
+
+**How it works**
+
+- Positions are solved directly (XPBD), 15 steps a frame at 60 frames a second.
+- Stretching: each edge keeps its length, solved in three sweeps in alternating directions, so a
+  hanging cloth does not stretch under its own weight.
+- Bending: each pair of triangles resists the curvature across the edge they share. The stiffness is
+  weighted by their area, so a fabric bends about the same at any resolution (Blender's implicit solver
+  works in angles for the same reason).
+- Pinned cloth: every free point is tethered to its nearest pinned one, so a long curtain does not sag
+  longer.
+- Collisions:
+  - the cloth's points against the scene's triangles;
+  - its edges against the scene's sharp edges;
+  - the scene's corners against its triangles, so a table's rim and corners cannot cut through it.
+
+  All of them have friction.
+
+**Warnings and limits**
+
+- It warns about:
+  - cloth still moving at the end with no wind blowing (give a longer `time`);
+  - stretching of more than 5 %, which usually means it is caught on something sharp;
+  - a pinned side with no vertex on it.
+- It refuses meshes that are bound to bones, have shape keys or are animated.
+- It refuses runs over 500,000 vertex-seconds: make `resolution` larger or `time` shorter.
+
 ## Several agents on one scene
 
 Commands run one at a time, so agents that share a connection (for example Claude Code subagents) never
@@ -714,6 +765,7 @@ to five runs on one desktop CPU:
 | Import a tree of 4,000 leaf cards cut out of a PNG (glTF) | 0.22 s | 8.1 s |
 | Render that tree at 640x480, 64 samples (Cycles CPU) | 5.6 s | 10.3 s |
 | Render ground fog, a spot light's beam, smoke, glowing gas and water in glass at 640x480, 64 samples (Cycles CPU) | 7.5 s | 23 s |
+| Drape a 2 m cotton tablecloth (4,225 vertices) over a table (Blender cloth, 5 s at quality 5) | 5.2 s | 23 s |
 
 The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
 Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier

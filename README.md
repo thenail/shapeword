@@ -81,6 +81,7 @@ shapeword --run examples/walk.json --out renders
 | **Light and rendering** | Point, spot and area lights; a studio, a daylight sky or an HDRI panorama; fog, also ground fog that thins with height; depth of field; [a denoised CPU path tracer](docs/GUIDE.md#final-rendering) with motion blur, rendering to PNG, GIF and H.264 `.mp4` |
 | **Animation** | Keyframes, paths and tracking; [bones with automatic skinning](docs/GUIDE.md#bones-and-posing) and posing; [animation clips](docs/GUIDE.md#animation-clips) that loop, sequence and blend; [shape keys](docs/GUIDE.md#shape-keys) |
 | **Layout** | [Rest objects on surfaces, drop them to fall and settle, align, distribute and scatter](docs/GUIDE.md#layout); raycast and measure; [ready-made things](docs/GUIDE.md#ready-made-things) |
+| **Cloth** | [Tablecloths, blankets, curtains and flags](docs/GUIDE.md#cloth) that drape over the scene, hang from a pinned side and blow in the wind; silk, cotton, denim, leather and rubber; recorded as an animation if wanted |
 | **Files** | glTF import and export, including texture maps, transparency, rigs, clips and morph targets; [STL and OBJ](docs/GUIDE.md#stl-and-obj-3d-printing) for 3D printing; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
 | **Watching** | [A Start-menu window shows the scene as the AI builds it](docs/GUIDE.md#watching-the-ai-build). It follows several AI sessions, and only changes go over the pipe |
 
@@ -92,7 +93,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 64 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Made for** | An AI, through 65 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 3.6 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64 | Windows, macOS, Linux |
 | **License** | MIT | GPL |
@@ -103,7 +104,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 | **Materials** | Metallic and roughness with 31 presets, 7 procedural patterns, image textures with normal, roughness, metallic, occlusion and emission maps, cut-out and see-through surfaces, glass, glow, subsurface scattering, volumes (smoke, clouds, glowing gas) | A node editor with any shader |
 | **Rendering** | CPU path tracer with a denoiser, fog and volumes, plus an OpenGL preview | Cycles on CPU and GPU, EEVEE and Workbench |
 | **Animation** | Keyframes, paths, tracking, bones with automatic weights, clips and shape keys | All of these, plus graph editing, constraints, drivers and grease pencil |
-| **Simulation** | Dropping objects to fall and settle | Rigid and soft bodies, cloth, fluids, smoke and particles |
+| **Simulation** | Dropping objects to fall and settle, and cloth | Rigid and soft bodies, cloth, fluids, smoke and particles |
 | **Layout help** | Place on surfaces, scatter, align, distribute, and a scene check that names mistakes | Snapping and manual placement |
 | **File formats** | glTF, OBJ, STL and `.shapeword` scene files | Those, plus FBX, USD, Alembic, PLY and more |
 | **Compositing and video** | Renders straight to PNG, GIF and H.264 `.mp4` | A compositor and a video editor |
@@ -121,6 +122,7 @@ through bpy. The table shows a selection of results, as medians on one desktop C
 | Bind a 32k-vertex mesh to 16 bones with automatic weights | 0.07 s | 3.2 s |
 | Render 48 motion-blurred frames to an `.mp4` (Cycles CPU) | 20 s | 60 s |
 | Render fog, smoke, glowing gas and water in glass, 64 samples (Cycles CPU) | 7.5 s | 23 s |
+| Drape a cotton tablecloth over a table | 5.2 s | 23 s |
 
 Shapeword also loses on some work. The bevel of those holes takes 0.25 s against 90 ms, and
 evaluating a posed rig takes 2 ms against 0.8 ms. [Against Blender](docs/GUIDE.md#against-blender)

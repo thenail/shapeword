@@ -495,6 +495,11 @@ Stats run_commands(std::uint64_t seed, std::size_t first, std::size_t count, con
             const shapeword::CommandSpec& spec = *specs[r.below(specs.size())];
             json args = from_schema(spec.input_schema, "", r, object_names(p->scene()), 0);
             if (!args.is_object()) args = json::object();  // what a non-object becomes anyway
+            if (spec.name == "simulate_cloth") {
+                // Kept short and coarse: a long fine simulation is valid but takes seconds.
+                args["time"] = 0.1;
+                if (!args.contains("resolution") || !args["resolution"].is_number() || args["resolution"].get<double>() < 0.1) args["resolution"] = 0.1;
+            }
             if (spec.name == "render_image") {
                 // Left out, these default to a full-size image (1024 x 768, 64 samples, up to 60 s).
                 for (const auto& [key, value] : {std::pair<const char*, int>{"width", 32}, {"height", 24}, {"samples", 1}, {"max_seconds", 1}}) {

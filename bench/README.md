@@ -27,6 +27,7 @@ median time and the triangle count of the result, so you can check that both sid
 | `weld_array` | 1,000 touching cubes in a row, welded at 0.1 mm into one bar |
 | `remesh_boolean` | The 40-hole result rebuilt from 2 cm voxels (Blender's voxel remesh) |
 | `drop_pile` | 100 cubes and balls in a loose block dropped onto the ground: `drop_objects` with 5 s at most, against Blender rigid bodies (convex hull, passive ground) stepped through 120 frames at 24 fps |
+| `cloth_drape` | A 2 m plane dropped over a table (a top on four legs): `simulate_cloth` cotton at 2/64 m (4,225 vertices) for 5 s, against Blender cloth on a grid of 64 subdivisions with the cotton preset (quality 5, self collision, 8 mm collision distance) stepped through 120 frames at 24 fps |
 | `subdivision_torus` | A 48x12 torus subdivided 4 levels (295k triangles) |
 | `array_1000` | A 32x16 sphere repeated 1,000 times (960k triangles) |
 | `terrain` | A 200 m plane subdivided 5 levels and displaced |

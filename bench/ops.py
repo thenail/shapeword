@@ -45,6 +45,11 @@ SEQUENCE = os.path.join(WORK, "sequence.glb")  # clip_sequence's result
 MORPH = os.path.join(WORK, "morph.glb")  # morph_import: written by the Shapeword run, read by both
 
 
+# cloth_drape: a table (a top on four legs) and a 2 m cloth above it, 65 x 65 vertices.
+TABLE = [("Top", (1.2, 0.8, 0.05), (0, 0, 0.75))] + [
+    (f"Leg{i}", (0.05, 0.05, 0.725), (x, y, 0.3625)) for i, (x, y) in enumerate([(-0.55, -0.35), (0.55, -0.35), (-0.55, 0.35), (0.55, 0.35)])]
+
+
 # 100 things for drop_pile: cubes and balls in a loose 5 x 5 x 4 block, turned every which way.
 PILE = [{"cube": i % 3 != 0,
          "location": [(i % 5) * 0.8 - 1.6, ((i // 5) % 5) * 0.8 - 1.6, 1.0 + (i // 25) * 0.8],
@@ -217,6 +222,16 @@ class Shapeword:
         r = self.tool("drop_objects", names=names, time=5)
         dt = time.perf_counter() - t
         return dt, sum(1 for o in r["dropped"] if "still_moving" not in o)
+
+    def cloth_drape(self):
+        """A cotton tablecloth falls over a table and settles, five seconds at most."""
+        for name, size, at in TABLE:
+            self.tool("create_primitive", shape="box", name=name, dimensions=list(size), location=list(at))
+        self.tool("create_primitive", shape="plane", name="Cloth", size=2.0, location=[0, 0, 1.0])
+        t = time.perf_counter()
+        r = self.tool("simulate_cloth", names=["Cloth"], fabric="cotton", resolution=2.0 / 64, time=5)
+        dt = time.perf_counter() - t
+        return dt, r["cloth"][0]["vertices"]
 
     def subdivision_torus(self):
         self.tool("create_primitive", shape="torus", name="Ring", major_segments=48, minor_segments=12)
@@ -515,6 +530,37 @@ class Blender:
         dt = time.perf_counter() - t
         return dt, 0
 
+    def cloth_drape(self):
+        """The same table and a 65 x 65 plane with Blender's cotton preset, self collision on, 120 frames at 24 fps."""
+        bpy = self.bpy
+        for name, size, at in TABLE:
+            bpy.ops.mesh.primitive_cube_add(size=1, location=at)
+            o = bpy.context.object
+            o.name, o.scale = name, size
+            o.modifiers.new("Collision", "COLLISION")
+            o.collision.thickness_outer = 0.008
+        bpy.ops.mesh.primitive_grid_add(x_subdivisions=64, y_subdivisions=64, size=2.0, location=(0, 0, 1.0))
+        cloth = bpy.context.object
+        m = cloth.modifiers.new("Cloth", "CLOTH")
+        s = m.settings
+        s.quality, s.mass, s.air_damping = 5, 0.3, 1
+        s.tension_stiffness = s.compression_stiffness = s.shear_stiffness = 15
+        s.bending_stiffness = 0.5
+        s.tension_damping = s.compression_damping = s.shear_damping = 5
+        s.bending_damping = 0.5
+        m.collision_settings.distance_min = 0.008
+        m.collision_settings.use_self_collision = True
+        scene = bpy.context.scene
+        scene.render.fps = 24
+        scene.frame_start, scene.frame_end = 1, 121
+        m.point_cache.frame_start, m.point_cache.frame_end = 1, 121
+        scene.frame_set(1)
+        t = time.perf_counter()
+        for f in range(2, 122):
+            scene.frame_set(f)
+        dt = time.perf_counter() - t
+        return dt, len(cloth.data.vertices)
+
     def remesh_boolean(self):
         ball = self.boolean_setup()
         self.evaluate(ball)
@@ -573,7 +619,7 @@ class Blender:
         return export + (time.perf_counter() - t), 0
 
 
-CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "skin_bind", "skin_pose", "rig_import", "clip_sequence", "morph_import", "drop_pile", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
+CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "skin_bind", "skin_pose", "rig_import", "clip_sequence", "morph_import", "drop_pile", "cloth_drape", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
          "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
 
 

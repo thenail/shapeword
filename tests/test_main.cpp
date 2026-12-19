@@ -1,6 +1,7 @@
 // Headless tests: no window or GPU needed.
 
 #include <cstdio>
+#include <cstring>
 #include <exception>
 
 #ifdef _MSC_VER
@@ -11,14 +12,20 @@
 #include "check.hpp"
 
 namespace {
+const char* only = nullptr;  // one section to run, as named on the command line ("phase 40")
+bool ran = false;
+
 void run(const char* name, void (*tests)()) {
+    if (only != nullptr && std::strcmp(only, name) != 0) return;
+    ran = true;
     std::printf("%s\n", name);
     std::fflush(stdout);
     tests();
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) only = argv[1];
 #ifdef _MSC_VER
     // A failed debug assertion prints and stops instead of waiting on a dialog nobody sees.
     for ([[maybe_unused]] const int kind : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT}) {
@@ -78,8 +85,13 @@ int main() {
     run("phase 37", run_phase37_tests);
     run("phase 38", run_phase38_tests);
     run("phase 39", run_phase39_tests);
+    run("phase 40", run_phase40_tests);
     run("mcp", run_mcp_tests);
     run("fuzz", run_fuzz_tests);
+    if (!ran) {
+        std::fprintf(stderr, "no tests named '%s'\n", only);
+        return 1;
+    }
     if (test::failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", test::failures);
         return 1;

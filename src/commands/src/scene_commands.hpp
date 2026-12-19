@@ -41,4 +41,7 @@ void register_rig_commands(CommandProcessor& processor);
 void register_clip_commands(CommandProcessor& processor);
 void register_shape_commands(CommandProcessor& processor);
 
+// Cloth: simulate_cloth.
+void register_cloth_commands(CommandProcessor& processor);
+
 }  // namespace shapeword::detail
