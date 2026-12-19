@@ -465,16 +465,18 @@ void register_layout_commands(CommandProcessor& processor) {
             "properties": {)") + kTargetProperties + R"(,
                 "friction": {"type": "number", "minimum": 0, "maximum": 2, "description": "How much they grip what they touch: 0 ice, 0.5 (default) wood or plastic, 1 rubber."},
                 "bounce": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much speed a hit gives back: 0 (default) lands dead, 0.5 a lively ball."},
+                "rolling": {"type": "number", "minimum": 0, "maximum": 0.5, "description": "Rolling resistance: how soon rolled or spun things stop turning. 0.005 a ball that should roll far (bowling, billiards), 0.05 (default) settles within seconds like a wooden floor, 0.2 carpet, grass or sand."},
                 "time": {"type": "number", "minimum": 0.1, "maximum": 60, "description": "Seconds of falling at most; it stops sooner once everything is still. Default 10."},
                 "ground": {"type": "boolean", "description": "The ground plane z = 0 catches them. Default true."},
                 "animate": {"type": "boolean", "description": "Record the fall as location and rotation keys (replacing those they have), from 'start'. Default false: they just end up settled."},
                 "start": {"type": "number", "minimum": 0, "description": "With animate: when the fall begins, in seconds. Default 0."},
                 "fps": {"type": "number", "minimum": 1, "maximum": 60, "description": "With animate: keys per second. Default 24."},
                 "compound": {"type": "boolean", "description": "Each part and separate piece of an object collides as its own outline (default true). false: one outline around all of it, as Blender's default convex hull."},
-                "each": {"type": "object", "description": "Per object, by name: {\"friction\", \"bounce\" (as above, instead of the shared values), \"density\" (relative weight, default 1: 8 for iron among wooden blocks, 0.1 for a balloon), \"velocity\" [x, y, z] m/s and \"spin\" [x, y, z] degrees per second at the start (a throw, a rolled die)}. Where two meet, friction is between theirs and bounce the livelier.",
+                "each": {"type": "object", "description": "Per object, by name: {\"friction\", \"bounce\", \"rolling\" (as above, instead of the shared values), \"density\" (relative weight, default 1: 8 for iron among wooden blocks, 0.1 for a balloon), \"velocity\" [x, y, z] m/s and \"spin\" [x, y, z] degrees per second at the start (a throw, a rolled die)}. Where two meet, friction is between theirs and bounce the livelier.",
                          "additionalProperties": {"type": "object", "properties": {
                              "friction": {"type": "number", "minimum": 0, "maximum": 2},
                              "bounce": {"type": "number", "minimum": 0, "maximum": 1},
+                             "rolling": {"type": "number", "minimum": 0, "maximum": 0.5},
                              "density": {"type": "number", "minimum": 0.001, "maximum": 1000},
                              "velocity": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                              "spin": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}},
@@ -486,6 +488,7 @@ void register_layout_commands(CommandProcessor& processor) {
             ops::DropSettings settings;
             settings.friction = number_in(args, "friction", 0.5f, 0.0f, 2.0f);
             settings.bounce = number_in(args, "bounce", 0.0f, 0.0f, 1.0f);
+            settings.rolling = number_in(args, "rolling", 0.05f, 0.0f, 0.5f);
             settings.max_time = number_in(args, "time", 10.0f, 0.1f, 60.0f);
             settings.ground = boolean(args, "ground", true);
             const bool animate = boolean(args, "animate", false);
@@ -521,6 +524,7 @@ void register_layout_commands(CommandProcessor& processor) {
                 ops::DropBody body;
                 body.friction = settings.friction;
                 body.bounce = settings.bounce;
+                body.rolling = settings.rolling;
                 std::vector<glm::vec3> points;
                 for (const ObjectId part : ops::with_descendants(scene, id)) {
                     const Object* d = scene.find(part);
@@ -535,12 +539,13 @@ void register_layout_commands(CommandProcessor& processor) {
                     const json& own = each.at(o.name);
                     if (!own.is_object()) throw std::invalid_argument("'each' for '" + o.name + "' must be an object");
                     for (const auto& [key, value] : own.items()) {
-                        if (key != "friction" && key != "bounce" && key != "density" && key != "velocity" && key != "spin") {
-                            throw std::invalid_argument("'each' for '" + o.name + "': unknown setting '" + key + "' (friction, bounce, density, velocity or spin)");
+                        if (key != "friction" && key != "bounce" && key != "rolling" && key != "density" && key != "velocity" && key != "spin") {
+                            throw std::invalid_argument("'each' for '" + o.name + "': unknown setting '" + key + "' (friction, bounce, rolling, density, velocity or spin)");
                         }
                     }
                     body.friction = number_in(own, "friction", body.friction, 0.0f, 2.0f);
                     body.bounce = number_in(own, "bounce", body.bounce, 0.0f, 1.0f);
+                    body.rolling = number_in(own, "rolling", body.rolling, 0.0f, 0.5f);
                     body.density = number_in(own, "density", 1.0f, 0.001f, 1000.0f);
                     if (auto v = optional_vec3(own, "velocity")) {
                         if (glm::length(*v) > 100.0f) throw std::invalid_argument("'velocity' for '" + o.name + "' must be under 100 m/s");

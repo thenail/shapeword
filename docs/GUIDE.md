@@ -661,7 +661,12 @@ Agents place things best when they do not have to compute heights and spacings t
   tables. Friction and bounce follow Blender's defaults (0.5 and 0), with its damping, 240 steps a
   second and ten solver passes. `each` sets them per object, with `density` (an iron ball and a cork
   ball on a seesaw), and gives a start `velocity` in m/s and `spin` in degrees a second (a thrown die,
-  a rolled ball). Objects that have been still for half a second sleep and wake when something hits
+  a rolled ball). A ball (a piece whose corners all lie on one sphere) collides as a true sphere, so
+  it rolls smoothly instead of tipping from facet to facet. `rolling` is rolling resistance, which
+  Blender's rigid bodies lack: rolled and spun things slow down and stop as on a real floor. It is
+  0.05 by default (a wooden floor: a ball rolled at 2 m/s stops after about 4.5 m), 0.005 for a ball
+  that should roll far (bowling, billiards), and 0.2 for carpet, grass or sand; `each` sets it per
+  object too. Objects that have been still for half a second sleep and wake when something hits
   them, so a settled heap costs nothing while the rest still moves. It stops once everything sleeps,
   then nudges touching faces a fraction of a millimeter apart so they do not show through each other. `animate: true` records the
   fall as keys (Euler angles kept continuous, so tumbling plays back smoothly).

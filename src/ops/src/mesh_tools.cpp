@@ -127,13 +127,16 @@ SharedVertexMesh weld(const Mesh& mesh, std::vector<std::uint32_t>* kept) {
 
     for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
         const glm::vec3& p = mesh.positions[i];
-        const CellKey key{static_cast<std::int64_t>(std::floor(p.x / cell)),
-                          static_cast<std::int64_t>(std::floor(p.y / cell)),
-                          static_cast<std::int64_t>(std::floor(p.z / cell))};
+        const glm::vec3 scaled = p / cell, floored = glm::floor(scaled);
+        const CellKey key{static_cast<std::int64_t>(floored.x), static_cast<std::int64_t>(floored.y), static_cast<std::int64_t>(floored.z)};
+        // Cells are twice the tolerance across, so a point within it lies in this cell or, along
+        // each axis, the neighbor on the side of the cell's nearer half: 8 cells, not 27.
+        const glm::vec3 within = scaled - floored;
+        const std::int64_t sx = within.x < 0.5f ? -1 : 1, sy = within.y < 0.5f ? -1 : 1, sz = within.z < 0.5f ? -1 : 1;
         std::uint32_t found = UINT32_MAX;
-        for (std::int64_t dx = -1; dx <= 1 && found == UINT32_MAX; ++dx) {
-            for (std::int64_t dy = -1; dy <= 1 && found == UINT32_MAX; ++dy) {
-                for (std::int64_t dz = -1; dz <= 1 && found == UINT32_MAX; ++dz) {
+        for (std::int64_t dx = std::min<std::int64_t>(0, sx); dx <= std::max<std::int64_t>(0, sx) && found == UINT32_MAX; ++dx) {
+            for (std::int64_t dy = std::min<std::int64_t>(0, sy); dy <= std::max<std::int64_t>(0, sy) && found == UINT32_MAX; ++dy) {
+                for (std::int64_t dz = std::min<std::int64_t>(0, sz); dz <= std::max<std::int64_t>(0, sz) && found == UINT32_MAX; ++dz) {
                     for (std::uint32_t candidate = grid.first({key.x + dx, key.y + dy, key.z + dz}); candidate != CellTable::kNone;
                          candidate = grid.next(candidate)) {
                         if (glm::length(result.positions[candidate] - p) <= tolerance) {
@@ -332,6 +335,12 @@ Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_ang
         std::vector<std::uint32_t> fill(first_face.begin(), first_face.end() - 1);
         for (std::size_t i = 0; i < triangle_count * 3; ++i) faces[fill[geometry.indices[i]]++] = static_cast<std::uint32_t>(i);
     }
+    // Which faces each vertex leaves out, asked once per face and vertex rather than once per corner.
+    std::vector<char> ignored;
+    if (ignore) {
+        ignored.resize(faces.size());
+        for (std::size_t i = 0; i < faces.size(); ++i) ignored[i] = ignore(faces[i] / 3, geometry.indices[faces[i]]) ? 1 : 0;
+    }
 
     const float cos_limit = std::cos(glm::radians(smooth_angle_degrees));
     Mesh mesh;
@@ -339,8 +348,14 @@ Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_ang
     struct Made {
         std::array<std::int32_t, 3> key;
         std::uint32_t index;
+        std::uint32_t next;  // the vertex's previous one, or UINT32_MAX
     };
-    std::vector<std::vector<Made>> made(vertex_count);
+    std::vector<Made> made;
+    made.reserve(vertex_count + vertex_count / 2);
+    mesh.positions.reserve(vertex_count + vertex_count / 2);
+    mesh.normals.reserve(vertex_count + vertex_count / 2);
+    mesh.indices.reserve(geometry.indices.size());
+    std::vector<std::uint32_t> last_made(vertex_count, UINT32_MAX);
     // At a vertex with very many faces (the middle of a big fan), corners whose faces share a
     // normal (to the precision that merges vertices) share a smoothed normal: worked out once
     // instead of once per corner, which would take time in the square of the faces.
@@ -376,7 +391,7 @@ Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_ang
                 for (std::uint32_t i = first_face[v]; i < first_face[v + 1]; ++i) {
                     const std::uint32_t f = faces[i] / 3;
                     if (glm::dot(unit_normals[t], unit_normals[f]) < cos_limit) continue;
-                    if (ignore && ignore(f, v)) continue;
+                    if (!ignored.empty() && ignored[i]) continue;
                     normal += by_corner_angle ? unit_normals[f] * corner_angles[faces[i]] : area_normals[f];
                 }
                 normal = glm::length(normal) > 0.0f ? glm::normalize(normal) : unit_normals[t];
@@ -384,15 +399,16 @@ Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_ang
             }
             const std::array<std::int32_t, 3> key = normal_key(normal);
             std::uint32_t index = UINT32_MAX;
-            for (const Made& m : made[v]) {
-                if (m.key == key) {
-                    index = m.index;
+            for (std::uint32_t m = last_made[v]; m != UINT32_MAX; m = made[m].next) {
+                if (made[m].key == key) {
+                    index = made[m].index;
                     break;
                 }
             }
             if (index == UINT32_MAX) {
                 index = static_cast<std::uint32_t>(mesh.positions.size());
-                made[v].push_back({key, index});
+                made.push_back({key, index, last_made[v]});
+                last_made[v] = static_cast<std::uint32_t>(made.size() - 1);
                 mesh.positions.push_back(geometry.positions[v]);
                 mesh.normals.push_back(normal);
             }

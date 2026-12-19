@@ -31,6 +31,10 @@ ConvexHull convex_hull(const std::vector<glm::vec3>& points, std::size_t max_poi
 struct DropSettings {
     float friction = 0.5f;   // Coulomb friction, as Blender's default; also that of what stays put
     float bounce = 0.0f;     // restitution 0..1; also that of what stays put
+    // Rolling resistance: the turning a contact resists, as a share of its push times the reach
+    // from the body's middle to it (0.005 a ball that rolls far, 0.05 a wooden floor, 0.2 carpet or grass); also
+    // that of what stays put.
+    float rolling = 0.05f;
     float max_time = 10.0f;  // seconds simulated at most
     bool ground = true;      // the plane z = 0 holds things up
     float record_rate = 0.0f;  // frames per second to record (0: none)
@@ -55,6 +59,7 @@ struct DropBody {
     std::vector<std::vector<glm::vec3>> pieces;
     float friction = 0.5f;
     float bounce = 0.0f;
+    float rolling = 0.05f;         // rolling resistance (see DropSettings); where two meet, the mean
     float density = 1.0f;          // relative: a heavier body pushes lighter ones aside
     glm::vec3 velocity{0.0f};      // m/s at the start (thrown)
     glm::vec3 spin{0.0f};          // rad/s about its center of mass at the start

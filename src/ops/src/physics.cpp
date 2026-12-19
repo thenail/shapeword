@@ -204,7 +204,8 @@ struct Shape {
     std::vector<glm::vec3> local;   // corners, from the body's center of mass, in the starting orientation
     std::vector<glm::vec4> planes;  // faces: outward normal and offset (inside: dot(n, p) <= w)
     std::vector<std::array<std::uint32_t, 2>> edges;
-    glm::vec3 middle_local{0.0f};   // a point inside it
+    glm::vec3 middle_local{0.0f};   // a point inside it (the center, for a ball)
+    float round = 0.0f;             // above 0: a ball of this radius, which rolls on a true sphere
     // This step, in the world.
     std::vector<glm::vec3> corners;
     std::vector<glm::vec4> faces;
@@ -225,6 +226,7 @@ struct Body {
     glm::mat3 inv_inertia{0.0f};  // in the world, this step
     float radius = 0.0f;
     float friction = 0.5f;
+    float rolling = 0.05f;
     float bounce = 0.0f;
     bool asleep = false;
     bool gone = false;
@@ -254,6 +256,10 @@ void place(Body& b, std::vector<Shape>& shapes) {
             s.faces[i] = glm::vec4(n, s.planes[i].w + glm::dot(n, b.x));
         }
         s.middle = r * s.middle_local + b.x;
+        if (s.round > 0.0f) {
+            s.lo = glm::min(s.lo, s.middle - s.round);
+            s.hi = glm::max(s.hi, s.middle + s.round);
+        }
         b.lo = glm::min(b.lo, s.lo);
         b.hi = glm::max(b.hi, s.hi);
     }
@@ -299,6 +305,98 @@ ConvexHull piece_hull(const std::vector<glm::vec3>& points) {
         hull = convex_hull(thick, 64);
     }
     return hull;
+}
+
+// A piece whose corners all lie on one sphere, closely enough that its faces nearly touch that
+// sphere (a ball, not a die or a cube), collides as that sphere: it rolls smoothly instead of
+// tipping from facet to facet, and spinning in place it touches at one point.
+void mark_round(Shape& s) {
+    if (s.local.size() < 24) return;
+    glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
+    for (const glm::vec3& p : s.local) {
+        lo = glm::min(lo, p);
+        hi = glm::max(hi, p);
+    }
+    const glm::vec3 center = 0.5f * (lo + hi);
+    float nearest = std::numeric_limits<float>::max(), farthest = 0.0f;
+    for (const glm::vec3& p : s.local) {
+        const float d = glm::length(p - center);
+        nearest = std::min(nearest, d);
+        farthest = std::max(farthest, d);
+    }
+    if (!(farthest > 0.0f) || nearest < 0.98f * farthest) return;
+    for (const glm::vec4& plane : s.planes) {
+        if (plane.w - glm::dot(glm::vec3(plane), center) < 0.9f * farthest) return;
+    }
+    s.middle_local = center;
+    s.round = farthest;
+}
+
+// The point of a convex shape nearest p, and how far p is outside it (negative: inside, the
+// nearest face then).
+std::pair<glm::vec3, float> nearest_on(const Shape& shape, const glm::vec3& p) {
+    float best = -std::numeric_limits<float>::max();
+    std::size_t face = 0;
+    for (std::size_t k = 0; k < shape.faces.size(); ++k) {
+        const float s = glm::dot(glm::vec3(shape.faces[k]), p) - shape.faces[k].w;
+        if (s > best) {
+            best = s;
+            face = k;
+        }
+    }
+    const glm::vec3 on_face = p - glm::vec3(shape.faces[face]) * best;
+    if (best <= 0.0f) return {on_face, best};
+    bool inside = true;
+    for (const glm::vec4& f : shape.faces) {
+        if (glm::dot(glm::vec3(f), on_face) - f.w > 1e-5f + 1e-4f * best) {
+            inside = false;
+            break;
+        }
+    }
+    if (inside) return {on_face, best};
+    // Nearest to an edge or a corner.
+    glm::vec3 nearest = shape.corners.front();
+    float distance = glm::length(p - nearest);
+    for (const auto& [i, j] : shape.edges) {
+        const glm::vec3 a = shape.corners[i], d = shape.corners[j] - a;
+        const float len2 = glm::dot(d, d);
+        const float t = len2 > 0.0f ? std::clamp(glm::dot(p - a, d) / len2, 0.0f, 1.0f) : 0.0f;
+        const glm::vec3 q = a + d * t;
+        const float dq = glm::length(p - q);
+        if (dq < distance) {
+            distance = dq;
+            nearest = q;
+        }
+    }
+    for (const glm::vec3& c : shape.corners) {
+        const float dq = glm::length(p - c);
+        if (dq < distance) {
+            distance = dq;
+            nearest = c;
+        }
+    }
+    return {nearest, distance};
+}
+
+// The point of triangle v nearest p.
+glm::vec3 nearest_on_triangle(const glm::vec3* v, const glm::vec3& p) {
+    const glm::vec3 ab = v[1] - v[0], ac = v[2] - v[0], ap = p - v[0];
+    const float d1 = glm::dot(ab, ap), d2 = glm::dot(ac, ap);
+    if (d1 <= 0.0f && d2 <= 0.0f) return v[0];
+    const glm::vec3 bp = p - v[1];
+    const float d3 = glm::dot(ab, bp), d4 = glm::dot(ac, bp);
+    if (d3 >= 0.0f && d4 <= d3) return v[1];
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) return v[0] + ab * (d1 / (d1 - d3));
+    const glm::vec3 cp = p - v[2];
+    const float d5 = glm::dot(ab, cp), d6 = glm::dot(ac, cp);
+    if (d6 >= 0.0f && d5 <= d6) return v[2];
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) return v[0] + ac * (d2 / (d2 - d6));
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) return v[1] + (v[2] - v[1]) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    const float denom = 1.0f / (va + vb + vc);
+    return v[0] + ab * (vb * denom) + ac * (vc * denom);
 }
 
 // Builds a body from the world points of its pieces, appending its shapes. Mass, center of mass
@@ -347,6 +445,7 @@ Body make_body(const DropBody& input, std::size_t index, std::vector<Shape>& sha
     body.inv_inertia_local = glm::mat3(glm::inverse(inertia * density));
     body.friction = input.friction;
     body.bounce = input.bounce;
+    body.rolling = input.rolling;
     body.v = input.velocity;
     body.w = input.spin;
     for (const ConvexHull& hull : hulls) {
@@ -380,6 +479,7 @@ Body make_body(const DropBody& input, std::size_t index, std::vector<Shape>& sha
                 }
             }
         }
+        mark_round(s);
         body.shapes.push_back(static_cast<int>(shapes.size()));
         shapes.push_back(std::move(s));
     }
@@ -395,6 +495,8 @@ struct Contact {
     std::uint64_t key = 0;
     float mu = 0.5f;      // friction between the two
     float bounce = 0.0f;  // restitution between the two
+    float rolling = 0.0f; // rolling resistance between the two
+    glm::vec3 jr{0.0f};   // the turning impulse it has resisted with this step
     glm::vec3 ra{0.0f}, rb{0.0f}, t1{0.0f}, t2{0.0f};
     float mass_n = 0.0f, mass_t1 = 0.0f, mass_t2 = 0.0f;
     float target = 0.0f;  // the normal speed to reach
@@ -659,12 +761,19 @@ private:
         const float bb = c.b >= 0 ? bodies_[static_cast<std::size_t>(c.b)].bounce : settings_.bounce;
         c.mu = std::sqrt(std::max(a.friction, 0.0f) * std::max(fb, 0.0f));
         c.bounce = std::max(a.bounce, bb);
+        const float rb = c.b >= 0 ? bodies_[static_cast<std::size_t>(c.b)].rolling : settings_.rolling;
+        c.rolling = 0.5f * (std::max(a.rolling, 0.0f) + std::max(rb, 0.0f));
     }
 
     void pair_contacts(int ia, int ib, float m) {
         const std::size_t first = contacts_.size();
         Shape& a = shapes_[static_cast<std::size_t>(ia)];
         Shape& b = shapes_[static_cast<std::size_t>(ib)];
+        if (a.round > 0.0f || b.round > 0.0f) {
+            round_pair_contact(ia, ib, m);
+            for (std::size_t k = first; k < contacts_.size(); ++k) mix(contacts_[k]);
+            return;
+        }
         // Corners of each inside (or just short of) the other; when none are, edges that pass through
         // it (two boxes crossed edge to edge).
         for (int pass = 0; pass < 2; ++pass) {
@@ -713,7 +822,96 @@ private:
         for (std::size_t k = first; k < contacts_.size(); ++k) mix(contacts_[k]);
     }
 
+    // One contact where a ball meets another shape: along the line between the ball's center and
+    // the nearest point of the other.
+    void round_pair_contact(int ia, int ib, float m) {
+        const Shape& a = shapes_[static_cast<std::size_t>(ia)];
+        const Shape& b = shapes_[static_cast<std::size_t>(ib)];
+        Contact c;
+        c.a = a.owner;
+        c.b = b.owner;
+        c.key = contact_key(static_cast<std::uint64_t>(ia), static_cast<std::uint64_t>(ib), 4, 0);
+        if (a.round > 0.0f && b.round > 0.0f) {
+            const glm::vec3 d = a.middle - b.middle;
+            const float distance = glm::length(d);
+            if (distance >= a.round + b.round + m) return;
+            c.n = distance > 1e-9f ? d / distance : glm::vec3(0, 0, 1);
+            c.depth = a.round + b.round - distance;
+            c.p = b.middle + c.n * (b.round - 0.5f * c.depth);
+        } else {
+            const bool ball_is_a = a.round > 0.0f;
+            const Shape& ball = ball_is_a ? a : b;
+            const Shape& other = ball_is_a ? b : a;
+            const auto [q, distance] = nearest_on(other, ball.middle);
+            if (distance >= ball.round + m) return;
+            // Outside, from the nearest point to the center; inside (distance < 0), along the
+            // nearest face's normal, which the same division gives.
+            const glm::vec3 n = std::abs(distance) > 1e-6f ? (ball.middle - q) / distance
+                                                           : glm::normalize(ball.middle - other.middle + glm::vec3(0, 0, 1e-6f));
+            c.n = ball_is_a ? n : -n;
+            c.depth = ball.round - distance;
+            c.p = q;
+        }
+        contacts_.push_back(c);
+    }
+
+    // Where a ball touches the ground or what stays put: one contact per surface it meets.
+    void round_static_contacts(int ia) {
+        const std::size_t first = contacts_.size();
+        const Shape& a = shapes_[static_cast<std::size_t>(ia)];
+        const float m = margin(bodies_[static_cast<std::size_t>(a.owner)]);
+        const float r = a.round;
+        if (settings_.ground && a.middle.z - r < m) {
+            Contact c;
+            c.a = a.owner;
+            c.p = {a.middle.x, a.middle.y, 0.0f};
+            c.n = {0, 0, 1};
+            c.depth = r - a.middle.z;
+            c.key = contact_key(static_cast<std::uint64_t>(ia), 0xFFFFFFFFull, 0, 0);
+            contacts_.push_back(c);
+        }
+        if (statics_ != nullptr && statics_->triangle_count() > 0) {
+            triangles_.clear();
+            statics_->overlapping(a.lo - m, a.hi + m, triangles_);
+            for (const std::uint32_t t : triangles_) {
+                const glm::vec3* v = statics_->corners(t);
+                glm::vec3 face = glm::cross(v[1] - v[0], v[2] - v[0]);
+                const float area2 = glm::length(face);
+                if (!(area2 > 1e-12f)) continue;
+                face /= area2;
+                if (glm::dot(face, a.middle - v[0]) <= 0.0f) continue;  // behind it
+                const glm::vec3 q = nearest_on_triangle(v, a.middle);
+                const glm::vec3 d = a.middle - q;
+                const float distance = glm::length(d);
+                if (distance >= r + m) continue;
+                const glm::vec3 n = distance > 1e-6f ? d / distance : face;
+                // The two triangles of a flat floor meet the ball at the same point: count it once.
+                bool repeated = false;
+                for (std::size_t k = first; k < contacts_.size(); ++k) {
+                    if (glm::length(contacts_[k].p - q) < 0.01f * r && glm::dot(contacts_[k].n, n) > 0.999f) {
+                        repeated = true;
+                        break;
+                    }
+                }
+                if (repeated) continue;
+                Contact c;
+                c.a = a.owner;
+                c.p = q;
+                c.n = n;
+                c.depth = r - distance;
+                c.key = contact_key(static_cast<std::uint64_t>(ia), t, 3, 0);
+                contacts_.push_back(c);
+            }
+        }
+        reduce(contacts_, first, kMaxStaticContacts);
+        for (std::size_t k = first; k < contacts_.size(); ++k) mix(contacts_[k]);
+    }
+
     void static_contacts(int ia) {
+        if (shapes_[static_cast<std::size_t>(ia)].round > 0.0f) {
+            round_static_contacts(ia);
+            return;
+        }
         const std::size_t first = contacts_.size();
         const Shape& a = shapes_[static_cast<std::size_t>(ia)];
         const Body& body = bodies_[static_cast<std::size_t>(a.owner)];
@@ -844,6 +1042,29 @@ private:
         }
     }
 
+    // Rolling resistance: a turning impulse against the two bodies' relative turning (rolling and
+    // spinning in place), at most rolling x the normal impulse x the reach to the contact, so a
+    // rolled ball slows to a stop and a spun one stops spinning.
+    void resist_turning(Contact& c) {
+        const auto spin_of = [&](int i) { return dynamic(i) ? bodies_[static_cast<std::size_t>(i)].w : glm::vec3(0.0f); };
+        const glm::vec3 relative = spin_of(c.a) - spin_of(c.b);
+        const float speed = glm::length(relative);
+        if (speed < 1e-9f) return;
+        const glm::vec3 d = relative / speed;
+        float k = 0.0f;
+        if (dynamic(c.a)) k += glm::dot(d, bodies_[static_cast<std::size_t>(c.a)].inv_inertia * d);
+        if (dynamic(c.b)) k += glm::dot(d, bodies_[static_cast<std::size_t>(c.b)].inv_inertia * d);
+        if (k <= 0.0f) return;
+        glm::vec3 total = c.jr - d * (speed / k);
+        const float limit = c.rolling * c.jn * std::max(glm::length(c.ra), 1e-3f);
+        const float l = glm::length(total);
+        if (l > limit) total *= limit / l;
+        const glm::vec3 delta = total - c.jr;
+        c.jr = total;
+        if (dynamic(c.a)) bodies_[static_cast<std::size_t>(c.a)].w += bodies_[static_cast<std::size_t>(c.a)].inv_inertia * delta;
+        if (dynamic(c.b)) bodies_[static_cast<std::size_t>(c.b)].w -= bodies_[static_cast<std::size_t>(c.b)].inv_inertia * delta;
+    }
+
     void solve() {
         for (Contact& c : contacts_) {
             c.ra = c.p - bodies_[static_cast<std::size_t>(c.a)].x;
@@ -859,6 +1080,7 @@ private:
             if (c.bounce > 0.0f && vn < -1.0f) c.target = std::max(c.target, -c.bounce * vn);
             c.push = c.depth > kSlop ? std::min(kPushFactor * (c.depth - kSlop) / kStep, kMaxPush) : 0.0f;
             c.jp = 0.0f;
+            c.jr = glm::vec3(0.0f);
             apply(c, c.n * c.jn + c.t1 * c.jt1 + c.t2 * c.jt2);
         }
         for (int pass = 0; pass < kIterations; ++pass) {
@@ -878,6 +1100,7 @@ private:
                 apply(c, c.t1 * (j1 - c.jt1) + c.t2 * (j2 - c.jt2));
                 c.jt1 = j1;
                 c.jt2 = j2;
+                if (c.rolling > 0.0f && c.jn > 0.0f) resist_turning(c);
                 const float vn = glm::dot(c.n, velocity(c.a, c.ra) - velocity(c.b, c.rb));
                 const float jn = std::max(c.jn + (c.target - vn) * c.mass_n, 0.0f);
                 apply(c, c.n * (jn - c.jn));
@@ -970,6 +1193,7 @@ DropResult simulate_drop(const std::vector<std::vector<glm::vec3>>& bodies, cons
         each[i].pieces = {bodies[i]};
         each[i].friction = settings.friction;
         each[i].bounce = settings.bounce;
+        each[i].rolling = settings.rolling;
     }
     return simulate_drop(each, statics, settings);
 }

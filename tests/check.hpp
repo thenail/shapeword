@@ -94,5 +94,6 @@ void run_phase43_tests();
 void run_phase44_tests();
 void run_phase45_tests();
 void run_phase46_tests();
+void run_phase47_tests();
 void run_fuzz_tests();
 void run_mcp_tests();

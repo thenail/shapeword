@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstring>
 #include <thread>
+
+#include <xmmintrin.h>
 #include <unordered_map>
 
 #include <glm/geometric.hpp>
@@ -34,18 +36,6 @@ void in_parallel(std::size_t count, const Body& body) {
     }
     body(std::size_t{0}, std::min(count, step));
     for (std::thread& t : pool) t.join();
-}
-
-// A bone's matrix as three rows (a 3x4 affine matrix): enough to move points, and a third cheaper
-// to blend than a 4x4.
-struct Affine {
-    glm::vec4 row[3];
-};
-
-Affine affine_of(const glm::mat4& m) {
-    Affine a;
-    for (int r = 0; r < 3; ++r) a.row[r] = glm::vec4(m[0][r], m[1][r], m[2][r], m[3][r]);
-    return a;
 }
 
 // A bone's matrix as a rigid turn and move (a unit dual quaternion: `real` turns, `dual` carries the
@@ -104,20 +94,35 @@ Mesh skinned(const Mesh& base, const SkinWeights& weights, const std::vector<glm
     }
 
     if (!dual_quaternion) {
-        std::vector<Affine> affine(bones);
-        for (std::size_t j = 0; j < bones; ++j) affine[j] = affine_of(matrices[j]);
+        // Each bone's matrix as four SSE columns; a vertex blends them by its weights (16
+        // multiply-adds) and moves its point and normal with the blend.
+        struct Columns {
+            __m128 c[4];
+        };
+        std::vector<Columns> columns(bones);
+        for (std::size_t j = 0; j < bones; ++j) {
+            for (int c = 0; c < 4; ++c) columns[j].c[c] = _mm_setr_ps(matrices[j][c][0], matrices[j][c][1], matrices[j][c][2], 0.0f);
+        }
+        const auto store3 = [](glm::vec3& out, __m128 v) {
+            alignas(16) float f[4];
+            _mm_store_ps(f, v);
+            out = glm::vec3(f[0], f[1], f[2]);
+        };
         in_parallel(weighted, [&](std::size_t begin, std::size_t end) {
             for (std::size_t i = begin; i < end; ++i) {
                 const auto& joint = weights.joints[i];
                 const glm::vec4& w = weights.weights[i];
-                glm::vec4 r0(0.0f), r1(0.0f), r2(0.0f);
+                __m128 c0 = _mm_setzero_ps(), c1 = c0, c2 = c0, c3 = c0;
                 float total = 0.0f;
                 for (int k = 0; k < 4; ++k) {
                     const std::size_t j = joint[static_cast<std::size_t>(k)];
-                    if (w[k] <= 0.0f || j >= bones) continue;
-                    r0 += affine[j].row[0] * w[k];
-                    r1 += affine[j].row[1] * w[k];
-                    r2 += affine[j].row[2] * w[k];
+                    if (!(w[k] > 0.0f) || j >= bones) continue;
+                    const __m128 wk = _mm_set1_ps(w[k]);
+                    const Columns& m = columns[j];
+                    c0 = _mm_add_ps(c0, _mm_mul_ps(m.c[0], wk));
+                    c1 = _mm_add_ps(c1, _mm_mul_ps(m.c[1], wk));
+                    c2 = _mm_add_ps(c2, _mm_mul_ps(m.c[2], wk));
+                    c3 = _mm_add_ps(c3, _mm_mul_ps(m.c[3], wk));
                     total += w[k];
                 }
                 if (total <= 0.0f) {
@@ -125,14 +130,24 @@ Mesh skinned(const Mesh& base, const SkinWeights& weights, const std::vector<glm
                     if (normals) result.normals[i] = base.normals[i];
                     continue;
                 }
-                const glm::vec4 p(base.positions[i], 1.0f);
-                result.positions[i] = glm::vec3(glm::dot(r0, p), glm::dot(r1, p), glm::dot(r2, p));
+                const glm::vec3& p = base.positions[i];
+                const __m128 moved = _mm_add_ps(_mm_add_ps(_mm_mul_ps(c0, _mm_set1_ps(p.x)), _mm_mul_ps(c1, _mm_set1_ps(p.y))),
+                                                _mm_add_ps(_mm_mul_ps(c2, _mm_set1_ps(p.z)), c3));
+                store3(result.positions[i], moved);
                 if (normals) {
                     // Bones are turned, not stretched, so the blended matrix itself turns normals well.
                     const glm::vec3& nv = base.normals[i];
-                    const glm::vec3 turned(glm::dot(glm::vec3(r0), nv), glm::dot(glm::vec3(r1), nv), glm::dot(glm::vec3(r2), nv));
-                    const float length = glm::length(turned);
-                    result.normals[i] = length > 1e-12f ? turned / length : nv;
+                    const __m128 turned = _mm_add_ps(_mm_add_ps(_mm_mul_ps(c0, _mm_set1_ps(nv.x)), _mm_mul_ps(c1, _mm_set1_ps(nv.y))),
+                                                     _mm_mul_ps(c2, _mm_set1_ps(nv.z)));
+                    const __m128 squared = _mm_mul_ps(turned, turned);
+                    alignas(16) float f[4];
+                    _mm_store_ps(f, squared);
+                    const float length2 = f[0] + f[1] + f[2];
+                    if (length2 > 1e-24f) {
+                        store3(result.normals[i], _mm_mul_ps(turned, _mm_set1_ps(1.0f / std::sqrt(length2))));
+                    } else {
+                        result.normals[i] = nv;
+                    }
                 }
             }
         });
