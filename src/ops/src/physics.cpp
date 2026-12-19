@@ -198,10 +198,23 @@ ConvexHull convex_hull(const std::vector<glm::vec3>& points, std::size_t max_poi
 
 namespace {
 
-struct Body {
-    std::vector<glm::vec3> local;  // corners, from the center of mass, in the starting orientation
+// One convex piece of a body, in the body's frame.
+struct Shape {
+    int owner = 0;                  // the body it belongs to
+    std::vector<glm::vec3> local;   // corners, from the body's center of mass, in the starting orientation
     std::vector<glm::vec4> planes;  // faces: outward normal and offset (inside: dot(n, p) <= w)
     std::vector<std::array<std::uint32_t, 2>> edges;
+    glm::vec3 middle_local{0.0f};   // a point inside it
+    // This step, in the world.
+    std::vector<glm::vec3> corners;
+    std::vector<glm::vec4> faces;
+    glm::vec3 middle{0.0f};
+    glm::vec3 lo{0.0f}, hi{0.0f};
+    std::vector<float> outside;  // per corner: how far outside the other shape of the pair (scratch)
+};
+
+struct Body {
+    std::vector<int> shapes;
     glm::vec3 start{0.0f};  // center of mass at the start
     glm::vec3 x{0.0f};
     glm::quat q{1.0f, 0.0f, 0.0f, 0.0f};
@@ -211,129 +224,164 @@ struct Body {
     glm::mat3 inv_inertia_local{0.0f};
     glm::mat3 inv_inertia{0.0f};  // in the world, this step
     float radius = 0.0f;
+    float friction = 0.5f;
+    float bounce = 0.0f;
     bool asleep = false;
     bool gone = false;
     float slow = 0.0f;
-    // This step, in the world.
-    std::vector<glm::vec3> corners;
-    std::vector<glm::vec4> faces;
     glm::vec3 lo{0.0f}, hi{0.0f};
-    std::vector<float> outside;  // per corner: how far outside the other body of the pair (scratch)
 
     bool moving() const { return !asleep && !gone; }
 };
 
-void place(Body& b) {
+void place(Body& b, std::vector<Shape>& shapes) {
     const glm::mat3 r = glm::mat3_cast(b.q);
-    b.corners.resize(b.local.size());
     b.lo = glm::vec3(std::numeric_limits<float>::max());
     b.hi = -b.lo;
-    for (std::size_t i = 0; i < b.local.size(); ++i) {
-        b.corners[i] = r * b.local[i] + b.x;
-        b.lo = glm::min(b.lo, b.corners[i]);
-        b.hi = glm::max(b.hi, b.corners[i]);
-    }
-    b.faces.resize(b.planes.size());
-    for (std::size_t i = 0; i < b.planes.size(); ++i) {
-        const glm::vec3 n = r * glm::vec3(b.planes[i]);
-        b.faces[i] = glm::vec4(n, b.planes[i].w + glm::dot(n, b.x));
+    for (const int index : b.shapes) {
+        Shape& s = shapes[static_cast<std::size_t>(index)];
+        s.corners.resize(s.local.size());
+        s.lo = glm::vec3(std::numeric_limits<float>::max());
+        s.hi = -s.lo;
+        for (std::size_t i = 0; i < s.local.size(); ++i) {
+            s.corners[i] = r * s.local[i] + b.x;
+            s.lo = glm::min(s.lo, s.corners[i]);
+            s.hi = glm::max(s.hi, s.corners[i]);
+        }
+        s.faces.resize(s.planes.size());
+        for (std::size_t i = 0; i < s.planes.size(); ++i) {
+            const glm::vec3 n = r * glm::vec3(s.planes[i]);
+            s.faces[i] = glm::vec4(n, s.planes[i].w + glm::dot(n, b.x));
+        }
+        s.middle = r * s.middle_local + b.x;
+        b.lo = glm::min(b.lo, s.lo);
+        b.hi = glm::max(b.hi, s.hi);
     }
     b.inv_inertia = r * b.inv_inertia_local * glm::transpose(r);
 }
 
-// Builds a body from the world points of its shape. Flat shapes (a sheet, a sign) get a thin
-// thickness so they have an inside.
-Body make_body(const std::vector<glm::vec3>& points, std::size_t index) {
-    ConvexHull hull = convex_hull(points);
-    if (hull.triangles.empty() && points.size() >= 3) {
-        glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
-        for (const glm::vec3& p : points) {
-            lo = glm::min(lo, p);
-            hi = glm::max(hi, p);
+// The hull of one piece. Flat pieces (a sheet, a sign) get a thin thickness so they have an inside.
+ConvexHull piece_hull(const std::vector<glm::vec3>& points) {
+    ConvexHull hull = convex_hull(points, 128);
+    if (!hull.triangles.empty() || points.size() < 3) return hull;
+    glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
+    for (const glm::vec3& p : points) {
+        lo = glm::min(lo, p);
+        hi = glm::max(hi, p);
+    }
+    const glm::vec3 size = hi - lo;
+    // The plane through three spread points.
+    glm::vec3 normal(0.0f);
+    const std::vector<glm::vec3> spread = unique_points(points, glm::length(size) * 1e-4f + 1e-9f);
+    if (spread.size() >= 3) {
+        const glm::vec3& a = spread.front();
+        std::size_t far = 0;
+        for (std::size_t i = 0; i < spread.size(); ++i) {
+            if (glm::length(spread[i] - a) > glm::length(spread[far] - a)) far = i;
         }
-        const glm::vec3 size = hi - lo;
-        // The thinnest axis of the box is the sheet's normal for the common case of an axis-aligned
-        // sheet; otherwise use the plane through three spread points.
-        glm::vec3 normal(0.0f);
-        const std::vector<glm::vec3> spread = unique_points(points, glm::length(size) * 1e-4f + 1e-9f);
-        if (spread.size() >= 3) {
-            const glm::vec3& a = spread.front();
-            std::size_t far = 0;
-            for (std::size_t i = 0; i < spread.size(); ++i) {
-                if (glm::length(spread[i] - a) > glm::length(spread[far] - a)) far = i;
+        float best = 0.0f;
+        for (const glm::vec3& c : spread) {
+            const glm::vec3 n = glm::cross(spread[far] - a, c - a);
+            if (glm::length(n) > best) {
+                best = glm::length(n);
+                normal = n / best;
             }
-            float best = 0.0f;
-            for (const glm::vec3& c : spread) {
-                const glm::vec3 n = glm::cross(spread[far] - a, c - a);
-                if (glm::length(n) > best) {
-                    best = glm::length(n);
-                    normal = n / best;
-                }
-            }
-        }
-        if (glm::length(normal) > 0.5f) {
-            const float thickness = std::max(0.002f, 0.01f * glm::length(size));
-            std::vector<glm::vec3> thick;
-            thick.reserve(points.size() * 2);
-            for (const glm::vec3& p : points) {
-                thick.push_back(p + normal * (thickness * 0.5f));
-                thick.push_back(p - normal * (thickness * 0.5f));
-            }
-            hull = convex_hull(thick);
         }
     }
-    if (hull.triangles.empty()) throw std::invalid_argument("body " + std::to_string(index) + " has no volume (it is a line or a point)");
+    if (glm::length(normal) > 0.5f) {
+        const float thickness = std::max(0.002f, 0.01f * glm::length(size));
+        std::vector<glm::vec3> thick;
+        thick.reserve(points.size() * 2);
+        for (const glm::vec3& p : points) {
+            thick.push_back(p + normal * (thickness * 0.5f));
+            thick.push_back(p - normal * (thickness * 0.5f));
+        }
+        hull = convex_hull(thick, 128);
+    }
+    return hull;
+}
 
-    // Volume, center of mass and inertia, from tetrahedra between a point inside and each face.
+// Builds a body from the world points of its pieces, appending its shapes. Mass, center of mass
+// and inertia are those of the pieces' hulls together, at the body's density.
+Body make_body(const DropBody& input, std::size_t index, std::vector<Shape>& shapes) {
+    std::vector<ConvexHull> hulls;
+    for (const std::vector<glm::vec3>& piece : input.pieces) {
+        ConvexHull hull = piece_hull(piece);
+        if (!hull.triangles.empty()) hulls.push_back(std::move(hull));
+    }
+    if (hulls.empty()) throw std::invalid_argument("body " + std::to_string(index) + " has no volume (it is a line or a point)");
+
+    // Volume, center of mass and inertia, from tetrahedra between a point and each face.
     glm::vec3 origin(0.0f);
-    for (const glm::vec3& p : hull.points) origin += p;
-    origin /= static_cast<float>(hull.points.size());
+    std::size_t count = 0;
+    for (const ConvexHull& hull : hulls) {
+        for (const glm::vec3& p : hull.points) origin += p;
+        count += hull.points.size();
+    }
+    origin /= static_cast<float>(count);
     double volume = 0.0;
     glm::dvec3 moment(0.0);
     glm::dmat3 covariance(0.0);
     const glm::dmat3 canonical(2.0 / 120, 1.0 / 120, 1.0 / 120, 1.0 / 120, 2.0 / 120, 1.0 / 120, 1.0 / 120, 1.0 / 120, 2.0 / 120);
-    for (const auto& t : hull.triangles) {
-        const glm::dvec3 a(hull.points[t[0]] - origin), b(hull.points[t[1]] - origin), c(hull.points[t[2]] - origin);
-        const glm::dmat3 m(a, b, c);
-        const double det = glm::determinant(m);
-        volume += det / 6.0;
-        moment += det / 6.0 * (a + b + c) / 4.0;
-        covariance += det * (m * canonical * glm::transpose(m));
+    for (const ConvexHull& hull : hulls) {
+        for (const auto& t : hull.triangles) {
+            const glm::dvec3 a(hull.points[t[0]] - origin), b(hull.points[t[1]] - origin), c(hull.points[t[2]] - origin);
+            const glm::dmat3 m(a, b, c);
+            const double det = glm::determinant(m);
+            volume += det / 6.0;
+            moment += det / 6.0 * (a + b + c) / 4.0;
+            covariance += det * (m * canonical * glm::transpose(m));
+        }
     }
     if (!(volume > 1e-18)) throw std::invalid_argument("body " + std::to_string(index) + " has no volume");
     const glm::dvec3 center = moment / volume;
     covariance -= volume * glm::outerProduct(center, center);
     const double trace = covariance[0][0] + covariance[1][1] + covariance[2][2];
     const glm::dmat3 inertia = glm::dmat3(trace) - covariance;
+    const double density = std::max(static_cast<double>(input.density), 1e-6);
 
     Body body;
     body.start = origin + glm::vec3(center);
     body.x = body.start;
-    body.inv_mass = static_cast<float>(1.0 / volume);
-    body.inv_inertia_local = glm::mat3(glm::inverse(inertia));
-    for (const glm::vec3& p : hull.points) {
-        body.local.push_back(p - body.start);
-        body.radius = std::max(body.radius, glm::length(body.local.back()));
-    }
-    // Faces, without repeating the planes of coplanar triangles, and the edges between faces.
-    std::map<std::pair<std::uint32_t, std::uint32_t>, glm::vec3> edge_normal;
-    for (const auto& t : hull.triangles) {
-        const glm::vec3 n = glm::normalize(glm::cross(body.local[t[1]] - body.local[t[0]], body.local[t[2]] - body.local[t[0]]));
-        const float w = glm::dot(n, body.local[t[0]]);
-        const bool repeated = std::any_of(body.planes.begin(), body.planes.end(), [&](const glm::vec4& pl) {
-            return glm::dot(glm::vec3(pl), n) > 0.99999f && std::abs(pl.w - w) < body.radius * 1e-5f;
-        });
-        if (!repeated) body.planes.emplace_back(n, w);
-        for (int k = 0; k < 3; ++k) {
-            const std::uint32_t a = t[k], b = t[(k + 1) % 3];
-            const auto key = std::minmax(a, b);
-            const auto it = edge_normal.find(key);
-            if (it == edge_normal.end()) {
-                edge_normal.emplace(key, n);
-            } else if (glm::dot(it->second, n) < 0.9999f) {
-                body.edges.push_back({key.first, key.second});
+    body.inv_mass = static_cast<float>(1.0 / (volume * density));
+    body.inv_inertia_local = glm::mat3(glm::inverse(inertia * density));
+    body.friction = input.friction;
+    body.bounce = input.bounce;
+    body.v = input.velocity;
+    body.w = input.spin;
+    for (const ConvexHull& hull : hulls) {
+        Shape s;
+        s.owner = -1;  // set by the caller
+        for (const glm::vec3& p : hull.points) {
+            s.local.push_back(p - body.start);
+            s.middle_local += s.local.back();
+            body.radius = std::max(body.radius, glm::length(s.local.back()));
+        }
+        s.middle_local /= static_cast<float>(s.local.size());
+        float size = 0.0f;
+        for (const glm::vec3& p : s.local) size = std::max(size, glm::length(p - s.middle_local));
+        // Faces, without repeating the planes of coplanar triangles, and the edges between faces.
+        std::map<std::pair<std::uint32_t, std::uint32_t>, glm::vec3> edge_normal;
+        for (const auto& t : hull.triangles) {
+            const glm::vec3 n = glm::normalize(glm::cross(s.local[t[1]] - s.local[t[0]], s.local[t[2]] - s.local[t[0]]));
+            const float w = glm::dot(n, s.local[t[0]]);
+            const bool repeated = std::any_of(s.planes.begin(), s.planes.end(), [&](const glm::vec4& pl) {
+                return glm::dot(glm::vec3(pl), n) > 0.99999f && std::abs(pl.w - w) < size * 1e-5f;
+            });
+            if (!repeated) s.planes.emplace_back(n, w);
+            for (int k = 0; k < 3; ++k) {
+                const std::uint32_t a = t[k], b = t[(k + 1) % 3];
+                const auto key = std::minmax(a, b);
+                const auto it = edge_normal.find(key);
+                if (it == edge_normal.end()) {
+                    edge_normal.emplace(key, n);
+                } else if (glm::dot(it->second, n) < 0.9999f) {
+                    s.edges.push_back({key.first, key.second});
+                }
             }
         }
+        body.shapes.push_back(static_cast<int>(shapes.size()));
+        shapes.push_back(std::move(s));
     }
     return body;
 }
@@ -345,6 +393,8 @@ struct Contact {
     glm::vec3 n{0.0f};  // pushes body a away from b
     float depth = 0.0f;  // overlap; negative for a gap
     std::uint64_t key = 0;
+    float mu = 0.5f;      // friction between the two
+    float bounce = 0.0f;  // restitution between the two
     glm::vec3 ra{0.0f}, rb{0.0f}, t1{0.0f}, t2{0.0f};
     float mass_n = 0.0f, mass_t1 = 0.0f, mass_t2 = 0.0f;
     float target = 0.0f;  // the normal speed to reach
@@ -360,12 +410,12 @@ std::uint64_t contact_key(std::uint64_t a, std::uint64_t b, std::uint64_t kind, 
     return h;
 }
 
-// How far a point is outside the body (negative: inside), and the face that says so.
-std::pair<float, std::size_t> outside(const Body& body, const glm::vec3& p, float stop = std::numeric_limits<float>::max()) {
+// How far a point is outside the shape (negative: inside), and the face that says so.
+std::pair<float, std::size_t> outside(const Shape& shape, const glm::vec3& p, float stop = std::numeric_limits<float>::max()) {
     float best = -std::numeric_limits<float>::max();
     std::size_t face = 0;
-    for (std::size_t k = 0; k < body.faces.size(); ++k) {
-        const float s = glm::dot(glm::vec3(body.faces[k]), p) - body.faces[k].w;
+    for (std::size_t k = 0; k < shape.faces.size(); ++k) {
+        const float s = glm::dot(glm::vec3(shape.faces[k]), p) - shape.faces[k].w;
         if (s > best) {
             best = s;
             face = k;
@@ -375,11 +425,11 @@ std::pair<float, std::size_t> outside(const Body& body, const glm::vec3& p, floa
     return {best, face};
 }
 
-// The part of segment p0-p1 inside the body, as fractions along it; empty when it misses.
-bool clip_inside(const Body& body, const glm::vec3& p0, const glm::vec3& p1, float& t0, float& t1) {
+// The part of segment p0-p1 inside the shape, as fractions along it; empty when it misses.
+bool clip_inside(const Shape& shape, const glm::vec3& p0, const glm::vec3& p1, float& t0, float& t1) {
     t0 = 0.0f;
     t1 = 1.0f;
-    for (const glm::vec4& f : body.faces) {
+    for (const glm::vec4& f : shape.faces) {
         const float d0 = glm::dot(glm::vec3(f), p0) - f.w;
         const float d1 = glm::dot(glm::vec3(f), p1) - f.w;
         if (d0 > 0.0f && d1 > 0.0f) return false;
@@ -393,11 +443,11 @@ bool clip_inside(const Body& body, const glm::vec3& p0, const glm::vec3& p1, flo
     return true;
 }
 
-// How far `body` must move along `n` for point p (inside it) to come out.
-float depth_along(const Body& body, const glm::vec3& p, const glm::vec3& n, float cap) {
+// How far `shape` must move along `n` for point p (inside it) to come out.
+float depth_along(const Shape& shape, const glm::vec3& p, const glm::vec3& n, float cap) {
     float best = cap;
-    for (const glm::vec4& f : body.faces) {
-        const float toward = -glm::dot(glm::vec3(f), n);  // p moves along -n relative to the body
+    for (const glm::vec4& f : shape.faces) {
+        const float toward = -glm::dot(glm::vec3(f), n);  // p moves along -n relative to the shape
         if (toward <= 1e-6f) continue;
         best = std::min(best, (f.w - glm::dot(glm::vec3(f), p)) / toward);
     }
@@ -437,12 +487,12 @@ void reduce(std::vector<Contact>& list, std::size_t first, std::size_t cap) {
 
 class World {
 public:
-    World(std::vector<Body> bodies, const Bvh* statics, const DropSettings& settings)
-        : bodies_(std::move(bodies)), statics_(statics), settings_(settings) {
+    World(std::vector<Body> bodies, std::vector<Shape> shapes, const Bvh* statics, const DropSettings& settings)
+        : bodies_(std::move(bodies)), shapes_(std::move(shapes)), statics_(statics), settings_(settings) {
         float low = settings.ground ? 0.0f : std::numeric_limits<float>::max();
         if (statics_ != nullptr && statics_->triangle_count() > 0) low = std::min(low, statics_->min().z);
         for (Body& b : bodies_) {
-            place(b);
+            place(b, shapes_);
             low = std::min(low, b.lo.z);
         }
         floor_ = low - 50.0f;
@@ -458,14 +508,13 @@ public:
         }
         find_contacts();
         solve();
-        bool any = false;
         for (Body& b : bodies_) {
             if (!b.moving()) continue;
             b.x += (b.v + b.push_v) * kStep;
             const glm::vec3 spin = b.w + b.push_w;
             b.q = glm::normalize(b.q + glm::quat(0.0f, spin.x, spin.y, spin.z) * b.q * (0.5f * kStep));
             b.push_v = b.push_w = glm::vec3(0.0f);
-            place(b);
+            place(b, shapes_);
             if (b.x.z < floor_) {
                 b.gone = true;
                 b.v = b.w = glm::vec3(0.0f);
@@ -473,7 +522,29 @@ public:
             }
             const bool slow = glm::length(b.v) < kRestSpeed && glm::length(b.w) < kRestSpin;
             b.slow = slow ? b.slow + kStep : 0.0f;
-            if (b.slow >= kRestTime) {
+        }
+        // Things that touch rest together (Blender's islands): a pile goes to sleep at once, when all
+        // of it has been still long enough, so a box at the bottom does not stop while the ones on
+        // top still settle onto it.
+        std::vector<int> island(bodies_.size());
+        std::iota(island.begin(), island.end(), 0);
+        const auto root = [&](int i) {
+            while (island[static_cast<std::size_t>(i)] != i) i = island[static_cast<std::size_t>(i)] = island[static_cast<std::size_t>(island[static_cast<std::size_t>(i)])];
+            return i;
+        };
+        for (const Contact& c : contacts_) {
+            if (c.b < 0 || !dynamic(c.a) || !dynamic(c.b)) continue;
+            island[static_cast<std::size_t>(root(c.a))] = root(c.b);
+        }
+        std::vector<float> stillest(bodies_.size(), std::numeric_limits<float>::max());
+        for (std::size_t i = 0; i < bodies_.size(); ++i) {
+            if (bodies_[i].moving()) stillest[static_cast<std::size_t>(root(static_cast<int>(i)))] = std::min(stillest[static_cast<std::size_t>(root(static_cast<int>(i)))], bodies_[i].slow);
+        }
+        bool any = false;
+        for (std::size_t i = 0; i < bodies_.size(); ++i) {
+            Body& b = bodies_[i];
+            if (!b.moving()) continue;
+            if (stillest[static_cast<std::size_t>(root(static_cast<int>(i)))] >= kRestTime) {
                 b.asleep = true;
                 b.v = b.w = glm::vec3(0.0f);
             }
@@ -518,7 +589,7 @@ public:
                 b.x += b.push_v * kStep;
                 b.q = glm::normalize(b.q + glm::quat(0.0f, b.push_w.x, b.push_w.y, b.push_w.z) * b.q * (0.5f * kStep));
                 b.push_v = b.push_w = glm::vec3(0.0f);
-                place(b);
+                place(b, shapes_);
             }
         }
         contacts_.clear();
@@ -536,25 +607,30 @@ private:
         b.slow = 0.0f;
     }
 
+    Body& owner(const Shape& s) { return bodies_[static_cast<std::size_t>(s.owner)]; }
+
     void find_contacts() {
         previous_.clear();
         for (const Contact& c : contacts_) previous_.emplace(c.key, std::array<float, 3>{c.jn, c.jt1, c.jt2});
         contacts_.clear();
 
-        // Pairs of bodies whose boxes meet: sweep along x.
-        std::vector<std::uint32_t> order(bodies_.size());
+        // Pairs of shapes of different bodies whose boxes meet: sweep along x.
+        std::vector<std::uint32_t> order(shapes_.size());
         std::iota(order.begin(), order.end(), 0u);
-        std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return bodies_[a].lo.x < bodies_[b].lo.x; });
+        std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return shapes_[a].lo.x < shapes_[b].lo.x; });
         for (std::size_t i = 0; i < order.size(); ++i) {
-            Body& a = bodies_[order[i]];
+            const Shape& sa = shapes_[order[i]];
+            Body& a = owner(sa);
             if (a.gone) continue;
             const float ma = margin(a);
             for (std::size_t j = i + 1; j < order.size(); ++j) {
-                Body& b = bodies_[order[j]];
-                if (b.lo.x > a.hi.x + ma + margin(b)) break;
-                if (b.gone || (!a.moving() && !b.moving())) continue;
-                const float m = ma + margin(b);
-                if (b.lo.y > a.hi.y + m || a.lo.y > b.hi.y + m || b.lo.z > a.hi.z + m || a.lo.z > b.hi.z + m) continue;
+                const Shape& sb = shapes_[order[j]];
+                Body& b = owner(sb);
+                const float mb = margin(b);
+                if (sb.lo.x > sa.hi.x + ma + mb) break;
+                if (sa.owner == sb.owner || b.gone || (!a.moving() && !b.moving())) continue;
+                const float m = ma + mb;
+                if (sb.lo.y > sa.hi.y + m || sa.lo.y > sb.hi.y + m || sb.lo.z > sa.hi.z + m || sa.lo.z > sb.hi.z + m) continue;
                 // Something moving fast enough wakes what it runs into.
                 for (auto [mover, sleeper] : {std::pair{&a, &b}, std::pair{&b, &a}}) {
                     if (mover->moving() && sleeper->asleep && glm::length(mover->v) + glm::length(mover->w) * mover->radius > 0.3f) wake(*sleeper);
@@ -562,8 +638,8 @@ private:
                 pair_contacts(static_cast<int>(order[i]), static_cast<int>(order[j]), m);
             }
         }
-        for (std::size_t i = 0; i < bodies_.size(); ++i) {
-            if (bodies_[i].moving()) static_contacts(static_cast<int>(i));
+        for (std::size_t i = 0; i < shapes_.size(); ++i) {
+            if (owner(shapes_[i]).moving()) static_contacts(static_cast<int>(i));
         }
         for (Contact& c : contacts_) {
             if (const auto it = previous_.find(c.key); it != previous_.end()) {
@@ -574,17 +650,28 @@ private:
         }
     }
 
+    // Friction and bounce where two bodies meet (or one meets what stays put, which has the
+    // settings' own): friction the geometric mean, so equal values stay as they are; bounce the
+    // livelier of the two.
+    void mix(Contact& c) const {
+        const Body& a = bodies_[static_cast<std::size_t>(c.a)];
+        const float fb = c.b >= 0 ? bodies_[static_cast<std::size_t>(c.b)].friction : settings_.friction;
+        const float bb = c.b >= 0 ? bodies_[static_cast<std::size_t>(c.b)].bounce : settings_.bounce;
+        c.mu = std::sqrt(std::max(a.friction, 0.0f) * std::max(fb, 0.0f));
+        c.bounce = std::max(a.bounce, bb);
+    }
+
     void pair_contacts(int ia, int ib, float m) {
         const std::size_t first = contacts_.size();
-        Body& a = bodies_[static_cast<std::size_t>(ia)];
-        Body& b = bodies_[static_cast<std::size_t>(ib)];
+        Shape& a = shapes_[static_cast<std::size_t>(ia)];
+        Shape& b = shapes_[static_cast<std::size_t>(ib)];
         // Corners of each inside (or just short of) the other; when none are, edges that pass through
         // it (two boxes crossed edge to edge).
         for (int pass = 0; pass < 2; ++pass) {
         if (pass == 1 && contacts_.size() > first) break;
         for (int side = 0; side < 2; ++side) {
-            Body& from = side == 0 ? a : b;
-            Body& into = side == 0 ? b : a;
+            Shape& from = side == 0 ? a : b;
+            Shape& into = side == 0 ? b : a;
             const float sign = side == 0 ? 1.0f : -1.0f;  // contact normals push a away from b
             if (pass == 0) from.outside.assign(from.corners.size(), 1.0f);
             for (std::size_t i = 0; pass == 0 && i < from.corners.size(); ++i) {
@@ -594,8 +681,8 @@ private:
                 from.outside[i] = s;
                 if (s >= m) continue;
                 Contact c;
-                c.a = ia;
-                c.b = ib;
+                c.a = a.owner;
+                c.b = b.owner;
                 c.p = p;
                 c.n = sign * glm::vec3(into.faces[face]);
                 c.depth = -s;
@@ -612,8 +699,8 @@ private:
                 const glm::vec3 mid = p0 + (p1 - p0) * (0.5f * (t0 + t1));
                 const auto [s, face] = outside(into, mid);
                 Contact c;
-                c.a = ia;
-                c.b = ib;
+                c.a = a.owner;
+                c.b = b.owner;
                 c.p = mid;
                 c.n = sign * glm::vec3(into.faces[face]);
                 c.depth = -s;
@@ -623,19 +710,21 @@ private:
         }
         }
         reduce(contacts_, first, kMaxPairContacts);
+        for (std::size_t k = first; k < contacts_.size(); ++k) mix(contacts_[k]);
     }
 
     void static_contacts(int ia) {
         const std::size_t first = contacts_.size();
-        Body& a = bodies_[static_cast<std::size_t>(ia)];
-        const float m = margin(a);
-        const float reach = std::max(0.25f * a.radius, glm::length(a.v) * kStep * 2.0f);  // how deep a corner may be and still be pushed back out
+        const Shape& a = shapes_[static_cast<std::size_t>(ia)];
+        const Body& body = bodies_[static_cast<std::size_t>(a.owner)];
+        const float m = margin(body);
+        const float reach = std::max(0.25f * body.radius, glm::length(body.v) * kStep * 2.0f);  // how deep a corner may be and still be pushed back out
         const std::uint64_t ground_id = 0xFFFFFFFFull;
         if (settings_.ground && a.lo.z < m) {
             for (std::size_t i = 0; i < a.corners.size(); ++i) {
                 if (a.corners[i].z >= m) continue;
                 Contact c;
-                c.a = ia;
+                c.a = a.owner;
                 c.p = a.corners[i];
                 c.n = {0, 0, 1};
                 c.depth = -a.corners[i].z;
@@ -652,7 +741,7 @@ private:
                 const float area2 = glm::length(n);
                 if (!(area2 > 1e-12f)) continue;
                 n /= area2;
-                if (glm::dot(n, a.x - v[0]) <= 0.0f) continue;  // a is behind it: that side is not this one's
+                if (glm::dot(n, a.middle - v[0]) <= 0.0f) continue;  // a is behind it: that side is not this one's
                 // Corners of a just above or below the triangle.
                 for (std::size_t i = 0; i < a.corners.size(); ++i) {
                     const glm::vec3& p = a.corners[i];
@@ -665,7 +754,7 @@ private:
                     if (glm::dot(glm::cross(v[2] - v[1], q - v[1]), n) < tolerance) continue;
                     if (glm::dot(glm::cross(v[0] - v[2], q - v[2]), n) < tolerance) continue;
                     Contact c;
-                    c.a = ia;
+                    c.a = a.owner;
                     c.p = p;
                     c.n = n;
                     c.depth = -s;
@@ -678,7 +767,7 @@ private:
                     out[k] = outside(a, v[k], 0.0f).first;
                     if (out[k] >= 0.0f) continue;
                     Contact c;
-                    c.a = ia;
+                    c.a = a.owner;
                     c.p = v[k];
                     c.n = n;
                     c.depth = depth_along(a, v[k], n, reach);
@@ -691,7 +780,7 @@ private:
                     if (!clip_inside(a, v[k], v[(k + 1) % 3], t0, t1)) continue;
                     const glm::vec3 mid = v[k] + (v[(k + 1) % 3] - v[k]) * (0.5f * (t0 + t1));
                     Contact c;
-                    c.a = ia;
+                    c.a = a.owner;
                     c.p = mid;
                     c.n = n;
                     c.depth = depth_along(a, mid, n, reach);
@@ -701,6 +790,7 @@ private:
             }
         }
         reduce(contacts_, first, kMaxStaticContacts);
+        for (std::size_t k = first; k < contacts_.size(); ++k) mix(contacts_[k]);
     }
 
     // Velocity of body i at offset r, or zero for something that stays put.
@@ -766,17 +856,16 @@ private:
             const float vn = glm::dot(c.n, velocity(c.a, c.ra) - velocity(c.b, c.rb));
             // A gap may close this step, but no further; bouncing keeps part of a fast approach.
             c.target = c.depth < 0.0f ? c.depth / kStep : 0.0f;
-            if (settings_.bounce > 0.0f && vn < -1.0f) c.target = std::max(c.target, -settings_.bounce * vn);
+            if (c.bounce > 0.0f && vn < -1.0f) c.target = std::max(c.target, -c.bounce * vn);
             c.push = c.depth > kSlop ? std::min(kPushFactor * (c.depth - kSlop) / kStep, kMaxPush) : 0.0f;
             c.jp = 0.0f;
             apply(c, c.n * c.jn + c.t1 * c.jt1 + c.t2 * c.jt2);
         }
-        const float mu = settings_.friction;
         for (int pass = 0; pass < kIterations; ++pass) {
             for (Contact& c : contacts_) {
                 const glm::vec3 dv = velocity(c.a, c.ra) - velocity(c.b, c.rb);
                 // Friction, within the cone the normal impulse allows.
-                const float limit = mu * c.jn;
+                const float limit = c.mu * c.jn;
                 float j1 = c.jt1 - glm::dot(c.t1, dv) * c.mass_t1;
                 float j2 = c.jt2 - glm::dot(c.t2, dv) * c.mass_t2;
                 // A round cone, not a square one: the same grip sliding in any direction.
@@ -811,6 +900,7 @@ private:
     }
 
     std::vector<Body> bodies_;
+    std::vector<Shape> shapes_;
     const Bvh* statics_;
     DropSettings settings_;
     float floor_ = 0.0f;
@@ -825,11 +915,16 @@ glm::mat4 motion_of(const Body& b) {
 
 }  // namespace
 
-DropResult simulate_drop(const std::vector<std::vector<glm::vec3>>& bodies, const Bvh* statics, const DropSettings& settings) {
+DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics, const DropSettings& settings) {
     std::vector<Body> made;
+    std::vector<Shape> shapes;
     made.reserve(bodies.size());
-    for (std::size_t i = 0; i < bodies.size(); ++i) made.push_back(make_body(bodies[i], i));
-    World world(std::move(made), statics, settings);
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        const std::size_t first = shapes.size();
+        made.push_back(make_body(bodies[i], i, shapes));
+        for (std::size_t s = first; s < shapes.size(); ++s) shapes[s].owner = static_cast<int>(i);
+    }
+    World world(std::move(made), std::move(shapes), statics, settings);
 
     DropResult result;
     const bool record = settings.record_rate > 0.0f;
@@ -867,6 +962,16 @@ DropResult simulate_drop(const std::vector<std::vector<glm::vec3>>& bodies, cons
         result.fell_away.push_back(b.gone);
     }
     return result;
+}
+
+DropResult simulate_drop(const std::vector<std::vector<glm::vec3>>& bodies, const Bvh* statics, const DropSettings& settings) {
+    std::vector<DropBody> each(bodies.size());
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        each[i].pieces = {bodies[i]};
+        each[i].friction = settings.friction;
+        each[i].bounce = settings.bounce;
+    }
+    return simulate_drop(each, statics, settings);
 }
 
 }  // namespace shapeword::ops

@@ -27,11 +27,14 @@ float fractal_noise(const glm::vec3& p, std::uint32_t seed);
 // Moves the surface in and out along its normals by up to `strength` meters, with smooth noise whose
 // bumps are about `size` meters across; `seed` picks another pattern. Corners split for sharp edges
 // move together, so the surface does not tear. Needs enough vertices to show (subdivide first).
-Mesh displace(const Mesh& mesh, float strength, float size, std::uint32_t seed);
+// `axis` 0..2 moves along that axis instead (terrain heights, ripples); `midlevel` is the noise
+// level (0..1) that stays where it is: 0.5 moves both ways, 0 only out, 1 only in.
+Mesh displace(const Mesh& mesh, float strength, float size, std::uint32_t seed, int axis = -1, float midlevel = 0.5f);
 
 // Gives the surface `thickness` meters, growing against its normals, and closes open edges with a
-// rim: a plane becomes a slab, an open cylinder a pipe, a closed shape a hollow shell. Rebuilds the
-// surface (texture coordinates are dropped).
+// rim: a plane becomes a slab, an open cylinder a pipe, a closed shape a hollow shell. The wall
+// keeps its thickness at corners too (Blender's "even thickness"). Rebuilds the surface (texture
+// coordinates are dropped).
 Mesh solidify(const Mesh& mesh, float thickness);
 
 // Lays the mesh onto `target` (triangles in the same frame) along `direction`: every vertex moves

@@ -14,6 +14,9 @@ struct RenderSettings {
     int height = 768;
     int samples = 64;            // per pixel at most; more is smoother and slower
     int max_bounces = 6;         // light bounces after the first hit
+    // Brightest light one sample may add after a rough bounce (Cycles' clamp indirect, also 10):
+    // tames rare fireflies; 0 for no limit.
+    float clamp = 10.0f;
     double max_seconds = 60.0;   // stops early (after at least one sample) when this time is used up
     float time = 0.0f;           // the moment of the animation to show
     unsigned threads = 0;        // 0: all cores

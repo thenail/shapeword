@@ -345,6 +345,7 @@ void apply_preset(Material& material, const std::string& name) {
         if (name != p.name) continue;
         Material m;
         m.flat_shading = material.flat_shading;
+        m.smooth_angle = material.smooth_angle;
         m.base_color = hex_to_linear(p.color);
         m.roughness = p.roughness;
         m.metallic = p.metallic;
@@ -462,6 +463,11 @@ bool apply_material_args(Material& material, const json& args) {
     if (args.contains("flat_shading")) {
         if (!args.at("flat_shading").is_boolean()) fail("'flat_shading' must be true or false");
         material.flat_shading = args.at("flat_shading").get<bool>();
+        changed = true;
+    }
+    if (auto angle = optional_number(args, "smooth_angle")) {
+        if (*angle < 0.0f || *angle > 180.0f) fail("'smooth_angle' must be between 0 and 180 degrees");
+        material.smooth_angle = *angle;
         changed = true;
     }
     if (auto bump = optional_number(args, "bump")) {
@@ -708,6 +714,7 @@ const char* const kMaterialProperties = R"(
     "transmission": {"type": "number", "minimum": 0, "maximum": 1, "description": "Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted."},
     "ior": {"type": "number", "minimum": 1, "maximum": 3, "description": "Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond."},
     "flat_shading": {"type": "boolean", "description": "true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere."},
+    "smooth_angle": {"type": "number", "minimum": 0, "maximum": 180, "description": "Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading."},
     "bump": {"type": "number", "minimum": 0, "maximum": 0.1, "description": "Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat)."},
     "subsurface": {"type": "number", "minimum": 0, "maximum": 1, "description": "Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image."},
     "subsurface_radius": {"type": "number", "description": "With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05."},
@@ -743,6 +750,12 @@ json modifier_to_json(const Modifier& m, const Scene& scene) {
         case ModifierType::Array:
             result["count"] = m.count;
             result["offset"] = to_json(m.offset);
+            if (m.radial_angle != 0.0f) {
+                result["angle"] = round4(m.radial_angle);
+                result["axis"] = std::string(1, "xyz"[m.radial_axis]);
+                result["center"] = to_json(m.center);
+            }
+            if (m.array_merge) result["merge"] = true;
             break;
         case ModifierType::Mirror: {
             json axes = json::array();
@@ -751,18 +764,26 @@ json modifier_to_json(const Modifier& m, const Scene& scene) {
             }
             result["axes"] = axes;
             result["center"] = to_json(m.center);
+            result["merge"] = m.mirror_merge;
+            if (m.bisect) result["bisect"] = true;
             break;
         }
         case ModifierType::Bevel:
             result["width"] = round4(m.width);
             result["segments"] = m.segments;
             result["angle"] = round4(m.angle);
+            if (m.profile != 0.5f) result["profile"] = round4(m.profile);
             if (m.used_width > 0.0f && m.used_width < m.width * 0.999f) {
                 result["used_width"] = round4(m.used_width);
             }
             break;
         case ModifierType::Subdivision:
             result["levels"] = m.levels;
+            if (m.simple) result["simple"] = true;
+            if (m.crease > 0.0f) {
+                result["crease"] = round4(m.crease);
+                result["crease_angle"] = round4(m.crease_angle);
+            }
             break;
         case ModifierType::Bend:
             result["axis"] = std::string(1, "xyz"[m.deform_axis]);
@@ -781,6 +802,8 @@ json modifier_to_json(const Modifier& m, const Scene& scene) {
             result["strength"] = round4(m.strength);
             result["size"] = round4(m.noise_size);
             result["seed"] = m.seed;
+            if (m.displace_axis >= 0) result["axis"] = std::string(1, "xyz"[m.displace_axis]);
+            if (m.midlevel != 0.5f) result["midlevel"] = round4(m.midlevel);
             break;
         case ModifierType::Solidify:
             result["thickness"] = round4(m.thickness);
@@ -993,6 +1016,7 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
         result["ior"] = round4(object.material.ior);
     }
     if (object.material.flat_shading && object.type == ObjectType::Mesh) result["flat_shading"] = true;
+    if (object.material.smooth_angle > 0.0f && object.type == ObjectType::Mesh) result["smooth_angle"] = round4(object.material.smooth_angle);
     if (object.material.bump > 0.0f && object.type == ObjectType::Mesh) result["bump"] = round4(object.material.bump);
     if (object.material.subsurface > 0.0f && object.type == ObjectType::Mesh) {
         result["subsurface"] = {{"weight", round4(object.material.subsurface)}, {"radius", round4(object.material.subsurface_radius)}};

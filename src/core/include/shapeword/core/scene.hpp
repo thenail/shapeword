@@ -108,6 +108,9 @@ struct Material {
     float ior = 1.45f;
     // Each face lit as one flat plane (low-poly style) instead of smoothly blended across edges.
     bool flat_shading = false;
+    // Above 0: normals made anew, smooth across edges whose faces meet at less than this many
+    // degrees and crisp at sharper ones (Blender's auto smooth). 0 keeps the shape's own.
+    float smooth_angle = 0.0f;
     // Relief of the pattern in meters (mortar, board joints, grooves): the pattern color lies this
     // much below the base color. Changes only how light falls (shading), not the shape. 0 = flat.
     float bump = 0.0f;

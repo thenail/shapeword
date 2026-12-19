@@ -191,10 +191,35 @@ Topology analyse(const Mesh& mesh, float angle_degrees) {
     return t;
 }
 
+// Point `t` (0..1) along a bevel's profile from pa to pb around the corner `control`. Profile 0.5
+// is round: a rational quadratic, an exact circle arc where pa and pb are as far from the corner
+// (`weight` is the sine of half the angle at the corner). Other profiles follow a superellipse
+// in the frame of the two legs: 0.25 a straight chamfer, toward 1 a square corner, below 0.25
+// hollowed in (a cove).
+glm::vec3 profile_point(const glm::vec3& pa, const glm::vec3& control, const glm::vec3& pb, float t, float weight, float profile) {
+    if (std::abs(profile - 0.5f) < 1e-4f) {
+        const float w0 = (1.0f - t) * (1.0f - t), w1 = 2.0f * t * (1.0f - t) * weight, w2 = t * t;
+        return (w0 * pa + w1 * control + w2 * pb) / (w0 + w1 + w2);
+    }
+    const float p = std::clamp(profile, 0.05f, 0.99f);
+    const float r = p <= 0.5f ? 4.0f * p : 1.0f / (1.0f - p);  // the superellipse's exponent
+    const float theta = t * 0.5f * glm::pi<float>();
+    const float u = std::pow(std::sin(theta), 2.0f / r), v = std::pow(std::cos(theta), 2.0f / r);
+    return control + (pa - control) * (1.0f - u) + (pb - control) * (1.0f - v);
+}
+
+float profile_weight(const glm::vec3& pa, const glm::vec3& control, const glm::vec3& pb) {
+    const glm::vec3 ca = pa - control, cb = pb - control;
+    const float la = glm::length(ca), lb = glm::length(cb);
+    if (!(la > 0.0f && lb > 0.0f)) return 1.0f;
+    return std::sin(0.5f * std::acos(std::clamp(glm::dot(ca, cb) / (la * lb), -1.0f, 1.0f)));
+}
+
 struct Builder {
     const Topology& t;
     float width;
     int segments;
+    float shape;  // the profile's: 0.5 round
 
     std::vector<glm::vec3> points;  // starts as the welded positions
     std::vector<Index> triangles;
@@ -349,21 +374,10 @@ struct Builder {
             const glm::vec3 dir = glm::normalize(t.positions[other] - origin);
             const glm::vec3 control =
                 origin + dir * (0.5f * (glm::dot(pa - origin, dir) + glm::dot(pb - origin, dir)));
-            const glm::vec3 ca = pa - control;
-            const glm::vec3 cb = pb - control;
-            const float la = glm::length(ca);
-            const float lb = glm::length(cb);
-            float weight = 1.0f;
-            if (la > 0.0f && lb > 0.0f) {
-                const float phi = std::acos(std::clamp(glm::dot(ca, cb) / (la * lb), -1.0f, 1.0f));
-                weight = std::sin(0.5f * phi);
-            }
+            const float weight = profile_weight(pa, control, pb);
             for (int k = 1; k < segments; ++k) {
                 const float s = static_cast<float>(k) / static_cast<float>(segments);
-                const float w0 = (1.0f - s) * (1.0f - s);
-                const float w1 = 2.0f * s * (1.0f - s) * weight;
-                const float w2 = s * s;
-                result.push_back(add_point((w0 * pa + w1 * control + w2 * pb) / (w0 + w1 + w2)));
+                result.push_back(add_point(profile_point(pa, control, pb, s, weight, shape)));
             }
         }
         result.push_back(b);
@@ -394,6 +408,98 @@ struct Builder {
     void add_triangle(Index a, Index b, Index c) {
         if (a == b || b == c || c == a) return;
         triangles.insert(triangles.end(), {a, b, c});
+    }
+
+    // A box-like corner (three sharp edges, each face meeting it in one point) gets a patch of
+    // rows, like Blender's: points spread evenly over a sphere fitted through the outline, instead
+    // of a fan to one centre point that pinches. Returns false where that does not apply.
+    bool grid_patch(Index v, const std::vector<int>& corners, std::vector<Index>& loop) {
+        const std::size_t n = static_cast<std::size_t>(segments);
+        if (n < 2 || corners.size() != 3 || loop.size() != 3 * n) return false;
+        std::vector<Index> face_points;
+        for (int r : corners) {
+            const std::vector<Index>& l = line(r, v);
+            if (l.size() != 1 || !is_sharp(v, t.out_of.at(key(static_cast<Index>(r), v)))) return false;
+            face_points.push_back(l.front());
+        }
+        // Turn the loop so that the face points sit at 0, n and 2n.
+        const auto first = std::find(loop.begin(), loop.end(), face_points.front());
+        if (first == loop.end()) return false;
+        std::rotate(loop.begin(), first, loop.end());
+        for (Index p : face_points) {
+            const auto at = static_cast<std::size_t>(std::find(loop.begin(), loop.end(), p) - loop.begin());
+            if (at % n != 0) return false;
+        }
+        auto edge = [&](std::size_t at) { return points[loop[at % (3 * n)]]; };
+
+        // Sphere through the outline by least squares: |p|^2 = 2 c.p + d, around the centroid.
+        glm::vec3 mean(0.0f);
+        for (Index p : loop) mean += points[p];
+        mean /= static_cast<float>(loop.size());
+        double m[4][5] = {};
+        for (Index p : loop) {
+            const glm::dvec3 q = glm::dvec3(points[p] - mean);
+            const double row[4] = {2.0 * q.x, 2.0 * q.y, 2.0 * q.z, 1.0};
+            const double rhs = glm::dot(q, q);
+            for (int a = 0; a < 4; ++a) {
+                for (int b = 0; b < 4; ++b) m[a][b] += row[a] * row[b];
+                m[a][4] += row[a] * rhs;
+            }
+        }
+        for (int c = 0; c < 4; ++c) {  // Gauss-Jordan with partial pivoting
+            int pivot = c;
+            for (int r = c + 1; r < 4; ++r) {
+                if (std::abs(m[r][c]) > std::abs(m[pivot][c])) pivot = r;
+            }
+            if (std::abs(m[pivot][c]) < 1e-18) return false;
+            std::swap(m[c], m[pivot]);
+            for (int r = 0; r < 4; ++r) {
+                if (r == c) continue;
+                const double f = m[r][c] / m[c][c];
+                for (int k = c; k < 5; ++k) m[r][k] -= f * m[c][k];
+            }
+        }
+        const glm::dvec3 c_local(m[0][4] / m[0][0], m[1][4] / m[1][1], m[2][4] / m[2][2]);
+        const double d = m[3][4] / m[3][3];
+        const double radius2 = d + glm::dot(c_local, c_local);
+        bool on_sphere = radius2 > 0.0;
+        const glm::vec3 centre = mean + glm::vec3(c_local);
+        const float radius = on_sphere ? static_cast<float>(std::sqrt(radius2)) : 0.0f;
+        for (Index p : loop) {
+            if (!on_sphere) break;
+            on_sphere = std::abs(glm::length(points[p] - centre) - radius) < 0.05f * radius;
+        }
+        // The corner itself must be outside: the patch bulges toward it. Only round profiles.
+        on_sphere = on_sphere && glm::length(t.positions[v] - centre) > radius && std::abs(shape - 0.5f) < 1e-4f;
+
+        // Point (i, j, k), i + j + k = n: A = loop[0] is (n,0,0), B = loop[n] is (0,n,0), C = loop[2n] is (0,0,n).
+        std::vector<Index> grid((n + 1) * (n + 1), 0);
+        auto at = [&](std::size_t i, std::size_t j) -> Index& { return grid[i * (n + 1) + j]; };
+        for (std::size_t s = 0; s < n; ++s) {
+            at(n - s, s) = loop[s];               // A to B
+            at(0, n - s) = loop[n + s];           // B to C
+            at(s, 0) = loop[2 * n + s];           // C to A
+        }
+        for (std::size_t i = 1; i < n; ++i) {
+            for (std::size_t j = 1; i + j < n; ++j) {
+                const std::size_t k = n - i - j;
+                const auto f = [](std::size_t a, std::size_t b) { return static_cast<float>(a) / static_cast<float>(b); };
+                const glm::vec3 by_i = glm::mix(edge(n - i), edge(2 * n + i), f(k, n - i));
+                const glm::vec3 by_j = glm::mix(edge(j), edge(2 * n - j), f(k, n - j));
+                const glm::vec3 by_k = glm::mix(edge(n + k), edge(3 * n - k), f(i, n - k));
+                glm::vec3 p = (by_i + by_j + by_k) / 3.0f;
+                if (on_sphere) p = centre + glm::normalize(p - centre) * radius;
+                at(i, j) = add_point(p);
+            }
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; i + j < n; ++j) {
+                const std::size_t k = n - 1 - i - j;
+                add_triangle(at(i + 1, j), at(i, j + 1), at(i, j));  // (i+1,j,k), (i,j+1,k), (i,j,k+1)
+                if (k >= 1) add_triangle(at(i + 1, j + 1), at(i, j + 1), at(i + 1, j));  // the row's other half
+            }
+        }
+        return true;
     }
 
     // Step 5.
@@ -431,6 +537,7 @@ struct Builder {
                 add_triangle(loop[0], loop[1], loop[2]);
                 continue;
             }
+            if (grid_patch(v, corners, loop)) continue;
             glm::vec3 centroid(0.0f);
             for (Index p : loop) centroid += points[p];
             centroid /= static_cast<float>(loop.size());
@@ -480,8 +587,8 @@ bool closed(const SharedVertexMesh& geometry) {
     return true;
 }
 
-std::optional<SharedVertexMesh> try_bevel(const Topology& t, float width, int segments) {
-    Builder b{t, width, segments, t.positions, {}, {}, {}, {}, {}};
+std::optional<SharedVertexMesh> try_bevel(const Topology& t, float width, int segments, float profile) {
+    Builder b{t, width, segments, profile, t.positions, {}, {}, {}, {}, {}};
     if (!b.place_corners() || !b.build_faces()) return std::nullopt;
     b.build_strips();
     b.build_patches();
@@ -1063,7 +1170,7 @@ struct CurvedBevel {
     std::vector<char> on_cut;           // per vertex: on a line where a strip meets the surface
 };
 
-std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments) {
+std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments, float shape) {
     index_rims(s, width);
     // A width the surface has no room for makes every round split everything: give up early.
     const std::size_t limit = std::max<std::size_t>(16 * s.indices.size(), 300'000);
@@ -1445,14 +1552,10 @@ std::optional<CurvedBevel> try_curved_bevel(Surface s, float width, int segments
                 // The corner: the rim's point nearest both ends (the positions along the rim are
                 // held level where a cut line wavers, so they can lag the points themselves).
                 const glm::vec3 control = point_on_rim(s, rim, nearest_on_rim(s, rim, 0.5f * (pa + pb), true).second);
-                const glm::vec3 ca = pa - control, cb = pb - control;
-                const float la = glm::length(ca), lb = glm::length(cb);
-                float weight = 1.0f;
-                if (la > 0.0f && lb > 0.0f) weight = std::sin(0.5f * std::acos(std::clamp(glm::dot(ca, cb) / (la * lb), -1.0f, 1.0f)));
+                const float weight = profile_weight(pa, control, pb);
                 for (int k = 1; k < segments; ++k) {
                     const float t = static_cast<float>(k) / static_cast<float>(segments);
-                    const float w0 = (1.0f - t) * (1.0f - t), w1 = 2.0f * t * (1.0f - t) * weight, w2 = t * t;
-                    row.push_back(add_point((w0 * pa + w1 * control + w2 * pb) / (w0 + w1 + w2)));
+                    row.push_back(add_point(profile_point(pa, control, pb, t, weight, shape)));
                 }
             }
             row.push_back(b);
@@ -1543,17 +1646,34 @@ bool curved_beside_rim(const Surface& s) {
     return false;
 }
 
-std::optional<BevelResult> flat_bevel(const Mesh& mesh, float width, int segments, float angle_degrees, std::string& trouble) {
+std::optional<BevelResult> flat_bevel(const Mesh& mesh, float width, int segments, float angle_degrees, float profile, std::string& trouble) {
     try {
         const Topology t = analyse(mesh, angle_degrees);
         if (t.max_sharp_angle == 0.0f) return BevelResult{mesh, 0.0f};  // nothing is sharp enough to bevel
         // Smooth across the bevel's own steps, keep other hard edges crisp.
         const float step_degrees = glm::degrees(t.max_sharp_angle) / static_cast<float>(segments);
         const float smooth = segments > 1 ? std::min(89.0f, std::max(40.0f, step_degrees + 2.0f)) : 40.0f;
+        const auto attempt_at = [&](float w) -> std::optional<SharedVertexMesh> {
+            std::optional<SharedVertexMesh> result = try_bevel(t, w, segments, profile);
+            if (result && closed(*result)) return result;
+            return std::nullopt;
+        };
         float w = width;
         for (int attempt = 0; attempt < 24; ++attempt, w *= 0.75f) {
-            std::optional<SharedVertexMesh> result = try_bevel(t, w, segments);
-            if (result && closed(*result)) return BevelResult{with_auto_smooth_normals(*result, smooth), w};
+            std::optional<SharedVertexMesh> result = attempt_at(w);
+            if (!result) continue;
+            // Narrowed: find the widest that fits between this width and the last that did not.
+            float too_wide = w / 0.75f;
+            for (int step = 0; attempt > 0 && step < 5; ++step) {
+                const float middle = 0.5f * (w + too_wide);
+                if (std::optional<SharedVertexMesh> wider = attempt_at(middle)) {
+                    result = std::move(wider);
+                    w = middle;
+                } else {
+                    too_wide = middle;
+                }
+            }
+            return BevelResult{with_auto_smooth_normals(*result, smooth), w};
         }
     } catch (const Unsupported& e) {
         trouble = e.what();
@@ -1568,7 +1688,7 @@ std::size_t curved_limit(const Surface& s) {
     return std::max<std::size_t>(64 * (s.indices.size() / 3), 250'000);
 }
 
-std::optional<BevelResult> curved_bevel(const Surface& s, float width, int segments, bool& too_many) {
+std::optional<BevelResult> curved_bevel(const Surface& s, float width, int segments, float profile, bool& too_many) {
     if (s.rims.empty()) return std::nullopt;
     const float step_degrees = glm::degrees(s.max_sharp_angle) / static_cast<float>(segments);
     const float smooth = segments > 1 ? std::min(89.0f, std::max(40.0f, step_degrees + 2.0f)) : 40.0f;
@@ -1576,7 +1696,7 @@ std::optional<BevelResult> curved_bevel(const Surface& s, float width, int segme
     float w = width;
     for (const Rim& rim : s.rims) w = std::min(w, rim.total / (2.0f * glm::pi<float>()));
     for (int attempt = 0; attempt < 16; ++attempt, w *= 0.75f) {
-        std::optional<CurvedBevel> result = try_curved_bevel(s, w, segments);
+        std::optional<CurvedBevel> result = try_curved_bevel(s, w, segments, profile);
        
         if (result && result->geometry.indices.size() / 3 > curved_limit(s)) {
             too_many = true;  // a smaller width only makes more
@@ -1596,7 +1716,8 @@ std::optional<BevelResult> curved_bevel(const Surface& s, float width, int segme
 
 }  // namespace
 
-BevelResult bevel(const Mesh& mesh, float width, int segments, float angle_degrees) {
+BevelResult bevel(const Mesh& mesh, float width, int segments, float angle_degrees, float profile) {
+    if (!(profile >= 0.0f && profile <= 1.0f)) throw std::invalid_argument("bevel profile must be between 0 and 1");
     if (!(width > 0.0f) || !std::isfinite(width)) throw std::invalid_argument("bevel width must be greater than 0");
     if (segments < 1 || segments > 32) throw std::invalid_argument("bevel segments must be between 1 and 32");
     if (!(angle_degrees > 0.0f && angle_degrees < 180.0f)) throw std::invalid_argument("bevel angle must be between 0 and 180 degrees");
@@ -1617,13 +1738,13 @@ BevelResult bevel(const Mesh& mesh, float width, int segments, float angle_degre
     bool too_many = false;
     std::optional<BevelResult> flat, curved;
     if (surface && curved_beside_rim(*surface)) {
-        curved = curved_bevel(*surface, width, segments, too_many);
+        curved = curved_bevel(*surface, width, segments, profile, too_many);
         if (curved && curved->used_width >= width * 0.999f) return *curved;
-        flat = flat_bevel(mesh, width, segments, angle_degrees, flat_trouble);
+        flat = flat_bevel(mesh, width, segments, angle_degrees, profile, flat_trouble);
     } else {
-        flat = flat_bevel(mesh, width, segments, angle_degrees, flat_trouble);
+        flat = flat_bevel(mesh, width, segments, angle_degrees, profile, flat_trouble);
         if (flat && flat->used_width >= width * 0.999f) return *flat;
-        if (surface) curved = curved_bevel(*surface, width, segments, too_many);
+        if (surface) curved = curved_bevel(*surface, width, segments, profile, too_many);
     }
     if (flat && (!curved || flat->used_width >= curved->used_width)) return *flat;
     if (curved) return *curved;

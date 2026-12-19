@@ -91,7 +91,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `simulate_cloth` | Makes meshes cloth that falls, drapes and folds over the scene (a tablecloth, a blanket), hangs from a pinned side (a curtain, a flag) and blows in the wind; silk, cotton, denim, leather or rubber; left draped or recorded as shape keys |
 | `align_objects` / `distribute_objects` | Lines objects up by their bounding boxes and spaces them evenly or by an exact gap |
 | `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) |
-| `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
+| `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, two objects that run deep into each other, something standing on feet that would tip over, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
 | `raycast` / `measure` | What lies along a line (object, point, normal, distance); gaps and distances between two objects |
 | `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, `subsurface` scattering, or a volume inside the object (`volume_density`, `volume_anisotropy`, `volume_noise`, `volume_noise_size`): smoke, clouds, glowing gas, tinted liquid in glass |
 | `create_light` / `set_light` | Point, spot and area (rectangle `size` x `size_y`) lights, power in watts as in Blender, aimed with `look_at` |
@@ -138,8 +138,18 @@ The bevel rounds (or with one segment, chamfers) every edge sharper than an angl
 concave, on any closed solid made of flat faces, including boolean results, and on curved ones whose
 sharp edges form loops: holes drilled into a ball or through the side of a can, a cylinder's rims. On a
 curved surface the round runs at a constant distance from the edge across the surface's facets, and the
-surface stays smooth right up to it. If the width does not fit, it is reduced until it does and the used
-width is reported.
+surface stays smooth right up to it. If the width does not fit, the widest that does is found and
+reported. `profile` shapes the rounding like Blender's: 0.5 (default) is a round fillet, 0.25 a straight
+chamfer, 0.7-0.9 a squarer, machined edge, and below 0.25 it hollows in like a cove molding. Where three
+rounded edges meet at a box corner, the corner is filled with even rows of points on a ball, as in
+Blender, rather than a fan to one middle point.
+
+Mirror joins its halves where they meet the plane (`merge`, on by default), so a model built as one
+half shades smoothly across the middle, and `bisect` first cuts away the smaller part that reaches
+across the plane, so a shape built a little past the middle still mirrors cleanly. An array with
+`angle` turns its copies about a world `axis` through `center` instead of (or as well as) stepping them
+by `offset`: 360 degrees closes a ring of chairs around a table or petals around a flower, and an
+offset along the axis makes a spiral stair. `merge` joins copies where they touch.
 
 Three modifiers clean up meshes rather than shape them: `weld` merges vertices closer than `distance`
 (an STL made of loose triangles becomes one surface; Blender's merge by distance), `decimate` keeps a
@@ -148,9 +158,14 @@ hold), and `remesh` rebuilds the surface from cells `voxel_size` across (default
 one closed, even shell: overlapping parts merge, inner walls and cracks narrower than a cell disappear,
 and holes close, so the result always prints.
 
-Subdivision is Catmull-Clark (1 to 5 levels). Triangulated flat faces are first merged back into quads,
-so a box subdivides into a smooth rounded shape rather than a lumpy one; open borders stay in place and
-their corners stay sharp.
+Subdivision is Catmull-Clark (1 to 5 levels). Triangulated faces that are flat or nearly so are first
+merged back into quads, so a box subdivides into a smooth rounded shape rather than a lumpy one; open
+borders stay in place and their corners stay sharp. `crease` keeps edges whose faces meet at more than
+`crease_angle` (default 30 degrees) from rounding off, with OpenSubdiv's semi-sharp rules: 1 keeps them
+sharp (a soft body with crisp seams, a phone with sharp rims), 0.5 rounds them a little, 0 (default)
+rounds everything. `simple` only splits the faces, keeping the shape, to give a displace or a bend
+vertices to move. Texture coordinates go through subdivision and booleans (the cut faces take the
+tool's), so a textured crate can be smoothed or drilled without a new projection.
 
 The deformers reshape what comes before them in the stack:
 
@@ -159,7 +174,7 @@ The deformers reshape what comes before them in the stack:
 | `bend` | `axis`, `angle` (degrees; 360 closes a ring), `toward` | bent pipes, horns, arches, hooks |
 | `twist` | `axis`, `angle` at the top | twisted columns, drill bits, candy, ropes |
 | `taper` | `axis`, `factor` at the top (0 makes a point, 2 flares) | table legs, spires, vases, tree trunks |
-| `displace` | `strength` and `size` in meters, `seed` | rocks, terrain, bark, worn stone |
+| `displace` | `strength` and `size` in meters, `seed`, `axis`, `midlevel` | rocks, terrain, bark, worn stone |
 | `solidify` | `thickness` in meters | lampshades, bowls, cups, slabs from planes, hollow shells |
 | `conform` | `object` (the surface), `direction` (default down), `gap` | paths and roads over hills, rugs, labels and lettering on curved bottles |
 
@@ -167,19 +182,22 @@ Bend, twist and taper run from the low end of the shape (which stays put) to the
 object's own axis. They split long edges along that axis by themselves (about 32 slices, by halving, so
 no cracks open), so a plain box bends smoothly without extra steps. Displace moves the surface along its
 normals with smooth noise; corners split for sharp edges move together, so it never tears, but it needs
-vertices to move: subdivide first. Solidify grows the wall inward, against the normals, and closes open
-edges with a rim. Conform lays the shape onto another object like a sheet: each vertex moves along
+vertices to move: subdivide first (`simple` keeps a flat plane flat). With `axis` it moves only along
+that axis of the object (`z` for terrain heights), and `midlevel` picks the noise level that stays put:
+0.5 moves both ways, 0 only out (bumps on a flat floor), 1 only in. Solidify grows the wall inward,
+against the normals, keeping it as thick at corners as on the faces (Blender's even thickness), and
+closes open edges with a rim. Conform lays the shape onto another object like a sheet: each vertex moves along
 `direction` until the shape's leading side touches the surface, and the rest keep their distance from
 it, so a path keeps its thickness and letters their depth. It splits long edges first (about 48 pieces
 across the shape) so it can bend, and it follows the surface when that moves or changes.
 
 `uv_project` gives the shape texture coordinates, so an image with `image_mapping: "uv"` follows it (it
 switches the mapping when added). Put it last: bevels, booleans and subdivision rebuild the surface and
-drop coordinates, but the projection after them restores them. Projections: `cylinder` (a label around a
+drop coordinates (subdivision and booleans keep them), but the projection after them restores them. Projections: `cylinder` (a label around a
 bottle or a can, the image's middle facing the front), `sphere` (a globe), `plane` (one image seen along
 an axis), `box` (each face from its side, optionally tiled every `tile_size` meters) and `smart` (the
 default: the surface split into nearly flat patches, laid out without stretching and packed into one
-square, like Blender's Smart UV Project). Images always read upright and unmirrored from outside.
+square, like Blender's Smart UV Project; a slanted patch is turned to fill its box when that saves space). Images always read upright and unmirrored from outside.
 Exported glTF files carry the coordinates.
 
 ## Face editing
@@ -307,7 +325,8 @@ location on the floor puts it on the floor, and `place_on` and `scatter_objects`
 else. Parts with their own material (a tree's crown, a sofa's cushions and legs, a lamp's shade and light)
 are children named after the object, such as `Oak crown`, so they move, scale and scatter with it and can
 be restyled with `set_material`. The same seed always gives the same tree or rock; scatter two or three
-different ones for a natural wood. Chairs, sofas, armchairs and benches face -Y, and the backdrop's wall stands at +Y.
+different ones for a natural wood. Round and low-poly trees branch into three to five boughs below the
+crown, and rocks are cut by two or three planes into flat facets and sharp edges, as broken stone is. Chairs, sofas, armchairs and benches face -Y, and the backdrop's wall stands at +Y.
 `create_furniture` takes a `material` preset for its main part: a walnut table, a leather sofa (cushions
 included, unless `accent_color` gives them their own), a brass lamp.
 
@@ -332,7 +351,9 @@ and by glTF export (as an embedded PNG with matching UVs), so exported files loo
 
 `flat_shading: true` lights every face as one flat plane, the faceted look of low-poly trees, rocks and
 islands. It is applied to the shown mesh (after any modifiers), so the viewer, renders and glTF export
-all show it; scattered copies share one faceted mesh.
+all show it; scattered copies share one faceted mesh. `smooth_angle` (degrees) shades by angle instead,
+like Blender's auto smooth: smooth across edges whose faces meet at less than it, crisp at sharper ones
+(30 for a machined part, 180 for smooth everywhere). Texture seams stay where they are.
 
 `bump` (meters, up to 0.1) gives a pattern relief: mortar sits back from the bricks, board joints and
 tile gaps are grooves, marble veins and noise become shallow dents. The surface stays flat; only the
@@ -449,7 +470,19 @@ that could add only a little at a point (a far lamp, a faint glow, a deep bounce
 only now and then and counts for more when it is, which is the same on average for far fewer rays;
 shadow rays rule out opaque surfaces before stepping through glass; and the sky is sampled from a
 table read in one step. Images are the same
-whatever the number of threads. Renders larger than 2048 pixels are saved to a PNG and returned
+whatever the number of threads.
+
+The first bounces of every sample use a scrambled Sobol sequence (Burley's shuffled Owen
+scrambling) instead of plain random numbers, so samples spread evenly over the lamps, the sky and
+each surface's reflection and the noise falls faster for the same samples. Rough metals keep the
+light that plain GGX loses between microfacets (Turquin's energy compensation), so a brushed metal
+is as bright as a polished one, as it is in Cycles. `bounces` (default 6, up to 32) is how often
+light may bounce; `clamp` (default 10, 0 for none) caps the light a single indirect sample can add,
+which removes fireflies at the cost of a little light, like Cycles' indirect light clamp. After a
+diffuse bounce, mirror-like surfaces are treated as a little rough (path regularization), which turns
+the bright speckles of caustics into a soft glow. A smooth-shaded ball made of flat triangles casts
+its shadow from the smooth surface, not from the facets (Hanika's shadow terminator fix), so the edge
+of its lit side does not show steps. Renders larger than 2048 pixels are saved to a PNG and returned
 shrunk. While a render runs, the MCP server and its window wait for it.
 
 `set_environment` `exposure` brightens or darkens the picture in stops, like a camera (+1 doubles the
@@ -559,7 +592,8 @@ Agents place things best when they do not have to compute heights and spacings t
   objects rest on earlier ones, so a list stacks), a picture against a wall with `direction`. Contact is
   tested at the vertices of both shapes, both ways, so a small object lands on a large face and a pole
   tip under a large object stops it. Objects that start partly inside something are moved out of it.
-  `align` tilts them to the surface; `onto` limits the surface to one object and first brings them
+  `align` tilts them to the surface, fitted as a plane through the ground under the whole footprint, so a
+  crate on bumpy ground sits at the slope's average and not on one bump; `onto` limits the surface to one object and first brings them
   over it. Children travel with their parent.
 - `align_objects` and `distribute_objects` work on world bounding boxes, like Blender's align tools.
 - `scatter_objects` keeps copies from running into each other (`keep_apart`, on by default; turn it
@@ -569,12 +603,19 @@ Agents place things best when they do not have to compute heights and spacings t
   them (`avoid_objects`: every object, or only the ones named, such as a path or a house), and only where the surface holds them up, not over an edge or on a rim (fruit lands in a crate, not on its walls). When copies do not fit, the warning names what covered or blocked the spots. Objects attached to the source (its children) are copied with it, so a tree
   built from a trunk and a crown scatters whole. The copies share the original's meshes and hang from
   one group object, so a thousand trees are cheap and move as one. The same `seed` always gives the same layout.
+  `source` may be a list (three different trees, two rocks): the count is shared between them, they keep
+  apart from each other too, all hang from one group, and the result says how many of each were placed.
 - `drop_objects` lets things fall under gravity and settle on everything else and on each other:
-  fruit into a bowl, a heap of rocks, dice on a table, books tipping over. Each falling object (with its
-  children) collides as its convex hull, as Blender's rigid bodies do by default; everything else that
-  is visible collides as its exact triangles, so things land inside bowls and under tables. Friction
-  and bounce follow Blender's defaults (0.5 and 0), with its damping, 240 steps a second and ten solver
-  passes. It stops once everything has been still for half a second, then nudges touching faces a
+  fruit into a bowl, a heap of rocks, dice on a table, books tipping over. Each falling object collides
+  as a set of convex hulls, one for each of its parts (children) and for each separate piece of a mesh
+  (up to 16), so a table lands on its legs and a chair falls through nothing between them. With
+  `compound: false` it collides as one hull around everything, as Blender's rigid bodies do by default.
+  Everything else that is visible collides as its exact triangles, so things land inside bowls and under
+  tables. Friction and bounce follow Blender's defaults (0.5 and 0), with its damping, 240 steps a
+  second and ten solver passes. `each` sets them per object, with `density` (an iron ball and a cork
+  ball on a seesaw), and gives a start `velocity` in m/s and `spin` in degrees a second (a thrown die,
+  a rolled ball). Groups of touching objects that have come to rest sleep together and wake when
+  something hits them, so a settled heap costs nothing while the rest still moves. It stops once everything has been still for half a second, then nudges touching faces a
   fraction of a millimeter apart so they do not show through each other. `animate: true` records the
   fall as keys (Euler angles kept continuous, so tumbling plays back smoothly).
 - `raycast` and `measure` answer "what is under this point" and "do these touch or float".

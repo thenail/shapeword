@@ -114,18 +114,28 @@ json modifier_json(const Modifier& m, const std::map<ObjectId, std::size_t>& obj
         case ModifierType::Array:
             j["count"] = m.count;
             j["offset"] = vec3_json(m.offset);
+            j["angle"] = m.radial_angle;
+            j["axis"] = m.radial_axis;
+            j["center"] = vec3_json(m.center);
+            j["merge"] = m.array_merge;
             break;
         case ModifierType::Mirror:
             j["axes"] = json::array({m.axes[0], m.axes[1], m.axes[2]});
             j["center"] = vec3_json(m.center);
+            j["merge"] = m.mirror_merge;
+            j["bisect"] = m.bisect;
             break;
         case ModifierType::Bevel:
             j["width"] = m.width;
             j["segments"] = m.segments;
             j["angle"] = m.angle;
+            j["profile"] = m.profile;
             break;
         case ModifierType::Subdivision:
             j["levels"] = m.levels;
+            j["simple"] = m.simple;
+            j["crease"] = m.crease;
+            j["crease_angle"] = m.crease_angle;
             break;
         case ModifierType::Bend:
         case ModifierType::Twist:
@@ -139,6 +149,8 @@ json modifier_json(const Modifier& m, const std::map<ObjectId, std::size_t>& obj
             j["strength"] = m.strength;
             j["size"] = m.noise_size;
             j["seed"] = m.seed;
+            j["axis"] = m.displace_axis;
+            j["midlevel"] = m.midlevel;
             break;
         case ModifierType::Solidify:
             j["thickness"] = m.thickness;
@@ -367,6 +379,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                          {"transmission", m.transmission},
                          {"ior", m.ior},
                          {"flat_shading", m.flat_shading},
+                         {"smooth_angle", m.smooth_angle},
                          {"bump", m.bump},
                          {"subsurface", m.subsurface},
                          {"subsurface_radius", m.subsurface_radius}};
@@ -739,6 +752,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             if (!m.at("flat_shading").is_boolean()) bad("'flat_shading' must be true or false");
             o.material.flat_shading = m.at("flat_shading").get<bool>();
         }
+        if (m.contains("smooth_angle")) o.material.smooth_angle = number_field(m, "smooth_angle", 0.0f, 180.0f);
         if (m.contains("bump")) o.material.bump = number_field(m, "bump", 0.0f, 0.1f);
         if (m.contains("subsurface")) o.material.subsurface = number_field(m, "subsurface", 0.0f, 1.0f);
         if (m.contains("subsurface_radius")) o.material.subsurface_radius = number_field(m, "subsurface_radius", 0.0001f, 10.0f);
@@ -815,6 +829,11 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                 case ModifierType::Array:
                     mod.count = integer_field(mj, "count", 2, 1000);
                     mod.offset = vec3_field(mj, "offset");
+                    // Files before 1.26 have none of these.
+                    if (mj.contains("angle")) mod.radial_angle = number_field(mj, "angle", -3600.0f, 3600.0f);
+                    if (mj.contains("axis")) mod.radial_axis = integer_field(mj, "axis", 0, 2);
+                    if (mj.contains("center")) mod.center = vec3_field(mj, "center");
+                    if (mj.contains("merge")) mod.array_merge = bool_field(mj, "merge");
                     break;
                 case ModifierType::Mirror: {
                     const json& axes = field(mj, "axes");
@@ -824,15 +843,21 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                         mod.axes[a] = axes[a].get<bool>();
                     }
                     mod.center = vec3_field(mj, "center");
+                    if (mj.contains("merge")) mod.mirror_merge = bool_field(mj, "merge");
+                    if (mj.contains("bisect")) mod.bisect = bool_field(mj, "bisect");
                     break;
                 }
                 case ModifierType::Bevel:
                     mod.width = number_field(mj, "width", 1e-6f, 1e6f);
                     mod.segments = integer_field(mj, "segments", 1, 32);
                     mod.angle = number_field(mj, "angle", 1.0f, 179.0f);
+                    if (mj.contains("profile")) mod.profile = number_field(mj, "profile", 0.0f, 1.0f);
                     break;
                 case ModifierType::Subdivision:
                     mod.levels = integer_field(mj, "levels", 1, 5);
+                    if (mj.contains("simple")) mod.simple = bool_field(mj, "simple");  // files before 1.26 have none
+                    if (mj.contains("crease")) mod.crease = number_field(mj, "crease", 0.0f, 1.0f);
+                    if (mj.contains("crease_angle")) mod.crease_angle = number_field(mj, "crease_angle", 1.0f, 179.0f);
                     break;
                 case ModifierType::Bend:
                 case ModifierType::Twist:
@@ -847,6 +872,8 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                     mod.strength = number_field(mj, "strength", -1e4f, 1e4f);
                     mod.noise_size = number_field(mj, "size", 1e-6f, 1e6f);
                     mod.seed = integer_field(mj, "seed", 0, 1000000000);
+                    if (mj.contains("axis")) mod.displace_axis = integer_field(mj, "axis", -1, 2);
+                    if (mj.contains("midlevel")) mod.midlevel = number_field(mj, "midlevel", 0.0f, 1.0f);
                     break;
                 case ModifierType::Solidify:
                     mod.thickness = number_field(mj, "thickness", 1e-6f, 1e6f);

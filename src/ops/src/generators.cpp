@@ -205,6 +205,20 @@ Generated make_tree(const TreeOptions& options) {
             const glm::vec3 green = options.leaf_color.value_or(srgb(low_poly ? 0x5a9a3a : 0x3f7a2e));
             leaves.material = low_poly ? matte(green, 0.85f) : mottled(green, 0.85f, 0.6f, 0.5f, 0.004f);
             wood_part.mesh = trunk(0.045f * H, 0.62f * H, low_poly ? 6 : 12);
+            // A few boughs from the trunk up into the crown, so the trunk does not just stop in the
+            // leaves and gaps between them show wood, as on a real tree.
+            const int boughs = 3 + static_cast<int>(random.range(0.0f, 2.99f));
+            const float turn0 = random.range(0.0f, glm::two_pi<float>());
+            for (int i = 0; i < boughs; ++i) {
+                const float turn = turn0 + glm::two_pi<float>() * (static_cast<float>(i) + random.range(-0.2f, 0.2f)) / static_cast<float>(boughs);
+                const float tilt = glm::radians(random.range(35.0f, 55.0f));
+                const float from = H * random.range(0.38f, 0.5f);
+                const Mesh bough = trunk(0.022f * H, 0.3f * H * random.range(0.8f, 1.1f), low_poly ? 5 : 8);
+                const glm::mat4 place = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, from}) *
+                                        glm::rotate(glm::mat4(1.0f), turn, glm::vec3(0, 0, 1)) *
+                                        glm::rotate(glm::mat4(1.0f), tilt, glm::vec3(0, 1, 0));
+                append(wood_part.mesh, transformed(bough, place));
+            }
             leaves.mesh = crown(0.3f * H, 0.85f, {0.0f, 0.0f, 0.66f * H}, low_poly, random, options.seed);
             break;
         }
@@ -252,6 +266,25 @@ Generated make_rock(const RockOptions& options) {
     } else {
         mesh = displace(mesh, 0.12f * S, 0.6f * S, options.seed);
         mesh = displace(mesh, 0.035f * S, 0.18f * S, options.seed + 3u);
+    }
+    // Two or three split faces, as where a rock broke off: flat planes across its sides at random
+    // turns, cut a little into it.
+    {
+        const Bounds whole = mesh.bounds();
+        const glm::vec3 middle = whole.center(), half = 0.5f * whole.size();
+        const int cuts = 2 + static_cast<int>(random.range(0.0f, 1.99f));
+        for (int i = 0; i < cuts; ++i) {
+            const float turn = random.range(0.0f, glm::two_pi<float>());
+            const float rise = random.range(-0.3f, 0.6f);
+            const glm::vec3 n = glm::normalize(glm::vec3(std::cos(turn), std::sin(turn), rise));
+            const float reach = std::abs(n.x) * half.x + std::abs(n.y) * half.y + std::abs(n.z) * half.z;
+            const float at = reach * random.range(0.72f, 0.85f);
+            for (glm::vec3& p : mesh.positions) {
+                const float d = glm::dot(p - middle, n) - at;
+                if (d > 0.0f) p -= n * d;
+            }
+        }
+        recompute_normals(mesh);
     }
     // Sink the bottom sixth into a flat base, then stand it on the origin.
     Bounds b = mesh.bounds();

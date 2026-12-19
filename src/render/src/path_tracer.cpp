@@ -65,7 +65,7 @@ constexpr int kAdaptiveBlock = 8;          // pixels across a block that stops s
 constexpr float kAdaptiveNoise = 0.05f;   // noise left (relative to brightness) at which a block stops
 constexpr int kGlassBounces = 12;         // glass surfaces a path may cross besides its max_bounces
 constexpr float kShadowWorth = 0.01f;    // light (white = 1) below which a shadow ray is traced only now and then
-constexpr float kIndirectClamp = 2.0f;   // brightest diffusely bounced light one sample may add (tames fireflies)
+constexpr float kRegularAlpha = 0.09f;   // after a rough bounce glossy surfaces are at least this rough (roughness 0.3): no caustic fireflies
 constexpr float kSmoothAlpha = 0.01f;    // below this a surface counts as a mirror for the denoiser
 constexpr int kMaxGlassLayers = 8;       // glass surfaces a shadow ray may pass through
 constexpr float kInfinity = std::numeric_limits<float>::max();
@@ -74,11 +74,68 @@ constexpr int kSkyGridWidth = 2048;  // the panorama is importance-sampled on a 
 constexpr int kSkyGridHeight = 1024;
 constexpr int kSmoothSkyGridWidth = 256;  // and for the daylight sky
 
-// ---- random numbers: PCG32, seeded per pixel and sample so images do not depend on threads ----
+// ---- random numbers ----
+// A pixel's samples draw their first numbers (the spot in the pixel, the point on the lens, the
+// first light and bounce) from a shuffled, Owen-scrambled Sobol sequence (Burley 2020), in pairs:
+// spread evenly over the samples taken so far, so soft shadows, depth of field and edges smooth
+// out faster than with independent numbers. Later numbers come from PCG32. Everything is seeded per
+// pixel and sample, so images do not depend on threads.
+
+std::uint32_t reverse_bits(std::uint32_t x) {
+    x = ((x >> 1) & 0x55555555u) | ((x & 0x55555555u) << 1);
+    x = ((x >> 2) & 0x33333333u) | ((x & 0x33333333u) << 2);
+    x = ((x >> 4) & 0x0F0F0F0Fu) | ((x & 0x0F0F0F0Fu) << 4);
+    x = ((x >> 8) & 0x00FF00FFu) | ((x & 0x00FF00FFu) << 8);
+    return (x >> 16) | (x << 16);
+}
+
+// Laine and Karras' hash, which scrambles the higher bits by the lower ones only.
+std::uint32_t laine_karras(std::uint32_t x, std::uint32_t seed) {
+    x += seed;
+    x ^= x * 0x6c50b47cu;
+    x ^= x * 0xb82f1e52u;
+    x ^= x * 0xc7afe638u;
+    x ^= x * 0x8d22f6e6u;
+    return x;
+}
+
+std::uint32_t owen_scramble(std::uint32_t x, std::uint32_t seed) {
+    return reverse_bits(laine_karras(reverse_bits(x), seed));
+}
+
+std::uint32_t hash32(std::uint32_t a, std::uint32_t b) {
+    std::uint32_t h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u + (a << 6) + (a >> 2));
+    h ^= h >> 16;
+    h *= 0x85EBCA6Bu;
+    h ^= h >> 13;
+    h *= 0xC2B2AE35u;
+    return h ^ (h >> 16);
+}
+
+// The first two dimensions of the Sobol sequence.
+std::uint32_t sobol0(std::uint32_t i) { return reverse_bits(i); }
+std::uint32_t sobol1(std::uint32_t i) {
+    std::uint32_t r = 0, v = 0x80000000u;
+    for (; i != 0; i >>= 1, v ^= v >> 1) {
+        if (i & 1u) r ^= v;
+    }
+    return r;
+}
+
+constexpr int kSobolNumbers = 24;  // per sample, before PCG takes over
 
 struct Random {
     std::uint64_t state;
+    std::uint32_t pixel_seed = 0, sample_index = 0;
+    int drawn = kSobolNumbers;  // numbers drawn this sample; past kSobolNumbers: PCG only
+    float second = 0.0f;        // the other half of the current Sobol pair
     explicit Random(std::uint64_t seed) : state(seed * 6364136223846793005ull + 1442695040888963407ull) { next(); }
+    // For sample `index` of a pixel: Sobol first.
+    Random(std::uint64_t seed, std::uint32_t pixel, std::uint32_t index) : Random(seed) {
+        pixel_seed = hash32(pixel, 0x5eed1234u);
+        sample_index = index;
+        drawn = 0;
+    }
     std::uint32_t next() {
         const std::uint64_t old = state;
         state = old * 6364136223846793005ull + 1442695040888963407ull;
@@ -86,7 +143,18 @@ struct Random {
         const auto rot = static_cast<std::uint32_t>(old >> 59u);
         return (xorshifted >> rot) | (xorshifted << ((32u - rot) & 31u));
     }
-    float uniform() { return static_cast<float>(next() >> 8) * (1.0f / 16777216.0f); }
+    float uniform() {
+        if (drawn >= kSobolNumbers) return static_cast<float>(next() >> 8) * (1.0f / 16777216.0f);
+        const int k = drawn++;
+        if (k & 1) return second;
+        // A new pair: each pair shuffles the order of the samples differently, so pairs do not line up.
+        const std::uint32_t pair = static_cast<std::uint32_t>(k >> 1);
+        const std::uint32_t seed = hash32(pixel_seed, pair);
+        const std::uint32_t index = owen_scramble(sample_index, seed);
+        const std::uint32_t a = owen_scramble(sobol0(index), hash32(seed, 1u)), b = owen_scramble(sobol1(index), hash32(seed, 2u));
+        second = static_cast<float>(b >> 8) * (1.0f / 16777216.0f);
+        return static_cast<float>(a >> 8) * (1.0f / 16777216.0f);
+    }
 };
 
 // x to the fifth, for Schlick's Fresnel: a few multiplications instead of std::pow.
@@ -136,6 +204,46 @@ float smith_g1(float x, float alpha) {
     const float a2 = alpha * alpha;
     x = std::abs(x);
     return 2.0f * x / (x + std::sqrt(a2 + (1.0f - a2) * x * x));
+}
+
+// How much of the light arriving from `cos_v` a white GGX surface of roughness `alpha` reflects
+// with a single bounce off its microfacets: the rest bounces between them before it leaves, which
+// a single-scatter model loses, so rough metals come out too dark. A table over cos_v and
+// sqrt(alpha), integrated once with a fixed set of directions.
+float ggx_albedo(float cos_v, float alpha) {
+    constexpr int kSize = 32, kDirections = 512;
+    static const std::vector<float> table = [] {
+        std::vector<float> t(static_cast<std::size_t>(kSize * kSize));
+        const glm::vec3 n(0.0f, 0.0f, 1.0f);
+        for (int j = 0; j < kSize; ++j) {
+            const float r = (static_cast<float>(j) + 0.5f) / kSize;
+            const float a = std::max(r * r, kMinAlpha);
+            for (int i = 0; i < kSize; ++i) {
+                const float nv = (static_cast<float>(i) + 0.5f) / kSize;
+                const glm::vec3 wo(std::sqrt(1.0f - nv * nv), 0.0f, nv);
+                double sum = 0.0;
+                for (int k = 0; k < kDirections; ++k) {
+                    // Hammersley points; the half-vector drawn from D, so weight = G * vh / (nv * nh).
+                    const float u1 = (static_cast<float>(k) + 0.5f) / kDirections;
+                    const float u2 = static_cast<float>(reverse_bits(static_cast<std::uint32_t>(k))) * (1.0f / 4294967296.0f);
+                    const glm::vec3 h = sample_ggx(n, a, u2, u1);
+                    const float vh = glm::dot(wo, h);
+                    if (vh <= 0.0f) continue;
+                    const glm::vec3 wi = 2.0f * vh * h - wo;
+                    if (wi.z <= 0.0f) continue;
+                    sum += smith_g1(wi.z, a) * smith_g1(nv, a) * vh / (nv * std::max(h.z, 1e-6f));
+                }
+                t[static_cast<std::size_t>(j * kSize + i)] = static_cast<float>(std::min(sum / kDirections, 1.0));
+            }
+        }
+        return t;
+    }();
+    const float x = std::clamp(cos_v * kSize - 0.5f, 0.0f, kSize - 1.0f), y = std::clamp(std::sqrt(alpha) * kSize - 0.5f, 0.0f, kSize - 1.0f);
+    const int x0 = static_cast<int>(x), y0 = static_cast<int>(y), x1 = std::min(x0 + 1, kSize - 1), y1 = std::min(y0 + 1, kSize - 1);
+    const float fx = x - static_cast<float>(x0), fy = y - static_cast<float>(y0);
+    const auto at = [&](int i, int j) { return table[static_cast<std::size_t>(j * kSize + i)]; };
+    const float e = (at(x0, y0) * (1.0f - fx) + at(x1, y0) * fx) * (1.0f - fy) + (at(x0, y1) * (1.0f - fx) + at(x1, y1) * fx) * fy;
+    return std::max(e, 0.05f);
 }
 
 // Fresnel reflectance of a dielectric; `eta` is the ratio of the indices (incident / transmitted).
@@ -357,6 +465,11 @@ struct Surface {
     float subsurface_radius = 0.05f;
     float diffuse_scale = 1.0f;      // 0: only the glossy layer on top (the rest goes inside)
     bool lambert = false;            // a plain matte surface of albedo 1: where walked light comes out
+    // Where shadow rays start: the hit lifted toward the round surface the smooth normals describe
+    // (Hanika 2021), so a smooth-shaded ball or cylinder made of flat triangles does not show their
+    // facets as a jagged edge where light turns to shadow.
+    glm::vec3 lifted{0.0f};
+    bool has_lifted = false;
 };
 
 // The Henyey-Greenstein phase function (also its pdf), per steradian: light turned by an angle whose
@@ -366,9 +479,12 @@ inline float henyey_greenstein(float cos_theta, float g) {
     return (1.0f - g * g) / (4.0f * kPi * d * std::sqrt(std::max(d, 1e-12f)));
 }
 
-// Light arriving from `wi` counts at this point: in front of a surface, anywhere in fog.
+// Light arriving from `wi` counts at this point: in front of a surface, anywhere in fog. On a
+// smooth-shaded surface "in front" follows the smooth normal, so the lit side of a ball made of
+// flat triangles ends in a smooth line, not along the facets (its shadow rays start from the
+// lifted point, which clears the neighboring facets).
 inline bool faces(const Surface& s, const glm::vec3& wi) {
-    return s.medium || glm::dot(wi, s.geometric_normal) > 0.0f;
+    return s.medium || glm::dot(wi, s.geometric_normal) > 0.0f || (s.has_lifted && glm::dot(wi, s.normal) > 0.0f);
 }
 
 // The cosine factor of light arriving from `wi` (none in fog).
@@ -570,6 +686,7 @@ private:
         }
 
         max_bounces_ = std::clamp(settings.max_bounces, 0, 32);
+        clamp_ = std::max(settings.clamp, 0.0f);
         if (environment_.sun_strength > 0.0f && glm::length(environment_.sun_direction) > 0.0f) {
             sun_direction_ = glm::normalize(environment_.sun_direction);
             sun_irradiance_ = environment_.sun_color * (environment_.sun_strength * kLightScale);
@@ -760,6 +877,9 @@ public:
                 radiance += limit(throughput * s.emission * weight, diffuse_seen);
             }
 
+            // After a rough bounce, glossy surfaces and glass count as a little rough (Cycles' filter
+            // glossy): light found through a mirror or glass from a matte wall is otherwise a firefly.
+            if (diffuse_seen) s.alpha = std::max(s.alpha, kRegularAlpha);
             const bool glass = s.transmission > 0.0f && random.uniform() < s.transmission;
             if (!feature.set && !glass && (s.alpha >= kSmoothAlpha || s.metallic < 0.5f)) {
                 feature.albedo = s.albedo;
@@ -938,10 +1058,10 @@ private:
         return direction;
     }
 
-    static glm::vec3 limit(const glm::vec3& light, bool clamp) {
-        if (!clamp) return light;
+    glm::vec3 limit(const glm::vec3& light, bool clamp) const {
+        if (!clamp || clamp_ <= 0.0f) return light;
         const float l = luminance(light);
-        return l > kIndirectClamp ? light * (kIndirectClamp / l) : light;
+        return l > clamp_ ? light * (clamp_ / l) : light;
     }
 
     void add_lamp(const Object& o, const glm::mat4& world) {
@@ -975,6 +1095,15 @@ private:
             lamp.cos_inner = std::max(std::cos(inner), lamp.cos_outer + 1e-4f);
         }
         if (l.power > 0.0f) lamps_.push_back(lamp);
+    }
+
+    // Where a shadow ray toward `direction` starts: from the lifted point on the lit side.
+    static glm::vec3 shadow_origin(const Surface& s, const glm::vec3& direction) {
+        // The trouble is light that the smooth normal faces but the flat facet does not: a ray from
+        // the facet would start under the neighboring facets. From the lifted point it clears them.
+        if (!s.has_lifted || s.medium || glm::dot(direction, s.normal) <= 0.0f) return offset(s, direction);
+        const float scale = 1e-4f * (1.0f + std::max({std::abs(s.lifted.x), std::abs(s.lifted.y), std::abs(s.lifted.z)}));
+        return s.lifted + s.geometric_normal * scale;
     }
 
     static glm::vec3 offset(const Surface& s, const glm::vec3& direction) {
@@ -1304,6 +1433,21 @@ private:
         if (m.normal_map) ns = valid_reflection(ng, wo, ns);
         s.geometric_normal = ng;
         s.normal = ns;
+        {
+            const glm::vec3 n[3] = {so.normal_matrix * mesh.normals[i0], so.normal_matrix * mesh.normals[i1], so.normal_matrix * mesh.normals[i2]};
+            const float b[3] = {w, hit.u, hit.v};
+            glm::vec3 lift(0.0f);
+            for (int k = 0; k < 3; ++k) {
+                const float length = glm::length(n[k]);
+                if (!(length > 0.0f)) continue;
+                const glm::vec3 nk = n[k] / length * (glm::dot(n[k], ng) >= 0.0f ? 1.0f : -1.0f);
+                lift -= b[k] * std::min(glm::dot(s.position - c[static_cast<std::size_t>(k)], nk), 0.0f) * nk;
+            }
+            if (glm::dot(lift, lift) > 0.0f && std::isfinite(lift.x + lift.y + lift.z)) {
+                s.lifted = s.position + lift;
+                s.has_lifted = true;
+            }
+        }
 
         s.albedo = m.base_color;
         if (so.look != SurfaceObject::Look::Plain) {
@@ -1460,7 +1604,9 @@ private:
         const float d = ggx_d(nh, s.alpha);
         const glm::vec3 f0 = glm::mix(glm::vec3(0.04f), s.albedo, s.metallic);
         const glm::vec3 f = f0 + (1.0f - f0) * pow5(1.0f - vh);
-        const glm::vec3 specular = f * (d * smith_g1(nl, s.alpha) * smith_g1(nv, s.alpha) / (4.0f * nl * nv));
+        // Scaled up by the light lost between the microfacets (Turquin 2019), most for rough metals.
+        const glm::vec3 lost = f0 * (1.0f / ggx_albedo(nv, s.alpha) - 1.0f);
+        const glm::vec3 specular = f * (1.0f + lost) * (d * smith_g1(nl, s.alpha) * smith_g1(nv, s.alpha) / (4.0f * nl * nv));
         const glm::vec3 diffuse = (1.0f - f) * s.albedo * ((1.0f - s.metallic) * s.diffuse_scale / kPi);
         return diffuse + specular;
     }
@@ -1531,6 +1677,7 @@ private:
         if (s.alpha > kMinAlpha) {
             const float nm = std::max(glm::dot(s.normal, m), 1e-6f), nv = std::max(glm::dot(s.normal, wo), 1e-6f);
             weight *= smith_g1(glm::dot(s.normal, wo), s.alpha) * smith_g1(glm::dot(s.normal, wi), s.alpha) * cos_o / (nv * nm);
+            weight /= ggx_albedo(nv, s.alpha);  // what masking loses comes out after more bounces: frosted glass stays clear
         }
         return std::isfinite(weight.r + weight.g + weight.b) && weight.r + weight.g + weight.b > 0.0f;
     }
@@ -1756,7 +1903,7 @@ private:
             if (faces(s, wi)) {
                 const glm::vec3 unshadowed = brdf(s, wo, wi) * sun_irradiance_ * cosine(s, wi);
                 if (unshadowed.r + unshadowed.g + unshadowed.b > 0.0f && worth(unshadowed, scale)) {
-                    const glm::vec3 seen = environment_.shadows ? visibility(offset(s, wi), wi, kInfinity) : glm::vec3(1.0f);
+                    const glm::vec3 seen = environment_.shadows ? visibility(shadow_origin(s, wi), wi, kInfinity) : glm::vec3(1.0f);
                     light += unshadowed * seen * scale;
                 }
             }
@@ -1780,7 +1927,7 @@ private:
             if (cone <= 0.0f) continue;
             const glm::vec3 unshadowed = brdf(s, wo, wi) * lamp.intensity * (cone * cosine(s, wi) / distance2);
             if (unshadowed.r + unshadowed.g + unshadowed.b <= 0.0f || !worth(unshadowed, scale)) continue;
-            const glm::vec3 origin = offset(s, wi);
+            const glm::vec3 origin = shadow_origin(s, wi);
             const glm::vec3 seen = visibility(origin, wi, glm::length(on_lamp - origin) * 0.9999f);
             light += unshadowed * seen * scale;
         }
@@ -1803,7 +1950,7 @@ private:
             const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bsdf_pdf * bsdf_pdf);
             const glm::vec3 unshadowed = f * a.radiance * (cosine(s, wi) * weight / light_pdf);
             if (!worth(unshadowed, scale)) continue;
-            const glm::vec3 origin = offset(s, wi);
+            const glm::vec3 origin = shadow_origin(s, wi);
             const glm::vec3 seen = visibility(origin, wi, glm::length(point - origin) * 0.999f);
             light += unshadowed * seen * scale;
         }
@@ -1819,7 +1966,7 @@ private:
                     const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bsdf_pdf * bsdf_pdf);
                     const glm::vec3 unshadowed = f * sky_light * (cosine(s, wi) * weight / light_pdf);
                     if (worth(unshadowed, scale)) {
-                        light += unshadowed * visibility(offset(s, wi), wi, kInfinity) * scale;
+                        light += unshadowed * visibility(shadow_origin(s, wi), wi, kInfinity) * scale;
                     }
                 }
             }
@@ -1848,7 +1995,7 @@ private:
                         const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bsdf_pdf * bsdf_pdf);
                         const glm::vec3 unshadowed = f * emission_at(e.instance, e.triangle, a, b) * (cosine(s, wi) * weight / light_pdf);
                         if (worth(unshadowed, scale)) {
-                            const glm::vec3 origin = offset(s, wi);
+                            const glm::vec3 origin = shadow_origin(s, wi);
                             light += unshadowed * visibility(origin, wi, glm::length(point - origin) * 0.999f) * scale;
                         }
                     }
@@ -1903,6 +2050,7 @@ private:
     std::vector<SkyAlias> sky_alias_;
     float sky_total_ = 0.0f;                    // 0: the sky is not sampled directly
     int max_bounces_ = 6;
+    float clamp_ = 10.0f;
 };
 
 }  // namespace
@@ -2026,7 +2174,7 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
                         const std::size_t pixel = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x);
                         taken[pixel] += pass;
                         for (int k = done; k < done + pass; ++k) {
-                            Random random(mix_seed(pixel, static_cast<std::uint64_t>(k)));
+                            Random random(mix_seed(pixel, static_cast<std::uint64_t>(k)), static_cast<std::uint32_t>(pixel), static_cast<std::uint32_t>(k));
                             const std::size_t moment = views.size() > 1 ? moment_of(k, views.size()) : 0;
                             const View& view = views[moment];
                             t_slice = slices.empty() ? ops::kEverySlice : static_cast<std::uint32_t>(moment);

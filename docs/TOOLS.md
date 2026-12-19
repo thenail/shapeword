@@ -71,7 +71,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 
 ## check_scene
 
-Look for mistakes that are hard to see: faces of two objects in the same plane (they flicker, 'z-fighting', in viewers and in Blender), objects floating a little above what they should stand on, objects hidden completely inside others or partly buried under terrain, lights and cameras inside objects (a lamp inside an opaque shade or bulb gives no light), glass without thickness, and an active camera whose view is mostly filled by one object right in front of it. Each issue names the objects and how to fix it. capture_view, render_image and export_gltf report these as warnings too; call this after building a scene, or to see the full list.
+Look for mistakes that are hard to see: faces of two objects in the same plane (they flicker, 'z-fighting', in viewers and in Blender), objects floating a little above what they should stand on, objects hidden completely inside others or partly buried under terrain, lights and cameras inside objects (a lamp inside an opaque shade or bulb gives no light), glass without thickness, two objects that run deep into each other ('intersecting'), something standing on legs or a base that would tip over ('tips_over'), and an active camera whose view is mostly filled by one object right in front of it. Each issue names the objects and how to fix it. capture_view, render_image and export_gltf report these as warnings too; call this after building a scene, or to see the full list.
 
 Read-only: it does not change the scene.
 
@@ -139,6 +139,7 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 | `segments` | integer |  | uv_sphere, cylinder, cone: divisions around Z. Default 32. |
 | `shape` | `box`, `cube`, `plane`, `uv_sphere`, `cylinder`, `cone`, `torus` | yes |  |
 | `size` | number |  | cube, plane: edge length in meters. Default 2. |
+| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
@@ -193,6 +194,7 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
+| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
@@ -302,6 +304,7 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
@@ -348,6 +351,7 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
 | `segments` | integer |  | Divisions around Z. Default 48. |
+| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
@@ -398,6 +402,7 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
 | `sides` | integer |  | Divisions around a round tube. Default 16. |
 | `smooth` | boolean |  | Curve through the points. Default true. |
+| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
@@ -448,6 +453,7 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
 | `size` | number |  | Font size (em height) in meters; capital letters are about 0.7 of it. Default 1. |
+| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `text` | string | yes | The text; \n starts a new line. |
@@ -649,11 +655,14 @@ Add a non-destructive modifier to the end of an object's modifier stack. The obj
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `angle` | number |  | bevel: only edges whose faces meet at more than this many degrees are beveled (default 30). bend: total bend in degrees, negative bends the other way (default 45; 90 makes an L, 180 a U, 360 a ring). twist: turn of the top end in degrees (default 90). |
+| `angle` | number |  | bevel: only edges whose faces meet at more than this many degrees are beveled (default 30). bend: total bend in degrees, negative bends the other way (default 45; 90 makes an L, 180 a U, 360 a ring). twist: turn of the top end in degrees (default 90). array: turns the copies about 'axis' through 'center' over this many degrees in all, for a ring of chairs, petals or spokes (360 closes the ring; offset then defaults to 0, and with an offset along the axis it makes a spiral stair). |
 | `axes` | `x`, `y`, `z`[] |  | mirror: world axes to mirror across, e.g. ["x", "y"] for four table legs from one. Default ["x"]. |
-| `axis` | `x`, `y`, `z` |  | bend, twist, taper: the object's own axis the shape runs along; its low end stays put. uv_project plane, cylinder, sphere: the axis to look along or wrap around. Default "z". |
-| `center` | number[3] |  | mirror: world point the mirror planes pass through. Default [0, 0, 0]. |
+| `axis` | `x`, `y`, `z`, `normal` |  | bend, twist, taper: the object's own axis the shape runs along; its low end stays put. uv_project plane, cylinder, sphere: the axis to look along or wrap around. array with angle: the world axis the copies turn about. Default "z". displace: "normal" (default) moves the surface in and out; an axis moves it only along that axis of the object ("z" for terrain heights). |
+| `bisect` | boolean |  | mirror: first cut away the smaller part of the shape that lies across the mirror plane, so a model built a bit past the middle mirrors cleanly. Default false. |
+| `center` | number[3] |  | mirror: world point the mirror planes pass through. array with angle: world point the copies turn around. Default [0, 0, 0]. |
 | `count` | integer (2 to 1000) |  | array: total number of copies. Default 2. |
+| `crease` | number (0 to 1) |  | subdivision: keeps edges sharper than crease_angle from rounding off: 1 keeps them sharp (a smooth body with crisp seams), 0.5 rounds them a little, 0 (default) rounds everything. |
+| `crease_angle` | number (1 to 179) |  | subdivision: edges whose faces meet at more than this many degrees are creased. Default 30. |
 | `direction` | number[3] |  | conform: world direction from this object toward the surface. Default [0, 0, -1] (down onto what is below). |
 | `distance` | number (at least 0) |  | weld: vertices closer than this many meters become one. Default 0.0001. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
@@ -661,15 +670,19 @@ Add a non-destructive modifier to the end of an object's modifier stack. The obj
 | `gap` | number |  | conform: meters to stay off the surface (a few millimeters keeps a label from flickering into it). Default 0. |
 | `hide_object` | boolean |  | boolean: hide the tool object. Default true. |
 | `levels` | integer (1 to 5) |  | subdivision: smoothing steps; each multiplies the face count by 4. Default 2. |
+| `merge` | boolean |  | mirror: join the two halves where they meet the plane, so the seam shades smoothly (default true). array: join copies where they touch (default false). |
+| `midlevel` | number (0 to 1) |  | displace: the noise level that stays put: 0.5 (default) moves the surface both in and out, 0 only out (bumps on a flat floor), 1 only in (dents). |
 | `modifier_name` | string |  | Name for the modifier. Defaults to the type, e.g. "Bevel". |
 | `name` | string | yes | Object to modify. |
 | `object` | string |  | boolean: name of the tool object (a closed solid). conform: the object to lay this one onto (terrain, a table, a bottle). It stays a normal object you can move, resize or edit; the result follows. |
 | `offset` | number[3] |  | array: step between copies in meters along the object's own axes (it turns with the object; its scale does not change it). Default: the object's width along X, so copies touch. |
 | `operation` | `difference`, `union`, `intersect` |  | boolean: default "difference". |
+| `profile` | number (0 to 1) |  | bevel: shape of the rounding: 0.5 (default) a round fillet, 0.25 a straight chamfer, 0.7-0.9 a squarer, machined look, below 0.25 hollowed in like a cove molding. |
 | `projection` | `smart`, `box`, `plane`, `cylinder`, `sphere` |  | uv_project: smart (default) lays the surface flat in patches without stretching, for any shape; box projects each face from its side; plane one image along 'axis'; cylinder wraps around 'axis' (labels on bottles and cans); sphere wraps like a globe. |
 | `ratio` | number (0.0001 to 1) |  | decimate: share of the triangles to keep, e.g. 0.1 for a tenth. Default 0.5. |
 | `seed` | integer (at least 0) |  | displace: picks another bump pattern. Default 0. |
 | `segments` | integer (1 to 32) |  | bevel: smoothness of the rounding; 1 gives a flat chamfer. Default 3. |
+| `simple` | boolean |  | subdivision: only split the faces, keeping the shape and its flat sides (for displace or bend to work on). Default false. |
 | `size` | number |  | displace: size of the bumps in meters. Default 30% of the object's largest dimension. |
 | `strength` | number |  | displace: how far the surface moves in and out, in meters. Default 5% of the object's largest dimension. |
 | `thickness` | number |  | solidify: wall thickness in meters, growing inward from the surface. Default 2% of the object's largest dimension. |
@@ -685,11 +698,14 @@ Change settings of an existing modifier: any of its type's arguments, 'enabled' 
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `angle` | number |  | bevel: only edges whose faces meet at more than this many degrees are beveled (default 30). bend: total bend in degrees, negative bends the other way (default 45; 90 makes an L, 180 a U, 360 a ring). twist: turn of the top end in degrees (default 90). |
+| `angle` | number |  | bevel: only edges whose faces meet at more than this many degrees are beveled (default 30). bend: total bend in degrees, negative bends the other way (default 45; 90 makes an L, 180 a U, 360 a ring). twist: turn of the top end in degrees (default 90). array: turns the copies about 'axis' through 'center' over this many degrees in all, for a ring of chairs, petals or spokes (360 closes the ring; offset then defaults to 0, and with an offset along the axis it makes a spiral stair). |
 | `axes` | `x`, `y`, `z`[] |  | mirror: world axes to mirror across, e.g. ["x", "y"] for four table legs from one. Default ["x"]. |
-| `axis` | `x`, `y`, `z` |  | bend, twist, taper: the object's own axis the shape runs along; its low end stays put. uv_project plane, cylinder, sphere: the axis to look along or wrap around. Default "z". |
-| `center` | number[3] |  | mirror: world point the mirror planes pass through. Default [0, 0, 0]. |
+| `axis` | `x`, `y`, `z`, `normal` |  | bend, twist, taper: the object's own axis the shape runs along; its low end stays put. uv_project plane, cylinder, sphere: the axis to look along or wrap around. array with angle: the world axis the copies turn about. Default "z". displace: "normal" (default) moves the surface in and out; an axis moves it only along that axis of the object ("z" for terrain heights). |
+| `bisect` | boolean |  | mirror: first cut away the smaller part of the shape that lies across the mirror plane, so a model built a bit past the middle mirrors cleanly. Default false. |
+| `center` | number[3] |  | mirror: world point the mirror planes pass through. array with angle: world point the copies turn around. Default [0, 0, 0]. |
 | `count` | integer (2 to 1000) |  | array: total number of copies. Default 2. |
+| `crease` | number (0 to 1) |  | subdivision: keeps edges sharper than crease_angle from rounding off: 1 keeps them sharp (a smooth body with crisp seams), 0.5 rounds them a little, 0 (default) rounds everything. |
+| `crease_angle` | number (1 to 179) |  | subdivision: edges whose faces meet at more than this many degrees are creased. Default 30. |
 | `direction` | number[3] |  | conform: world direction from this object toward the surface. Default [0, 0, -1] (down onto what is below). |
 | `distance` | number (at least 0) |  | weld: vertices closer than this many meters become one. Default 0.0001. |
 | `enabled` | boolean |  |  |
@@ -697,16 +713,20 @@ Change settings of an existing modifier: any of its type's arguments, 'enabled' 
 | `factor` | number (0 to 100) |  | taper: width at the high end compared with the low end: 0.5 halves it, 0 comes to a point, 2 flares out. Default 0.5. |
 | `gap` | number |  | conform: meters to stay off the surface (a few millimeters keeps a label from flickering into it). Default 0. |
 | `levels` | integer (1 to 5) |  | subdivision: smoothing steps; each multiplies the face count by 4. Default 2. |
+| `merge` | boolean |  | mirror: join the two halves where they meet the plane, so the seam shades smoothly (default true). array: join copies where they touch (default false). |
+| `midlevel` | number (0 to 1) |  | displace: the noise level that stays put: 0.5 (default) moves the surface both in and out, 0 only out (bumps on a flat floor), 1 only in (dents). |
 | `modifier` | string | yes | Name of the modifier, as get_scene lists it. |
 | `name` | string | yes | Object that has the modifier. |
 | `new_name` | string |  |  |
 | `object` | string |  | boolean: name of the tool object (a closed solid). conform: the object to lay this one onto (terrain, a table, a bottle). It stays a normal object you can move, resize or edit; the result follows. |
 | `offset` | number[3] |  | array: step between copies in meters along the object's own axes (it turns with the object; its scale does not change it). Default: the object's width along X, so copies touch. |
 | `operation` | `difference`, `union`, `intersect` |  | boolean: default "difference". |
+| `profile` | number (0 to 1) |  | bevel: shape of the rounding: 0.5 (default) a round fillet, 0.25 a straight chamfer, 0.7-0.9 a squarer, machined look, below 0.25 hollowed in like a cove molding. |
 | `projection` | `smart`, `box`, `plane`, `cylinder`, `sphere` |  | uv_project: smart (default) lays the surface flat in patches without stretching, for any shape; box projects each face from its side; plane one image along 'axis'; cylinder wraps around 'axis' (labels on bottles and cans); sphere wraps like a globe. |
 | `ratio` | number (0.0001 to 1) |  | decimate: share of the triangles to keep, e.g. 0.1 for a tenth. Default 0.5. |
 | `seed` | integer (at least 0) |  | displace: picks another bump pattern. Default 0. |
 | `segments` | integer (1 to 32) |  | bevel: smoothness of the rounding; 1 gives a flat chamfer. Default 3. |
+| `simple` | boolean |  | subdivision: only split the faces, keeping the shape and its flat sides (for displace or bend to work on). Default false. |
 | `size` | number |  | displace: size of the bumps in meters. Default 30% of the object's largest dimension. |
 | `strength` | number |  | displace: how far the surface moves in and out, in meters. Default 5% of the object's largest dimension. |
 | `thickness` | number |  | solidify: wall thickness in meters, growing inward from the surface. Default 2% of the object's largest dimension. |
@@ -946,7 +966,9 @@ Read-only: it does not change the scene.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `bounces` | integer (1 to 32) |  | Light bounces after the first surface: more brightens deep interiors and lights things through several glass panes, and takes longer. Default 6. |
 | `camera` | string |  | Camera to render through. Default: the active camera. |
+| `clamp` | number (0 to 1000) |  | Brightest light one sample may add after bouncing off a rough surface (as Cycles' clamp indirect): lower removes rare bright speckles but dims strongly bounced light. Default 10; 0 for no limit. |
 | `denoise` | boolean |  | Smooth away the remaining noise, keeping edges. Default true; turn off to see the raw samples. |
 | `fps` | number (1 to 240) |  | Frames per second of the animation. Default 24. |
 | `frame_end` | integer (at least 0) |  | The last frame to render, inclusive. At most 1000 frames at a time. |
@@ -965,13 +987,15 @@ Read-only: it does not change the scene.
 
 ## drop_objects
 
-Let objects fall under gravity and settle where they come to rest, tumbling, sliding and piling onto each other and onto everything else: fruit into a bowl, a heap of rocks or crates, books tipped over on a shelf, pillows on a sofa, dice thrown on a table. Raise or turn them first (set_transform, scatter_objects) so they fall from where you want; they start at rest. Each one (with everything attached to it) collides as its convex outline, as Blender's rigid bodies do by default, so a cup cannot catch anything inside it; everything else that is visible stays put and collides as its exact shape, so things can land inside a bowl or under a table. animate: true also records the fall as keyframes from 'start', to play or render. For neat placement on one surface place_on is quicker.
+Let objects fall under gravity and settle where they come to rest, tumbling, sliding and piling onto each other and onto everything else: fruit into a bowl, a heap of rocks or crates, books tipped over on a shelf, pillows on a sofa, dice thrown on a table. Raise or turn them first (set_transform, scatter_objects) so they fall from where you want; they start at rest unless 'each' throws them. Each one (with everything attached to it) collides as the convex outlines of its parts and separate pieces, so a chair stands on four legs, but a cup cannot catch anything inside it; everything else that is visible stays put and collides as its exact shape, so things can land inside a bowl or under a table. 'each' sets per object how it grips, bounces and weighs, and how it is thrown. animate: true also records the fall as keyframes from 'start', to play or render. For neat placement on one surface place_on is quicker.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `animate` | boolean |  | Record the fall as location and rotation keys (replacing those they have), from 'start'. Default false: they just end up settled. |
 | `bounce` | number (0 to 1) |  | How much speed a hit gives back: 0 (default) lands dead, 0.5 a lively ball. |
 | `collection` | string |  | Every object in this collection (with or instead of 'names'). |
+| `compound` | boolean |  | Each part and separate piece of an object collides as its own outline (default true). false: one outline around all of it, as Blender's default convex hull. |
+| `each` | object |  | Per object, by name: {"friction", "bounce" (as above, instead of the shared values), "density" (relative weight, default 1: 8 for iron among wooden blocks, 0.1 for a balloon), "velocity" [x, y, z] m/s and "spin" [x, y, z] degrees per second at the start (a throw, a rolled die)}. Where two meet, friction is between theirs and bounce the livelier. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `fps` | number (1 to 60) |  | With animate: keys per second. Default 24. |
 | `friction` | number (0 to 2) |  | How much they grip what they touch: 0 ice, 0.5 (default) wood or plastic, 1 rubber. |
@@ -1037,7 +1061,7 @@ Scatter copies of an object over the surface of another: trees on terrain, rocks
 | `rotation_random` | number (0 to 360) |  | Random turn about the up axis, up to this many degrees. Default 360. |
 | `scale_range` | number[2] |  | [smallest, largest] size factor applied to the original's scale. Default [1, 1]. |
 | `seed` | integer (at least 0) |  | Change it for a different arrangement. Default 1. |
-| `source` | string | yes | The object to copy. |
+| `source` | string or string[] | yes | The object to copy, or a list of them to mix (oak, birch and pine; three kinds of rock): the count is shared evenly, all go into one group, and later kinds keep clear of earlier copies. |
 | `target` | string | yes | The object whose surface receives the copies. |
 | `uncovered_only` | boolean |  | Skip spots with another object above them (under a house or a table). Default true. |
 

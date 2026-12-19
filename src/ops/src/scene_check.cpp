@@ -637,6 +637,108 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
             "behind looks wrong. Give it thickness (a thin box, or a solidify modifier)");
     }
 
+    // 6. Objects run into each other: a good share of one's points inside the other (a chair leg
+    // through a table top, a book half inside a shelf). Parts of one thing, glass and things already
+    // reported hidden are left out; so are objects of very different size, where the small one is
+    // likely set into the big one on purpose (a sink in a worktop, a rock bedded in terrain).
+    for (const auto& [i, j] : pairs) {
+        if (result.issues.size() >= max_issues) break;
+        if (hidden[i] || hidden[j]) continue;
+        const Shape& p = ck.shapes[i];
+        const Shape& q = ck.shapes[j];
+        if (p.object->material.transmission > 0.5f || q.object->material.transmission > 0.5f) continue;
+        if (family_of(scene, *p.object) == family_of(scene, *q.object)) continue;
+        const glm::vec3 sp = p.bounds.size(), sq = q.bounds.size();
+        const float vp = std::max(sp.x * sp.y * sp.z, 1e-12f), vq = std::max(sq.x * sq.y * sq.z, 1e-12f);
+        if (std::max(vp, vq) > 50.0f * std::min(vp, vq)) continue;
+        for (const bool flip : {false, true}) {
+            const Shape& in = flip ? q : p;
+            const Shape& out = flip ? p : q;
+            const std::size_t step = std::max<std::size_t>(1, in.mesh->positions.size() / 48);
+            int tested = 0, inside = 0;
+            for (std::size_t v = 0; v < in.mesh->positions.size(); v += step) {
+                const glm::vec3 w(in.world * glm::vec4(in.mesh->positions[v], 1.0f));
+                if (!contains(out.bounds, w, -ck.tol * 4.0f)) {
+                    ++tested;
+                    continue;
+                }
+                ++tested;
+                inside += ck.inside(out, w) ? 1 : 0;
+            }
+            if (tested > 0 && inside * 4 >= tested) {
+                add("intersecting", {in.object->id, out.object->id},
+                    name(in) + " runs into " + name(out) + " (about " + std::to_string(100 * inside / tested) + "% of its points are inside it): "
+                    "move them apart, or set it down with place_on; if one should be set into the other, ignore this");
+                break;
+            }
+        }
+    }
+
+    // 7. Objects that would tip over: resting on their lowest points, with their middle (the
+    // middle of their surface) beyond what those points stand on (a lamp leaning on nothing, a
+    // plank stood on its edge at a slant, a chair on two legs).
+    for (std::size_t i = 0; i < ck.shapes.size() && result.issues.size() < max_issues; ++i) {
+        const Shape& a = ck.shapes[i];
+        if (hidden[i] || a.object->parent != 0 || moves(*a.object)) continue;
+        const float band = std::max(ck.tol * 2.0f, a.bounds.size().z * 0.01f);
+        // On the ground or on something whose top is at its bottom.
+        bool resting = std::abs(a.bounds.min.z) <= band;
+        for (const Shape* b : neighbors[i]) resting = resting || std::abs(b->bounds.max.z - a.bounds.min.z) <= band;
+        if (!resting) continue;
+        const Mesh& m = *a.mesh;
+        std::vector<glm::vec2> feet;
+        glm::vec3 middle(0.0f);
+        float area = 0.0f;
+        for (std::size_t t = 0; t < m.triangle_count(); t += std::max<std::size_t>(1, m.triangle_count() / 4096)) {
+            const std::array<glm::vec3, 3> c = ck.corners(a, t);
+            const float s = 0.5f * glm::length(glm::cross(c[1] - c[0], c[2] - c[0]));
+            middle += s * (c[0] + c[1] + c[2]) / 3.0f;
+            area += s;
+        }
+        if (!(area > 0.0f)) continue;
+        middle /= area;
+        for (const glm::vec3& v : m.positions) {
+            const glm::vec3 w(a.world * glm::vec4(v, 1.0f));
+            if (w.z <= a.bounds.min.z + band) feet.emplace_back(w.x, w.y);
+        }
+        if (feet.empty()) continue;
+        // The outline of the feet (Andrew's monotone chain), then how far the middle is beyond it.
+        std::sort(feet.begin(), feet.end(), [](const glm::vec2& u, const glm::vec2& w) { return u.x < w.x || (u.x == w.x && u.y < w.y); });
+        const auto turn = [](const glm::vec2& o, const glm::vec2& u, const glm::vec2& w) { return (u.x - o.x) * (w.y - o.y) - (u.y - o.y) * (w.x - o.x); };
+        std::vector<glm::vec2> hull(2 * feet.size());
+        std::size_t k = 0;
+        for (std::size_t n = 0; n < feet.size(); ++n) {
+            while (k >= 2 && turn(hull[k - 2], hull[k - 1], feet[n]) <= 0.0f) --k;
+            hull[k++] = feet[n];
+        }
+        for (std::size_t n = feet.size() - 1, low = k + 1; n > 0; --n) {
+            while (k >= low && turn(hull[k - 2], hull[k - 1], feet[n - 1]) <= 0.0f) --k;
+            hull[k++] = feet[n - 1];
+        }
+        hull.resize(k > 1 ? k - 1 : k);
+        const glm::vec2 c(middle.x, middle.y);
+        float beyond = 0.0f;
+        if (hull.size() >= 3) {
+            for (std::size_t n = 0; n < hull.size(); ++n) {
+                const glm::vec2 e = hull[(n + 1) % hull.size()] - hull[n];
+                const float length = glm::length(e);
+                if (length <= 0.0f) continue;
+                beyond = std::max(beyond, -turn(hull[n], hull[(n + 1) % hull.size()], c) / length);
+            }
+        } else {
+            // Standing on an edge or a point: how far the middle is from it.
+            const glm::vec2 p0 = feet.front(), p1 = feet.back();
+            const glm::vec2 e = p1 - p0;
+            const float t = glm::dot(e, e) > 0.0f ? std::clamp(glm::dot(c - p0, e) / glm::dot(e, e), 0.0f, 1.0f) : 0.0f;
+            beyond = glm::length(c - (p0 + e * t));
+        }
+        const glm::vec3 size = a.bounds.size();
+        if (beyond <= std::max(0.02f * std::max(size.x, size.y), ck.tol * 4.0f)) continue;
+        add("tips_over", {a.object->id},
+            name(a) + " would tip over: its middle is " + length_text(beyond) + " beyond what it stands on. Stand it upright, "
+            "give it a wider base, or let drop_objects settle it; if something beside it holds it up, ignore this");
+    }
+
     result.complete = ck.complete;
     return result;
 }

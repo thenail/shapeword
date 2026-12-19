@@ -1,9 +1,10 @@
 #pragma once
 
 // Rigid bodies that fall and settle: things dropped onto a table, into a bowl or onto each other.
-// Each falling body collides as its convex hull (Blender's default rigid body shape); what stays
-// put collides as its exact triangles, so a body can land inside a bowl or between the legs of a
-// chair.
+// Each falling body collides as the convex hulls of its pieces (Blender's default rigid body shape
+// is one hull; a compound of several, like Blender's Compound Parent, lets a chair's legs stand
+// apart); what stays put collides as its exact triangles, so a body can land inside a bowl or
+// between the legs of a chair.
 
 #include <array>
 #include <cstdint>
@@ -28,8 +29,8 @@ struct ConvexHull {
 ConvexHull convex_hull(const std::vector<glm::vec3>& points, std::size_t max_points = 64);
 
 struct DropSettings {
-    float friction = 0.5f;   // Coulomb friction, as Blender's default
-    float bounce = 0.0f;     // restitution 0..1
+    float friction = 0.5f;   // Coulomb friction, as Blender's default; also that of what stays put
+    float bounce = 0.0f;     // restitution 0..1; also that of what stays put
     float max_time = 10.0f;  // seconds simulated at most
     bool ground = true;      // the plane z = 0 holds things up
     float record_rate = 0.0f;  // frames per second to record (0: none)
@@ -47,10 +48,24 @@ struct DropResult {
     std::vector<std::vector<glm::mat4>> frames;
 };
 
-// Drops the bodies, each given as the world positions of its shape, onto `statics` (world
-// triangles, may be null) and the ground. A flat body (a sheet) is given a thin thickness. Throws
+// One falling body: the world positions of each of its pieces (each collides as its own convex
+// hull, and they move as one), and what it is made of. Where two bodies touch, friction is the
+// geometric mean of theirs and bounce the larger.
+struct DropBody {
+    std::vector<std::vector<glm::vec3>> pieces;
+    float friction = 0.5f;
+    float bounce = 0.0f;
+    float density = 1.0f;          // relative: a heavier body pushes lighter ones aside
+    glm::vec3 velocity{0.0f};      // m/s at the start (thrown)
+    glm::vec3 spin{0.0f};          // rad/s about its center of mass at the start
+};
+
+// Drops the bodies onto `statics` (world triangles, may be null) and the ground. A flat piece (a
+// sheet) is given a thin thickness. Things that touch come to rest together. Throws
 // std::invalid_argument for a body with no volume at all (a line or a point), starting the message
 // with "body N" for its index.
+DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics, const DropSettings& settings);
+// The same with one piece per body, of the settings' friction and bounce.
 DropResult simulate_drop(const std::vector<std::vector<glm::vec3>>& bodies, const Bvh* statics, const DropSettings& settings);
 
 }  // namespace shapeword::ops

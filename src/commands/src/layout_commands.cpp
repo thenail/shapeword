@@ -27,6 +27,7 @@
 #include "args.hpp"
 #include "scene_commands.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/modifiers.hpp"
 #include "shapeword/ops/physics.hpp"
 #include "shapeword/ops/scene_query.hpp"
@@ -291,12 +292,68 @@ json place_on(Scene& scene, Object& object, const glm::vec3& direction, std::opt
         const std::vector<ObjectId> body = ops::with_descendants(scene, object.id);
         const std::unordered_set<ObjectId> in_body(body.begin(), body.end());
         const ops::SceneGeometry others(scene, [&](const Object& o) { return in_body.count(o.id) == 0 && (!onto || o.id == *onto); });
-        const std::optional<ops::SceneHit> below = others.cast(body_bounds(scene, object).center(), direction, kFar, true);
+        const Bounds own = body_bounds(scene, object);
+        const std::optional<ops::SceneHit> below = others.cast(own.center(), direction, kFar, true);
         glm::vec3 normal = -direction;
         if (below) {
             normal = below->normal;
         } else if (ground && direction.z < -1e-6f) {
             normal = glm::vec3(0, 0, 1);
+        }
+        // Over its whole footprint: the plane that best fits the surface under a 5 x 5 grid of points,
+        // so a car on a bumpy road or a crate on rough ground sits on the slope, not on one bump.
+        {
+            const glm::vec3 d = glm::normalize(direction);
+            const glm::vec3 u = glm::normalize(std::abs(d.z) < 0.9f ? glm::cross(d, glm::vec3(0, 0, 1)) : glm::cross(d, glm::vec3(1, 0, 0)));
+            const glm::vec3 v = glm::cross(d, u);
+            const glm::vec3 half = 0.5f * own.size();
+            const float reach_u = std::abs(u.x) * half.x + std::abs(u.y) * half.y + std::abs(u.z) * half.z;
+            const float reach_v = std::abs(v.x) * half.x + std::abs(v.y) * half.y + std::abs(v.z) * half.z;
+            double m[3][4] = {};
+            int hits = 0;
+            for (int i = 0; i < 5; ++i) {
+                for (int j = 0; j < 5; ++j) {
+                    const float s = reach_u * (static_cast<float>(i) / 2.0f - 1.0f) * 0.9f, t = reach_v * (static_cast<float>(j) / 2.0f - 1.0f) * 0.9f;
+                    const glm::vec3 from = own.center() + u * s + v * t;
+                    std::optional<ops::SceneHit> hit = others.cast(from, direction, kFar, true);
+                    float h = 0.0f;
+                    if (hit) {
+                        h = -glm::dot(hit->point - own.center(), d);
+                    } else if (ground && d.z < -1e-6f) {
+                        h = -glm::dot(from + d * ((0.0f - from.z) / d.z) - own.center(), d);
+                    } else {
+                        continue;
+                    }
+                    const double row[3] = {s, t, 1.0};
+                    for (int a = 0; a < 3; ++a) {
+                        for (int b = 0; b < 3; ++b) m[a][b] += row[a] * row[b];
+                        m[a][3] += row[a] * h;
+                    }
+                    ++hits;
+                }
+            }
+            bool solved = hits >= 6;
+            for (int c = 0; c < 3 && solved; ++c) {  // Gauss-Jordan with partial pivoting
+                int pivot = c;
+                for (int r = c + 1; r < 3; ++r) {
+                    if (std::abs(m[r][c]) > std::abs(m[pivot][c])) pivot = r;
+                }
+                if (std::abs(m[pivot][c]) < 1e-12) {
+                    solved = false;
+                    break;
+                }
+                for (int k = 0; k < 4; ++k) std::swap(m[c][k], m[pivot][k]);
+                for (int r = 0; r < 3; ++r) {
+                    if (r == c) continue;
+                    const double f = m[r][c] / m[c][c];
+                    for (int k = c; k < 4; ++k) m[r][k] -= f * m[c][k];
+                }
+            }
+            if (solved) {
+                const float a = static_cast<float>(m[0][3] / m[0][0]), b = static_cast<float>(m[1][3] / m[1][1]);
+                const glm::vec3 fitted = glm::normalize(-d - a * u - b * v);
+                if (glm::dot(fitted, -d) > 0.2f) normal = fitted;
+            }
         }
         const glm::mat4 world = scene.world_matrix(object);
         const glm::vec3 pivot(world[3]);
@@ -350,6 +407,41 @@ glm::vec3 nearest_euler(const glm::vec3& rotation, const glm::vec3& previous) {
     return distance(a) <= distance(b) ? a : b;
 }
 
+// The separate pieces of a mesh (parts that share no vertex: a chair's legs as one mesh, a
+// dumbbell's weights), in world positions, so each collides as its own hull. A mesh of very many
+// pieces (leaves, gravel) stays one.
+constexpr std::size_t kMaxPieces = 16;
+
+void add_pieces(const Mesh& mesh, const glm::mat4& world, std::vector<std::vector<glm::vec3>>& out) {
+    const ops::SharedVertexMesh welded = ops::weld(mesh);
+    std::vector<std::uint32_t> group(welded.positions.size());
+    for (std::uint32_t i = 0; i < group.size(); ++i) group[i] = i;
+    const auto root = [&](std::uint32_t i) {
+        while (group[i] != i) i = group[i] = group[group[i]];
+        return i;
+    };
+    for (std::size_t t = 0; t + 2 < welded.indices.size(); t += 3) {
+        const std::uint32_t a = root(welded.indices[t]);
+        group[root(welded.indices[t + 1])] = a;
+        group[root(welded.indices[t + 2])] = a;
+    }
+    std::unordered_map<std::uint32_t, std::size_t> piece_of;
+    std::vector<std::vector<glm::vec3>> pieces;
+    for (std::uint32_t i = 0; i < welded.positions.size(); ++i) {
+        const auto [it, added] = piece_of.emplace(root(i), pieces.size());
+        if (added) pieces.emplace_back();
+        pieces[it->second].emplace_back(world * glm::vec4(welded.positions[i], 1.0f));
+    }
+    if (pieces.size() > kMaxPieces) {
+        std::vector<glm::vec3> all;
+        for (const auto& p : pieces) all.insert(all.end(), p.begin(), p.end());
+        pieces = {std::move(all)};
+    }
+    for (auto& p : pieces) {
+        if (p.size() >= 3) out.push_back(std::move(p));
+    }
+}
+
 }  // namespace
 
 void register_layout_commands(CommandProcessor& processor) {
@@ -360,10 +452,12 @@ void register_layout_commands(CommandProcessor& processor) {
             "Let objects fall under gravity and settle where they come to rest, tumbling, sliding and piling "
             "onto each other and onto everything else: fruit into a bowl, a heap of rocks or crates, books "
             "tipped over on a shelf, pillows on a sofa, dice thrown on a table. Raise or turn them first "
-            "(set_transform, scatter_objects) so they fall from where you want; they start at rest. Each one "
-            "(with everything attached to it) collides as its convex outline, as Blender's rigid bodies do by "
-            "default, so a cup cannot catch anything inside it; everything else that is visible stays put and "
-            "collides as its exact shape, so things can land inside a bowl or under a table. animate: true "
+            "(set_transform, scatter_objects) so they fall from where you want; they start at rest unless 'each' "
+            "throws them. Each one (with everything attached to it) collides as the convex outlines of its parts "
+            "and separate pieces, so a chair stands on four legs, but a cup cannot catch anything inside it; "
+            "everything else that is visible stays put and collides as its exact shape, so things can land "
+            "inside a bowl or under a table. 'each' sets per object how it grips, bounces and weighs, and "
+            "how it is thrown. animate: true "
             "also records the fall as keyframes from 'start', to play or render. For neat placement on one "
             "surface place_on is quicker.";
         c.input_schema = schema(std::string(R"({
@@ -375,7 +469,16 @@ void register_layout_commands(CommandProcessor& processor) {
                 "ground": {"type": "boolean", "description": "The ground plane z = 0 catches them. Default true."},
                 "animate": {"type": "boolean", "description": "Record the fall as location and rotation keys (replacing those they have), from 'start'. Default false: they just end up settled."},
                 "start": {"type": "number", "minimum": 0, "description": "With animate: when the fall begins, in seconds. Default 0."},
-                "fps": {"type": "number", "minimum": 1, "maximum": 60, "description": "With animate: keys per second. Default 24."}
+                "fps": {"type": "number", "minimum": 1, "maximum": 60, "description": "With animate: keys per second. Default 24."},
+                "compound": {"type": "boolean", "description": "Each part and separate piece of an object collides as its own outline (default true). false: one outline around all of it, as Blender's default convex hull."},
+                "each": {"type": "object", "description": "Per object, by name: {\"friction\", \"bounce\" (as above, instead of the shared values), \"density\" (relative weight, default 1: 8 for iron among wooden blocks, 0.1 for a balloon), \"velocity\" [x, y, z] m/s and \"spin\" [x, y, z] degrees per second at the start (a throw, a rolled die)}. Where two meet, friction is between theirs and bounce the livelier.",
+                         "additionalProperties": {"type": "object", "properties": {
+                             "friction": {"type": "number", "minimum": 0, "maximum": 2},
+                             "bounce": {"type": "number", "minimum": 0, "maximum": 1},
+                             "density": {"type": "number", "minimum": 0.001, "maximum": 1000},
+                             "velocity": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                             "spin": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}},
+                             "additionalProperties": false}}
             },
             "additionalProperties": false
         })");
@@ -392,6 +495,9 @@ void register_layout_commands(CommandProcessor& processor) {
                 throw std::invalid_argument("'start' and 'fps' go with animate: true");
             }
             if (animate) settings.record_rate = fps;
+            const bool compound = boolean(args, "compound", true);
+            const json each = args.contains("each") ? args.at("each") : json::object();
+            if (!each.is_object()) throw std::invalid_argument("'each' must be an object of settings by object name");
 
             // What falls: the named objects, without those already riding on another named one.
             std::vector<ObjectId> ids = target_objects(scene, args);
@@ -400,7 +506,8 @@ void register_layout_commands(CommandProcessor& processor) {
             std::vector<Object*> falling;
             std::unordered_set<ObjectId> moving;
             ops::evaluate_modifiers(scene);
-            std::vector<std::vector<glm::vec3>> shapes;
+            std::vector<ops::DropBody> shapes;
+            std::unordered_set<std::string> used_each;
             for (const ObjectId id : ids) {
                 Object& o = *scene.find(id);
                 bool riding = false;
@@ -411,12 +518,39 @@ void register_layout_commands(CommandProcessor& processor) {
                 if (o.animation.has_path() || o.animation.track != 0) {
                     throw std::invalid_argument("'" + o.name + "' follows a path or tracks an object: remove that first (follow_path remove, track_object stop)");
                 }
+                ops::DropBody body;
+                body.friction = settings.friction;
+                body.bounce = settings.bounce;
                 std::vector<glm::vec3> points;
                 for (const ObjectId part : ops::with_descendants(scene, id)) {
                     const Object* d = scene.find(part);
                     if (d == nullptr || !d->visible || d->type != ObjectType::Mesh || !d->shown_mesh()) continue;
                     const glm::mat4 world = scene.world_matrix(*d);
+                    if (compound) add_pieces(*d->shown_mesh(), world, body.pieces);
                     for (const glm::vec3& v : d->shown_mesh()->positions) points.emplace_back(world * glm::vec4(v, 1.0f));
+                }
+                // Too many pieces in all: one outline, which is quicker and nearly the same.
+                if (!compound || body.pieces.size() > 4 * kMaxPieces || body.pieces.empty()) body.pieces = {points};
+                if (each.contains(o.name)) {
+                    const json& own = each.at(o.name);
+                    if (!own.is_object()) throw std::invalid_argument("'each' for '" + o.name + "' must be an object");
+                    for (const auto& [key, value] : own.items()) {
+                        if (key != "friction" && key != "bounce" && key != "density" && key != "velocity" && key != "spin") {
+                            throw std::invalid_argument("'each' for '" + o.name + "': unknown setting '" + key + "' (friction, bounce, density, velocity or spin)");
+                        }
+                    }
+                    body.friction = number_in(own, "friction", body.friction, 0.0f, 2.0f);
+                    body.bounce = number_in(own, "bounce", body.bounce, 0.0f, 1.0f);
+                    body.density = number_in(own, "density", 1.0f, 0.001f, 1000.0f);
+                    if (auto v = optional_vec3(own, "velocity")) {
+                        if (glm::length(*v) > 100.0f) throw std::invalid_argument("'velocity' for '" + o.name + "' must be under 100 m/s");
+                        body.velocity = *v;
+                    }
+                    if (auto s = optional_vec3(own, "spin")) {
+                        if (glm::length(*s) > 3600.0f) throw std::invalid_argument("'spin' for '" + o.name + "' must be under 3600 degrees per second");
+                        body.spin = glm::radians(*s);
+                    }
+                    used_each.insert(o.name);
                 }
                 if (points.empty()) {
                     warnings.push_back("'" + o.name + "' has no shape to fall with, so it stays where it is");
@@ -424,7 +558,10 @@ void register_layout_commands(CommandProcessor& processor) {
                 }
                 for (const ObjectId part : ops::with_descendants(scene, id)) moving.insert(part);
                 falling.push_back(&o);
-                shapes.push_back(std::move(points));
+                shapes.push_back(std::move(body));
+            }
+            for (const auto& [name, value] : each.items()) {
+                if (used_each.count(name) == 0) throw std::invalid_argument("'each' names '" + name + "', which is not one of the objects that fall");
             }
             if (falling.empty()) throw std::invalid_argument("none of them has a shape that can fall");
             if (falling.size() > kMaxFalling) {
@@ -737,7 +874,7 @@ void register_layout_commands(CommandProcessor& processor) {
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "source": {"type": "string", "description": "The object to copy."},
+                "source": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 32}], "description": "The object to copy, or a list of them to mix (oak, birch and pine; three kinds of rock): the count is shared evenly, all go into one group, and later kinds keep clear of earlier copies."},
                 "target": {"type": "string", "description": "The object whose surface receives the copies."},
                 "count": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "How many copies to place."},
                 "seed": {"type": "integer", "minimum": 0, "description": "Change it for a different arrangement. Default 1."},
@@ -755,7 +892,7 @@ void register_layout_commands(CommandProcessor& processor) {
             "required": ["source", "target", "count"],
             "additionalProperties": false
         })");
-        c.run = [](Scene& scene, const json& args) {
+        const auto scatter_one = [](Scene& scene, const json& args) -> CommandResult {
             ops::evaluate_modifiers(scene);
             const Object& source_object = require_object(scene, required_string(args, "source"));
             const Object& target_object = require_object(scene, required_string(args, "target"));
@@ -1089,6 +1226,45 @@ void register_layout_commands(CommandProcessor& processor) {
                                                   " copies fit: lower min_distance or count, or raise max_slope" + why});
             }
             return CommandResult::success(result);
+        };
+        // Several sources: the count shared between them, each placed in turn into one group, so
+        // later kinds keep clear of the copies before them (avoid_objects).
+        c.run = [scatter_one](Scene& scene, const json& args) {
+            if (!args.contains("source") || !args.at("source").is_array()) return scatter_one(scene, args);
+            const json& sources = args.at("source");
+            if (sources.empty() || sources.size() > 32) throw std::invalid_argument("'source' must name 1 to 32 objects");
+            std::vector<std::string> names;
+            for (const json& s : sources) {
+                if (!s.is_string()) throw std::invalid_argument("'source' must be a name or a list of names");
+                names.push_back(s.get<std::string>());
+                require_object(scene, names.back());
+            }
+            const int count = optional_integer(args, "count").value_or(0);
+            if (count < static_cast<int>(names.size())) throw std::invalid_argument("'count' must be at least the number of sources");
+            const int seed = optional_integer(args, "seed").value_or(1);
+            const std::string group = optional_string(args, "group").value_or(names.front() + " scatter");
+            json total = {{"group", group}, {"placed", 0}, {"requested", count}, {"first_copies", json::array()}, {"by_source", json::object()}};
+            json warnings = json::array();
+            const int n = static_cast<int>(names.size());
+            for (int i = 0; i < n; ++i) {
+                json one = args;
+                one["source"] = names[static_cast<std::size_t>(i)];
+                one["count"] = count / n + (i < count % n ? 1 : 0);
+                one["seed"] = seed + 7919 * i;
+                one["group"] = group;
+                const CommandResult r = scatter_one(scene, one);
+                if (!r.ok) return r;
+                total["placed"] = total["placed"].get<int>() + r.data.at("placed").get<int>();
+                total["by_source"][names[static_cast<std::size_t>(i)]] = r.data.at("placed");
+                for (const json& name : r.data.at("first_copies")) {
+                    if (total["first_copies"].size() < 20) total["first_copies"].push_back(name);
+                }
+                if (r.data.contains("warnings")) {
+                    for (const json& w : r.data.at("warnings")) warnings.push_back("'" + names[static_cast<std::size_t>(i)] + "': " + w.get<std::string>());
+                }
+            }
+            if (!warnings.empty()) total["warnings"] = warnings;
+            return CommandResult::success(total);
         };
         processor.add(std::move(c));
     }

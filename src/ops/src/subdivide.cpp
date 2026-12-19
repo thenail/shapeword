@@ -1,5 +1,7 @@
 #include "shapeword/ops/subdivide.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <unordered_map>
@@ -7,6 +9,7 @@
 #include <vector>
 
 #include <glm/geometric.hpp>
+#include <glm/trigonometric.hpp>
 
 #include "shapeword/ops/mesh_tools.hpp"
 
@@ -25,7 +28,8 @@ std::uint64_t directed(Index a, Index b) {
 }
 
 // Merges coplanar triangle pairs back into quads across their longest (diagonal) edge.
-std::vector<Polygon> recover_quads(const SharedVertexMesh& m) {
+// `slots`, if given, receives for each polygon corner its place in m.indices (3 t + k).
+std::vector<Polygon> recover_quads(const SharedVertexMesh& m, std::vector<std::uint32_t>* slots = nullptr) {
     const std::size_t count = m.indices.size() / 3;
     std::unordered_map<std::uint64_t, std::size_t> triangle_of;
     for (std::size_t t = 0; t < count; ++t) {
@@ -64,7 +68,9 @@ std::vector<Polygon> recover_quads(const SharedVertexMesh& m) {
         if (twin != triangle_of.end() && !used[twin->second]) {
             const std::size_t u = twin->second;
             const int ku = longest(u);
-            if (corner(u, ku) == b && corner(u, ku + 1) == a && glm::dot(normal(t), normal(u)) > 0.999f) {
+            // Nearly flat pairs too (within about 8 degrees), so triangulated imports and gently
+            // curved shapes come back as quads; the convexity test below keeps the quad sound.
+            if (corner(u, ku) == b && corner(u, ku + 1) == a && glm::dot(normal(t), normal(u)) > 0.99f) {
                 const Index d = corner(u, ku + 2);
                 // Convex: both diagonal ends see the quad turn the same way.
                 const glm::vec3 n = normal(t);
@@ -78,11 +84,18 @@ std::vector<Polygon> recover_quads(const SharedVertexMesh& m) {
                 if (convex) {
                     used[u] = true;
                     faces.push_back({a, d, b, c});
+                    if (slots) {
+                        const auto slot = [](std::size_t tri, int j) { return static_cast<std::uint32_t>(3 * tri + static_cast<std::size_t>((j % 3 + 3) % 3)); };
+                        slots->insert(slots->end(), {slot(t, k), slot(u, ku + 2), slot(t, k + 1), slot(t, k + 2)});
+                    }
                     continue;
                 }
             }
         }
         faces.push_back({a, b, c});
+        if (slots) {
+            for (int j = 0; j < 3; ++j) slots->push_back(static_cast<std::uint32_t>(3 * t + static_cast<std::size_t>((k + j) % 3)));
+        }
     }
     return faces;
 }
@@ -92,6 +105,11 @@ struct PolyMesh {
     std::vector<glm::vec3> positions;
     std::vector<Index> corners;
     std::vector<Index> first{0};
+    // Creased edges by edge_key, with their sharpness: whole levels they stay sharp for (a part
+    // level blends sharp and smooth), as in OpenSubdiv's semi-sharp creases.
+    std::unordered_map<std::uint64_t, float> sharpness;
+    // Texture coordinates per corner (parallel to `corners`), or empty.
+    std::vector<glm::vec2> uv;
 
     std::size_t face_count() const { return first.size() - 1; }
 };
@@ -125,7 +143,8 @@ struct EdgeTable {
     }
 };
 
-PolyMesh catmull_clark(const PolyMesh& in) {
+// One level of Catmull-Clark; `simple` only splits the faces (Blender's Simple), keeping the shape.
+PolyMesh catmull_clark(const PolyMesh& in, bool simple) {
     const std::size_t vertex_count = in.positions.size();
     const std::size_t faces = in.face_count();
     const std::size_t corner_count = in.corners.size();
@@ -183,11 +202,34 @@ PolyMesh catmull_clark(const PolyMesh& in) {
     std::vector<int> valence(vertex_count, 0);
     std::vector<glm::vec3> boundary_sum(vertex_count, glm::vec3(0.0f));
     std::vector<int> boundary_count(vertex_count, 0);
+    std::vector<glm::vec3> crease_sum(vertex_count, glm::vec3(0.0f));  // the far ends of creased edges
+    std::vector<int> crease_count(vertex_count, 0);
+    std::vector<float> crease_sharpness(vertex_count, 0.0f);
     for (std::size_t e = 0; e < edge_count; ++e) {
         const Index a = edge_a[e], b = edge_b[e];
         const glm::vec3 pa = in.positions[a], pb = in.positions[b];
         const bool inner = edge_faces[e] == 2;
-        out.positions[edge_base + e] = inner ? (pa + pb + edge_face_sum[e]) * 0.25f : (pa + pb) * 0.5f;
+        float sharp = 0.0f;
+        if (inner && !in.sharpness.empty()) {
+            const auto found = in.sharpness.find(edge_key(a, b));
+            if (found != in.sharpness.end()) sharp = found->second;
+        }
+        const glm::vec3 smooth_point = inner && !simple ? (pa + pb + edge_face_sum[e]) * 0.25f : (pa + pb) * 0.5f;
+        out.positions[edge_base + e] = glm::mix(smooth_point, (pa + pb) * 0.5f, std::min(sharp, 1.0f));
+        if (sharp > 0.0f) {
+            crease_sum[a] += pb;
+            crease_sum[b] += pa;
+            crease_count[a] += 1;
+            crease_count[b] += 1;
+            crease_sharpness[a] += sharp;
+            crease_sharpness[b] += sharp;
+            // Its two halves stay creased one level less.
+            const Index middle = edge_base + static_cast<Index>(e);
+            if (sharp > 1.0f) {
+                out.sharpness[edge_key(a, middle)] = sharp - 1.0f;
+                out.sharpness[edge_key(middle, b)] = sharp - 1.0f;
+            }
+        }
         const glm::vec3 mid = (pa + pb) * 0.5f;
         mid_sum[a] += mid;
         mid_sum[b] += mid;
@@ -204,7 +246,9 @@ PolyMesh catmull_clark(const PolyMesh& in) {
     // Vertex points.
     for (std::size_t v = 0; v < vertex_count; ++v) {
         const glm::vec3 p = in.positions[v];
-        if (boundary_count[v] == 2 && valence[v] > 2) {
+        if (simple) {
+            out.positions[v] = p;
+        } else if (boundary_count[v] == 2 && valence[v] > 2) {
             out.positions[v] = (6.0f * p + boundary_sum[v]) / 8.0f;  // smooth boundary curve
             // (a boundary vertex with only two edges is a corner and stays, like Blender's "keep corners")
         } else if (boundary_count[v] > 0 || valence[v] < 3 || face_count[v] == 0) {
@@ -214,6 +258,13 @@ PolyMesh catmull_clark(const PolyMesh& in) {
             const glm::vec3 q = face_sum[v] / static_cast<float>(face_count[v]);
             const glm::vec3 r = mid_sum[v] / n;
             out.positions[v] = (q + 2.0f * r + (n - 3.0f) * p) / n;
+            // On a crease: two creased edges make it slide along them, three or more pin it as a
+            // corner; a part-sharp crease blends with the smooth point.
+            if (crease_count[v] >= 2) {
+                const glm::vec3 sharp_point = crease_count[v] == 2 ? (6.0f * p + crease_sum[v]) / 8.0f : p;
+                const float weight = std::min(crease_sharpness[v] / static_cast<float>(crease_count[v]), 1.0f);
+                out.positions[v] = glm::mix(out.positions[v], sharp_point, weight);
+            }
         }
     }
 
@@ -233,6 +284,25 @@ PolyMesh catmull_clark(const PolyMesh& in) {
         }
     }
     out.first[corner_count] = static_cast<Index>(at);
+    // Texture coordinates follow linearly, per face, so seams stay where they were.
+    if (in.uv.size() == in.corners.size()) {
+        out.uv.resize(out.corners.size());
+        std::size_t to = 0;
+        for (std::size_t f = 0; f < faces; ++f) {
+            const Index begin = in.first[f], end = in.first[f + 1];
+            glm::vec2 centre(0.0f);
+            for (Index k = begin; k < end; ++k) centre += in.uv[k];
+            centre /= static_cast<float>(end - begin);
+            for (Index k = begin; k < end; ++k) {
+                const Index prev = k > begin ? k - 1 : end - 1;
+                const Index next = k + 1 < end ? k + 1 : begin;
+                out.uv[to++] = in.uv[k];
+                out.uv[to++] = 0.5f * (in.uv[k] + in.uv[next]);
+                out.uv[to++] = centre;
+                out.uv[to++] = 0.5f * (in.uv[prev] + in.uv[k]);
+            }
+        }
+    }
     return out;
 }
 
@@ -259,14 +329,43 @@ Mesh with_smooth_normals(SharedVertexMesh&& m) {
 
 }  // namespace
 
-Mesh subdivide(const Mesh& mesh, int levels) {
+Mesh subdivide(const Mesh& mesh, int levels, const SubdivisionOptions& options) {
     if (levels < 1 || levels > 5) throw std::invalid_argument("subdivision levels must be between 1 and 5");
-    const SharedVertexMesh welded = weld(mesh);
+    std::vector<std::uint32_t> kept;
+    const SharedVertexMesh welded = weld(mesh, &kept);
     PolyMesh current;
     current.positions = welded.positions;
-    for (const Polygon& p : recover_quads(welded)) {
+    const bool uvs = !mesh.uvs.empty() && mesh.uvs.size() == mesh.positions.size();
+    std::vector<std::uint32_t> slots;
+    const std::vector<Polygon> polygons = recover_quads(welded, uvs ? &slots : nullptr);
+    for (const Polygon& p : polygons) {
         current.corners.insert(current.corners.end(), p.begin(), p.end());
         current.first.push_back(static_cast<Index>(current.corners.size()));
+    }
+    if (uvs) {
+        current.uv.reserve(slots.size());
+        for (std::uint32_t s : slots) current.uv.push_back(mesh.uvs[mesh.indices[3 * kept[s / 3] + s % 3]]);
+    }
+    // Creases: edges whose faces meet at more than crease_angle, sharp for crease x levels levels.
+    const bool creased = !options.simple && options.crease > 0.0f;
+    if (creased) {
+        std::unordered_map<std::uint64_t, glm::vec3> first_normal;
+        const float limit = std::cos(glm::radians(std::clamp(options.crease_angle, 0.0f, 180.0f)));
+        const float sharpness = options.crease >= 1.0f ? 1e9f : options.crease * static_cast<float>(levels);
+        for (const Polygon& p : polygons) {
+            glm::vec3 normal(0.0f);  // Newell's
+            for (std::size_t k = 0; k < p.size(); ++k) {
+                const glm::vec3 &u = welded.positions[p[k]], &w = welded.positions[p[(k + 1) % p.size()]];
+                normal += glm::vec3((u.y - w.y) * (u.z + w.z), (u.z - w.z) * (u.x + w.x), (u.x - w.x) * (u.y + w.y));
+            }
+            const float length = glm::length(normal);
+            normal = length > 0.0f ? normal / length : glm::vec3(0.0f);
+            for (std::size_t k = 0; k < p.size(); ++k) {
+                const std::uint64_t e = edge_key(p[k], p[(k + 1) % p.size()]);
+                const auto [it, added] = first_normal.emplace(e, normal);
+                if (!added && glm::dot(it->second, normal) < limit) current.sharpness[e] = sharpness;
+            }
+        }
     }
 
     std::size_t estimate = current.corners.size();
@@ -275,22 +374,52 @@ Mesh subdivide(const Mesh& mesh, int levels) {
         throw std::invalid_argument("subdivision at level " + std::to_string(levels) +
                                     " would make more than 8 million triangles; use a lower level");
     }
-    for (int i = 0; i < levels; ++i) current = catmull_clark(current);
+    for (int i = 0; i < levels; ++i) current = catmull_clark(current, options.simple);
 
     SharedVertexMesh out;
     out.positions = std::move(current.positions);
     out.indices.reserve(current.face_count() * 6);
+    std::vector<glm::vec2> corner_uv;  // per triangle corner, when there are texture coordinates
+    if (uvs) corner_uv.reserve(current.face_count() * 6);
     for (std::size_t f = 0; f < current.face_count(); ++f) {
-        const Index* q = current.corners.data() + current.first[f];  // every face is a quad after one level
+        const std::size_t first = current.first[f];
+        const Index* q = current.corners.data() + first;  // every face is a quad after one level
         // Split along the shorter diagonal for a nicer surface.
         const float d02 = glm::length(out.positions[q[0]] - out.positions[q[2]]);
         const float d13 = glm::length(out.positions[q[1]] - out.positions[q[3]]);
-        if (d02 <= d13) {
-            out.indices.insert(out.indices.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
-        } else {
-            out.indices.insert(out.indices.end(), {q[1], q[2], q[3], q[1], q[3], q[0]});
+        const int order[2][6] = {{0, 1, 2, 0, 2, 3}, {1, 2, 3, 1, 3, 0}};
+        const int* o = order[d02 <= d13 ? 0 : 1];
+        for (int k = 0; k < 6; ++k) {
+            out.indices.push_back(q[o[k]]);
+            if (uvs) corner_uv.push_back(current.uv[first + static_cast<std::size_t>(o[k])]);
         }
     }
+    const bool sharp = options.simple || (creased && options.crease >= 1.0f);
+    if (uvs) {
+        // Vertices split where texture coordinates differ; normals ignore the split.
+        Mesh normals_from = with_smooth_normals(SharedVertexMesh{out});
+        Mesh textured;
+        std::vector<std::vector<std::pair<glm::vec2, Index>>> copies(out.positions.size());
+        for (std::size_t c = 0; c < out.indices.size(); ++c) {
+            const Index v = out.indices[c];
+            Index index = UINT32_MAX;
+            for (const auto& [uv, i] : copies[v]) {
+                if (uv == corner_uv[c]) index = i;
+            }
+            if (index == UINT32_MAX) {
+                index = static_cast<Index>(textured.positions.size());
+                textured.positions.push_back(out.positions[v]);
+                textured.normals.push_back(normals_from.normals[v]);
+                textured.uvs.push_back(corner_uv[c]);
+                copies[v].push_back({corner_uv[c], index});
+            }
+            textured.indices.push_back(index);
+        }
+        if (sharp) return smooth_shaded(textured, std::max(options.crease_angle, 1.0f));
+        return textured;
+    }
+    // Flat faces kept, or creases: shading follows the sharp edges; otherwise smooth everywhere.
+    if (sharp) return with_auto_smooth_normals(out, std::max(options.crease_angle, 1.0f));
     return with_smooth_normals(std::move(out));
 }
 

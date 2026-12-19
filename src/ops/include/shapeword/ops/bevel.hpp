@@ -14,8 +14,9 @@ struct BevelResult {
 // Works on closed solids made of flat faces (boxes, extrusions, boolean results) and on curved
 // ones whose sharp edges form loops (holes drilled into a ball or through a can's side, a
 // cylinder's rims); the gentle creases between the small facets of a curved surface stay smooth.
-// If `width` does not fit, a smaller width is used and reported.
+// If `width` does not fit, the widest that does is used and reported. `profile` shapes the
+// rounding: 0.5 round, 0.25 a straight chamfer, toward 1 squarer, toward 0 hollowed in.
 // Throws std::invalid_argument for open meshes and geometry it cannot handle.
-BevelResult bevel(const Mesh& mesh, float width, int segments = 3, float angle_degrees = 30.0f);
+BevelResult bevel(const Mesh& mesh, float width, int segments = 3, float angle_degrees = 30.0f, float profile = 0.5f);
 
 }  // namespace shapeword::ops

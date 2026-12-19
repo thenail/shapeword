@@ -117,7 +117,8 @@ std::array<std::int32_t, 3> normal_key(const glm::vec3& n) {
 
 }  // namespace
 
-SharedVertexMesh weld(const Mesh& mesh) {
+SharedVertexMesh weld(const Mesh& mesh, std::vector<std::uint32_t>* kept) {
+    if (kept) kept->clear();
     const float tolerance = weld_tolerance(mesh.bounds());
     const float cell = tolerance * 2.0f;
     CellTable grid(mesh.positions.size());
@@ -157,6 +158,7 @@ SharedVertexMesh weld(const Mesh& mesh) {
         const std::uint32_t c = remap[mesh.indices[t + 2]];
         if (a != b && b != c && a != c) {
             result.indices.insert(result.indices.end(), {a, b, c});
+            if (kept) kept->push_back(static_cast<std::uint32_t>(t / 3));
         }
     }
     return result;
@@ -184,6 +186,98 @@ Mesh flat_shaded(const Mesh& mesh) {
         }
     }
     return out;
+}
+
+Mesh smooth_shaded(const Mesh& mesh, float smooth_angle_degrees) {
+    const std::size_t corners = mesh.indices.size() / 3 * 3;
+    const std::size_t faces = corners / 3;
+    // Corners at one place, whatever vertex they use.
+    std::vector<std::uint32_t> place(mesh.positions.size());
+    {
+        std::map<std::array<float, 3>, std::uint32_t> seen;
+        for (std::size_t v = 0; v < mesh.positions.size(); ++v) {
+            const glm::vec3& p = mesh.positions[v];
+            place[v] = seen.emplace(std::array<float, 3>{p.x, p.y, p.z}, static_cast<std::uint32_t>(seen.size())).first->second;
+        }
+    }
+    std::vector<glm::vec3> face_normal(faces);  // length is twice the area
+    std::vector<std::vector<std::uint32_t>> faces_at(mesh.positions.empty() ? 0 : *std::max_element(place.begin(), place.end()) + 1);
+    for (std::size_t f = 0; f < faces; ++f) {
+        const glm::vec3 &a = mesh.positions[mesh.indices[3 * f]], &b = mesh.positions[mesh.indices[3 * f + 1]], &c = mesh.positions[mesh.indices[3 * f + 2]];
+        face_normal[f] = glm::cross(b - a, c - a);
+        for (std::size_t k = 0; k < 3; ++k) {
+            std::vector<std::uint32_t>& list = faces_at[place[mesh.indices[3 * f + k]]];
+            if (list.empty() || list.back() != f) list.push_back(static_cast<std::uint32_t>(f));
+        }
+    }
+    const float limit = std::cos(glm::radians(std::clamp(smooth_angle_degrees, 0.0f, 180.0f)));
+    const bool uvs = mesh.uvs.size() == mesh.positions.size() && !mesh.uvs.empty();
+    Mesh out;
+    out.positions.reserve(mesh.positions.size());
+    out.normals.reserve(mesh.positions.size());
+    if (uvs) out.uvs.reserve(mesh.positions.size());
+    out.indices.reserve(corners);
+    std::vector<std::vector<std::uint32_t>> copies(mesh.positions.size());  // of each vertex, by normal
+    for (std::size_t f = 0; f < faces; ++f) {
+        const float own_length = glm::length(face_normal[f]);
+        const glm::vec3 own = own_length > 0.0f ? face_normal[f] / own_length : glm::vec3(0.0f);
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::uint32_t v = mesh.indices[3 * f + k];
+            glm::vec3 n(0.0f);
+            if (own_length > 0.0f) {
+                // Each face by its angle at this corner, so how a side is cut into triangles
+                // does not tilt the normal.
+                for (std::uint32_t g : faces_at[place[v]]) {
+                    const float length = glm::length(face_normal[g]);
+                    if (!(length > 0.0f) || glm::dot(face_normal[g] / length, own) < limit - 1e-6f) continue;
+                    for (std::size_t j = 0; j < 3; ++j) {
+                        if (place[mesh.indices[3 * g + j]] != place[v]) continue;
+                        const glm::vec3 p = mesh.positions[mesh.indices[3 * g + j]];
+                        const glm::vec3 a = mesh.positions[mesh.indices[3 * g + (j + 1) % 3]] - p;
+                        const glm::vec3 b = mesh.positions[mesh.indices[3 * g + (j + 2) % 3]] - p;
+                        const float la = glm::length(a), lb = glm::length(b);
+                        if (la > 0.0f && lb > 0.0f) n += face_normal[g] / length * std::acos(std::clamp(glm::dot(a, b) / (la * lb), -1.0f, 1.0f));
+                        break;
+                    }
+                }
+            }
+            const float length = glm::length(n);
+            n = length > 0.0f ? n / length : (mesh.normals.size() == mesh.positions.size() ? mesh.normals[v] : glm::vec3(0, 0, 1));
+            std::uint32_t index = UINT32_MAX;
+            for (std::uint32_t c : copies[v]) {
+                if (glm::dot(out.normals[c], n) > 0.99999f) index = c;
+            }
+            if (index == UINT32_MAX) {
+                index = static_cast<std::uint32_t>(out.positions.size());
+                out.positions.push_back(mesh.positions[v]);
+                out.normals.push_back(n);
+                if (uvs) out.uvs.push_back(mesh.uvs[v]);
+                copies[v].push_back(index);
+            }
+            out.indices.push_back(index);
+        }
+    }
+    return out;
+}
+
+std::shared_ptr<const Mesh> smooth_shaded(const std::shared_ptr<const Mesh>& mesh, float smooth_angle_degrees) {
+    struct Cached {
+        std::weak_ptr<const Mesh> source;
+        std::shared_ptr<const Mesh> shaded;
+    };
+    static std::mutex lock;
+    static std::map<std::pair<const Mesh*, float>, Cached> cache;
+    const std::pair<const Mesh*, float> key{mesh.get(), smooth_angle_degrees};
+    {
+        const std::lock_guard<std::mutex> guard(lock);
+        const auto it = cache.find(key);
+        if (it != cache.end() && !it->second.source.expired()) return it->second.shaded;
+    }
+    auto shaded = std::make_shared<const Mesh>(smooth_shaded(*mesh, smooth_angle_degrees));
+    const std::lock_guard<std::mutex> guard(lock);
+    for (auto it = cache.begin(); it != cache.end();) it = it->second.source.expired() ? cache.erase(it) : std::next(it);
+    cache[key] = {mesh, shaded};
+    return shaded;
 }
 
 std::shared_ptr<const Mesh> flat_shaded(const std::shared_ptr<const Mesh>& mesh) {
@@ -413,6 +507,132 @@ Mesh array(const Mesh& mesh, int count, const glm::vec3& offset) {
         for (std::size_t k = 0; k < mesh.indices.size(); ++k) idx[k] = mesh.indices[k] + base;
     }
     return result;
+}
+
+Mesh keep_above(const Mesh& mesh, const std::vector<float>& distance) {
+    const bool uvs = mesh.uvs.size() == mesh.positions.size() && !mesh.uvs.empty();
+    const bool normals = mesh.normals.size() == mesh.positions.size();
+    Mesh out;
+    std::vector<std::uint32_t> kept(mesh.positions.size(), UINT32_MAX);
+    auto keep = [&](std::uint32_t v) {
+        if (kept[v] == UINT32_MAX) {
+            kept[v] = static_cast<std::uint32_t>(out.positions.size());
+            out.positions.push_back(mesh.positions[v]);
+            if (normals) out.normals.push_back(mesh.normals[v]);
+            if (uvs) out.uvs.push_back(mesh.uvs[v]);
+        }
+        return kept[v];
+    };
+    std::unordered_map<std::uint64_t, std::uint32_t> cut;  // edge -> its new corner
+    auto cross = [&](std::uint32_t a, std::uint32_t b) {
+        const std::uint64_t key = (static_cast<std::uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
+        const auto found = cut.find(key);
+        if (found != cut.end()) return found->second;
+        const std::uint32_t lo = std::min(a, b), hi = std::max(a, b);  // the same point from both sides
+        const float t = distance[lo] / (distance[lo] - distance[hi]);
+        const std::uint32_t at = static_cast<std::uint32_t>(out.positions.size());
+        out.positions.push_back(glm::mix(mesh.positions[lo], mesh.positions[hi], t));
+        if (normals) {
+            const glm::vec3 n = glm::mix(mesh.normals[lo], mesh.normals[hi], t);
+            out.normals.push_back(glm::length(n) > 0.0f ? glm::normalize(n) : mesh.normals[lo]);
+        }
+        if (uvs) out.uvs.push_back(glm::mix(mesh.uvs[lo], mesh.uvs[hi], t));
+        cut.emplace(key, at);
+        return at;
+    };
+    for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        const std::uint32_t v[3] = {mesh.indices[t], mesh.indices[t + 1], mesh.indices[t + 2]};
+        const bool above[3] = {distance[v[0]] >= 0.0f, distance[v[1]] >= 0.0f, distance[v[2]] >= 0.0f};
+        const int count = above[0] + above[1] + above[2];
+        if (count == 0) continue;
+        if (count == 3) {
+            out.indices.insert(out.indices.end(), {keep(v[0]), keep(v[1]), keep(v[2])});
+            continue;
+        }
+        // Turn the corners so that the odd one out comes first.
+        int odd = 0;
+        for (int k = 0; k < 3; ++k) {
+            if ((count == 1) == above[k]) odd = k;
+        }
+        const std::uint32_t a = v[odd], b = v[(odd + 1) % 3], c = v[(odd + 2) % 3];
+        const std::uint32_t ab = cross(a, b), ca = cross(c, a);
+        if (count == 1) {
+            out.indices.insert(out.indices.end(), {keep(a), ab, ca});
+        } else {
+            const std::uint32_t kb = keep(b), kc = keep(c);
+            out.indices.insert(out.indices.end(), {ab, kb, kc, ab, kc, ca});
+        }
+    }
+    return out;
+}
+
+std::size_t merge_close(Mesh& mesh, float distance) {
+    const std::size_t n = mesh.positions.size();
+    if (n == 0 || !(distance > 0.0f)) return 0;
+    const bool uvs = mesh.uvs.size() == n;
+    const bool normals = mesh.normals.size() == n;
+    const float cell = distance;
+    auto cell_of = [&](const glm::vec3& p) {
+        return glm::ivec3(static_cast<int>(std::floor(p.x / cell)), static_cast<int>(std::floor(p.y / cell)), static_cast<int>(std::floor(p.z / cell)));
+    };
+    auto hash = [](const glm::ivec3& c) {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(c.x)) * 73856093ull) ^
+               (static_cast<std::uint64_t>(static_cast<std::uint32_t>(c.y)) * 19349663ull << 16) ^
+               (static_cast<std::uint64_t>(static_cast<std::uint32_t>(c.z)) * 83492791ull << 32);
+    };
+    std::unordered_multimap<std::uint64_t, std::uint32_t> grid;
+    grid.reserve(n);
+    std::vector<std::uint32_t> into(n);
+    std::vector<glm::vec3> normal_sum = normals ? mesh.normals : std::vector<glm::vec3>();
+    std::size_t joined = 0;
+    for (std::uint32_t v = 0; v < n; ++v) {
+        into[v] = v;
+        const glm::vec3& p = mesh.positions[v];
+        const glm::ivec3 c = cell_of(p);
+        std::uint32_t best = UINT32_MAX;
+        for (int dx = -1; dx <= 1 && best == UINT32_MAX; ++dx) {
+            for (int dy = -1; dy <= 1 && best == UINT32_MAX; ++dy) {
+                for (int dz = -1; dz <= 1 && best == UINT32_MAX; ++dz) {
+                    const auto range = grid.equal_range(hash(c + glm::ivec3(dx, dy, dz)));
+                    for (auto it = range.first; it != range.second; ++it) {
+                        const std::uint32_t w = it->second;
+                        if (glm::length(mesh.positions[w] - p) > distance) continue;
+                        if (uvs && glm::length(mesh.uvs[w] - mesh.uvs[v]) > 1e-5f) continue;
+                        if (normals && glm::dot(mesh.normals[w], mesh.normals[v]) < 0.5f) continue;
+                        best = w;
+                        break;
+                    }
+                }
+            }
+        }
+        if (best == UINT32_MAX) {
+            grid.emplace(hash(c), v);
+        } else {
+            into[v] = best;
+            if (normals) normal_sum[best] += mesh.normals[v];
+            ++joined;
+        }
+    }
+    if (joined == 0) return 0;
+    Mesh out;
+    std::vector<std::uint32_t> renumber(n, UINT32_MAX);
+    for (std::uint32_t v = 0; v < n; ++v) {
+        if (into[v] != v) continue;
+        renumber[v] = static_cast<std::uint32_t>(out.positions.size());
+        out.positions.push_back(mesh.positions[v]);
+        if (normals) {
+            const float length = glm::length(normal_sum[v]);
+            out.normals.push_back(length > 0.0f ? normal_sum[v] / length : mesh.normals[v]);
+        }
+        if (uvs) out.uvs.push_back(mesh.uvs[v]);
+    }
+    for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        const std::uint32_t a = renumber[into[mesh.indices[t]]], b = renumber[into[mesh.indices[t + 1]]], c = renumber[into[mesh.indices[t + 2]]];
+        if (a == b || b == c || c == a) continue;
+        out.indices.insert(out.indices.end(), {a, b, c});
+    }
+    mesh = std::move(out);
+    return joined;
 }
 
 Mesh mirrored(const Mesh& mesh, int axis) {

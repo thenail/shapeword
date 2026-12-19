@@ -21,15 +21,15 @@ namespace {
 // Arguments each modifier type accepts.
 const std::map<std::string, std::set<std::string>>& modifier_parameters() {
     static const std::map<std::string, std::set<std::string>> parameters = {
-        {"array", {"count", "offset"}},
-        {"mirror", {"axes", "center"}},
-        {"bevel", {"width", "segments", "angle"}},
+        {"array", {"count", "offset", "angle", "axis", "center", "merge"}},
+        {"mirror", {"axes", "center", "merge", "bisect"}},
+        {"bevel", {"width", "segments", "angle", "profile"}},
         {"boolean", {"operation", "object", "hide_object"}},
-        {"subdivision", {"levels"}},
+        {"subdivision", {"levels", "simple", "crease", "crease_angle"}},
         {"bend", {"axis", "angle", "toward"}},
         {"twist", {"axis", "angle"}},
         {"taper", {"axis", "factor"}},
-        {"displace", {"strength", "size", "seed"}},
+        {"displace", {"strength", "size", "seed", "axis", "midlevel"}},
         {"solidify", {"thickness"}},
         {"uv_project", {"projection", "axis", "tile_size"}},
         {"conform", {"object", "direction", "gap"}},
@@ -102,6 +102,23 @@ bool read_parameters(Modifier& m, const json& args, Scene& scene, const Object& 
                 m.offset = *offset;
                 changed = true;
             }
+            if (auto angle = optional_number(args, "angle")) {
+                if (*angle < -3600.0f || *angle > 3600.0f) throw std::invalid_argument("'angle' must be between -3600 and 3600 degrees");
+                m.radial_angle = *angle;
+                changed = true;
+            }
+            if (args.contains("axis")) {
+                m.radial_axis = read_axis(args, "axis");
+                changed = true;
+            }
+            if (auto center = optional_vec3(args, "center")) {
+                m.center = *center;
+                changed = true;
+            }
+            if (auto merge = optional_bool(args, "merge")) {
+                m.array_merge = *merge;
+                changed = true;
+            }
             break;
         case ModifierType::Mirror:
             if (args.contains("axes")) {
@@ -121,6 +138,14 @@ bool read_parameters(Modifier& m, const json& args, Scene& scene, const Object& 
                 m.center = *center;
                 changed = true;
             }
+            if (auto merge = optional_bool(args, "merge")) {
+                m.mirror_merge = *merge;
+                changed = true;
+            }
+            if (auto bisect = optional_bool(args, "bisect")) {
+                m.bisect = *bisect;
+                changed = true;
+            }
             break;
         case ModifierType::Bevel:
             if (auto width = optional_number(args, "width")) {
@@ -138,11 +163,30 @@ bool read_parameters(Modifier& m, const json& args, Scene& scene, const Object& 
                 m.angle = *angle;
                 changed = true;
             }
+            if (auto profile = optional_number(args, "profile")) {
+                if (*profile < 0.0f || *profile > 1.0f) throw std::invalid_argument("'profile' must be between 0 and 1");
+                m.profile = *profile;
+                changed = true;
+            }
             break;
         case ModifierType::Subdivision:
             if (auto levels = optional_integer(args, "levels")) {
                 if (*levels < 1 || *levels > 5) throw std::invalid_argument("'levels' must be between 1 and 5");
                 m.levels = *levels;
+                changed = true;
+            }
+            if (auto simple = optional_bool(args, "simple")) {
+                m.simple = *simple;
+                changed = true;
+            }
+            if (auto crease = optional_number(args, "crease")) {
+                if (*crease < 0.0f || *crease > 1.0f) throw std::invalid_argument("'crease' must be between 0 and 1");
+                m.crease = *crease;
+                changed = true;
+            }
+            if (auto crease_angle = optional_number(args, "crease_angle")) {
+                if (*crease_angle < 1.0f || *crease_angle > 179.0f) throw std::invalid_argument("'crease_angle' must be between 1 and 179 degrees");
+                m.crease_angle = *crease_angle;
                 changed = true;
             }
             break;
@@ -188,6 +232,15 @@ bool read_parameters(Modifier& m, const json& args, Scene& scene, const Object& 
             if (auto seed = optional_integer(args, "seed")) {
                 if (*seed < 0) throw std::invalid_argument("'seed' must be 0 or more");
                 m.seed = *seed;
+                changed = true;
+            }
+            if (args.contains("axis")) {
+                m.displace_axis = optional_string(args, "axis") == std::optional<std::string>("normal") ? -1 : read_axis(args, "axis");
+                changed = true;
+            }
+            if (auto midlevel = optional_number(args, "midlevel")) {
+                if (*midlevel < 0.0f || *midlevel > 1.0f) throw std::invalid_argument("'midlevel' must be between 0 and 1");
+                m.midlevel = *midlevel;
                 changed = true;
             }
             break;
@@ -316,20 +369,27 @@ std::string modifier_properties() {
         "axes": {"type": "array", "items": {"type": "string", "enum": ["x", "y", "z"]}, "minItems": 1,
                  "description": "mirror: world axes to mirror across, e.g. [\"x\", \"y\"] for four table legs from one. Default [\"x\"]."},
         "center": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
-                   "description": "mirror: world point the mirror planes pass through. Default [0, 0, 0]."},
+                   "description": "mirror: world point the mirror planes pass through. array with angle: world point the copies turn around. Default [0, 0, 0]."},
+        "merge": {"type": "boolean", "description": "mirror: join the two halves where they meet the plane, so the seam shades smoothly (default true). array: join copies where they touch (default false)."},
+        "bisect": {"type": "boolean", "description": "mirror: first cut away the smaller part of the shape that lies across the mirror plane, so a model built a bit past the middle mirrors cleanly. Default false."},
         "width": {"type": "number", "description": "bevel: rounding radius in meters. Default 5% of the object's smallest dimension. Reduced automatically if it does not fit."},
         "segments": {"type": "integer", "minimum": 1, "maximum": 32, "description": "bevel: smoothness of the rounding; 1 gives a flat chamfer. Default 3."},
-        "angle": {"type": "number", "description": "bevel: only edges whose faces meet at more than this many degrees are beveled (default 30). bend: total bend in degrees, negative bends the other way (default 45; 90 makes an L, 180 a U, 360 a ring). twist: turn of the top end in degrees (default 90)."},
-        "axis": {"type": "string", "enum": ["x", "y", "z"], "description": "bend, twist, taper: the object's own axis the shape runs along; its low end stays put. uv_project plane, cylinder, sphere: the axis to look along or wrap around. Default \"z\"."},
+        "profile": {"type": "number", "minimum": 0, "maximum": 1, "description": "bevel: shape of the rounding: 0.5 (default) a round fillet, 0.25 a straight chamfer, 0.7-0.9 a squarer, machined look, below 0.25 hollowed in like a cove molding."},
+        "angle": {"type": "number", "description": "bevel: only edges whose faces meet at more than this many degrees are beveled (default 30). bend: total bend in degrees, negative bends the other way (default 45; 90 makes an L, 180 a U, 360 a ring). twist: turn of the top end in degrees (default 90). array: turns the copies about 'axis' through 'center' over this many degrees in all, for a ring of chairs, petals or spokes (360 closes the ring; offset then defaults to 0, and with an offset along the axis it makes a spiral stair)."},
+        "axis": {"type": "string", "enum": ["x", "y", "z", "normal"], "description": "bend, twist, taper: the object's own axis the shape runs along; its low end stays put. uv_project plane, cylinder, sphere: the axis to look along or wrap around. array with angle: the world axis the copies turn about. Default \"z\". displace: \"normal\" (default) moves the surface in and out; an axis moves it only along that axis of the object (\"z\" for terrain heights)."},
         "toward": {"type": "string", "enum": ["x", "y", "z"], "description": "bend: the axis the shape curves toward (positive side for a positive angle). Default \"x\" (\"z\" when axis is x)."},
         "factor": {"type": "number", "minimum": 0, "maximum": 100, "description": "taper: width at the high end compared with the low end: 0.5 halves it, 0 comes to a point, 2 flares out. Default 0.5."},
         "strength": {"type": "number", "description": "displace: how far the surface moves in and out, in meters. Default 5% of the object's largest dimension."},
         "size": {"type": "number", "description": "displace: size of the bumps in meters. Default 30% of the object's largest dimension."},
         "seed": {"type": "integer", "minimum": 0, "description": "displace: picks another bump pattern. Default 0."},
+        "midlevel": {"type": "number", "minimum": 0, "maximum": 1, "description": "displace: the noise level that stays put: 0.5 (default) moves the surface both in and out, 0 only out (bumps on a flat floor), 1 only in (dents)."},
         "projection": {"type": "string", "enum": ["smart", "box", "plane", "cylinder", "sphere"], "description": "uv_project: smart (default) lays the surface flat in patches without stretching, for any shape; box projects each face from its side; plane one image along 'axis'; cylinder wraps around 'axis' (labels on bottles and cans); sphere wraps like a globe."},
         "tile_size": {"type": "number", "minimum": 0, "description": "uv_project box and plane: repeat the image every this many meters. Default 0: stretched once over the object."},
         "thickness": {"type": "number", "description": "solidify: wall thickness in meters, growing inward from the surface. Default 2% of the object's largest dimension."},
         "levels": {"type": "integer", "minimum": 1, "maximum": 5, "description": "subdivision: smoothing steps; each multiplies the face count by 4. Default 2."},
+        "simple": {"type": "boolean", "description": "subdivision: only split the faces, keeping the shape and its flat sides (for displace or bend to work on). Default false."},
+        "crease": {"type": "number", "minimum": 0, "maximum": 1, "description": "subdivision: keeps edges sharper than crease_angle from rounding off: 1 keeps them sharp (a smooth body with crisp seams), 0.5 rounds them a little, 0 (default) rounds everything."},
+        "crease_angle": {"type": "number", "minimum": 1, "maximum": 179, "description": "subdivision: edges whose faces meet at more than this many degrees are creased. Default 30."},
         "distance": {"type": "number", "minimum": 0, "description": "weld: vertices closer than this many meters become one. Default 0.0001."},
         "ratio": {"type": "number", "minimum": 0.0001, "maximum": 1, "description": "decimate: share of the triangles to keep, e.g. 0.1 for a tenth. Default 0.5."},
         "voxel_size": {"type": "number", "description": "remesh: size of the cells the surface is rebuilt from, in meters; detail smaller than this is lost. Default 1% of the object's largest dimension."},
@@ -413,6 +473,7 @@ void register_modifier_commands(CommandProcessor& processor) {
             if (m.type == ModifierType::Solidify) m.thickness = 0.02f * largest;
             if (m.type == ModifierType::Remesh) m.voxel_size = 0.01f * largest;
             read_parameters(m, args, scene, object);
+            if (m.type == ModifierType::Array && m.radial_angle != 0.0f && !args.contains("offset")) m.offset = glm::vec3(0.0f);
             if (m.type == ModifierType::Boolean && m.tool == 0) {
                 throw std::invalid_argument("a boolean modifier needs 'object': the name of the tool object");
             }

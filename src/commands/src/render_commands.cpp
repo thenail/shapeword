@@ -142,6 +142,8 @@ void register_render_commands(CommandProcessor& processor) {
             "max_seconds": {"type": "number", "minimum": 1, "maximum": 600, "description": "Stop early, with fewer samples, after this long. Default 60."},
             "time": {"type": "number", "minimum": 0, "description": "Seconds into the animation. Default: the scene's time."},
             "denoise": {"type": "boolean", "description": "Smooth away the remaining noise, keeping edges. Default true; turn off to see the raw samples."},
+            "bounces": {"type": "integer", "minimum": 1, "maximum": 32, "description": "Light bounces after the first surface: more brightens deep interiors and lights things through several glass panes, and takes longer. Default 6."},
+            "clamp": {"type": "number", "minimum": 0, "maximum": 1000, "description": "Brightest light one sample may add after bouncing off a rough surface (as Cycles' clamp indirect): lower removes rare bright speckles but dims strongly bounced light. Default 10; 0 for no limit."},
             "path": {"type": "string", "description": "Also save the image here, as a .png file. With frames: the file name pattern, # marking the frame number (\"walk_####.png\"); without #, \"_####\" is added before .png."},
             "frame_start": {"type": "integer", "minimum": 0, "description": "Render an animation from this frame (time = frame / fps). Needs frame_end and path."},
             "frame_end": {"type": "integer", "minimum": 0, "description": "The last frame to render, inclusive. At most 1000 frames at a time."},
@@ -167,6 +169,9 @@ void register_render_commands(CommandProcessor& processor) {
         settings.width = integer_in(args, "width", 1024, 16, kMaxSide);
         settings.height = integer_in(args, "height", 768, 16, kMaxSide);
         settings.samples = integer_in(args, "samples", 64, 1, 4096);
+        settings.max_bounces = integer_in(args, "bounces", 6, 1, 32);
+        settings.clamp = optional_number(args, "clamp").value_or(10.0f);
+        if (!(settings.clamp >= 0.0f && settings.clamp <= 1000.0f)) throw std::invalid_argument("'clamp' must be between 0 and 1000");
         settings.max_seconds = optional_number(args, "max_seconds").value_or(60.0f);
         if (!(settings.max_seconds >= 1.0 && settings.max_seconds <= 600.0)) throw std::invalid_argument("'max_seconds' must be between 1 and 600");
         settings.time = optional_number(args, "time").value_or(scene.time());

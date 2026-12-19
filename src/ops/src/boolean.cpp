@@ -1,7 +1,10 @@
 #include "shapeword/ops/boolean.hpp"
 
+#include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <manifold/manifold.h>
 
@@ -10,15 +13,46 @@
 namespace shapeword::ops {
 namespace {
 
-manifold::Manifold to_manifold(const Mesh& mesh, const char* which) {
-    const SharedVertexMesh geometry = weld(mesh);
+bool has_uvs(const Mesh& mesh) { return !mesh.uvs.empty() && mesh.uvs.size() == mesh.positions.size(); }
+
+// With `uvs`, every vertex carries texture coordinates too (0, 0 where the mesh has none), and a
+// vertex where they differ between faces (a seam) is split, the halves joined through the merge
+// lists; Manifold then carries them through the cut, interpolated on the new edges.
+manifold::Manifold to_manifold(const Mesh& mesh, const char* which, bool uvs) {
+    std::vector<std::uint32_t> kept;
+    const SharedVertexMesh geometry = weld(mesh, &kept);
     manifold::MeshGL gl;
-    gl.numProp = 3;
-    gl.vertProperties.reserve(geometry.positions.size() * 3);
-    for (const glm::vec3& p : geometry.positions) {
-        gl.vertProperties.insert(gl.vertProperties.end(), {p.x, p.y, p.z});
+    gl.numProp = uvs ? 5 : 3;
+    if (!uvs) {
+        gl.vertProperties.reserve(geometry.positions.size() * 3);
+        for (const glm::vec3& p : geometry.positions) {
+            gl.vertProperties.insert(gl.vertProperties.end(), {p.x, p.y, p.z});
+        }
+        gl.triVerts = geometry.indices;
+    } else {
+        const bool own = has_uvs(mesh);
+        std::vector<std::vector<std::pair<glm::vec2, std::uint32_t>>> copies(geometry.positions.size());
+        gl.triVerts.reserve(geometry.indices.size());
+        for (std::size_t c = 0; c < geometry.indices.size(); ++c) {
+            const std::uint32_t v = geometry.indices[c];
+            const glm::vec2 uv = own ? mesh.uvs[mesh.indices[3 * kept[c / 3] + c % 3]] : glm::vec2(0.0f);
+            std::uint32_t index = UINT32_MAX;
+            for (const auto& [seen, i] : copies[v]) {
+                if (seen == uv) index = i;
+            }
+            if (index == UINT32_MAX) {
+                index = static_cast<std::uint32_t>(gl.vertProperties.size() / 5);
+                const glm::vec3& p = geometry.positions[v];
+                gl.vertProperties.insert(gl.vertProperties.end(), {p.x, p.y, p.z, uv.x, uv.y});
+                if (!copies[v].empty()) {
+                    gl.mergeFromVert.push_back(index);
+                    gl.mergeToVert.push_back(copies[v].front().second);
+                }
+                copies[v].push_back({uv, index});
+            }
+            gl.triVerts.push_back(index);
+        }
     }
-    gl.triVerts = geometry.indices;
 
     manifold::Manifold solid(gl);
     switch (solid.Status()) {
@@ -48,10 +82,13 @@ Mesh boolean(const Mesh& first, const std::vector<Mesh>& tools, BooleanOp op, bo
     std::vector<manifold::Manifold> solids;
     solids.reserve(tools.size() + 1);
     if (bad_tool) *bad_tool = static_cast<std::size_t>(-1);
-    solids.push_back(to_manifold(first, "first"));
+    // Texture coordinates go through when the first object has them (a cut in a textured crate
+    // keeps its texture; the cut faces get the tool's, or none).
+    const bool uvs = has_uvs(first);
+    solids.push_back(to_manifold(first, "first", uvs));
     for (std::size_t i = 0; i < tools.size(); ++i) {
         if (bad_tool) *bad_tool = i;
-        solids.push_back(to_manifold(tools[i], "second"));
+        solids.push_back(to_manifold(tools[i], "second", uvs));
     }
     const manifold::OpType type = op == BooleanOp::Union        ? manifold::OpType::Add
                                   : op == BooleanOp::Difference ? manifold::OpType::Subtract
@@ -66,8 +103,20 @@ Mesh boolean(const Mesh& first, const std::vector<Mesh>& tools, BooleanOp op, bo
                                         : "the result is empty: the cutting objects cover the whole target");
     }
 
-    SharedVertexMesh result;
     const std::size_t stride = out.numProp;
+    if (uvs && stride >= 5) {
+        Mesh textured;
+        textured.positions.reserve(out.NumVert());
+        textured.uvs.reserve(out.NumVert());
+        for (std::size_t v = 0; v < out.NumVert(); ++v) {
+            const float* p = out.vertProperties.data() + v * stride;
+            textured.positions.emplace_back(p[0], p[1], p[2]);
+            textured.uvs.emplace_back(p[3], p[4]);
+        }
+        textured.indices = out.triVerts;
+        return smooth_shaded(textured, 40.0f);  // normals across the texture seams
+    }
+    SharedVertexMesh result;
     result.positions.reserve(out.NumVert());
     for (std::size_t v = 0; v < out.NumVert(); ++v) {
         result.positions.emplace_back(out.vertProperties[v * stride], out.vertProperties[v * stride + 1],

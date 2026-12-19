@@ -229,7 +229,7 @@ Mesh taper(const Mesh& mesh, int axis, float factor) {
     return out;
 }
 
-Mesh displace(const Mesh& mesh, float strength, float size, std::uint32_t seed) {
+Mesh displace(const Mesh& mesh, float strength, float size, std::uint32_t seed, int axis, float midlevel) {
     if (!(size > 0.0f)) throw std::invalid_argument("the noise size must be greater than 0");
     Mesh out = mesh;
     if (strength == 0.0f || mesh.positions.empty()) return out;
@@ -240,10 +240,17 @@ Mesh displace(const Mesh& mesh, float strength, float size, std::uint32_t seed) 
     for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
         if (i < mesh.normals.size()) direction[group[i]] += mesh.normals[i];
     }
+    const float rest = 2.0f * std::clamp(midlevel, 0.0f, 1.0f) - 1.0f;  // in the noise's -1..1
     for (std::size_t i = 0; i < out.positions.size(); ++i) {
-        const glm::vec3 d = direction[group[i]];
-        if (glm::length(d) < 1e-12f) continue;
-        out.positions[i] += glm::normalize(d) * (strength * fractal_noise(mesh.positions[i] / size, seed));
+        glm::vec3 d(0.0f);
+        if (axis >= 0 && axis < 3) {
+            d[axis] = 1.0f;
+        } else {
+            d = direction[group[i]];
+            if (glm::length(d) < 1e-12f) continue;
+            d = glm::normalize(d);
+        }
+        out.positions[i] += d * (strength * (fractal_noise(mesh.positions[i] / size, seed) - rest));
     }
     recompute_normals(out);
     return out;
@@ -271,13 +278,36 @@ Mesh solidify(const Mesh& mesh, float thickness) {
             normals[corners[k]] += unit * std::acos(std::clamp(glm::dot(u, v) / (lu * lv), -1.0f, 1.0f));
         }
     }
+    for (glm::vec3& normal : normals) {
+        const float length = glm::length(normal);
+        normal = length > 0.0f ? normal / length : glm::vec3(0.0f);
+    }
+    // Even thickness: at a corner the vertex normal leans away from each face, so moving the
+    // vertex `thickness` along it leaves a thinner wall; move it further by 1 / cos of the lean,
+    // averaged over its faces by corner angle (at most 3 times, at a needle-sharp tip).
+    std::vector<float> lean(n, 0.0f), lean_weight(n, 0.0f);
+    for (std::size_t t = 0; t + 2 < surface.indices.size(); t += 3) {
+        const std::uint32_t corners[3] = {surface.indices[t], surface.indices[t + 1], surface.indices[t + 2]};
+        const glm::vec3 face = glm::cross(surface.positions[corners[1]] - surface.positions[corners[0]], surface.positions[corners[2]] - surface.positions[corners[0]]);
+        if (glm::length(face) < 1e-20f) continue;
+        const glm::vec3 unit = glm::normalize(face);
+        for (int k = 0; k < 3; ++k) {
+            const glm::vec3 p = surface.positions[corners[k]];
+            const glm::vec3 u = surface.positions[corners[(k + 1) % 3]] - p, v = surface.positions[corners[(k + 2) % 3]] - p;
+            const float lu = glm::length(u), lv = glm::length(v);
+            if (lu <= 0.0f || lv <= 0.0f) continue;
+            const float angle = std::acos(std::clamp(glm::dot(u, v) / (lu * lv), -1.0f, 1.0f));
+            lean[corners[k]] += angle * glm::dot(unit, normals[corners[k]]);
+            lean_weight[corners[k]] += angle;
+        }
+    }
     SharedVertexMesh result;
     result.positions = surface.positions;
     result.positions.reserve(2 * n);
     for (std::size_t i = 0; i < n; ++i) {
-        const float length = glm::length(normals[i]);
-        const glm::vec3 nrm = length > 0.0f ? normals[i] / length : glm::vec3(0.0f);
-        result.positions.push_back(surface.positions[i] - nrm * thickness);
+        const float c = lean_weight[i] > 0.0f ? lean[i] / lean_weight[i] : 1.0f;
+        const float even = 1.0f / std::max(c, 1.0f / 3.0f);
+        result.positions.push_back(surface.positions[i] - normals[i] * (thickness * even));
     }
     const auto inner = [n](std::uint32_t i) { return static_cast<std::uint32_t>(i + n); };
     result.indices = surface.indices;

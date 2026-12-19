@@ -19,7 +19,8 @@ struct SharedVertexMesh {
 };
 
 // Merges vertices closer than a tolerance scaled to the mesh size, and drops triangles that collapse.
-SharedVertexMesh weld(const Mesh& mesh);
+// `kept`, if given, receives for each triangle of the result the triangle of `mesh` it came from.
+SharedVertexMesh weld(const Mesh& mesh, std::vector<std::uint32_t>* kept = nullptr);
 
 // Builds a renderable mesh: faces meeting at less than `smooth_angle_degrees` share smooth normals,
 // sharper edges stay crisp (like Blender's auto smooth). Each face counts by its area, or with
@@ -35,6 +36,13 @@ Mesh with_auto_smooth_normals(const SharedVertexMesh& geometry, float smooth_ang
 Mesh flat_shaded(const Mesh& mesh);
 // The same, shared: copies of one mesh (scattered objects) get one faceted mesh.
 std::shared_ptr<const Mesh> flat_shaded(const std::shared_ptr<const Mesh>& mesh);
+
+// New normals by angle (Blender's "shade auto smooth"): faces that meet at less than
+// `smooth_angle_degrees` blend smoothly, sharper edges stay crisp. Unlike with_auto_smooth_normals it
+// keeps the mesh's vertices apart where they were (texture seams); corners at one place share
+// normals across them. Faces count by their angle at the corner. Shared like flat_shaded.
+Mesh smooth_shaded(const Mesh& mesh, float smooth_angle_degrees);
+std::shared_ptr<const Mesh> smooth_shaded(const std::shared_ptr<const Mesh>& mesh, float smooth_angle_degrees);
 
 // Applies a transform to positions and normals; flips the winding if the transform mirrors.
 Mesh transformed(const Mesh& mesh, const glm::mat4& matrix);
@@ -53,5 +61,14 @@ Mesh array(const Mesh& mesh, int count, const glm::vec3& offset);
 
 // The mesh plus its mirror image across the plane through the origin perpendicular to `axis` (0, 1 or 2).
 Mesh mirrored(const Mesh& mesh, int axis);
+
+// The part of the mesh where `distance` (one per vertex, as to a plane) is at least 0; triangles
+// that cross are cut, the new corners shared along each cut edge. The cut stays open.
+Mesh keep_above(const Mesh& mesh, const std::vector<float>& distance);
+
+// Joins vertices closer than `distance` whose texture coordinates match and whose normals point
+// within 60 degrees of each other, averaging those normals: the seam of a mirror or an array
+// disappears. Drops vertices left unused. Returns how many were joined.
+std::size_t merge_close(Mesh& mesh, float distance);
 
 }  // namespace shapeword::ops

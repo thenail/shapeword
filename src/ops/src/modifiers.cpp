@@ -24,6 +24,9 @@
 namespace shapeword::ops {
 namespace {
 
+// Mirror and array seams: vertices this close (meters) become one, as in Blender.
+constexpr float kMergeDistance = 0.001f;
+
 enum class State { Unvisited, InProgress, Done };
 
 glm::mat4 rotation_translation(const Transform& t) {
@@ -112,7 +115,8 @@ private:
         // moving a subdivided or beveled object costs nothing.
         bool placed = false;
         for (const Modifier& m : o.modifiers) {
-            placed = placed || (m.enabled && (m.type == ModifierType::Mirror || m.type == ModifierType::Boolean || m.type == ModifierType::Conform));
+            placed = placed || (m.enabled && (m.type == ModifierType::Mirror || m.type == ModifierType::Boolean || m.type == ModifierType::Conform ||
+                                              (m.type == ModifierType::Array && m.radial_angle != 0.0f)));
         }
         if (placed) {
             write(key, o.transform);
@@ -125,18 +129,19 @@ private:
             if (!m.enabled) continue;
             switch (m.type) {
                 case ModifierType::Array:
-                    key << m.count << ';';
+                    key << m.count << ';' << m.radial_angle << ';' << m.radial_axis << ';' << m.array_merge << ';';
                     write(key, m.offset);
+                    write(key, m.center);
                     break;
                 case ModifierType::Mirror:
-                    key << m.axes[0] << m.axes[1] << m.axes[2] << ';';
+                    key << m.axes[0] << m.axes[1] << m.axes[2] << ';' << m.mirror_merge << m.bisect << ';';
                     write(key, m.center);
                     break;
                 case ModifierType::Bevel:
-                    key << m.width << ';' << m.segments << ';' << m.angle;
+                    key << m.width << ';' << m.segments << ';' << m.angle << ';' << m.profile;
                     break;
                 case ModifierType::Subdivision:
-                    key << m.levels;
+                    key << m.levels << ';' << m.simple << ';' << m.crease << ';' << m.crease_angle;
                     break;
                 case ModifierType::Bend:
                 case ModifierType::Twist:
@@ -144,7 +149,7 @@ private:
                     key << m.deform_axis << ';' << m.deform_angle << ';' << m.bend_toward << ';' << m.taper;
                     break;
                 case ModifierType::Displace:
-                    key << m.strength << ';' << m.noise_size << ';' << m.seed;
+                    key << m.strength << ';' << m.noise_size << ';' << m.seed << ';' << m.displace_axis << ';' << m.midlevel;
                     break;
                 case ModifierType::Solidify:
                     key << m.thickness;
@@ -192,12 +197,16 @@ private:
             if (o.mesh && o.material.flat_shading) {
                 o.evaluated = flat_shaded(o.mesh);
                 o.evaluation_inputs = {o.mesh};
+            } else if (o.mesh && o.material.smooth_angle > 0.0f) {
+                o.evaluated = smooth_shaded(o.mesh, o.material.smooth_angle);
+                o.evaluation_inputs = {o.mesh};
             } else {
                 o.evaluated.reset();
             }
             return;
         }
-        std::string key = key_for(o) + (o.material.flat_shading ? "|flat" : "");
+        std::string key = key_for(o) + (o.material.flat_shading ? "|flat" : "") +
+                          (o.material.smooth_angle > 0.0f ? "|smooth" + std::to_string(o.material.smooth_angle) : "");
         if (o.evaluated && key == o.evaluation_key) return;
 
         std::vector<std::shared_ptr<const Mesh>> inputs{o.mesh};
@@ -232,12 +241,50 @@ private:
                             throw std::invalid_argument("the result would have more than " +
                                                         std::to_string(kMaxModifierVertices) + " vertices");
                         }
-                        sized = array(sized, m.count, m.offset);
+                        if (m.radial_angle == 0.0f) {
+                            sized = array(sized, m.count, m.offset);
+                        } else {
+                            // Turned about a world axis: a closed ring spaces count copies over the
+                            // whole turn, an open arc puts the last one at its end.
+                            const bool ring = std::abs(std::fmod(std::abs(m.radial_angle), 360.0f)) < 1e-3f;
+                            const float step = m.radial_angle / static_cast<float>(ring ? m.count : m.count - 1);
+                            glm::vec3 axis(0.0f);
+                            axis[m.radial_axis] = 1.0f;
+                            const Mesh original = std::move(sized);
+                            sized = Mesh{};
+                            for (int i = 0; i < m.count; ++i) {
+                                const glm::mat4 turn = glm::translate(glm::mat4(1.0f), m.center) *
+                                                       glm::rotate(glm::mat4(1.0f), glm::radians(step * static_cast<float>(i)), axis) *
+                                                       glm::translate(glm::mat4(1.0f), -m.center);
+                                const glm::mat4 shift = glm::translate(glm::mat4(1.0f), m.offset * static_cast<float>(i));
+                                append(sized, transformed(original, to_sized * turn * placed * shift));
+                            }
+                        }
+                        if (m.array_merge) merge_close(sized, kMergeDistance);
                         break;
                     }
                     case ModifierType::Mirror: {
                         for (int axis = 0; axis < 3; ++axis) {
                             if (!m.axes[static_cast<std::size_t>(axis)]) continue;
+                            if (m.bisect) {
+                                // Keep the side of the plane with more of the surface.
+                                std::vector<float> distance(sized.positions.size());
+                                for (std::size_t v = 0; v < distance.size(); ++v) {
+                                    distance[v] = glm::vec3(placed * glm::vec4(sized.positions[v], 1.0f))[axis] - m.center[axis];
+                                }
+                                double area_above = 0.0, area_below = 0.0;
+                                for (std::size_t t = 0; t + 2 < sized.indices.size(); t += 3) {
+                                    const glm::vec3 &a = sized.positions[sized.indices[t]], &b = sized.positions[sized.indices[t + 1]], &c = sized.positions[sized.indices[t + 2]];
+                                    const double area = glm::length(glm::cross(b - a, c - a));
+                                    const float middle = distance[sized.indices[t]] + distance[sized.indices[t + 1]] + distance[sized.indices[t + 2]];
+                                    (middle >= 0.0f ? area_above : area_below) += area;
+                                }
+                                if (area_below > area_above) {
+                                    for (float& d : distance) d = -d;
+                                }
+                                sized = keep_above(sized, distance);
+                            }
+                            const std::size_t before = sized.positions.size();
                             glm::vec3 flip(1.0f);
                             flip[axis] = -1.0f;
                             const glm::mat4 world_mirror = glm::translate(glm::mat4(1.0f), m.center) *
@@ -245,18 +292,19 @@ private:
                                                            glm::translate(glm::mat4(1.0f), -m.center);
                             Mesh copy = transformed(sized, to_sized * world_mirror * placed);
                             append(sized, copy);
+                            if (m.mirror_merge && before > 0) merge_close(sized, kMergeDistance);
                             check_size(sized);
                         }
                         break;
                     }
                     case ModifierType::Bevel: {
-                        BevelResult result = bevel(sized, m.width, m.segments, m.angle);
+                        BevelResult result = bevel(sized, m.width, m.segments, m.angle, m.profile);
                         sized = std::move(result.mesh);
                         m.used_width = result.used_width;
                         break;
                     }
                     case ModifierType::Subdivision: {
-                        sized = subdivide(sized, m.levels);
+                        sized = subdivide(sized, m.levels, SubdivisionOptions{m.simple, m.crease, m.crease_angle});
                         check_size(sized);
                         break;
                     }
@@ -270,7 +318,7 @@ private:
                         sized = taper(sized, m.deform_axis, m.taper);
                         break;
                     case ModifierType::Displace:
-                        sized = displace(sized, m.strength, m.noise_size, static_cast<std::uint32_t>(m.seed));
+                        sized = displace(sized, m.strength, m.noise_size, static_cast<std::uint32_t>(m.seed), m.displace_axis, m.midlevel);
                         break;
                     case ModifierType::Solidify:
                         sized = solidify(sized, m.thickness);
@@ -329,7 +377,9 @@ private:
         }
 
         Mesh shown = flat ? std::move(sized) : transformed(sized, glm::scale(glm::mat4(1.0f), 1.0f / scale));
-        o.evaluated = std::make_shared<const Mesh>(o.material.flat_shading ? flat_shaded(shown) : std::move(shown));
+        o.evaluated = std::make_shared<const Mesh>(o.material.flat_shading         ? flat_shaded(shown)
+                                                   : o.material.smooth_angle > 0.0f ? smooth_shaded(shown, o.material.smooth_angle)
+                                                                                    : std::move(shown));
         o.evaluation_key = std::move(key);
         o.evaluation_inputs = std::move(inputs);
     }

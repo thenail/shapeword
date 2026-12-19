@@ -28,18 +28,30 @@ struct Modifier {
     int count = 2;
     glm::vec3 offset{0.0f};
 
+    // Radial array: each copy also turned a further step about the world `radial_axis` through
+    // `center`; `radial_angle` is the whole sweep in degrees (360: a closed ring). 0: straight.
+    float radial_angle = 0.0f;
+    int radial_axis = 2;
+    bool array_merge = false;  // join the copies where they touch
+
     // Mirror: adds the mirror image across world planes through `center`, one per enabled axis.
     std::array<bool, 3> axes{true, false, false};
     glm::vec3 center{0.0f};
+    bool mirror_merge = true;  // join the halves along the plane, so the seam shades smoothly
+    bool bisect = false;       // first cut away what lies across the plane
 
     // Bevel: rounds edges sharper than `angle` degrees with radius `width` meters
     // (`segments` 1 gives a flat chamfer).
     float width = 0.02f;
     int segments = 3;
     float angle = 30.0f;
+    float profile = 0.5f;  // 0.5 round, 0.25 chamfer, toward 1 square, toward 0 hollowed in
 
     // Subdivision: Catmull-Clark smoothing, each level splitting every face into four.
     int levels = 2;
+    bool simple = false;         // only split faces, keeping the shape
+    float crease = 0.0f;         // 0..1: edges sharper than crease_angle stay sharp (1: for ever)
+    float crease_angle = 30.0f;
 
     // Boolean: combines with another object as it currently is in the scene.
     BooleanMode operation = BooleanMode::Difference;
@@ -62,6 +74,8 @@ struct Modifier {
     float strength = 0.1f;
     float noise_size = 0.5f;
     int seed = 0;
+    int displace_axis = -1;  // -1: along the normals; 0..2: along that axis of the object
+    float midlevel = 0.5f;   // the noise value that stays put: 0 only pushes out, 1 only in
 
     // Solidify: gives the surface `thickness` meters, growing against its normals.
     float thickness = 0.02f;

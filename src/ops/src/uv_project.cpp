@@ -127,6 +127,46 @@ std::vector<std::array<glm::vec2, 3>> smart_uvs(const Mesh& mesh) {
             high[static_cast<std::size_t>(chart[t])] = glm::max(high[static_cast<std::size_t>(chart[t])], uv[t][static_cast<std::size_t>(k)]);
         }
     }
+    // A slanted patch (a roof's gable end, a chamfer at an angle) is turned to fill its box when
+    // that makes the box at least 15% smaller; upright patches stay upright for the texture.
+    {
+        std::vector<std::vector<std::size_t>> triangles_of(charts);
+        for (std::size_t t = 0; t < triangles; ++t) triangles_of[static_cast<std::size_t>(chart[t])].push_back(t);
+        for (std::size_t c = 0; c < charts; ++c) {
+            const glm::vec2 size = high[c] - low[c];
+            const float upright = size.x * size.y;
+            if (!(upright > 0.0f)) continue;
+            float best_area = upright * 0.85f, best_angle = 0.0f;
+            for (int step = 1; step < 18; ++step) {
+                const float angle = glm::radians(5.0f * static_cast<float>(step));
+                const float cs = std::cos(angle), sn = std::sin(angle);
+                glm::vec2 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
+                for (const std::size_t t : triangles_of[c]) {
+                    for (const glm::vec2& p : uv[t]) {
+                        const glm::vec2 q(cs * p.x - sn * p.y, sn * p.x + cs * p.y);
+                        lo = glm::min(lo, q);
+                        hi = glm::max(hi, q);
+                    }
+                }
+                const float area = (hi.x - lo.x) * (hi.y - lo.y);
+                if (area < best_area) {
+                    best_area = area;
+                    best_angle = angle;
+                }
+            }
+            if (best_angle == 0.0f) continue;
+            const float cs = std::cos(best_angle), sn = std::sin(best_angle);
+            low[c] = glm::vec2(std::numeric_limits<float>::max());
+            high[c] = glm::vec2(-std::numeric_limits<float>::max());
+            for (const std::size_t t : triangles_of[c]) {
+                for (glm::vec2& p : uv[t]) {
+                    p = glm::vec2(cs * p.x - sn * p.y, sn * p.x + cs * p.y);
+                    low[c] = glm::min(low[c], p);
+                    high[c] = glm::max(high[c], p);
+                }
+            }
+        }
+    }
     // Pack the patches' boxes in rows, tallest first, into a square as small as they fit in.
     std::vector<std::size_t> by_height(charts);
     double total = 0.0;
