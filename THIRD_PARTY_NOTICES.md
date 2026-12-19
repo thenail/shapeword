@@ -99,7 +99,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Manifold 3.0.1
+## Manifold 3.5.5
 
 https://github.com/elalish/manifold
 

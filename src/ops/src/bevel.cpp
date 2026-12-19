@@ -97,6 +97,85 @@ std::uint64_t undirected(Index a, Index b) {
     return a < b ? key(a, b) : key(b, a);
 }
 
+// Turns the edge a cap leans on (a triangle with a nearly straight corner facing its long edge)
+// when the triangle across lies (nearly) in the same plane. A boolean can leave a hole's rim passing a fraction of a millimeter from a facet's
+// edge, with a sliver between them; the cut at the bevel's width cannot follow the rim past it.
+// "Nearly": the far corner off the other triangle's plane by no more than 0.002% of the object's
+// size, so slivers go but a curved surface keeps its shape.
+void flip_slivers(const std::vector<glm::vec3>& positions, std::vector<Index>& indices, float size) {
+    const float flat = 2e-5f * size;
+    const float cap_cos = std::cos(glm::radians(160.0f));
+    const auto angle_at = [&](Index apex, Index a, Index b) {
+        const glm::vec3 u = positions[a] - positions[apex], v = positions[b] - positions[apex];
+        const float l = glm::length(u) * glm::length(v);
+        return l > 0.0f ? std::acos(std::clamp(glm::dot(u, v) / l, -1.0f, 1.0f)) : 0.0f;
+    };
+    const std::size_t triangles = indices.size() / 3;
+    TrianglesOfVertex around;
+    std::vector<char> touched(triangles);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> caps;  // triangle, its nearly straight corner
+    for (int pass = 0; pass < 16; ++pass) {
+        caps.clear();
+        for (std::uint32_t t = 0; t < triangles; ++t) {
+            for (std::uint32_t k = 0; k < 3; ++k) {
+                const glm::vec3& p = positions[indices[t * 3 + k]];
+                const glm::vec3 u = positions[indices[t * 3 + (k + 1) % 3]] - p, v = positions[indices[t * 3 + (k + 2) % 3]] - p;
+                const float l = glm::length(u) * glm::length(v);
+                if (l > 0.0f && glm::dot(u, v) < cap_cos * l) caps.emplace_back(t, k);
+            }
+        }
+        if (caps.empty()) break;
+        around.build(indices, positions.size());
+        std::fill(touched.begin(), touched.end(), 0);
+        bool flipped = false;
+        for (const auto& [t1, k1] : caps) {
+            if (touched[t1]) continue;
+            // The cap a -> b -> p, its straight corner p facing the edge a-b.
+            const Index p = indices[t1 * 3 + k1], a = indices[t1 * 3 + (k1 + 1) % 3], b = indices[t1 * 3 + (k1 + 2) % 3];
+            std::uint32_t t2 = UINT32_MAX;
+            Index q = 0;  // the corner of the triangle across, facing a-b
+            for (const Index t : around[b]) {
+                for (std::uint32_t k = 0; k < 3; ++k) {
+                    if (indices[t * 3 + k] == b && indices[t * 3 + (k + 1) % 3] == a) {
+                        t2 = t;
+                        q = indices[t * 3 + (k + 2) % 3];
+                    }
+                }
+            }
+            if (t2 == UINT32_MAX || t2 == t1 || touched[t2] || p == q) continue;
+            bool joined = false;  // p and q already share an edge
+            for (const Index t : around[p]) {
+                for (std::uint32_t k = 0; k < 3; ++k) joined = joined || indices[t * 3 + k] == q;
+            }
+            if (joined) continue;
+            const float at_p = angle_at(p, a, b), at_q = angle_at(q, b, a);
+            if (at_p + at_q <= glm::pi<float>() + 1e-3f) continue;
+            const glm::vec3 n1 = glm::cross(positions[b] - positions[a], positions[p] - positions[a]);
+            const glm::vec3 n2 = glm::cross(positions[a] - positions[b], positions[q] - positions[b]);
+            if (glm::dot(n1, n2) <= 0.0f) continue;
+            const bool first_bigger = glm::length(n1) >= glm::length(n2);
+            const glm::vec3 n = glm::normalize(first_bigger ? n1 : n2);
+            const float off = std::abs(glm::dot(n, positions[first_bigger ? q : p] - positions[a]));
+            if (!(off <= flat)) continue;
+            // The new triangles must face the same way as the old ones.
+            const glm::vec3 m1 = glm::cross(positions[q] - positions[a], positions[p] - positions[a]);
+            const glm::vec3 m2 = glm::cross(positions[b] - positions[q], positions[p] - positions[q]);
+            if (glm::dot(m1, n) <= 0.0f || glm::dot(m2, n) <= 0.0f) continue;
+            // And be clearly better: no corner of theirs as straight (a regular polygon fanned from a
+            // corner is all caps, and turning one only makes another).
+            const float before = std::max(at_p, at_q);
+            const float after = std::max({angle_at(a, q, p), angle_at(q, p, a), angle_at(p, a, q), angle_at(q, b, p), angle_at(b, p, q), angle_at(p, q, b)});
+            if (after > before - glm::radians(5.0f)) continue;
+            // a -> b -> p and b -> a -> q become a -> q -> p and q -> b -> p.
+            indices[t1 * 3] = a, indices[t1 * 3 + 1] = q, indices[t1 * 3 + 2] = p;
+            indices[t2 * 3] = q, indices[t2 * 3 + 1] = b, indices[t2 * 3 + 2] = p;
+            touched[t1] = touched[t2] = 1;
+            flipped = true;
+        }
+        if (!flipped) break;
+    }
+}
+
 class Unsupported : public std::invalid_argument {
 public:
     using std::invalid_argument::invalid_argument;
@@ -671,6 +750,7 @@ Surface analyse_surface(const Mesh& mesh, float angle_degrees) {
     Surface s;
     s.positions = welded.positions;
     s.indices = welded.indices;
+    flip_slivers(s.positions, s.indices, glm::length(mesh.bounds().size()));
     s.bounds_size = mesh.bounds().size();
     const std::size_t triangles = s.indices.size() / 3;
     // Each triangle edge (corner c runs from indices[c] to the next corner's vertex) and the one
