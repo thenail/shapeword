@@ -126,3 +126,28 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     keep them. A malformed `create_shape_key` pull no longer crashes the server. A fog, smoke, gas and
     water scene renders 3.1x faster than Cycles at the same samples, and reaches the same noise 4.4-9.9x
     sooner *(done)*
+40. **Cloth**: `simulate_cloth` drapes meshes as XPBD cloth (curvature bending, alternating stretch
+    sweeps, tethers) over the scene's triangles, sharp edges and corners included, with self
+    collision, pinned sides, wind, five fabrics and recording as shape keys; a cotton tablecloth
+    drapes 4.4x faster than Blender's cloth *(done)*
+41. **Fixes found against Blender**: keys made from a direction turn the short way; scattered copies
+    keep apart, rest on their lowest point and sink on slopes; round friction cones; glTF files that
+    require extensions Shapeword reads, and quantized meshes, load; looping clips keep their pace
+    across the seam *(done)*
+42. **Rendering**: Owen-scrambled Sobol sampling, energy compensation for rough metals and glass, a
+    settable clamp with path regularization, `render_image` bounces, and a shadow terminator fix: 23%
+    less noise at the same samples, the same noise 1.27x sooner *(done)*
+43. **Modeling**: semi-sharp subdivision creases and a simple mode, UVs through subdivision and
+    booleans, bevel profiles and corner patches, mirror merge and bisect, radial arrays and array
+    merge, material `smooth_angle`, even-thickness solidify, displace axis and midlevel *(done)*
+44. **Physics and layout**: `drop_objects` collides as a hull per part and piece, with per-object
+    friction, bounce, density, velocity and spin; tree boughs and cut rocks; scattering from several
+    sources; `check_scene` finds intersecting objects and ones that would tip over; `place_on` fits
+    a plane under the feet *(done)*
+45. **Preview and files**: glTF import keeps the hierarchy and groups and brings in lights, cameras,
+    the sun, vertex colors, tinted glass and wrap modes; OBJ maps in and out; the viewer gains
+    wireframe and x-ray shading, lamp shadows, a sharper sun shadow near the view and ambient
+    occlusion *(done)*
+46. **Rigging**: dual quaternion skinning (`preserve_volume`), weight smoothing, live IK (`set_ik`)
+    with poles and bends that turn with the body, the `ease_in_out`, `back`, `bounce` and `elastic`
+    easings, and paths that bank into turns or carry their up through loops *(done)*

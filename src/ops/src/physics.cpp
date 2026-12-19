@@ -262,7 +262,7 @@ void place(Body& b, std::vector<Shape>& shapes) {
 
 // The hull of one piece. Flat pieces (a sheet, a sign) get a thin thickness so they have an inside.
 ConvexHull piece_hull(const std::vector<glm::vec3>& points) {
-    ConvexHull hull = convex_hull(points, 128);
+    ConvexHull hull = convex_hull(points, 64);
     if (!hull.triangles.empty() || points.size() < 3) return hull;
     glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
     for (const glm::vec3& p : points) {
@@ -296,7 +296,7 @@ ConvexHull piece_hull(const std::vector<glm::vec3>& points) {
             thick.push_back(p + normal * (thickness * 0.5f));
             thick.push_back(p - normal * (thickness * 0.5f));
         }
-        hull = convex_hull(thick, 128);
+        hull = convex_hull(thick, 64);
     }
     return hull;
 }
@@ -523,9 +523,9 @@ public:
             const bool slow = glm::length(b.v) < kRestSpeed && glm::length(b.w) < kRestSpin;
             b.slow = slow ? b.slow + kStep : 0.0f;
         }
-        // Things that touch rest together (Blender's islands): a pile goes to sleep at once, when all
-        // of it has been still long enough, so a box at the bottom does not stop while the ones on
-        // top still settle onto it.
+        // A thing that has been still long enough sleeps (and a knock wakes it again), whatever the
+        // things it touches do, so a ball still rolling at the edge of a pile does not keep the whole
+        // pile awake. Things that touch are also put to sleep together once all of them are still.
         std::vector<int> island(bodies_.size());
         std::iota(island.begin(), island.end(), 0);
         const auto root = [&](int i) {
@@ -544,7 +544,7 @@ public:
         for (std::size_t i = 0; i < bodies_.size(); ++i) {
             Body& b = bodies_[i];
             if (!b.moving()) continue;
-            if (stillest[static_cast<std::size_t>(root(static_cast<int>(i)))] >= kRestTime) {
+            if (stillest[static_cast<std::size_t>(root(static_cast<int>(i)))] >= kRestTime || b.slow >= kRestTime) {
                 b.asleep = true;
                 b.v = b.w = glm::vec3(0.0f);
             }

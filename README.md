@@ -8,7 +8,7 @@ Describe a scene to Claude, or any MCP client, and it builds it in Shapeword whi
 modeling, materials, lights, layout, animation and a path-traced final render.
 
 [![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
-[![version](https://img.shields.io/badge/version-1.25.0-blue)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-1.26.0-blue)](docs/ROADMAP.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -43,7 +43,7 @@ One small Windows executable written in C++20. No Python, no Blender and no API 
   things where they belong. Ready-made trees, rocks and furniture arrive finished.
 - **Nothing is lost.** Modifiers stay adjustable. Undo goes back 200 steps. Several agents can work
   on one scene without overwriting each other.
-- **The tools describe themselves.** Each of the 64 tools carries the description the model reads,
+- **The tools describe themselves.** Each of the 66 tools carries the description the model reads,
   and [docs/TOOLS.md](docs/TOOLS.md) is generated from those descriptions.
 
 ## Quick start
@@ -78,11 +78,11 @@ shapeword --run examples/walk.json --out renders
 | **Modeling** | Primitives and rounded boxes; [extrusions, lathes and tubes along 3D paths](docs/GUIDE.md#mcp-tools); 3D text in installed fonts; [face editing](docs/GUIDE.md#face-editing) (extrude, inset, grids of windows); booleans through Manifold |
 | **Modifier stack** | [15 modifiers that stay adjustable](docs/GUIDE.md#modifiers): bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh |
 | **Materials** | Metallic and roughness; [31 presets](docs/GUIDE.md#material-presets); [procedural patterns](docs/GUIDE.md#patterns) such as wood, bricks and marble; image textures with [normal, roughness, metallic, occlusion and emission maps](docs/GUIDE.md#text-images-lights-and-animation); cut-out and see-through surfaces; glass; glow; subsurface scattering; volumes such as smoke, clouds, glowing gas and liquid in glass; flat shading |
-| **Light and rendering** | Point, spot and area lights; a studio, a daylight sky or an HDRI panorama; fog, also ground fog that thins with height; depth of field; [a denoised CPU path tracer](docs/GUIDE.md#final-rendering) with motion blur, rendering to PNG, GIF and H.264 `.mp4` |
-| **Animation** | Keyframes, paths and tracking; [bones with automatic skinning](docs/GUIDE.md#bones-and-posing) and posing; [animation clips](docs/GUIDE.md#animation-clips) that loop, sequence and blend; [shape keys](docs/GUIDE.md#shape-keys) |
+| **Light and rendering** | Point, spot and area lights; a studio, a daylight sky or an HDRI panorama; fog, also ground fog that thins with height; depth of field; [a denoised CPU path tracer](docs/GUIDE.md#final-rendering) with motion blur, rendering to PNG, GIF and H.264 `.mp4`; a viewer with lamp shadows, ambient occlusion, wireframe and x-ray |
+| **Animation** | Keyframes with bounce, elastic and overshoot easings; paths that bank into turns or loop the loop; tracking; [bones with automatic skinning](docs/GUIDE.md#bones-and-posing), volume-preserving joints, posing and live IK with poles; [animation clips](docs/GUIDE.md#animation-clips) that loop, sequence and blend; [shape keys](docs/GUIDE.md#shape-keys) |
 | **Layout** | [Rest objects on surfaces, drop them to fall and settle, align, distribute and scatter](docs/GUIDE.md#layout); raycast and measure; [ready-made things](docs/GUIDE.md#ready-made-things) |
 | **Cloth** | [Tablecloths, blankets, curtains and flags](docs/GUIDE.md#cloth) that drape over the scene, hang from a pinned side and blow in the wind; silk, cotton, denim, leather and rubber; recorded as an animation if wanted |
-| **Files** | glTF import and export, including texture maps, transparency, rigs, clips and morph targets; [STL and OBJ](docs/GUIDE.md#stl-and-obj-3d-printing) for 3D printing; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
+| **Files** | glTF import and export, including the hierarchy, lights, cameras, texture maps, vertex colors, transparency, rigs, clips and morph targets; [STL and OBJ](docs/GUIDE.md#stl-and-obj-3d-printing) for 3D printing; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
 | **Watching** | [A Start-menu window shows the scene as the AI builds it](docs/GUIDE.md#watching-the-ai-build). It follows several AI sessions, and only changes go over the pipe |
 
 ## Shapeword and Blender
@@ -93,8 +93,8 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 65 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
-| **Size** | One 3.6 MB executable | About 900 MB installed |
+| **Made for** | An AI, through 66 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Size** | One 4 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64 | Windows, macOS, Linux |
 | **License** | MIT | GPL |
 | **Modeling** | Primitives, extrusions, lathes, tubes, text, booleans and face editing, all through tools | Full interactive mesh editing, curves and geometry nodes |
@@ -102,8 +102,8 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 | **Modifiers** | 15 that stay adjustable | About 50, plus geometry nodes |
 | **UV mapping** | Automatic projections (box, plane, cylinder, sphere, smart) | Manual seams and unwrapping, plus projections |
 | **Materials** | Metallic and roughness with 31 presets, 7 procedural patterns, image textures with normal, roughness, metallic, occlusion and emission maps, cut-out and see-through surfaces, glass, glow, subsurface scattering, volumes (smoke, clouds, glowing gas) | A node editor with any shader |
-| **Rendering** | CPU path tracer with a denoiser, fog and volumes, plus an OpenGL preview | Cycles on CPU and GPU, EEVEE and Workbench |
-| **Animation** | Keyframes, paths, tracking, bones with automatic weights, clips and shape keys | All of these, plus graph editing, constraints, drivers and grease pencil |
+| **Rendering** | CPU path tracer with a denoiser, fog and volumes, plus an OpenGL preview with shadows, ambient occlusion, wireframe and x-ray | Cycles on CPU and GPU, EEVEE and Workbench |
+| **Animation** | Keyframes with easings, paths with banking, tracking, bones with automatic weights and dual quaternion skinning, live IK, clips and shape keys | All of these, plus graph editing, many more constraints, drivers and grease pencil |
 | **Simulation** | Dropping objects to fall and settle, and cloth | Rigid and soft bodies, cloth, fluids, smoke and particles |
 | **Layout help** | Place on surfaces, scatter, align, distribute, and a scene check that names mistakes | Snapping and manual placement |
 | **File formats** | glTF, OBJ, STL and `.shapeword` scene files | Those, plus FBX, USD, Alembic, PLY and more |
@@ -114,7 +114,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 `bench/` runs the same work in Shapeword, driven over MCP as an AI drives it, and in Blender 5.2
 through bpy. The table shows a selection of results, as medians on one desktop CPU:
 
-| Work | Shapeword 1.25 | Blender 5.2 |
+| Work | Shapeword 1.26 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a sphere (boolean) | 0.24 s | 2.3 s |
 | Export and import 960k triangles as glTF | 0.9 s | 7.4 s |
@@ -123,6 +123,9 @@ through bpy. The table shows a selection of results, as medians on one desktop C
 | Render 48 motion-blurred frames to an `.mp4` (Cycles CPU) | 20 s | 60 s |
 | Render fog, smoke, glowing gas and water in glass, 64 samples (Cycles CPU) | 7.5 s | 23 s |
 | Drape a cotton tablecloth over a table | 5.2 s | 23 s |
+
+The render rows were measured with 1.25. 1.26 samples better: at the same samples a render takes
+about 12% longer and has 23% less noise, so it reaches the same noise about 1.27 times sooner.
 
 Shapeword also loses on some work. The bevel of those holes takes 0.25 s against 90 ms, and
 evaluating a posed rig takes 2 ms against 0.8 ms. [Against Blender](docs/GUIDE.md#against-blender)
@@ -158,16 +161,18 @@ and stb.
 | [Tool reference](docs/TOOLS.md) | Every MCP tool and argument, generated from what the AI sees |
 | [Examples](examples/) | Scripts of tool calls: a still life, a forest, a street, a walk cycle, a race and more |
 | [Benchmarks](bench/README.md) | Shapeword against Blender and Cycles, and how to run the comparison |
-| [Roadmap](docs/ROADMAP.md) | The 39 phases so far, one release each |
+| [Roadmap](docs/ROADMAP.md) | The 46 phases so far |
 
 ## Recent releases
 
+- **1.26**: cloth; live IK, dual quaternion skinning and new easings; banking paths; glTF lights,
+  cameras and hierarchy; viewer shadows, ambient occlusion, wireframe and x-ray; less render noise;
+  and many modeling, physics and layout improvements found by comparing every feature with Blender
 - **1.25**: volumes (smoke, clouds, glowing gas, liquid in glass) and ground fog that thins with height
 - **1.24**: cut-out and see-through surfaces (alpha mask and blend), with glTF in and out
 - **1.23**: texture maps (normal, roughness, metallic, occlusion and emission), with glTF in and out
 - **1.22**: animation rendered to H.264 video with motion blur, and instant `capture_view` previews
   of the frames
-- **1.21**: shape keys, with glTF morph targets in and out
 
 The [roadmap](docs/ROADMAP.md) lists every phase.
 

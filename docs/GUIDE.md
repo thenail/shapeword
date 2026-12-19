@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.25.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.26.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -661,9 +661,9 @@ Agents place things best when they do not have to compute heights and spacings t
   tables. Friction and bounce follow Blender's defaults (0.5 and 0), with its damping, 240 steps a
   second and ten solver passes. `each` sets them per object, with `density` (an iron ball and a cork
   ball on a seesaw), and gives a start `velocity` in m/s and `spin` in degrees a second (a thrown die,
-  a rolled ball). Groups of touching objects that have come to rest sleep together and wake when
-  something hits them, so a settled heap costs nothing while the rest still moves. It stops once everything has been still for half a second, then nudges touching faces a
-  fraction of a millimeter apart so they do not show through each other. `animate: true` records the
+  a rolled ball). Objects that have been still for half a second sleep and wake when something hits
+  them, so a settled heap costs nothing while the rest still moves. It stops once everything sleeps,
+  then nudges touching faces a fraction of a millimeter apart so they do not show through each other. `animate: true` records the
   fall as keys (Euler angles kept continuous, so tumbling plays back smoothly).
 - `raycast` and `measure` answer "what is under this point" and "do these touch or float".
 
@@ -835,7 +835,7 @@ of those is made again when its object moves.
 (through bpy, timing the evaluated result); see [bench/README.md](../bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.25 | Blender 5.2 |
+| Work | Shapeword 1.26 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -863,7 +863,10 @@ to five runs on one desktop CPU:
 | Render ground fog, a spot light's beam, smoke, glowing gas and water in glass at 640x480, 64 samples (Cycles CPU) | 7.5 s | 23 s |
 | Drape a 2 m cotton tablecloth (4,225 vertices) over a table (Blender cloth, 5 s at quality 5) | 5.2 s | 23 s |
 
-The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
+The render rows were measured with 1.25. 1.26 samples better (Owen-scrambled Sobol points and energy
+compensation): at the same samples a render takes about 12% longer and has 23% less noise, so it
+reaches the same noise about 1.27 times sooner. The boolean, glTF, drop and skinning rows were run
+against 1.25 side by side and are as fast or faster. The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
 Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier
 machine than the rest of the table. Things Blender has no single step for: scattering 5,000 stones
 0.5 s, the full scene check over them 0.1 s, a `capture_view` of them 0.25 s, and a small edit in that
