@@ -8,7 +8,7 @@ Describe a scene to Claude, or any MCP client, and it builds it in Shapeword whi
 modeling, materials, lights, layout, animation and a path-traced final render.
 
 [![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
-[![version](https://img.shields.io/badge/version-1.26.0-blue)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-1.27.0-blue)](docs/ROADMAP.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -43,7 +43,7 @@ One small Windows executable written in C++20. No Python, no Blender and no API 
   things where they belong. Ready-made trees, rocks and furniture arrive finished.
 - **Nothing is lost.** Modifiers stay adjustable. Undo goes back 200 steps. Several agents can work
   on one scene without overwriting each other.
-- **The tools describe themselves.** Each of the 66 tools carries the description the model reads,
+- **The tools describe themselves.** Each of the 67 tools carries the description the model reads,
   and [docs/TOOLS.md](docs/TOOLS.md) is generated from those descriptions.
 
 ## Quick start
@@ -75,7 +75,7 @@ shapeword --run examples/walk.json --out renders
 
 | Area | Highlights |
 |---|---|
-| **Modeling** | Primitives and rounded boxes; [extrusions, lathes and tubes along 3D paths](docs/GUIDE.md#mcp-tools); 3D text in installed fonts; [face editing](docs/GUIDE.md#face-editing) (extrude, inset, grids of windows); booleans through Manifold |
+| **Modeling** | Primitives and rounded boxes; [extrusions, lathes and tubes along 3D paths](docs/GUIDE.md#mcp-tools); 3D text in installed fonts; [face editing](docs/GUIDE.md#face-editing) (extrude, inset, grids of windows); booleans through Manifold; [grass, fur and hair](docs/GUIDE.md#grass-fur-and-hair) grown out of any surface |
 | **Modifier stack** | [15 modifiers that stay adjustable](docs/GUIDE.md#modifiers): bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh |
 | **Materials** | Metallic and roughness; [31 presets](docs/GUIDE.md#material-presets); [procedural patterns](docs/GUIDE.md#patterns) such as wood, bricks and marble; image textures with [normal, roughness, metallic, occlusion and emission maps](docs/GUIDE.md#text-images-lights-and-animation); cut-out and see-through surfaces; glass; glow; subsurface scattering; volumes such as smoke, clouds, glowing gas and liquid in glass; flat shading |
 | **Light and rendering** | Point, spot and area lights; a studio, a daylight sky or an HDRI panorama; fog, also ground fog that thins with height; depth of field; [a denoised CPU path tracer](docs/GUIDE.md#final-rendering) with motion blur, rendering to PNG, GIF and H.264 `.mp4`; a viewer with lamp shadows, ambient occlusion, wireframe and x-ray |
@@ -93,7 +93,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 66 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Made for** | An AI, through 67 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 4 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64 | Windows, macOS, Linux |
 | **License** | MIT | GPL |
@@ -104,7 +104,8 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 | **Materials** | Metallic and roughness with 31 presets, 7 procedural patterns, image textures with normal, roughness, metallic, occlusion and emission maps, cut-out and see-through surfaces, glass, glow, subsurface scattering, volumes (smoke, clouds, glowing gas) | A node editor with any shader |
 | **Rendering** | CPU path tracer with a denoiser, fog and volumes, plus an OpenGL preview with shadows, ambient occlusion, wireframe and x-ray | Cycles on CPU and GPU, EEVEE and Workbench |
 | **Animation** | Keyframes with easings, paths with banking, tracking, bones with automatic weights and dual quaternion skinning, live IK, clips and shape keys | All of these, plus graph editing, many more constraints, drivers and grease pencil |
-| **Simulation** | Dropping objects to fall and settle, and cloth | Rigid and soft bodies, cloth, fluids, smoke and particles |
+| **Simulation** | Dropping objects to fall, roll and settle, and cloth | Rigid and soft bodies, cloth, fluids, smoke and particles |
+| **Hair and grass** | Grass, fur and hair strands grown with one tool: length, density, droop, curl, clumps, root-to-tip colors | Hair curves with combing, sculpting and physics, plus particle hair |
 | **Layout help** | Place on surfaces, scatter, align, distribute, and a scene check that names mistakes | Snapping and manual placement |
 | **File formats** | glTF, OBJ, STL and `.shapeword` scene files | Those, plus FBX, USD, Alembic, PLY and more |
 | **Compositing and video** | Renders straight to PNG, GIF and H.264 `.mp4` | A compositor and a video editor |
@@ -114,20 +115,20 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 `bench/` runs the same work in Shapeword, driven over MCP as an AI drives it, and in Blender 5.2
 through bpy. The table shows a selection of results, as medians on one desktop CPU:
 
-| Work | Shapeword 1.26 | Blender 5.2 |
+| Work | Shapeword 1.27 | Blender 5.2 |
 |---|---|---|
-| 40 holes through a sphere (boolean) | 0.24 s | 2.3 s |
-| Export and import 960k triangles as glTF | 0.9 s | 7.4 s |
-| Drop 100 cubes and balls, 5 s of falling | 1.1 s | 6.3 s |
+| 40 holes through a sphere (boolean) | 0.20 s | 2.3 s |
+| Export and import 960k triangles as glTF | 0.6 s | 7.4 s |
+| Drop 100 cubes and balls, 5 s of falling | 0.54 s | 6.3 s |
 | Bind a 32k-vertex mesh to 16 bones with automatic weights | 0.07 s | 3.2 s |
 | Render 48 motion-blurred frames to an `.mp4` (Cycles CPU) | 20 s | 60 s |
 | Render fog, smoke, glowing gas and water in glass, 64 samples (Cycles CPU) | 7.5 s | 23 s |
 | Drape a cotton tablecloth over a table | 5.2 s | 23 s |
 
-The render rows were measured with 1.25. 1.26 samples better: at the same samples a render takes
+The render rows were measured with 1.25. 1.26 and later sample better: at the same samples a render takes
 about 12% longer and has 23% less noise, so it reaches the same noise about 1.27 times sooner.
 
-Shapeword also loses on some work. The bevel of those holes takes 0.25 s against 90 ms, and
+Shapeword also loses on some work. The bevel of those holes takes 0.14 s against 90 ms, and
 evaluating a posed rig takes 2 ms against 0.8 ms. [Against Blender](docs/GUIDE.md#against-blender)
 has the full table, and [bench/README.md](bench/README.md) explains how to reproduce every row.
 
@@ -161,18 +162,19 @@ and stb.
 | [Tool reference](docs/TOOLS.md) | Every MCP tool and argument, generated from what the AI sees |
 | [Examples](examples/) | Scripts of tool calls: a still life, a forest, a street, a walk cycle, a race and more |
 | [Benchmarks](bench/README.md) | Shapeword against Blender and Cycles, and how to run the comparison |
-| [Roadmap](docs/ROADMAP.md) | The 46 phases so far |
+| [Roadmap](docs/ROADMAP.md) | The 48 phases so far |
 
 ## Recent releases
 
+- **1.27**: grass, fur and hair (`grow_hair`); balls that truly roll and rolling resistance that
+  brings things to rest; booleans that give the same result every time (Manifold 3.5.5); faster
+  bevels, skinning and glTF export
 - **1.26**: cloth; live IK, dual quaternion skinning and new easings; banking paths; glTF lights,
   cameras and hierarchy; viewer shadows, ambient occlusion, wireframe and x-ray; less render noise;
   and many modeling, physics and layout improvements found by comparing every feature with Blender
 - **1.25**: volumes (smoke, clouds, glowing gas, liquid in glass) and ground fog that thins with height
 - **1.24**: cut-out and see-through surfaces (alpha mask and blend), with glTF in and out
 - **1.23**: texture maps (normal, roughness, metallic, occlusion and emission), with glTF in and out
-- **1.22**: animation rendered to H.264 video with motion blur, and instant `capture_view` previews
-  of the frames
 
 The [roadmap](docs/ROADMAP.md) lists every phase.
 

@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.26.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.27.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -862,22 +862,22 @@ of those is made again when its object moves.
 (through bpy, timing the evaluated result); see [bench/README.md](../bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.26 | Blender 5.2 |
+| Work | Shapeword 1.27 | Blender 5.2 |
 |---|---|---|
-| 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
+| 40 holes through a 64x32 sphere (boolean) | 0.20 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
 | Subdivide a torus, level 4 (295k triangles) | 27 ms | 35 ms |
 | Array of 1,000 spheres (960k triangles) | 29 ms | 29 ms |
 | Terrain: subdivide a plane 5 levels and displace | 1.4 ms | 2.3 ms |
-| Export and import those 960k triangles as glTF | 0.9 s | 7.4 s |
-| Bevel the cut edges of the 40 holes (3 segments) | 0.25 s | 90 ms |
+| Export and import those 960k triangles as glTF | 0.6 s | 7.4 s |
+| Bevel the cut edges of the 40 holes (3 segments) | 0.14 s | 90 ms |
 | Decimate a subdivided ball (262k triangles) to a tenth | 0.58 s | 1.9 s |
 | Weld 1,000 touching cubes into one bar | 14 ms | 15 ms |
 | Remesh the 40-hole ball from 2 cm voxels (181k triangles) | 0.16 s | 0.12 s |
-| Drop 100 cubes and balls onto the ground and each other (5 s of falling) | 1.1 s | 6.3 s |
+| Drop 100 cubes and balls onto the ground and each other (5 s of falling) | 0.54 s | 6.3 s |
 | Inset and extrude the top of a 64k-triangle ball (edit mode, bmesh in Blender) | 0.16 s | 0.15 s |
 | Bind a 32k-vertex capsule to 16 bones with automatic weights | 0.07 s | 3.2 s |
-| Bend all 16 joints and evaluate the bent mesh | 2 ms | 0.8 ms |
+| Bend all 16 joints and evaluate the bent mesh | 2.2 ms | 0.8 ms |
 | Import a rigged capsule (32k vertices, 16 bones, 2 s of keys) from glTF | 27 ms | 0.19 s |
 | Loop a rig's animation 4 times, then 4 more at double speed blended in, baked to glTF | 25 ms | 0.58 s |
 | Import a 32k-vertex ball with 8 shape keys and their keyed weights (glTF) | 73 ms | 0.15 s |
@@ -890,11 +890,12 @@ to five runs on one desktop CPU:
 | Render ground fog, a spot light's beam, smoke, glowing gas and water in glass at 640x480, 64 samples (Cycles CPU) | 7.5 s | 23 s |
 | Drape a 2 m cotton tablecloth (4,225 vertices) over a table (Blender cloth, 5 s at quality 5) | 5.2 s | 23 s |
 
-The render rows were measured with 1.25. 1.26 samples better (Owen-scrambled Sobol points and energy
+The render rows were measured with 1.25. 1.26 and later sample better (Owen-scrambled Sobol points and energy
 compensation): at the same samples a render takes about 12% longer and has 23% less noise, so it
-reaches the same noise about 1.27 times sooner. The boolean, glTF, drop and skinning rows were run
-against 1.25 side by side and are as fast or faster. The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
-Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier
+reaches the same noise about 1.27 times sooner. The boolean, glTF, drop, bevel and skinning rows were run
+against 1.26 side by side, alternating, and 1.27 was as fast or faster in each; the machine was busy, so
+they are the quieter of two rounds. The bevel of the holes is the one clear loss, though 1.17 halved its rounds (51k triangles against
+Blender's 27k, from 105k) and 1.27 made it about a third faster; both bevel times were measured on a busier
 machine than the rest of the table. Things Blender has no single step for: scattering 5,000 stones
 0.5 s, the full scene check over them 0.1 s, a `capture_view` of them 0.25 s, and a small edit in that
 scene about 3 ms per command. In the volumes scene Shapeword's picture is also less grainy at the same

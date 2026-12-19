@@ -151,3 +151,8 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 46. **Rigging**: dual quaternion skinning (`preserve_volume`), weight smoothing, live IK (`set_ik`)
     with poles and bends that turn with the body, the `ease_in_out`, `back`, `bounce` and `elastic`
     easings, and paths that bank into turns or carry their up through loops *(done)*
+47. **Rolling**: balls are true spheres to the physics and roll on; rolling resistance (`rolling`)
+    brings rolled and spun things to rest; booleans give the same result every time (Manifold 3.5.5,
+    with sliver caps flipped before bevelling); faster bevels, skinning and glTF export *(done)*
+48. **Grass, fur and hair**: `grow_hair` grows folded grass blades, fur or combed hair out of any
+    surface, spread by area, with droop, curl, clumps, a slope limit and root-to-tip colors *(done)*
