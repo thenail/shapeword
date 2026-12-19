@@ -311,6 +311,8 @@ void register_lighting_commands(CommandProcessor& processor) {
                 "shadows": {"type": "boolean", "description": "Whether the sun casts shadows. Default true."},
                 "fog": {"type": "number", "description": "Haze filling the space around the scene (the box around all objects and lamps), in render_image: light from lamps, spots and the sun through windows shows as beams, and far things fade. How much it scatters per meter: 0 (default) none, 0.02-0.1 light haze, 0.2-0.5 thick fog, up to 10. Needs more samples (256+) to look smooth. The viewer shows a simple haze."},
                 "fog_color": {"type": "string", "description": "sRGB hex color of the fog: white (default) scatters all light alike; a color tints it (smoke, dust)."},
+                "fog_height": {"type": "number", "description": "Ground fog: the fog thins with height, to about a third every this many meters above the ground (z = 0), so it lies in valleys and low over water while the sky above stays clear. 0 (default) the same everywhere."},
+                "fog_anisotropy": {"type": "number", "description": "Which way the fog scatters light, -0.95 to 0.95. 0 (default) evenly; 0.3-0.8 mostly forward, so beams and the air around the sun and lamps glow bright when looking toward them, as in real haze."},
                 "exposure": {"type": "number", "description": "Brightness of the picture in stops, like a camera's exposure, for renders and the viewer: -1 halves it, +1 doubles it, -10 to 10. Default 0. The quickest fix when a picture comes out too bright or too dark."},
                 "view_transform": {"type": "string", "enum": ["standard", "agx"], "description": "How light becomes screen colors. \"standard\" (default) clips anything brighter than white to pure white; \"agx\" (Blender's default) rolls bright light off softly like film, so white products, white walls and sunlit or lamp-lit surfaces keep their shading. Use agx for product shots and bright or high-contrast scenes."}
             },
@@ -396,6 +398,14 @@ void register_lighting_commands(CommandProcessor& processor) {
             }
             if (auto color = optional_color(args, "fog_color")) {
                 e.fog_color = *color;
+                changed = true;
+            }
+            if (args.contains("fog_height")) {
+                e.fog_height = ranged(args, "fog_height", e.fog_height, 0.0f, 10000.0f);
+                changed = true;
+            }
+            if (args.contains("fog_anisotropy")) {
+                e.fog_anisotropy = ranged(args, "fog_anisotropy", e.fog_anisotropy, -0.95f, 0.95f);
                 changed = true;
             }
             if (args.contains("exposure")) {

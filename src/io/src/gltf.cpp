@@ -748,17 +748,28 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         const int occlusion_texture = pictured && m.occlusion_map ? image_texture_for(m.occlusion_map, clamp) : -1;
         const int emissive_texture = pictured && m.emission_map && m.emits() ? image_texture_for(m.emission_map, clamp) : -1;
         const glm::vec3 tint = pictured && m.image ? m.image_tint : glm::vec3(1.0f);
-        char material_key[640];
+        // glTF has no volumes: one shows as a see-through stand-in, as in the viewer, and its settings
+        // go in the material's extras for Shapeword (and Blender's custom properties).
+        float volume_alpha = 1.0f;
+        if (m.volume_only()) {
+            const glm::vec3 s = mesh.bounds().size() * glm::abs(scale);
+            const float faces = s.x * s.y + s.y * s.z + s.z * s.x;
+            const float depth = faces > 0.0f ? 2.0f * s.x * s.y * s.z / faces : 0.0f;
+            volume_alpha = 1.0f - std::exp(-m.volume_density * (1.0f - 0.9f * m.volume_noise) * depth);
+        }
+        char material_key[720];
         std::snprintf(material_key, sizeof material_key,
-                      "%.9g %.9g %.9g %.9g %.9g %d %d %.9g %.9g %.9g %.9g %.9g %.9g %d %d %d %d %.9g %.9g %.9g %.9g %.9g %d %.9g %.9g",
+                      "%.9g %.9g %.9g %.9g %.9g %d %d %.9g %.9g %.9g %.9g %.9g %.9g %d %d %d %d %.9g %.9g %.9g %.9g %.9g %d %.9g %.9g "
+                      "%.9g %.9g %.9g %.9g %.9g",
                       m.base_color.r, m.base_color.g, m.base_color.b, m.roughness, m.metallic, geo->second.closed ? 0 : 1,
                       texture, m.emits() ? m.emission.r : 0.0f, m.emits() ? m.emission.g : 0.0f, m.emits() ? m.emission.b : 0.0f,
                       m.emits() ? m.emission_strength : 0.0f, m.transmission, m.ior, normal_texture, metal_rough_texture,
                       occlusion_texture, emissive_texture, m.normal_strength, m.occlusion_strength, tint.r, tint.g, tint.b,
-                      static_cast<int>(m.alpha_mode), m.alpha_cutoff, m.alpha_mode == AlphaMode::Opaque ? 1.0f : m.opacity);
+                      static_cast<int>(m.alpha_mode), m.alpha_cutoff, m.alpha_mode == AlphaMode::Opaque ? 1.0f : m.opacity,
+                      m.volume_density, m.volume_anisotropy, m.volume_noise, m.volume_noise_size, volume_alpha);
         auto mat = material_index.find(material_key);
         if (mat == material_index.end()) {
-            const float opacity = m.alpha_mode == AlphaMode::Opaque ? 1.0f : std::clamp(m.opacity, 0.0f, 1.0f);
+            const float opacity = m.volume_only() ? volume_alpha : m.alpha_mode == AlphaMode::Opaque ? 1.0f : std::clamp(m.opacity, 0.0f, 1.0f);
             json pbr = {{"baseColorFactor", json::array({m.base_color.r, m.base_color.g, m.base_color.b, opacity})},
                         {"metallicFactor", m.metallic},
                         {"roughnessFactor", m.roughness}};
@@ -778,6 +789,11 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                 if (m.alpha_cutoff != 0.5f) material["alphaCutoff"] = m.alpha_cutoff;
             } else if (m.alpha_mode == AlphaMode::Blend) {
                 material["alphaMode"] = "BLEND";
+            }
+            if (m.is_volume()) {
+                if (m.volume_only()) material["alphaMode"] = "BLEND";
+                material["extras"] = {{"shapeword_volume", {{"density", m.volume_density}, {"anisotropy", m.volume_anisotropy},
+                                                             {"noise", m.volume_noise}, {"noise_size", m.volume_noise_size}}}};
             }
             if (normal_texture >= 0) {
                 material["normalTexture"] = {{"index", normal_texture}};

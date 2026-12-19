@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.24.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.25.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -141,6 +141,10 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
+| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
+| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
+| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
 
 ## set_transform
 
@@ -157,7 +161,7 @@ Set an object's location, rotation and/or scale. Values are absolute, not relati
 
 ## set_material
 
-Set the surface of one or more objects: base color, roughness, metallic, a pattern (wood, marble, bricks, tiles, checker, stripes, noise), a glow (emission) and/or glass (transmission, ior). Arguments you leave out keep their current value. Typical values: polished metal roughness 0.2 metallic 1; brushed metal 0.4 / 1; glossy plastic or paint 0.25 / 0; wood 0.6 / 0; rubber or fabric 0.9 / 0; clear glass transmission 1 roughness 0.02 ior 1.5; water transmission 1 ior 1.33; a light panel emission '#FFF4E0' emission_strength 10.
+Set the surface of one or more objects: base color, roughness, metallic, a pattern (wood, marble, bricks, tiles, checker, stripes, noise), a glow (emission) and/or glass (transmission, ior). Arguments you leave out keep their current value. Typical values: polished metal roughness 0.2 metallic 1; brushed metal 0.4 / 1; glossy plastic or paint 0.25 / 0; wood 0.6 / 0; rubber or fabric 0.9 / 0; clear glass transmission 1 roughness 0.02 ior 1.5; water transmission 1 ior 1.33; a light panel emission '#FFF4E0' emission_strength 10. volume_density turns an object into smoke, a cloud, mist or fire (a ball with volume_noise 1 is a cloud), or with transmission into glass filled with a tinted liquid.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -191,6 +195,10 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
+| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
+| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
+| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
 
 ## rename_object
 
@@ -296,6 +304,10 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
+| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
+| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
+| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
 
 ## create_lathe
 
@@ -338,6 +350,10 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
+| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
+| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
+| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
 
 ## create_tube
 
@@ -384,6 +400,10 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
+| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
+| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
+| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
 
 ## create_text
 
@@ -432,6 +452,10 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | `text` | string | yes | The text; \n starts a new line. |
 | `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
 | `vertical_align` | `baseline`, `bottom`, `center`, `top` |  | Where y = 0 is: the first line's baseline (default) or the text's bottom, center or top. |
+| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
+| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
+| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
+| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
 
 ## list_fonts
 
@@ -814,7 +838,9 @@ Set the scene-wide lighting: what surrounds the scene (sky), the sun (direction,
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `exposure` | number |  | Brightness of the picture in stops, like a camera's exposure, for renders and the viewer: -1 halves it, +1 doubles it, -10 to 10. Default 0. The quickest fix when a picture comes out too bright or too dark. |
 | `fog` | number |  | Haze filling the space around the scene (the box around all objects and lamps), in render_image: light from lamps, spots and the sun through windows shows as beams, and far things fade. How much it scatters per meter: 0 (default) none, 0.02-0.1 light haze, 0.2-0.5 thick fog, up to 10. Needs more samples (256+) to look smooth. The viewer shows a simple haze. |
+| `fog_anisotropy` | number |  | Which way the fog scatters light, -0.95 to 0.95. 0 (default) evenly; 0.3-0.8 mostly forward, so beams and the air around the sun and lamps glow bright when looking toward them, as in real haze. |
 | `fog_color` | string |  | sRGB hex color of the fog: white (default) scatters all light alike; a color tints it (smoke, dust). |
+| `fog_height` | number |  | Ground fog: the fog thins with height, to about a third every this many meters above the ground (z = 0), so it lies in valleys and low over water while the sky above stays clear. 0 (default) the same everywhere. |
 | `image` | string |  | sky "image": the panorama file, .hdr (best: real light levels), .png or .jpg, twice as wide as tall. Relative paths are in the working folder. Giving it chooses sky "image". |
 | `shadows` | boolean |  | Whether the sun casts shadows. Default true. |
 | `show_sky` | boolean |  | Show the sky behind the scene instead of the background color. Default: true for sky and image, false for studio. |

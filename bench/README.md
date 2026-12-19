@@ -46,9 +46,11 @@ python bench/render.py build/release/app/shapeword.exe build/release/tests/shape
 ```
 
 The scenes in `scenes/` (a glass bottle in a studio, a closed room lit by a lamp and a window, a
-field of rocks with a chrome ball) are built in Shapeword through MCP, saved, and exported as `.glb`
-for Blender. `blender_render.py` matches the lights, the studio surroundings and the camera for Cycles
-(CPU). Then each engine renders:
+field of rocks with a chrome ball, and `volumes`: ground fog with a spot light's beam, a block of
+smoke, a glowing ball of gas and a glass of tinted water) are built in Shapeword through MCP, saved,
+and exported as `.glb` for Blender. `blender_render.py` matches the lights, the studio surroundings
+and the camera for Cycles (CPU); for `volumes` it builds the fog (with its height falloff as nodes) and
+a Principled Volume in each volume object. `--scenes volumes` renders one scene. Then each engine renders:
 
 - **fixed**: exactly N samples per pixel, no adaptive sampling and no denoiser, so the path tracers
   are compared on their own. Noise is the RMS difference (8-bit sRGB) from that engine's own

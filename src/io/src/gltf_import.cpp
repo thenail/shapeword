@@ -483,6 +483,20 @@ private:
             const json ior = extensions.value("KHR_materials_ior", json::object());
             if (ior.is_object()) m.ior = std::clamp(number(ior.value("ior", json(1.5)), 1.5f), 1.0f, 3.0f);
         }
+        // A Shapeword volume, written as a see-through stand-in: the volume again.
+        if (const json extras = mat.value("extras", json::object()); extras.is_object() && extras.contains("shapeword_volume")) {
+            const json v = extras.at("shapeword_volume");
+            if (v.is_object()) {
+                m.volume_density = std::clamp(number(v.value("density", json(0.0)), 0.0f), 0.0f, 1000.0f);
+                m.volume_anisotropy = std::clamp(number(v.value("anisotropy", json(0.0)), 0.0f), -0.95f, 0.95f);
+                m.volume_noise = std::clamp(number(v.value("noise", json(0.0)), 0.0f), 0.0f, 1.0f);
+                m.volume_noise_size = std::clamp(number(v.value("noise_size", json(1.0)), 1.0f), 0.01f, 1000.0f);
+                if (m.volume_only()) {
+                    m.alpha_mode = AlphaMode::Opaque;
+                    m.opacity = 1.0f;
+                }
+            }
+        }
         return m;
     }
 

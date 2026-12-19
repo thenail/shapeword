@@ -13,6 +13,7 @@
 
 #include "args.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
 #include "shapeword/ops/scene_check.hpp"
 
@@ -349,7 +350,9 @@ void register_scene_commands(CommandProcessor& processor) {
             "Arguments you leave out keep their current value. Typical values: polished metal roughness 0.2 "
             "metallic 1; brushed metal 0.4 / 1; glossy plastic or paint 0.25 / 0; wood 0.6 / 0; rubber or "
             "fabric 0.9 / 0; clear glass transmission 1 roughness 0.02 ior 1.5; water transmission 1 ior 1.33; "
-            "a light panel emission '#FFF4E0' emission_strength 10.";
+            "a light panel emission '#FFF4E0' emission_strength 10. volume_density turns an object into smoke, a "
+            "cloud, mist or fire (a ball with volume_noise 1 is a cloud), or with transmission into glass filled with a "
+            "tinted liquid.";
         c.input_schema = schema((std::string(R"({
             "type": "object",
             "properties": {
@@ -364,6 +367,7 @@ void register_scene_commands(CommandProcessor& processor) {
         c.run = [](Scene& scene, const json& args) {
             const std::vector<std::string> names = required_names(args, "names");
             json updated = json::array();
+            json warnings = json::array();
             for (const std::string& name : names) {
                 Object& object = require_object(scene, name);
                 if (object.type != ObjectType::Mesh) {
@@ -373,9 +377,15 @@ void register_scene_commands(CommandProcessor& processor) {
                 if (!apply_material_args(object.material, args)) {
                     throw std::invalid_argument("give at least one of 'material', 'color', 'roughness', 'metallic', 'emission', 'transmission' or the pattern settings");
                 }
+                if (object.material.is_volume() && object.shown_mesh() && !ops::is_closed(*object.shown_mesh())) {
+                    warnings.push_back("'" + name + "' is open (like a plane), so it has no inside to fill: give a volume a closed "
+                                       "shape such as a cube or a ball");
+                }
                 updated.push_back(describe(scene, object));
             }
-            return CommandResult::success({{"updated", updated}});
+            json result = {{"updated", updated}};
+            if (!warnings.empty()) result["warnings"] = warnings;
+            return CommandResult::success(result);
         };
         processor.add(std::move(c));
     }

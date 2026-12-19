@@ -1,0 +1,211 @@
+{
+ "about": "Volumes: fog that thins with height and scatters forward, a spot light's beam through it, a block of smoke, a glowing ball of gas and a glass of tinted liquid, under a low sun.",
+ "width": 640,
+ "height": 480,
+ "commands": [
+  [
+   "set_environment",
+   {
+    "sky": "studio",
+    "ambient": 0.3,
+    "sun_strength": 1.5,
+    "sun_direction": [
+     -0.5,
+     -0.7,
+     0.55
+    ],
+    "fog": 0.12,
+    "fog_height": 2.5,
+    "fog_anisotropy": 0.4
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "plane",
+    "name": "Ground",
+    "size": 12,
+    "color": "#8a8a80",
+    "roughness": 0.8
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "box",
+    "name": "Wall",
+    "dimensions": [
+     12,
+     0.2,
+     5
+    ],
+    "location": [
+     0,
+     3,
+     2.5
+    ],
+    "color": "#b0a898",
+    "roughness": 0.9
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "cube",
+    "name": "Smoke",
+    "size": 1.4,
+    "location": [
+     -2.4,
+     0,
+     0.7
+    ],
+    "color": "#d0d0d0"
+   }
+  ],
+  [
+   "set_material",
+   {
+    "names": [
+     "Smoke"
+    ],
+    "volume_density": 1.5,
+    "volume_anisotropy": 0.3
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "uv_sphere",
+    "name": "Glow",
+    "radius": 0.6,
+    "location": [
+     0,
+     -0.3,
+     0.6
+    ],
+    "color": "#303030",
+    "emission": "#ff8030",
+    "emission_strength": 2.5
+   }
+  ],
+  [
+   "set_material",
+   {
+    "names": [
+     "Glow"
+    ],
+    "volume_density": 3
+   }
+  ],
+  [
+   "create_primitive",
+   {
+    "shape": "cylinder",
+    "name": "Glass",
+    "radius": 0.55,
+    "depth": 1.3,
+    "location": [
+     2.3,
+     0,
+     0.65
+    ],
+    "color": "#4fb0d0",
+    "transmission": 1,
+    "ior": 1.33,
+    "roughness": 0.02
+   }
+  ],
+  [
+   "set_material",
+   {
+    "names": [
+     "Glass"
+    ],
+    "volume_density": 1.5
+   }
+  ],
+  [
+   "create_light",
+   {
+    "name": "Spot",
+    "type": "spot",
+    "location": [
+     1.2,
+     1.5,
+     4.2
+    ],
+    "look_at": [
+     0.3,
+     0,
+     0
+    ],
+    "power": 1500,
+    "spot_size": 35
+   }
+  ],
+  [
+   "create_camera",
+   {
+    "name": "Camera",
+    "location": [
+     0,
+     -7.5,
+     2.2
+    ],
+    "look_at": [
+     0,
+     0,
+     1.1
+    ],
+    "lens": 35,
+    "active": true
+   }
+  ]
+ ],
+ "blender": {
+  "ambient": 0.3,
+  "sun_strength": 1.5,
+  "lights": {
+   "Spot": 1500
+  },
+  "lens": 35,
+  "fog": 0.12,
+  "fog_height": 2.5,
+  "fog_anisotropy": 0.4,
+  "volume_bounces": 6,
+  "volumes": {
+   "Smoke": {
+    "density": 1.5,
+    "color": [
+     0.6308,
+     0.6308,
+     0.6308
+    ],
+    "anisotropy": 0.3
+   },
+   "Glow": {
+    "density": 3,
+    "color": [
+     0.0296,
+     0.0296,
+     0.0296
+    ],
+    "emission": [
+     1.0,
+     0.2159,
+     0.0296
+    ],
+    "strength": 2.5
+   },
+   "Glass": {
+    "density": 1.5,
+    "color": [
+     0.0782,
+     0.4342,
+     0.6308
+    ],
+    "glass": true
+   }
+  }
+ }
+}

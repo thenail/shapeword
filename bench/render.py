@@ -1,7 +1,7 @@
 """Render benchmarks: Shapeword's path tracer against Blender Cycles (CPU) on the same scenes.
 
   python bench/render.py path/to/shapeword.exe path/to/shapeword_bench.exe path/to/blender.exe
-         [--scenes bottle,room,rocks] [--samples 64,256] [--reference 1024] [--out results.json]
+         [--scenes bottle,room,rocks (or volumes)] [--samples 64,256] [--reference 1024] [--out results.json]
 
 Each scene in bench/scenes is built in Shapeword through MCP, saved, and exported as .glb for Blender
 (bench/blender_render.py matches lights, the studio surroundings and the camera). Then, for each engine:

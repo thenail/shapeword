@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.24.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.25.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -92,10 +92,10 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) |
 | `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
 | `raycast` / `measure` | What lies along a line (object, point, normal, distance); gaps and distances between two objects |
-| `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, or `subsurface` scattering |
+| `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, `subsurface` scattering, or a volume inside the object (`volume_density`, `volume_anisotropy`, `volume_noise`, `volume_noise_size`): smoke, clouds, glowing gas, tinted liquid in glass |
 | `create_light` / `set_light` | Point, spot and area (rectangle `size` x `size_y`) lights, power in watts as in Blender, aimed with `look_at` |
 | `create_camera` / `set_camera` | Cameras with lens in mm and depth of field (`fstop`, `focus_on` an object or `focus_distance`); the active one is used by `capture_view` view `camera` |
-| `set_environment` | What surrounds the scene (`sky`: studio, a daylight sky that follows the sun, or an HDRI `image`), sun direction, color and strength, ambient strength, background or visible sky, shadows on or off, `fog` density and color |
+| `set_environment` | What surrounds the scene (`sky`: studio, a daylight sky that follows the sun, or an HDRI `image`), sun direction, color and strength, ambient strength, background or visible sky, shadows on or off, `fog` density and color, `fog_height` (ground fog that thins upward) and `fog_anisotropy` |
 | `set_keyframe` / `delete_keyframes` | Animates location, rotation and scale over time (smooth, linear or step) |
 | `follow_path` | Sends an object or camera along a curve through points, facing the way it goes |
 | `track_object` | Keeps objects facing another one wherever either moves (a camera on a moving car) |
@@ -516,8 +516,25 @@ import reads them back.
   no area lights, so export writes a half-space spot light with the panel's size in the node's `extras`.
 - **Fog** (`set_environment` `fog` density per meter, `fog_color`) fills the box around the scene and
   its lights: far things fade, and lamps light the air around them, so beams and glows show. Lamp light
-  in the fog is sampled along each ray where it is brightest, which keeps beams smooth. The viewer shows
-  a matching haze.
+  in the fog is sampled along each ray where it is brightest, which keeps beams smooth. `fog_height`
+  makes ground fog: the density falls by e every that many meters above z = 0 (in Blender a node setup
+  on the world volume's density), computed exactly rather than stepped. `fog_anisotropy` 0.3-0.8
+  scatters light mostly forward, so the air glows around a low sun or a lamp seen through it. The
+  viewer shows a matching haze, thinning with height too.
+- **Volumes** (`set_material` `volume_density` per meter) fill an object with a medium instead of a
+  surface, as a Principled Volume in Blender: smoke and mist, a cloud, fire, dust. `color` is the share of
+  light it scatters (white cloud, black soot), `emission` makes it glow (fire, glowing gas: a glowing
+  volume gives off emission times its depth, saturating where it is thick), `volume_anisotropy` aims
+  the scattering (Henyey-Greenstein, as Cycles). With `transmission` the object stays glass and is
+  filled with the volume: water, juice, a tinted liquid. `volume_noise` 0-1 breaks the volume into
+  puffs (3D noise of `volume_noise_size` meters) that thin toward its sides, so a ball or box becomes a
+  cloud or a plume of smoke. The object must be closed (set_material warns if not). Even volumes are
+  sampled exactly; noisy ones by delta tracking, and their shadows by ratio tracking, both unbiased.
+  Volumes cast shadows and are lit by the sun, lamps and the sky; they are not themselves sampled as
+  lights, so a fire lighting a room takes more samples. The viewer draws a volume as a soft see-through
+  shape of its average density, without the puffs, and does not show the medium inside glass. glTF
+  exports a volume as a see-through stand-in (`BLEND` at the viewer's opacity) with the settings in the
+  material's `extras.shapeword_volume`, which Shapeword reads back.
 - **Subsurface scattering** (`subsurface` 0-1, `subsurface_radius` in meters) lets light into a material,
   where it wanders before coming out elsewhere: candles glow where a lamp is behind them, jade and soap
   look soft, thin parts light up. It is a random walk with Blender's own color mapping (a thick block
@@ -671,7 +688,7 @@ of those is made again when its object moves.
 (through bpy, timing the evaluated result); see [bench/README.md](../bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.24 | Blender 5.2 |
+| Work | Shapeword 1.25 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.24 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -696,12 +713,15 @@ to five runs on one desktop CPU:
 | Render that scene at 640x480, 64 samples (Cycles CPU) | 6.3 s | 17 s |
 | Import a tree of 4,000 leaf cards cut out of a PNG (glTF) | 0.22 s | 8.1 s |
 | Render that tree at 640x480, 64 samples (Cycles CPU) | 5.6 s | 10.3 s |
+| Render ground fog, a spot light's beam, smoke, glowing gas and water in glass at 640x480, 64 samples (Cycles CPU) | 7.5 s | 23 s |
 
 The bevel of the holes is the one clear loss, though 1.17 halved its rounds (54k triangles against
 Blender's 27k, from 105k) and made it faster; both bevel times were measured together on a busier
 machine than the rest of the table. Things Blender has no single step for: scattering 5,000 stones
 0.5 s, the full scene check over them 0.1 s, a `capture_view` of them 0.25 s, and a small edit in that
-scene about 3 ms per command.
+scene about 3 ms per command. In the volumes scene Shapeword's picture is also less grainy at the same
+samples: for the same noise it is 4.4 times faster than Cycles at 64 samples and 9.9 times at 256, and
+the two engines' 512-sample references differ by 2.2/255 on average.
 
 ## Source layout
 

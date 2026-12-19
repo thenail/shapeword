@@ -115,6 +115,17 @@ struct Material {
     // milk, fruit): 0 none, 1 fully. subsurface_radius is how far it travels, in meters.
     float subsurface = 0.0f;
     float subsurface_radius = 0.05f;
+    // A volume: the object's inside scatters light (smoke, a cloud, murky water, fire) instead of it
+    // having a surface; with transmission it is glass filled with it. volume_density is how much
+    // per meter (0 none), base_color the share of the light it scatters (the rest it absorbs), and
+    // emission (per meter) makes it glow.
+    float volume_density = 0.0f;
+    float volume_anisotropy = 0.0f;  // -0.95..0.95: scatters back, evenly (0) or forward, toward the light
+    float volume_noise = 0.0f;       // 0..1: how much a 3D noise breaks it into puffs (clouds, smoke)
+    float volume_noise_size = 1.0f;  // meters across a puff
+    bool is_volume() const { return volume_density > 0.0f; }
+    // Only the inside shows: the surface is not drawn (glass filled with a volume keeps it).
+    bool volume_only() const { return is_volume() && transmission <= 0.0f; }
 
     bool emits() const { return emission_strength > 0.0f && (emission.r > 0.0f || emission.g > 0.0f || emission.b > 0.0f); }
 };
@@ -199,6 +210,8 @@ struct Environment {
     // it scatters per meter (0 none, 0.05 light haze, 0.5 thick fog), and its color.
     float fog = 0.0f;
     glm::vec3 fog_color{1.0f};                      // linear RGB
+    float fog_height = 0.0f;      // meters: the fog thins to a third (1/e) every this much above z = 0; 0 even
+    float fog_anisotropy = 0.0f;  // -0.95..0.95: scatters back, evenly (0) or forward (bright toward the light)
     // How the light is shown: exposure in stops (each +1 doubles the brightness, like a camera) and
     // the view transform from light to screen colors.
     float exposure = 0.0f;

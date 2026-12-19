@@ -113,10 +113,45 @@ if cfg.get("fog"):  # Shapeword's fog: a scattering volume filling the box aroun
     vs = fnt.nodes.new("ShaderNodeVolumeScatter")
     vs.inputs["Density"].default_value = cfg["fog"]
     vs.inputs["Color"].default_value = (*cfg.get("fog_color", [1, 1, 1]), 1)
+    if "Anisotropy" in vs.inputs:
+        vs.inputs["Anisotropy"].default_value = cfg.get("fog_anisotropy", 0.0)
+    if cfg.get("fog_height"):  # thinning with height: fog * exp(-max(z, 0) / height)
+        geo = fnt.nodes.new("ShaderNodeNewGeometry")
+        sz = fnt.nodes.new("ShaderNodeSeparateXYZ")
+        above = fnt.nodes.new("ShaderNodeMath"); above.operation = "MAXIMUM"; above.inputs[1].default_value = 0.0
+        scale = fnt.nodes.new("ShaderNodeMath"); scale.operation = "MULTIPLY"; scale.inputs[1].default_value = -1.0 / cfg["fog_height"]
+        ex = fnt.nodes.new("ShaderNodeMath"); ex.operation = "EXPONENT"
+        times = fnt.nodes.new("ShaderNodeMath"); times.operation = "MULTIPLY"; times.inputs[1].default_value = cfg["fog"]
+        fnt.links.new(geo.outputs["Position"], sz.inputs[0])
+        fnt.links.new(sz.outputs["Z"], above.inputs[0])
+        fnt.links.new(above.outputs[0], scale.inputs[0])
+        fnt.links.new(scale.outputs[0], ex.inputs[0])
+        fnt.links.new(ex.outputs[0], times.inputs[0])
+        fnt.links.new(times.outputs[0], vs.inputs["Density"])
     fo = fnt.nodes.new("ShaderNodeOutputMaterial")
     fnt.links.new(vs.outputs[0], fo.inputs["Volume"])
     box.data.materials.append(fm)
     scene.cycles.volume_bounces = cfg.get("volume_bounces", 0)
+
+for obj in scene.objects:  # volumes: glTF has none, so the cfg names the objects
+    vol = cfg.get("volumes", {}).get(obj.name.split(".")[0])
+    if vol and obj.type == "MESH":
+        for slot in obj.material_slots:
+            mnt = slot.material.node_tree
+            pv = mnt.nodes.new("ShaderNodeVolumePrincipled")
+            pv.inputs["Density"].default_value = vol["density"]
+            pv.inputs["Color"].default_value = (*vol.get("color", [1, 1, 1]), 1)
+            pv.inputs["Anisotropy"].default_value = vol.get("anisotropy", 0.0)
+            if vol.get("emission"):
+                pv.inputs["Emission Color"].default_value = (*vol["emission"], 1)
+                pv.inputs["Emission Strength"].default_value = vol.get("strength", 1.0)
+            mo = next(nd for nd in mnt.nodes if nd.type == "OUTPUT_MATERIAL")
+            if not vol.get("glass"):  # only the inside shows
+                for link in list(mo.inputs["Surface"].links):
+                    mnt.links.remove(link)
+            mnt.links.new(pv.outputs[0], mo.inputs["Volume"])
+    if cfg.get("volumes"):
+        scene.cycles.volume_bounces = cfg.get("volume_bounces", 0)
 
 for obj in scene.objects:  # subsurface: glTF has none, so the cfg names the objects
     sss = cfg.get("subsurface", {}).get(obj.name.split(".")[0])

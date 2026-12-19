@@ -25,6 +25,7 @@
 
 #include "denoise.hpp"
 #include "shapeword/ops/bvh.hpp"
+#include "shapeword/ops/deform.hpp"
 #include "shapeword/ops/pattern.hpp"
 #include "shapeword/ops/tangents.hpp"
 #include "shapeword/core/display.hpp"
@@ -319,6 +320,24 @@ struct AreaLamp {
     glm::vec3 radiance;        // in this renderer's units
 };
 
+// The inside of a volume object (smoke, a cloud, murky water), prepared for tracing.
+struct VolumeObject {
+    glm::mat4 to_sized{1.0f};            // world -> the object's sized frame (meters along its own axes)
+    glm::vec3 center{0.0f}, half{1.0f};  // of its sized bounds: with noise it thins toward the sides
+    float density = 0.0f;                // per meter, at its thickest
+    glm::vec3 albedo{1.0f};              // the share of the light it scatters
+    float g = 0.0f;                      // Henyey-Greenstein anisotropy
+    float noise = 0.0f, noise_size = 1.0f;
+    glm::vec3 emission{0.0f};            // radiance added per meter, at full density
+    bool flipped = false;                // a mirroring placement turns its triangles inside out
+};
+
+// A stretch of a ray inside one medium: the fog (-1) or a volume (its index).
+struct Span {
+    float t0, t1;
+    int medium;
+};
+
 struct Surface {
     glm::vec3 position;
     glm::vec3 geometric_normal;  // facing the incoming ray
@@ -332,14 +351,20 @@ struct Surface {
     glm::vec3 emission;
     std::uint32_t instance;  // the object, as an index into the tracer's objects
     std::uint32_t triangle;  // in its mesh
-    bool medium = false;     // a point in the fog, which scatters light evenly in all directions
+    bool medium = false;     // a point in the fog or a volume, which scatters light by its phase function
+    float phase_g = 0.0f;    // there: the Henyey-Greenstein anisotropy (0 even, > 0 forward)
     float subsurface = 0.0f;         // share of the diffuse light that walks inside first
     float subsurface_radius = 0.05f;
     float diffuse_scale = 1.0f;      // 0: only the glossy layer on top (the rest goes inside)
     bool lambert = false;            // a plain matte surface of albedo 1: where walked light comes out
 };
 
-constexpr float kIsotropic = 1.0f / (4.0f * kPi);  // the fog's phase function and its pdf
+// The Henyey-Greenstein phase function (also its pdf), per steradian: light turned by an angle whose
+// cosine is `cos_theta` (1: straight on). g = 0 scatters evenly, g > 0 mostly forward.
+inline float henyey_greenstein(float cos_theta, float g) {
+    const float d = 1.0f + g * g - 2.0f * g * cos_theta;
+    return (1.0f - g * g) / (4.0f * kPi * d * std::sqrt(std::max(d, 1e-12f)));
+}
 
 // Light arriving from `wi` counts at this point: in front of a surface, anywhere in fog.
 inline bool faces(const Surface& s, const glm::vec3& wi) {
@@ -380,7 +405,7 @@ public:
                 moving = slice_world[j][i] != world[i] || !same_mesh(then.shown_mesh(), mesh) || !then.visible;
             }
             if (!moving) {
-                add_surface(o, world[i], ops::kEverySlice, instances);
+                add_object(o, world[i], ops::kEverySlice, instances);
                 continue;
             }
             ++moving_;
@@ -388,7 +413,7 @@ public:
                 const Object& then = slices[j].objects()[i];
                 const std::shared_ptr<const Mesh>& shape = then.shown_mesh();
                 if (!then.visible || !shape || shape->indices.size() < 3) continue;
-                add_surface(then, slice_world[j][i], static_cast<std::uint32_t>(j), instances);
+                add_object(then, slice_world[j][i], static_cast<std::uint32_t>(j), instances);
             }
         }
         build(scene, settings, std::move(instances), std::max<std::size_t>(slices.size(), 1));
@@ -397,6 +422,35 @@ public:
     std::size_t moving() const { return moving_; }
 
 private:
+    // A volume's inside goes with the media; its surface is drawn only when it is glass.
+    void add_object(const Object& o, const glm::mat4& placement, std::uint32_t slice, std::vector<ops::Instance>& instances) {
+        if (o.material.is_volume()) add_volume(o, placement, slice);
+        if (!o.material.volume_only()) add_surface(o, placement, slice, instances);
+    }
+
+    void add_volume(const Object& o, const glm::mat4& placement, std::uint32_t slice) {
+        const glm::mat3 linear(placement);
+        if (!(std::abs(glm::determinant(linear)) > 1e-12f)) return;  // flat: holds nothing
+        const std::shared_ptr<const Mesh>& mesh = o.shown_mesh();
+        const Material& m = o.material;
+        VolumeObject v;
+        glm::mat4 sized(1.0f);
+        for (int k = 0; k < 3; ++k) sized[k][k] = o.transform.scale[k];
+        v.to_sized = sized * glm::inverse(placement);
+        const Bounds b = mesh->bounds();
+        v.center = b.center() * o.transform.scale;
+        v.half = glm::max(0.5f * b.size() * glm::abs(o.transform.scale), glm::vec3(1e-6f));
+        v.density = m.volume_density;
+        v.albedo = glm::clamp(m.base_color, 0.0f, 1.0f);
+        v.g = std::clamp(m.volume_anisotropy, -0.95f, 0.95f);
+        v.noise = std::clamp(m.volume_noise, 0.0f, 1.0f);
+        v.noise_size = std::max(m.volume_noise_size, 0.01f);
+        if (m.emits()) v.emission = m.emission * m.emission_strength;
+        v.flipped = glm::determinant(linear) < 0.0f;
+        volumes_.push_back(v);
+        volume_instances_.push_back({mesh, placement, slice});
+    }
+
     void add_surface(const Object& o, const glm::mat4& placement, std::uint32_t slice, std::vector<ops::Instance>& instances) {
         const std::shared_ptr<const Mesh>& mesh = o.shown_mesh();
         {
@@ -481,8 +535,12 @@ private:
                 fog_albedo_ = glm::clamp(environment_.fog_color, 0.0f, 1.0f);
                 fog_min_ = box.min;
                 fog_max_ = box.max;
+                fog_height_ = std::max(environment_.fog_height, 0.0f);
+                fog_g_ = std::clamp(environment_.fog_anisotropy, -0.95f, 0.95f);
             }
         }
+        if (!volume_instances_.empty()) volume_bvh_ = std::make_unique<ops::InstancedBvh>(std::move(volume_instances_));
+        has_media_ = fog_ > 0.0f || volume_bvh_ != nullptr;
 
         // Glowing triangles are lights too: pick one in proportion to the light it gives off.
         emitter_first_.assign(objects_.size(), -1);
@@ -563,16 +621,24 @@ public:
             ops::InstanceHit hit;
             const FilterContext context{this, nullptr, ray_seed(ray.origin, ray.direction), camera_ray ? blend_chance : -1.0f};
             bool found = bvh_->intersect(ray, hit, t_slice, filter(context));
-            // Fog: the ray may scatter on its way, at a distance that grows rarer the thicker it is.
+            // Fog and volumes: the ray may scatter on its way, at a distance that grows rarer the
+            // thinner they are. Each medium picks where it would scatter; the nearest one does.
             float scatter_at = -1.0f;
-            if (fog_ > 0.0f) {
-                float t0 = 0.0f, t1 = 0.0f;
-                if (fog_span(ray.origin, ray.direction, found ? hit.t : kInfinity, t0, t1)) {
-                    // Lamps light the fog along the whole stretch: sampled where it passes them.
-                    radiance += limit(throughput * fog_lamp_light(ray, t0, t1, random), diffuse_seen);
-                    const float t = t0 - std::log(1.0f - random.uniform()) / fog_;
-                    if (t < t1) {
-                        scatter_at = t;
+            int scatter_medium = -1;
+            if (has_media_) {
+                thread_local std::vector<Span> spans;
+                media_spans(ray.origin, ray.direction, found ? hit.t : kInfinity, spans);
+                if (!spans.empty()) {
+                    // Lamps light the media along the whole stretch: sampled where it passes them.
+                    radiance += limit(throughput * media_lamp_light(ray, spans, random), diffuse_seen);
+                    for (const Span& span : spans) {
+                        const float t = span_sample(span, ray.origin, ray.direction, random);
+                        if (t >= 0.0f && (scatter_at < 0.0f || t < scatter_at)) {
+                            scatter_at = t;
+                            scatter_medium = span.medium;
+                        }
+                    }
+                    if (scatter_at >= 0.0f) {
                         // The denoiser still learns about the surface behind the fog, the same for
                         // every sample, so it can smooth the fog's grain.
                         if (!feature.set && found) {
@@ -627,17 +693,22 @@ public:
             }
             camera_ray = false;
             if (scatter_at >= 0.0f) {
-                // Scattered by the fog: light reaching this point, then on in a new direction.
+                // Scattered by the fog or a volume: light reaching this point, then on in a new
+                // direction. A glowing volume adds its light here: on average its glow along the ray.
                 Surface f{};
                 f.medium = true;
                 f.position = ray.origin + ray.direction * scatter_at;
+                f.phase_g = scatter_medium < 0 ? fog_g_ : volumes_[static_cast<std::size_t>(scatter_medium)].g;
                 distance += scatter_at;
-                throughput *= fog_albedo_;
+                if (scatter_medium >= 0) {
+                    const VolumeObject& v = volumes_[static_cast<std::size_t>(scatter_medium)];
+                    if (v.emission != glm::vec3(0.0f)) radiance += limit(throughput * v.emission / v.density, diffuse_seen);
+                }
+                throughput *= scatter_medium < 0 ? fog_albedo_ : volumes_[static_cast<std::size_t>(scatter_medium)].albedo;
+                if (throughput.r + throughput.g + throughput.b <= 0.0f) break;  // all absorbed (soot, ink)
                 radiance += limit(throughput * direct_light(f, -ray.direction, random, throughput, false), diffuse_seen);  // lamps: above
                 if (bounces++ >= max_bounces_) break;
-                const float z = 1.0f - 2.0f * random.uniform(), phi = 2.0f * kPi * random.uniform();
-                const float r = std::sqrt(std::max(0.0f, 1.0f - z * z));
-                const glm::vec3 wi(r * std::cos(phi), r * std::sin(phi), z);
+                const glm::vec3 wi = sample_phase(ray.direction, f.phase_g, random.uniform(), random.uniform());
                 only_through_glass = false;
                 specular_before = false;
                 lamps_visible = false;
@@ -646,7 +717,7 @@ public:
                 after_fog = true;  // lamps seen from fog were counted along the stretch
                 sampled_from = f.position;
                 glass_since_sampled = 0;
-                last_pdf = kIsotropic;
+                last_pdf = henyey_greenstein(glm::dot(wi, ray.direction), f.phase_g);
                 diffuse_seen = true;
                 if (bounces >= 3) {
                     const float survive = std::min(0.95f, std::max({throughput.r, throughput.g, throughput.b}));
@@ -916,9 +987,212 @@ private:
     // tinted and dimmed behind glass.
     glm::vec3 visibility(const glm::vec3& origin, const glm::vec3& direction, float distance) const {
         const glm::vec3 seen = surfaces_between(origin, direction, distance);
-        if (fog_ <= 0.0f || seen.r + seen.g + seen.b <= 0.0f) return seen;
-        float t0 = 0.0f, t1 = 0.0f;
-        return fog_span(origin, direction, distance, t0, t1) ? seen * std::exp(-fog_ * (t1 - t0)) : seen;
+        if (!has_media_ || seen.r + seen.g + seen.b <= 0.0f) return seen;
+        return seen * media_transmittance(origin, direction, distance);
+    }
+
+    // ---- fog and volumes ----
+
+    // A direction for light scattered in a medium, around `forward` (the way the ray was going).
+    static glm::vec3 sample_phase(const glm::vec3& forward, float g, float u1, float u2) {
+        float cos_t = 1.0f - 2.0f * u1;
+        if (std::abs(g) > 1e-3f) {
+            const float s = (1.0f - g * g) / (1.0f - g + 2.0f * g * u1);
+            cos_t = (1.0f + g * g - s * s) / (2.0f * g);
+        }
+        cos_t = std::clamp(cos_t, -1.0f, 1.0f);
+        const float sin_t = std::sqrt(std::max(0.0f, 1.0f - cos_t * cos_t)), phi = 2.0f * kPi * u2;
+        glm::vec3 t, b;
+        frame(forward, t, b);
+        return glm::normalize(t * (sin_t * std::cos(phi)) + b * (sin_t * std::sin(phi)) + forward * cos_t);
+    }
+
+    float fog_density_at(const glm::vec3& p) const {
+        return fog_height_ > 0.0f && p.z > 0.0f ? fog_ * std::exp(-p.z / fog_height_) : fog_;
+    }
+
+    // A volume's density at a point: even, or with noise broken into puffs that thin toward its sides.
+    float volume_density_at(const VolumeObject& v, const glm::vec3& p) const {
+        if (v.noise <= 0.0f) return v.density;
+        const glm::vec3 q = glm::vec3(v.to_sized * glm::vec4(p, 1.0f));
+        const float puff = glm::smoothstep(-0.12f, 0.32f, ops::fractal_noise(q / v.noise_size, 0x5eedu));
+        const float edge = glm::smoothstep(1.0f, 0.45f, glm::length((q - v.center) / v.half));
+        return v.density * glm::mix(1.0f, puff * edge, v.noise);
+    }
+
+    float density_at(int medium, const glm::vec3& p) const {
+        return medium < 0 ? fog_density_at(p) : volume_density_at(volumes_[static_cast<std::size_t>(medium)], p);
+    }
+
+    // Where a ray crosses a volume's surface, and whether it goes in there.
+    struct Crossing {
+        std::uint32_t volume;
+        float t;
+        bool entering;
+    };
+    struct CrossingContext {
+        const Tracer* tracer;
+        std::vector<Crossing>* crossings;
+        glm::vec3 origin, direction;
+    };
+    // Records each crossing and rejects it, so the traversal goes on to find them all at once.
+    static bool record_crossing(const void* context, std::uint32_t instance, std::uint32_t triangle, float u, float v) {
+        const auto& c = *static_cast<const CrossingContext*>(context);
+        if (c.crossings->size() >= 512) return false;
+        const std::array<glm::vec3, 3> p = c.tracer->volume_bvh_->corners(instance, triangle);
+        const glm::vec3 at = p[0] * (1.0f - u - v) + p[1] * u + p[2] * v;
+        const bool facing = glm::dot(glm::cross(p[1] - p[0], p[2] - p[0]), c.direction) < 0.0f;
+        c.crossings->push_back({instance, glm::dot(at - c.origin, c.direction), facing != c.tracer->volumes_[instance].flipped});
+        return false;
+    }
+
+    // The stretches of the ray from `origin` (0 to `limit`) inside the fog and inside each volume.
+    void media_spans(const glm::vec3& origin, const glm::vec3& direction, float limit, std::vector<Span>& spans) const {
+        spans.clear();
+        if (fog_ > 0.0f) {
+            float t0 = 0.0f, t1 = 0.0f;
+            if (fog_span(origin, direction, limit, t0, t1)) spans.push_back({t0, t1, -1});
+        }
+        if (!volume_bvh_) return;
+        // Every crossing along the whole ray: one that leaves a volume first means the ray starts inside.
+        thread_local std::vector<Crossing> crossings;
+        crossings.clear();
+        const CrossingContext context{this, &crossings, origin, direction};
+        const ops::InstanceFilter record{record_crossing, &context};
+        ops::InstanceHit hit;
+        (void)volume_bvh_->intersect({origin, direction, kInfinity}, hit, t_slice, &record);
+        if (crossings.empty()) return;
+        std::sort(crossings.begin(), crossings.end(), [](const Crossing& a, const Crossing& b) {
+            return a.volume != b.volume ? a.volume < b.volume : a.t < b.t;
+        });
+        const auto add = [&](std::uint32_t volume, float a, float b) {
+            a = std::max(a, 0.0f);
+            b = std::min(b, limit);
+            if (b > a) spans.push_back({a, b, static_cast<int>(volume)});
+        };
+        for (std::size_t i = 0; i < crossings.size();) {
+            const std::uint32_t volume = crossings[i].volume;
+            bool inside = !crossings[i].entering;
+            float start = 0.0f;
+            for (; i < crossings.size() && crossings[i].volume == volume; ++i) {
+                const Crossing& c = crossings[i];
+                if (c.entering && !inside) {
+                    inside = true;
+                    start = c.t;
+                } else if (!c.entering && inside) {
+                    add(volume, start, c.t);
+                    inside = false;
+                }
+            }
+            if (inside) add(volume, start, kInfinity);  // an open surface: to the end of the ray
+        }
+    }
+
+    // The fog's optical depth between a and b along the ray (exact, also when it thins with height).
+    double fog_depth(const glm::vec3& o, const glm::vec3& d, double a, double b) const {
+        if (fog_height_ <= 0.0f) return static_cast<double>(fog_) * (b - a);
+        const double h = fog_height_, oz = o.z, dz = d.z, f = fog_;
+        const auto part = [&](double s0, double s1) {
+            const double z0 = oz + dz * s0, z1 = oz + dz * s1;
+            if (z0 <= 0.0 && z1 <= 0.0) return f * (s1 - s0);
+            if (std::abs(dz) < 1e-7) return f * std::exp(-std::max(z0, 0.0) / h) * (s1 - s0);
+            return f * h / dz * (std::exp(-std::max(z0, 0.0) / h) - std::exp(-std::max(z1, 0.0) / h));
+        };
+        const double za = oz + dz * a, zb = oz + dz * b;
+        if ((za < 0.0) != (zb < 0.0) && std::abs(dz) > 0.0) {
+            const double ground = -oz / dz;
+            return part(a, ground) + part(ground, b);
+        }
+        return part(a, b);
+    }
+
+    // Where between a and b the fog scatters a ray that it will scatter after an optical depth of
+    // `tau`, or -1 when it does not there (the inverse of fog_depth).
+    float fog_sample(const glm::vec3& o, const glm::vec3& d, double a, double b, double tau) const {
+        if (fog_height_ <= 0.0f) {
+            const double t = a + tau / fog_;
+            return t < b ? static_cast<float>(t) : -1.0f;
+        }
+        const double h = fog_height_, oz = o.z, dz = d.z, f = fog_;
+        double pieces[3] = {a, b, b};
+        int count = 1;
+        const double za = oz + dz * a, zb = oz + dz * b;
+        if ((za < 0.0) != (zb < 0.0) && std::abs(dz) > 0.0) {
+            pieces[1] = -oz / dz;
+            count = 2;
+        }
+        for (int k = 0; k < count; ++k) {
+            const double s0 = pieces[k], s1 = pieces[k + 1];
+            const double z0 = oz + dz * s0, z1 = oz + dz * s1;
+            if ((z0 <= 0.0 && z1 <= 0.0) || std::abs(dz) < 1e-7) {
+                const double c = z0 <= 0.0 && z1 <= 0.0 ? f : f * std::exp(-std::max(z0, 0.0) / h);
+                if (c > 0.0 && s0 + tau / c < s1) return static_cast<float>(s0 + tau / c);
+                tau -= c * (s1 - s0);
+                continue;
+            }
+            // z > 0 here: depth(s) = f h / dz (e(s0) - e(s)) with e = exp(-z / h).
+            const double e = std::exp(-std::max(z0, 0.0) / h) - tau * dz / (f * h);
+            if (e > 0.0) {
+                const double t = (-h * std::log(e) - oz) / dz;
+                if (t < s1) return static_cast<float>(std::max(t, s0));
+            }
+            tau -= f * h / dz * (std::exp(-std::max(z0, 0.0) / h) - std::exp(-std::max(z1, 0.0) / h));
+        }
+        return -1.0f;
+    }
+
+    // Where in the span its medium first scatters the ray, or -1 when it lets it through.
+    float span_sample(const Span& s, const glm::vec3& o, const glm::vec3& d, Random& random) const {
+        const double tau = -std::log(1.0 - static_cast<double>(random.uniform()));
+        if (s.medium < 0) return fog_sample(o, d, s.t0, s.t1, tau);
+        const VolumeObject& v = volumes_[static_cast<std::size_t>(s.medium)];
+        if (v.noise <= 0.0f) {
+            const double t = s.t0 + tau / v.density;
+            return t < s.t1 ? static_cast<float>(t) : -1.0f;
+        }
+        // Delta tracking: steps as if it were at its thickest, each a real scatter by the density there.
+        double t = s.t0 + tau / v.density;
+        for (int step = 0; step < 4096 && t < s.t1; ++step) {
+            if (random.uniform() * v.density < volume_density_at(v, o + d * static_cast<float>(t))) return static_cast<float>(t);
+            t -= std::log(1.0 - static_cast<double>(random.uniform())) / v.density;
+        }
+        return -1.0f;
+    }
+
+    // How much light the span's medium lets through between a and b.
+    float span_transmittance(const Span& s, const glm::vec3& o, const glm::vec3& d, float a, float b, Random& random) const {
+        a = std::max(a, s.t0);
+        b = std::min(b, s.t1);
+        if (!(b > a)) return 1.0f;
+        if (s.medium < 0) return static_cast<float>(std::exp(-fog_depth(o, d, a, b)));
+        const VolumeObject& v = volumes_[static_cast<std::size_t>(s.medium)];
+        if (v.noise <= 0.0f || !std::isfinite(b)) return std::exp(-v.density * (b - a));
+        // Ratio tracking: the same steps, each letting through the share the density there leaves.
+        float through = 1.0f;
+        double t = a - std::log(1.0 - static_cast<double>(random.uniform())) / v.density;
+        for (int step = 0; step < 4096 && t < b; ++step) {
+            through *= 1.0f - volume_density_at(v, o + d * static_cast<float>(t)) / v.density;
+            if (through < 0.02f) {  // Russian roulette: stop dim estimates early, the same on average
+                if (random.uniform() < 0.5f) return 0.0f;
+                through *= 2.0f;
+            }
+            t -= std::log(1.0 - static_cast<double>(random.uniform())) / v.density;
+        }
+        return through;
+    }
+
+    // How much light the fog and volumes let through from `origin` along `direction` to `distance`.
+    float media_transmittance(const glm::vec3& origin, const glm::vec3& direction, float distance) const {
+        thread_local std::vector<Span> spans;
+        media_spans(origin, direction, distance, spans);
+        if (spans.empty()) return 1.0f;
+        Random random(mix_seed(ray_seed(origin, direction), 0x7f4a7c15u));
+        float through = 1.0f;
+        for (const Span& s : spans) {
+            through *= span_transmittance(s, origin, direction, s.t0, s.t1, random);
+            if (through <= 0.0f) return 0.0f;
+        }
+        return through;
     }
 
     // The part of the ray from `origin` (start 0, end `limit`) inside the fog's box.
@@ -1177,7 +1451,7 @@ private:
 
     // Metallic-roughness BRDF: Lambert diffuse plus GGX specular with Smith shadowing.
     static glm::vec3 brdf(const Surface& s, const glm::vec3& wo, const glm::vec3& wi) {
-        if (s.medium) return glm::vec3(kIsotropic);
+        if (s.medium) return glm::vec3(henyey_greenstein(-glm::dot(wo, wi), s.phase_g));
         if (s.lambert) return glm::dot(s.normal, wi) > 0.0f ? s.albedo / kPi : glm::vec3(0.0f);
         const float nl = glm::dot(s.normal, wi), nv = glm::dot(s.normal, wo);
         if (nl <= 0.0f || nv <= 0.0f) return glm::vec3(0.0f);
@@ -1202,7 +1476,7 @@ private:
     }
 
     static float pdf(const Surface& s, const glm::vec3& wo, const glm::vec3& wi) {
-        if (s.medium) return kIsotropic;
+        if (s.medium) return henyey_greenstein(-glm::dot(wo, wi), s.phase_g);
         if (s.lambert) return std::max(glm::dot(s.normal, wi), 0.0f) / kPi;
         const float nl = glm::dot(s.normal, wi);
         if (nl <= 0.0f) return 0.0f;
@@ -1352,11 +1626,28 @@ private:
         return false;
     }
 
-    // Light the lamps scatter toward the ray's start from the fog between t0 and t1 (single
-    // scattering): for each lamp one point along the stretch, chosen most often where the ray passes
-    // closest to it (equiangular sampling), so beams come out smooth.
-    glm::vec3 fog_lamp_light(const Ray& ray, float t0, float t1, Random& random) const {
+    // Light the lamps scatter toward the ray's start from the fog and volumes in `spans` (single
+    // scattering): for each span and lamp one point, chosen most often where the ray passes closest
+    // to the lamp (equiangular sampling), so beams come out smooth.
+    glm::vec3 media_lamp_light(const Ray& ray, const std::vector<Span>& spans, Random& random) const {
         glm::vec3 total(0.0f);
+        for (const Span& span : spans) total += span_lamp_light(ray, span, spans, random);
+        return total;
+    }
+
+    glm::vec3 span_lamp_light(const Ray& ray, const Span& span, const std::vector<Span>& spans, Random& random) const {
+        glm::vec3 total(0.0f);
+        const float t0 = span.t0, t1 = span.t1;
+        const glm::vec3 albedo = span.medium < 0 ? fog_albedo_ : volumes_[static_cast<std::size_t>(span.medium)].albedo;
+        const float g = span.medium < 0 ? fog_g_ : volumes_[static_cast<std::size_t>(span.medium)].g;
+        // Light scattered at the point toward the ray's start, and what reaches the start.
+        const auto scatter_at = [&](float t, const glm::vec3& point, const glm::vec3& wi) {
+            const float density = density_at(span.medium, point);
+            if (!(density > 0.0f)) return glm::vec3(0.0f);
+            float to_here = 1.0f;
+            for (const Span& s : spans) to_here *= span_transmittance(s, ray.origin, ray.direction, 0.0f, t, random);
+            return albedo * (density * henyey_greenstein(glm::dot(wi, ray.direction), g) * to_here);
+        };
         const auto along = [&](const glm::vec3& center, float& t, float& pdf) {
             const float delta = glm::dot(center - ray.origin, ray.direction);
             const float d = std::max(glm::length(ray.origin + ray.direction * delta - center), 1e-4f);
@@ -1367,7 +1658,6 @@ private:
             pdf = d / ((b - a) * (d * d + (t - delta) * (t - delta)));
             return pdf > 0.0f && std::isfinite(pdf);
         };
-        const glm::vec3 scatter = fog_ * fog_albedo_ * kIsotropic;
         for (const Lamp& lamp : lamps_) {
             float t = 0.0f, p = 0.0f;
             if (!along(lamp.position, t, p)) continue;
@@ -1384,9 +1674,10 @@ private:
             float cone = 1.0f;
             if (lamp.spot) cone = glm::smoothstep(lamp.cos_outer, lamp.cos_inner, glm::dot(-wi, lamp.axis));
             if (cone <= 0.0f) continue;
+            const glm::vec3 scatter = scatter_at(t, point, wi);
+            if (scatter.r + scatter.g + scatter.b <= 0.0f) continue;
             const glm::vec3 seen = visibility(point, wi, distance * 0.9999f);
-            const float to_here = std::exp(-fog_ * (t - t0));
-            total += scatter * seen * lamp.intensity * (cone * to_here / (distance2 * p));
+            total += scatter * seen * lamp.intensity * (cone / (distance2 * p));
         }
         for (const AreaLamp& a : area_lamps_) {
             float t = 0.0f, p = 0.0f;
@@ -1400,9 +1691,10 @@ private:
             const glm::vec3 wi = to_light / d;
             const float cos_l = -glm::dot(wi, a.normal);
             if (cos_l <= 0.0f) continue;
+            const glm::vec3 scatter = scatter_at(t, point, wi);
+            if (scatter.r + scatter.g + scatter.b <= 0.0f) continue;
             const glm::vec3 seen = visibility(point, wi, d * 0.999f);
-            const float to_here = std::exp(-fog_ * (t - t0));
-            total += scatter * seen * a.radiance * (cos_l * a.area * to_here / (d2 * p));
+            total += scatter * seen * a.radiance * (cos_l * a.area / (d2 * p));
         }
         return total;
     }
@@ -1582,6 +1874,12 @@ private:
     float fog_ = 0.0f;
     glm::vec3 fog_albedo_{1.0f};
     glm::vec3 fog_min_{0.0f}, fog_max_{0.0f};
+    float fog_height_ = 0.0f;  // the fog thins by e every this many meters above z = 0 (0: even)
+    float fog_g_ = 0.0f;       // its Henyey-Greenstein anisotropy
+    std::vector<VolumeObject> volumes_;
+    std::vector<ops::Instance> volume_instances_;          // their surfaces, until build() makes the BVH
+    std::unique_ptr<ops::InstancedBvh> volume_bvh_;        // instance i is volumes_[i]
+    bool has_media_ = false;                               // fog or any volume
     std::vector<Emitter> emitters_;
     std::vector<EmitterTable> tables_;  // one per time slice (one without motion blur)
     std::vector<int> emitter_first_;  // per object: where its triangles start in emitter_slot_, or -1

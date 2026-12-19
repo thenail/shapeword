@@ -64,6 +64,8 @@ float value_noise(const glm::vec3& p, std::uint32_t seed) {
     return lerp(lerp(c00, c10, w.y), lerp(c01, c11, w.y), w.z);
 }
 
+}  // namespace
+
 float fractal_noise(const glm::vec3& p, std::uint32_t seed) {
     float sum = 0.0f, amplitude = 1.0f, total = 0.0f, frequency = 1.0f;
     for (int octave = 0; octave < 4; ++octave) {
@@ -74,6 +76,8 @@ float fractal_noise(const glm::vec3& p, std::uint32_t seed) {
     }
     return sum / total;
 }
+
+namespace {
 
 // Groups vertices at the same place (copies split for sharp edges or seams).
 std::vector<std::uint32_t> same_place_groups(const Mesh& mesh, std::uint32_t& group_count) {

@@ -78,9 +78,11 @@ uniform sampler2D u_pattern;
 uniform int u_has_pattern;
 uniform float u_pattern_scale;
 uniform int u_swap_xy;
-uniform float u_bump;
+uniform float u_bump;       // the relief's depth in meters (0: flat); its height is in the pattern's alpha
 uniform float u_fog;        // fog per meter (0 none)
-uniform vec3 u_fog_light;   // the color it takes on, lit  // the relief's depth in meters (0: flat); its height is in the pattern's alpha
+uniform float u_fog_height; // it thins by e every this many meters above z = 0 (0: even)
+uniform vec3 u_fog_light;   // the color it takes on, lit
+uniform float u_volume;     // a volume (smoke, a cloud): its density per meter; 0 for surfaces
 uniform mat4 u_model;
 uniform vec3 u_object_scale;
 uniform sampler2DShadow u_shadow_map;
@@ -190,6 +192,15 @@ vec2 image_uv() {
     return vec2((across - across_min) / max(across_size, 1e-6), 1.0 - (up - up_min) / max(up_size, 1e-6));
 }
 
+// The fog between two points: even, or thinning with height above z = 0 as in renders.
+float fog_depth(vec3 a, vec3 b) {
+    float len = length(b - a);
+    if (u_fog_height <= 0.0) return u_fog * len;
+    float za = max(a.z, 0.0), zb = max(b.z, 0.0), dz = zb - za;
+    if (abs(dz) < 1e-3) return u_fog * exp(-0.5 * (za + zb) / u_fog_height) * len;
+    return u_fog * len * u_fog_height / dz * (exp(-za / u_fog_height) - exp(-zb / u_fog_height));
+}
+
 // How many times the picture is halved where this pixel samples it.
 float mip_level(vec2 uv) {
     vec2 texels = uv * vec2(textureSize(u_image, 0));
@@ -296,6 +307,8 @@ void main() {
     if (dot(u_sun_radiance, u_sun_radiance) > 0.0) sun_light *= sunlit(n);
     vec3 direct = sun_light;
     vec3 highlights = sun_light * pow(max(dot(n, normalize(u_sun_direction + to_eye)), 0.0), shininess);
+    vec3 scattered = u_sun_radiance * 0.5;  // a volume scatters light from every side alike
+    if (u_volume > 0.0 && dot(u_sun_radiance, u_sun_radiance) > 0.0) scattered *= sunlit(n);
     for (int i = 0; i < u_light_count; ++i) {
         vec3 to_light = u_light_position[i] - v_world;
         float distance2 = max(dot(to_light, to_light), 0.0025);
@@ -306,6 +319,7 @@ void main() {
         vec3 light = u_light_radiance[i] * (cone * max(dot(n, l), 0.0) / distance2);
         direct += light;
         highlights += light * pow(max(dot(n, normalize(l + to_eye)), 0.0), shininess);
+        scattered += u_light_radiance[i] * (cone / distance2);
     }
 
     vec3 fill = u_sky_mode == 1 ? texture(u_sky_light, sky_uv(n)).rgb : ambient + 0.45 * head_light;
@@ -316,7 +330,9 @@ void main() {
     // Glass loses its diffuse look: what is behind shows through, tinted by the blend, and the
     // reflections are added on top. Sums of gamma-encoded light come out too bright, hence the scale.
     vec3 color = diffuse * (1.0 - u_transmission) + specular + reflection + emission;
-    if (u_fog > 0.0) color = mix(color, u_fog_light, 1.0 - exp(-u_fog * length(u_eye - v_world)));  // a simple haze
+    // A volume has no surface: the light it scatters, and its glow over its depth (blended by its opacity).
+    if (u_volume > 0.0) color = albedo * (u_ambient * fill * 0.8 + scattered) + emission / u_volume;
+    if (u_fog > 0.0) color = mix(color, u_fog_light, 1.0 - exp(-fog_depth(u_eye, v_world)));  // a simple haze
     frag_color = vec4(display(color) * (1.0 - 0.5 * u_transmission), u_alpha_mode == 2 ? clamp(alpha, 0.0, 1.0) : 1.0);
 }
 )";
@@ -583,6 +599,18 @@ gl::GLsizeiptr byte_size(const std::vector<T>& v) {
     return static_cast<gl::GLsizeiptr>(v.size() * sizeof(T));
 }
 
+// How much a volume (smoke, a cloud) hides what is behind it, through its middle: its density over its
+// mean depth (4 V / S of its box), thinner on average with noise. `density` is that density.
+float volume_opacity(const Scene& scene, const Object& o, float& density) {
+    const glm::vec3 s = scene.world_bounds(o).size();
+    const float faces = s.x * s.y + s.y * s.z + s.z * s.x;
+    const float depth = faces > 0.0f ? 2.0f * s.x * s.y * s.z / faces : 0.0f;
+    // Noise breaks a volume into puffs with clear gaps: on average full noise lets through about
+    // as much as a tenth of its density would.
+    density = std::max(o.material.volume_density * (1.0f - 0.9f * std::clamp(o.material.volume_noise, 0.0f, 1.0f)), 1e-6f);
+    return 1.0f - std::exp(-density * depth);
+}
+
 }  // namespace
 
 Renderer::Renderer() {
@@ -632,6 +660,8 @@ Renderer::Renderer() {
         mesh_agx_ = gl::GetUniformLocation(mesh_program_, "u_agx");
         mesh_fog_ = gl::GetUniformLocation(mesh_program_, "u_fog");
         mesh_fog_light_ = gl::GetUniformLocation(mesh_program_, "u_fog_light");
+        mesh_fog_height_ = gl::GetUniformLocation(mesh_program_, "u_fog_height");
+        mesh_volume_ = gl::GetUniformLocation(mesh_program_, "u_volume");
         mesh_light_count_ = gl::GetUniformLocation(mesh_program_, "u_light_count");
         mesh_light_position_ = gl::GetUniformLocation(mesh_program_, "u_light_position");
         mesh_light_radiance_ = gl::GetUniformLocation(mesh_program_, "u_light_radiance");
@@ -995,12 +1025,16 @@ void Renderer::draw_shadow_map(const Scene& scene, const SunShadow& light) {
     for (const Object& object : scene.objects()) {
         const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
         if (!object.visible || !mesh || mesh->indices.empty() || object.material.transmission > 0.5f) continue;
+        if (object.material.volume_only()) {  // as a see-through surface: a shadow where it hides half or more
+            float density = 0.0f;
+            if (volume_opacity(scene, object, density) < 0.5f) continue;
+        }
         const GpuMesh& gpu = gpu_mesh_for(mesh);
         const glm::mat4 model = scene.world_matrix(object);
         gl::UniformMatrix4fv(shadow_model_, 1, 0, glm::value_ptr(model));
         gl::Uniform3fv(shadow_object_scale_, 1, glm::value_ptr(object.transform.scale));
         const Material& m = object.material;
-        const bool cut = m.alpha_mode != AlphaMode::Opaque;
+        const bool cut = m.alpha_mode != AlphaMode::Opaque && !m.volume_only();
         gl::Uniform1i(shadow_cut_, cut ? 1 : 0);
         if (cut) {
             gl::Uniform1f(shadow_alpha_cutoff_, m.alpha_mode == AlphaMode::Mask ? m.alpha_cutoff : 0.5f);
@@ -1328,6 +1362,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     gl::Uniform1f(mesh_exposure_, std::exp2(environment.exposure));
     gl::Uniform1i(mesh_agx_, environment.view_transform == ViewTransform::AgX ? 1 : 0);
     gl::Uniform1f(mesh_fog_, environment.fog);
+    gl::Uniform1f(mesh_fog_height_, environment.fog_height);
     {
         // Thick fog takes on the light it scatters toward the eye, as in renders: the surroundings'
         // light and a quarter of the sun's (scattered evenly in all directions), each dimmed by the
@@ -1424,9 +1459,14 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         }
         gl::Uniform1i(mesh_image_mode_, image_mode);
         gl::Uniform1i(mesh_has_image_, material.image ? 1 : 0);
-        gl::Uniform1i(mesh_alpha_mode_, static_cast<int>(material.alpha_mode));
+        // A volume shows as a soft see-through shape: both its sides are drawn, so each hides the
+        // share that makes its whole opacity when the two are stacked.
+        float volume_density = 0.0f, opacity = std::clamp(material.opacity, 0.0f, 1.0f);
+        if (material.volume_only()) opacity = 1.0f - std::sqrt(std::max(1.0f - volume_opacity(scene, object, volume_density), 0.0f));
+        gl::Uniform1f(mesh_volume_, volume_density);
+        gl::Uniform1i(mesh_alpha_mode_, material.volume_only() ? 2 : static_cast<int>(material.alpha_mode));
         gl::Uniform1f(mesh_alpha_cutoff_, material.alpha_cutoff);
-        gl::Uniform1f(mesh_opacity_, std::clamp(material.opacity, 0.0f, 1.0f));
+        gl::Uniform1f(mesh_opacity_, opacity);
         for (int i = 0; i < 5; ++i) gl::Uniform1i(mesh_has_map_[i], has_map[i]);
         const bool patterned = !material.image && material.pattern != Pattern::None;
         gl::Uniform1i(mesh_has_pattern_, patterned ? 1 : 0);
@@ -1449,7 +1489,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     for (const Object& object : scene.objects()) {
         const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
         if (!object.visible || !mesh || mesh->indices.empty()) continue;
-        if (object.material.transmission > 0.0f || object.material.alpha_mode == AlphaMode::Blend) {
+        if (object.material.transmission > 0.0f || object.material.alpha_mode == AlphaMode::Blend || object.material.volume_only()) {
             glass.push_back(&object);  // see-through: after everything solid
         } else {
             draw_object(object);

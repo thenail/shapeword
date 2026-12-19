@@ -21,6 +21,9 @@ Mesh twist(const Mesh& mesh, int axis, float angle_degrees);
 // Scales each slice about the center line: 1 at the low end, `factor` at the high end.
 Mesh taper(const Mesh& mesh, int axis, float factor);
 
+// Smooth value noise in [-1, 1] (four octaves, the same everywhere): displace's and the volumes'.
+float fractal_noise(const glm::vec3& p, std::uint32_t seed);
+
 // Moves the surface in and out along its normals by up to `strength` meters, with smooth noise whose
 // bumps are about `size` meters across; `seed` picks another pattern. Corners split for sharp edges
 // move together, so the surface does not tear. Needs enough vertices to show (subdivide first).

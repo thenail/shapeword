@@ -104,6 +104,8 @@ private:
     gl::GLint mesh_bump_ = -1;
     gl::GLint mesh_fog_ = -1;
     gl::GLint mesh_fog_light_ = -1;
+    gl::GLint mesh_fog_height_ = -1;
+    gl::GLint mesh_volume_ = -1;
     gl::GLint mesh_shadow_map_ = -1;
     gl::GLint mesh_use_shadow_ = -1;
     gl::GLint mesh_light_view_proj_ = -1;

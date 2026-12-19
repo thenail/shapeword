@@ -117,3 +117,12 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     2 ms for a subdivided ball); a bevel too fine for its object stops with a message instead of
     taking minutes; a tree of 4,000 leaf cards imports 37x faster than Blender and renders 1.8x
     faster than Cycles *(done)*
+39. **Volumes**: `set_material` `volume_density`, `volume_anisotropy`, `volume_noise` and
+    `volume_noise_size` fill a closed object with smoke, a cloud, glowing gas or (with transmission) a
+    liquid in glass; fog gains `fog_height` (ground fog, exact) and `fog_anisotropy`. The path tracer
+    finds every volume a ray crosses in one BVH pass, samples even media exactly and noisy ones by
+    delta and ratio tracking, scatters with Henyey-Greenstein and samples lamps along each medium; the
+    viewer draws volumes as soft see-through shapes; scene files and glTF (a stand-in plus extras)
+    keep them. A malformed `create_shape_key` pull no longer crashes the server. A fog, smoke, gas and
+    water scene renders 3.1x faster than Cycles at the same samples, and reaches the same noise 4.4-9.9x
+    sooner *(done)*

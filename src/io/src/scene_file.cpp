@@ -370,6 +370,12 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                          {"bump", m.bump},
                          {"subsurface", m.subsurface},
                          {"subsurface_radius", m.subsurface_radius}};
+        if (m.is_volume()) {
+            material["volume_density"] = m.volume_density;
+            material["volume_anisotropy"] = m.volume_anisotropy;
+            material["volume_noise"] = m.volume_noise;
+            material["volume_noise_size"] = m.volume_noise_size;
+        }
         // Pictures are stored once however many materials and maps use them.
         const auto picture = [&](const std::shared_ptr<const Image>& picture) {
             auto it = image_index.find(picture.get());
@@ -529,6 +535,8 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         {"objects", objects},
     };
     if (const Object* camera = scene.active_camera()) document["active_camera"] = object_index.at(camera->id);
+    if (e.fog_height > 0.0f) document["environment"]["fog_height"] = e.fog_height;
+    if (e.fog_anisotropy != 0.0f) document["environment"]["fog_anisotropy"] = e.fog_anisotropy;
     if (!scene.clips().empty()) {
         json clips = json::array();
         for (const Clip& clip : scene.clips()) {
@@ -734,6 +742,10 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         if (m.contains("bump")) o.material.bump = number_field(m, "bump", 0.0f, 0.1f);
         if (m.contains("subsurface")) o.material.subsurface = number_field(m, "subsurface", 0.0f, 1.0f);
         if (m.contains("subsurface_radius")) o.material.subsurface_radius = number_field(m, "subsurface_radius", 0.0001f, 10.0f);
+        if (m.contains("volume_density")) o.material.volume_density = number_field(m, "volume_density", 0.0f, 1000.0f);
+        if (m.contains("volume_anisotropy")) o.material.volume_anisotropy = number_field(m, "volume_anisotropy", -0.95f, 0.95f);
+        if (m.contains("volume_noise")) o.material.volume_noise = number_field(m, "volume_noise", 0.0f, 1.0f);
+        if (m.contains("volume_noise_size")) o.material.volume_noise_size = number_field(m, "volume_noise_size", 0.01f, 1000.0f);
         if (m.contains("image")) o.material.image = images[index_field(m.at("image"), images.size(), "image")];
         if (m.contains("image_tint")) {
             o.material.image_tint = vec3_field(m, "image_tint");
@@ -1073,6 +1085,8 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     if (e.contains("show_sky")) environment.show_sky = bool_field(e, "show_sky");
     if (e.contains("fog")) environment.fog = number_field(e, "fog", 0.0f, 10.0f);
     if (e.contains("fog_color")) environment.fog_color = vec3_field(e, "fog_color");
+    if (e.contains("fog_height")) environment.fog_height = number_field(e, "fog_height", 0.0f, 10000.0f);
+    if (e.contains("fog_anisotropy")) environment.fog_anisotropy = number_field(e, "fog_anisotropy", -0.95f, 0.95f);
     if (e.contains("exposure")) environment.exposure = number_field(e, "exposure", -10.0f, 10.0f);
     if (e.contains("view_transform")) {
         constexpr ViewTransform kViews[] = {ViewTransform::Standard, ViewTransform::AgX};

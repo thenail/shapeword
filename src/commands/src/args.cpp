@@ -479,6 +479,26 @@ bool apply_material_args(Material& material, const json& args) {
         material.subsurface_radius = *radius;
         changed = true;
     }
+    if (auto density = optional_number(args, "volume_density")) {
+        if (*density < 0.0f || *density > 1000.0f) fail("'volume_density' must be between 0 and 1000 per meter");
+        material.volume_density = *density;
+        changed = true;
+    }
+    if (auto g = optional_number(args, "volume_anisotropy")) {
+        if (*g < -0.95f || *g > 0.95f) fail("'volume_anisotropy' must be between -0.95 and 0.95");
+        material.volume_anisotropy = *g;
+        changed = true;
+    }
+    if (auto noise = optional_number(args, "volume_noise")) {
+        if (*noise < 0.0f || *noise > 1.0f) fail("'volume_noise' must be between 0 and 1");
+        material.volume_noise = *noise;
+        changed = true;
+    }
+    if (auto size = optional_number(args, "volume_noise_size")) {
+        if (*size < 0.01f || *size > 1000.0f) fail("'volume_noise_size' must be between 0.01 and 1000 meters");
+        material.volume_noise_size = *size;
+        changed = true;
+    }
     for (const char* key : {"roughness", "metallic"}) {
         if (auto v = optional_number(args, key)) {
             if (*v < 0.0f || *v > 1.0f) {
@@ -631,7 +651,11 @@ json environment_to_json(const Environment& e) {
                    {"shadows", e.shadows}};
     if (e.exposure != 0.0f) result["exposure"] = round4(e.exposure);
     if (e.view_transform != ViewTransform::Standard) result["view_transform"] = to_string(e.view_transform);
-    if (e.fog > 0.0f) result["fog"] = {{"density", round4(e.fog)}, {"color", color_to_hex(e.fog_color)}};
+    if (e.fog > 0.0f) {
+        result["fog"] = {{"density", round4(e.fog)}, {"color", color_to_hex(e.fog_color)}};
+        if (e.fog_height > 0.0f) result["fog"]["height"] = round4(e.fog_height);
+        if (e.fog_anisotropy != 0.0f) result["fog"]["anisotropy"] = round4(e.fog_anisotropy);
+    }
     if (e.sky == SkyMode::Image && e.sky_image) {
         result["image"] = {{"source", e.sky_image->source}, {"size", json::array({e.sky_image->width, e.sky_image->height})}};
         result["sky_rotation"] = round4(e.sky_rotation);
@@ -683,7 +707,11 @@ const char* const kMaterialProperties = R"(
     "flat_shading": {"type": "boolean", "description": "true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere."},
     "bump": {"type": "number", "minimum": 0, "maximum": 0.1, "description": "Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat)."},
     "subsurface": {"type": "number", "minimum": 0, "maximum": 1, "description": "Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image."},
-    "subsurface_radius": {"type": "number", "description": "With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05."})";
+    "subsurface_radius": {"type": "number", "description": "With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05."},
+    "volume_density": {"type": "number", "minimum": 0, "maximum": 1000, "description": "Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape."},
+    "volume_anisotropy": {"type": "number", "minimum": -0.95, "maximum": 0.95, "description": "With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back."},
+    "volume_noise": {"type": "number", "minimum": 0, "maximum": 1, "description": "With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up."},
+    "volume_noise_size": {"type": "number", "description": "With volume_noise: the size of a puff in meters. Default 1."})";
 
 float srgb_to_linear(float c) {
     return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
@@ -965,6 +993,16 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
     if (object.material.bump > 0.0f && object.type == ObjectType::Mesh) result["bump"] = round4(object.material.bump);
     if (object.material.subsurface > 0.0f && object.type == ObjectType::Mesh) {
         result["subsurface"] = {{"weight", round4(object.material.subsurface)}, {"radius", round4(object.material.subsurface_radius)}};
+    }
+    if (object.material.is_volume() && object.type == ObjectType::Mesh) {
+        const Material& m = object.material;
+        json volume = {{"density", round4(m.volume_density)}};
+        if (m.volume_anisotropy != 0.0f) volume["anisotropy"] = round4(m.volume_anisotropy);
+        if (m.volume_noise > 0.0f) {
+            volume["noise"] = round4(m.volume_noise);
+            volume["noise_size"] = round4(m.volume_noise_size);
+        }
+        result["volume"] = volume;
     }
     if (object.material.pattern != Pattern::None) {
         result["pattern"] = {{"type", to_string(object.material.pattern)},

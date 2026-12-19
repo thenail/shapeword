@@ -141,7 +141,9 @@ std::unique_ptr<shapeword::CommandProcessor> rich_scene(const std::filesystem::p
         ["play_clip", {"clip": "Rise", "speed": 2, "blend": 0.2}],
         ["follow_path", {"name": "Lamp", "points": [[2, -2, 3], [0, -3, 3], [-2, -2, 3]], "end": 2, "facing": "-z"}],
         ["track_object", {"names": ["Cam"], "target": "Ring"}],
-        ["set_environment", {"image": "seed.hdr", "sky_rotation": 45}],
+        ["set_environment", {"image": "seed.hdr", "sky_rotation": 45, "fog": 0.05, "fog_height": 2, "fog_anisotropy": 0.3}],
+        ["create_primitive", {"shape": "uv_sphere", "name": "Cloud", "radius": 0.5, "location": [0, 0, 3]}],
+        ["set_material", {"names": ["Cloud"], "volume_density": 3, "volume_noise": 1, "volume_anisotropy": 0.5, "emission": "#ff8000"}],
         ["create_primitive", {"shape": "plane", "name": "Ground", "size": 6}],
         ["create_primitive", {"shape": "cone", "name": "Tree", "radius": 0.2, "depth": 0.6, "location": [0, 0, 5]}],
         ["scatter_objects", {"source": "Tree", "target": "Ground", "count": 6, "uncovered_only": false}]

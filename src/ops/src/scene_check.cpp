@@ -320,6 +320,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         const std::shared_ptr<const Mesh>& mesh = o.shown_mesh();
         if (o.type != ObjectType::Mesh || !o.visible || !mesh || mesh->indices.size() < 3) continue;
         if (std::abs(glm::determinant(glm::mat3(world[i]))) < 1e-12f) continue;  // flattened
+        if (o.material.volume_only()) continue;  // smoke and clouds float and pass through things
         Shape s;
         s.object = &o;
         s.mesh = mesh;

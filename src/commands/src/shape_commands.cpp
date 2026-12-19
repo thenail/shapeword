@@ -244,9 +244,12 @@ void register_shape_commands(CommandProcessor& processor) {
                 if (source.visible) result["note"] = "'" + source.name + "' is still in the scene: hide or delete it if it was only the shape";
             } else {
                 const json& pull = args.at("pull");
-                const glm::vec3 at(pull.at("at")[0].get<float>(), pull.at("at")[1].get<float>(), pull.at("at")[2].get<float>());
-                const glm::vec3 by(pull.at("by")[0].get<float>(), pull.at("by")[1].get<float>(), pull.at("by")[2].get<float>());
-                const float radius = pull.at("radius").get<float>();
+                if (!pull.is_object()) fail("'pull' must be an object with 'at', 'by' and 'radius'");
+                const std::optional<glm::vec3> at_arg = optional_vec3(pull, "at"), by_arg = optional_vec3(pull, "by");
+                const std::optional<float> radius_arg = optional_number(pull, "radius");
+                if (!at_arg || !by_arg || !radius_arg) fail("'pull' needs 'at', 'by' and 'radius'");
+                const glm::vec3 at = *at_arg, by = *by_arg;
+                const float radius = *radius_arg;
                 if (!(radius > 0.0f) || !std::isfinite(radius)) fail("'radius' must be more than 0");
                 const glm::mat4 world = scene.world_matrix(o);
                 const glm::mat3 linear(world);
