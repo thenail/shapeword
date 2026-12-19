@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <optional>
 #include <map>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #include <glm/geometric.hpp>
+#include <glm/matrix.hpp>
 
 #include "args.hpp"
 #include "scene_commands.hpp"
@@ -31,7 +33,7 @@ const std::map<std::string, std::set<std::string>>& modifier_parameters() {
         {"taper", {"axis", "factor"}},
         {"displace", {"strength", "size", "seed", "axis", "midlevel"}},
         {"solidify", {"thickness"}},
-        {"uv_project", {"projection", "axis", "tile_size"}},
+        {"uv_project", {"projection", "axis", "tile_size", "seam_angle", "seams"}},
         {"conform", {"object", "direction", "gap"}},
         {"weld", {"distance"}},
         {"decimate", {"ratio"}},
@@ -246,9 +248,9 @@ bool read_parameters(Modifier& m, const json& args, Scene& scene, const Object& 
             break;
         case ModifierType::UvProject:
             if (auto projection = optional_string(args, "projection")) {
-                static const char* const names[] = {"box", "plane", "cylinder", "sphere", "smart"};
+                static const char* const names[] = {"box", "plane", "cylinder", "sphere", "smart", "unwrap"};
                 const auto it = std::find(std::begin(names), std::end(names), *projection);
-                if (it == std::end(names)) throw std::invalid_argument("'projection' must be box, plane, cylinder, sphere or smart");
+                if (it == std::end(names)) throw std::invalid_argument("'projection' must be box, plane, cylinder, sphere, smart or unwrap");
                 m.uv_projection = static_cast<int>(it - std::begin(names));
                 changed = true;
             }
@@ -259,6 +261,35 @@ bool read_parameters(Modifier& m, const json& args, Scene& scene, const Object& 
             if (auto tile = optional_number(args, "tile_size")) {
                 if (!(*tile >= 0.0f && *tile <= 1e6f)) throw std::invalid_argument("'tile_size' must be 0 or more");
                 m.uv_tile = *tile;
+                changed = true;
+            }
+            if (auto seam_angle = optional_number(args, "seam_angle")) {
+                if (!(*seam_angle >= 0.0f && *seam_angle <= 180.0f)) throw std::invalid_argument("'seam_angle' must be between 0 and 180");
+                m.uv_seam_angle = *seam_angle;
+                changed = true;
+            }
+            if (args.contains("seams")) {
+                // Paths given in the world where the object is now, kept in its own coordinates.
+                const json& paths = args.at("seams");
+                if (!paths.is_array() || paths.size() > 64) throw std::invalid_argument("'seams' must be a list of at most 64 paths");
+                const glm::mat4 to_own = glm::inverse(scene.world_matrix(owner));
+                std::vector<std::vector<glm::vec3>> seams;
+                std::size_t points = 0;
+                for (const json& path : paths) {
+                    if (!path.is_array() || path.size() < 2 || path.size() > 1000) throw std::invalid_argument("each seam must be a list of 2 to 1000 points [x, y, z]");
+                    points += path.size();
+                    if (points > 1000) throw std::invalid_argument("'seams' may have at most 1000 points in all");
+                    seams.emplace_back();
+                    for (const json& point : path) {
+                        if (!point.is_array() || point.size() != 3 || !point[0].is_number() || !point[1].is_number() || !point[2].is_number()) {
+                            throw std::invalid_argument("each seam point must be [x, y, z]");
+                        }
+                        const glm::vec3 p(point[0].get<float>(), point[1].get<float>(), point[2].get<float>());
+                        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) throw std::invalid_argument("seam points must be finite");
+                        seams.back().push_back(glm::vec3(to_own * glm::vec4(p, 1.0f)));
+                    }
+                }
+                m.uv_seams = std::move(seams);
                 changed = true;
             }
             break;
@@ -383,7 +414,9 @@ std::string modifier_properties() {
         "size": {"type": "number", "description": "displace: size of the bumps in meters. Default 30% of the object's largest dimension."},
         "seed": {"type": "integer", "minimum": 0, "description": "displace: picks another bump pattern. Default 0."},
         "midlevel": {"type": "number", "minimum": 0, "maximum": 1, "description": "displace: the noise level that stays put: 0.5 (default) moves the surface both in and out, 0 only out (bumps on a flat floor), 1 only in (dents)."},
-        "projection": {"type": "string", "enum": ["smart", "box", "plane", "cylinder", "sphere"], "description": "uv_project: smart (default) lays the surface flat in patches without stretching, for any shape; box projects each face from its side; plane one image along 'axis'; cylinder wraps around 'axis' (labels on bottles and cans); sphere wraps like a globe."},
+        "projection": {"type": "string", "enum": ["smart", "box", "plane", "cylinder", "sphere", "unwrap"], "description": "uv_project: smart (default) lays the surface flat in patches facing about the same way, for any shape; unwrap cuts the surface along seams and flattens it in as few, large pieces as lie flat with little stretch, like a sewing pattern (characters, animals, organic and curved shapes; textures painted or baked onto it); box projects each face from its side; plane one image along 'axis'; cylinder wraps around 'axis' (labels on bottles and cans); sphere wraps like a globe."},
+        "seam_angle": {"type": "number", "minimum": 0, "maximum": 180, "description": "uv_project unwrap: edges whose faces meet at more than this many degrees become seams. Default 60; 180 cuts only where needed to lie flat."},
+        "seams": {"type": "array", "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2}, "description": "uv_project unwrap: extra seams, each a path of world points [x, y, z] on the surface where the object is now; the cut runs along the edges between the vertices nearest them and moves with the object. Put them where they will not be seen: under the arms, down the back, round the base. [] removes them."},
         "tile_size": {"type": "number", "minimum": 0, "description": "uv_project box and plane: repeat the image every this many meters. Default 0: stretched once over the object."},
         "thickness": {"type": "number", "description": "solidify: wall thickness in meters, growing inward from the surface. Default 2% of the object's largest dimension."},
         "levels": {"type": "integer", "minimum": 1, "maximum": 5, "description": "subdivision: smoothing steps; each multiplies the face count by 4. Default 2."},
@@ -429,8 +462,10 @@ void register_modifier_commands(CommandProcessor& processor) {
             "keeps the shape's thickness. Bend, twist and taper add the slices "
             "they need by themselves, so a plain box bends smoothly. 'uv_project' gives the shape texture "
             "coordinates (put it last) so an image set with image_mapping 'uv' wraps around it: a label "
-            "around a bottle (cylinder), a map on a globe (sphere), any texture on any shape (smart); it is "
-            "switched to 'uv' mapping for you. Mesh cleanup: 'weld' merges vertices that lie on top of each other (an "
+            "around a bottle (cylinder), a map on a globe (sphere), any texture on any shape (smart), and for "
+            "characters, animals and curved organic shapes 'unwrap', which cuts seams and flattens the surface "
+            "in a few large pieces with little stretch, like a sewing pattern (add 'seams' paths to choose where "
+            "it is cut); it is switched to 'uv' mapping for you. Mesh cleanup: 'weld' merges vertices that lie on top of each other (an "
             "imported STL made of loose triangles becomes one surface), 'decimate' keeps a share of the triangles "
             "for a lighter model of nearly the same shape, 'remesh' rebuilds the surface from a grid of small "
             "cells into one closed, watertight shell (overlapping parts merge, holes and cracks close: ready for "

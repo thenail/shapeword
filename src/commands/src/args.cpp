@@ -831,8 +831,12 @@ json modifier_to_json(const Modifier& m, const Scene& scene) {
             result["voxel_size"] = m.voxel_size;
             break;
         case ModifierType::UvProject: {
-            static const char* const names[] = {"box", "plane", "cylinder", "sphere", "smart"};
+            static const char* const names[] = {"box", "plane", "cylinder", "sphere", "smart", "unwrap"};
             result["projection"] = names[m.uv_projection];
+            if (m.uv_projection == 5) {
+                result["seam_angle"] = round4(m.uv_seam_angle);
+                if (!m.uv_seams.empty()) result["seams"] = m.uv_seams.size();
+            }
             if (m.uv_projection == 1 || m.uv_projection == 2 || m.uv_projection == 3) result["axis"] = std::string(1, "xyz"[m.deform_axis]);
             if (m.uv_tile > 0.0f) result["tile_size"] = round4(m.uv_tile);
             break;

@@ -3,10 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
+#include <queue>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #include <glm/common.hpp>
@@ -15,6 +19,7 @@
 #include <glm/trigonometric.hpp>
 
 #include "shapeword/ops/pattern.hpp"
+#include "sparse_cholesky.hpp"
 
 namespace shapeword::ops {
 namespace {
@@ -55,76 +60,17 @@ float turn_of(const glm::vec3& d, int u, int v) {
     return t;
 }
 
-// Smart projection: patches of faces that face nearly the same way, each laid flat and packed.
-std::vector<std::array<glm::vec2, 3>> smart_uvs(const Mesh& mesh) {
-    const std::size_t triangles = mesh.indices.size() / 3;
-    // Neighbors through shared edges, by position (vertices split for sharp edges count as one).
-    const Bounds bounds = mesh.bounds();
-    const float cell = std::max(1e-6f, 1e-5f * glm::length(bounds.size()));
-    std::map<std::tuple<long long, long long, long long>, std::uint32_t> places;
-    std::vector<std::uint32_t> place(mesh.positions.size());
-    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
-        const glm::vec3 q = glm::round(mesh.positions[i] / cell);
-        place[i] = places.emplace(std::make_tuple(static_cast<long long>(q.x), static_cast<long long>(q.y), static_cast<long long>(q.z)),
-                                  static_cast<std::uint32_t>(places.size()))
-                       .first->second;
-    }
-    std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>> edge_faces;
-    for (std::size_t t = 0; t < triangles; ++t) {
-        for (int k = 0; k < 3; ++k) {
-            const std::uint32_t a = place[mesh.indices[3 * t + static_cast<std::size_t>(k)]];
-            const std::uint32_t b = place[mesh.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)]];
-            edge_faces[{std::min(a, b), std::max(a, b)}].push_back(static_cast<std::uint32_t>(t));
-        }
-    }
-    std::vector<glm::vec3> normals(triangles);
-    std::vector<float> areas(triangles);
-    for (std::size_t t = 0; t < triangles; ++t) {
-        normals[t] = face_normal(mesh, 3 * t);
-        areas[t] = face_area(mesh, 3 * t);
-    }
-    // Grow patches from the largest faces.
-    std::vector<std::uint32_t> order(triangles);
-    for (std::size_t t = 0; t < triangles; ++t) order[t] = static_cast<std::uint32_t>(t);
-    std::stable_sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return areas[a] > areas[b]; });
-    const float limit = std::cos(glm::radians(kSmartAngle));
-    std::vector<int> chart(triangles, -1);
-    std::vector<glm::vec3> chart_normal;
-    for (const std::uint32_t seed : order) {
-        if (chart[seed] >= 0) continue;
-        const int id = static_cast<int>(chart_normal.size());
-        chart_normal.push_back(normals[seed]);
-        std::vector<std::uint32_t> stack{seed};
-        chart[seed] = id;
-        while (!stack.empty()) {
-            const std::uint32_t t = stack.back();
-            stack.pop_back();
-            for (int k = 0; k < 3; ++k) {
-                const std::uint32_t a = place[mesh.indices[3 * t + static_cast<std::size_t>(k)]];
-                const std::uint32_t b = place[mesh.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)]];
-                for (const std::uint32_t other : edge_faces[{std::min(a, b), std::max(a, b)}]) {
-                    if (chart[other] < 0 && glm::dot(normals[other], chart_normal[static_cast<std::size_t>(id)]) >= limit) {
-                        chart[other] = id;
-                        stack.push_back(other);
-                    }
-                }
-            }
-        }
-    }
-    // Lay each patch flat, upright where it can be, and readable from outside.
-    const std::size_t charts = chart_normal.size();
-    std::vector<std::array<glm::vec2, 3>> uv(triangles);
+// Turns each patch to the angle where its box is smallest (when that makes it at most `keep` of its
+// size as laid out), then packs the boxes in rows, tallest first, into a square as small as they fit
+// in, with a small margin. `uv` is in meters with v up; the result is glTF's 0..1 with v down.
+void pack(std::vector<std::array<glm::vec2, 3>>& uv, const std::vector<int>& chart, std::size_t charts, float keep) {
+    const std::size_t triangles = uv.size();
     std::vector<glm::vec2> low(charts, glm::vec2(std::numeric_limits<float>::max())), high(charts, glm::vec2(-std::numeric_limits<float>::max()));
     for (std::size_t t = 0; t < triangles; ++t) {
-        const glm::vec3 n = chart_normal[static_cast<std::size_t>(chart[t])];
-        glm::vec3 up = std::abs(n.z) < 0.9f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
-        up = glm::normalize(up - n * glm::dot(up, n));
-        const glm::vec3 right = glm::cross(up, n);
-        for (int k = 0; k < 3; ++k) {
-            const glm::vec3 p = mesh.positions[mesh.indices[3 * t + static_cast<std::size_t>(k)]];
-            uv[t][static_cast<std::size_t>(k)] = glm::vec2(glm::dot(p, right), glm::dot(p, up));
-            low[static_cast<std::size_t>(chart[t])] = glm::min(low[static_cast<std::size_t>(chart[t])], uv[t][static_cast<std::size_t>(k)]);
-            high[static_cast<std::size_t>(chart[t])] = glm::max(high[static_cast<std::size_t>(chart[t])], uv[t][static_cast<std::size_t>(k)]);
+        const std::size_t c = static_cast<std::size_t>(chart[t]);
+        for (const glm::vec2& p : uv[t]) {
+            low[c] = glm::min(low[c], p);
+            high[c] = glm::max(high[c], p);
         }
     }
     // A slanted patch (a roof's gable end, a chamfer at an angle) is turned to fill its box when
@@ -136,7 +82,7 @@ std::vector<std::array<glm::vec2, 3>> smart_uvs(const Mesh& mesh) {
             const glm::vec2 size = high[c] - low[c];
             const float upright = size.x * size.y;
             if (!(upright > 0.0f)) continue;
-            float best_area = upright * 0.85f, best_angle = 0.0f;
+            float best_area = upright * keep, best_angle = 0.0f;
             for (int step = 1; step < 18; ++step) {
                 const float angle = glm::radians(5.0f * static_cast<float>(step));
                 const float cs = std::cos(angle), sn = std::sin(angle);
@@ -204,12 +150,796 @@ std::vector<std::array<glm::vec2, 3>> smart_uvs(const Mesh& mesh) {
             p = glm::vec2(placed.x, 1.0f - placed.y);
         }
     }
+}
+
+// Smart projection: patches of faces that face nearly the same way, each laid flat and packed.
+std::vector<std::array<glm::vec2, 3>> smart_uvs(const Mesh& mesh) {
+    const std::size_t triangles = mesh.indices.size() / 3;
+    // Neighbors through shared edges, by position (vertices split for sharp edges count as one).
+    const Bounds bounds = mesh.bounds();
+    const float cell = std::max(1e-6f, 1e-5f * glm::length(bounds.size()));
+    std::map<std::tuple<long long, long long, long long>, std::uint32_t> places;
+    std::vector<std::uint32_t> place(mesh.positions.size());
+    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+        const glm::vec3 q = glm::round(mesh.positions[i] / cell);
+        place[i] = places.emplace(std::make_tuple(static_cast<long long>(q.x), static_cast<long long>(q.y), static_cast<long long>(q.z)),
+                                  static_cast<std::uint32_t>(places.size()))
+                       .first->second;
+    }
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>> edge_faces;
+    for (std::size_t t = 0; t < triangles; ++t) {
+        for (int k = 0; k < 3; ++k) {
+            const std::uint32_t a = place[mesh.indices[3 * t + static_cast<std::size_t>(k)]];
+            const std::uint32_t b = place[mesh.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)]];
+            edge_faces[{std::min(a, b), std::max(a, b)}].push_back(static_cast<std::uint32_t>(t));
+        }
+    }
+    std::vector<glm::vec3> normals(triangles);
+    std::vector<float> areas(triangles);
+    for (std::size_t t = 0; t < triangles; ++t) {
+        normals[t] = face_normal(mesh, 3 * t);
+        areas[t] = face_area(mesh, 3 * t);
+    }
+    // Grow patches from the largest faces.
+    std::vector<std::uint32_t> order(triangles);
+    for (std::size_t t = 0; t < triangles; ++t) order[t] = static_cast<std::uint32_t>(t);
+    std::stable_sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return areas[a] > areas[b]; });
+    const float limit = std::cos(glm::radians(kSmartAngle));
+    std::vector<int> chart(triangles, -1);
+    std::vector<glm::vec3> chart_normal;
+    for (const std::uint32_t seed : order) {
+        if (chart[seed] >= 0) continue;
+        const int id = static_cast<int>(chart_normal.size());
+        chart_normal.push_back(normals[seed]);
+        std::vector<std::uint32_t> stack{seed};
+        chart[seed] = id;
+        while (!stack.empty()) {
+            const std::uint32_t t = stack.back();
+            stack.pop_back();
+            for (int k = 0; k < 3; ++k) {
+                const std::uint32_t a = place[mesh.indices[3 * t + static_cast<std::size_t>(k)]];
+                const std::uint32_t b = place[mesh.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)]];
+                for (const std::uint32_t other : edge_faces[{std::min(a, b), std::max(a, b)}]) {
+                    if (chart[other] < 0 && glm::dot(normals[other], chart_normal[static_cast<std::size_t>(id)]) >= limit) {
+                        chart[other] = id;
+                        stack.push_back(other);
+                    }
+                }
+            }
+        }
+    }
+    // Lay each patch flat, upright where it can be, and readable from outside.
+    const std::size_t charts = chart_normal.size();
+    std::vector<std::array<glm::vec2, 3>> uv(triangles);
+    for (std::size_t t = 0; t < triangles; ++t) {
+        const glm::vec3 n = chart_normal[static_cast<std::size_t>(chart[t])];
+        glm::vec3 up = std::abs(n.z) < 0.9f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
+        up = glm::normalize(up - n * glm::dot(up, n));
+        const glm::vec3 right = glm::cross(up, n);
+        for (int k = 0; k < 3; ++k) {
+            const glm::vec3 p = mesh.positions[mesh.indices[3 * t + static_cast<std::size_t>(k)]];
+            uv[t][static_cast<std::size_t>(k)] = glm::vec2(glm::dot(p, right), glm::dot(p, up));
+        }
+    }
+    pack(uv, chart, charts, 0.85f);
     return uv;
 }
 
+// ---- Unwrap: seams, patches that lie flat as discs, least squares conformal maps ----
+
+constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
+
+// Faces joined through edges, with vertices at the same place counted as one.
+struct Topology {
+    std::vector<std::uint32_t> place;            // per vertex
+    std::vector<glm::vec3> place_position;       // per place
+    std::vector<std::uint32_t> corner_edge;      // per corner 3t+k: the edge from corner k to k+1
+    std::vector<std::array<std::uint32_t, 2>> edge_places;
+    std::vector<std::array<std::uint32_t, 2>> edge_faces;  // the first two faces; kNone if fewer
+    std::vector<std::uint32_t> edge_count;
+    std::vector<std::uint8_t> seam;              // per edge: patches part here
+};
+
+Topology build_topology(const Mesh& mesh) {
+    Topology top;
+    const std::size_t triangles = mesh.indices.size() / 3;
+    const Bounds bounds = mesh.bounds();
+    const float cell = std::max(1e-6f, 1e-5f * glm::length(bounds.size()));
+    std::unordered_map<std::uint64_t, std::uint32_t> places;
+    places.reserve(mesh.positions.size());
+    top.place.resize(mesh.positions.size());
+    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+        const glm::vec3 q = glm::round(mesh.positions[i] / cell);
+        const auto part = [](float v) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(v) & 0x1fffff); };
+        const std::uint64_t key = part(q.x) | (part(q.y) << 21) | (part(q.z) << 42);
+        const auto [it, inserted] = places.emplace(key, static_cast<std::uint32_t>(top.place_position.size()));
+        if (inserted) top.place_position.push_back(mesh.positions[i]);
+        top.place[i] = it->second;
+    }
+    std::unordered_map<std::uint64_t, std::uint32_t> edges;
+    edges.reserve(mesh.indices.size());
+    top.corner_edge.resize(mesh.indices.size());
+    std::vector<std::uint8_t> twisted;  // the two faces run the edge the same way: one is turned over
+    for (std::size_t t = 0; t < triangles; ++t) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::uint32_t a = top.place[mesh.indices[3 * t + k]], b = top.place[mesh.indices[3 * t + (k + 1) % 3]];
+            const std::uint64_t key = (static_cast<std::uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
+            const auto [it, inserted] = edges.emplace(key, static_cast<std::uint32_t>(top.edge_places.size()));
+            const std::uint32_t e = it->second;
+            if (inserted) {
+                top.edge_places.push_back({a, b});
+                top.edge_faces.push_back({static_cast<std::uint32_t>(t), kNone});
+                top.edge_count.push_back(1);
+                twisted.push_back(0);
+            } else {
+                if (top.edge_count[e] == 1) {
+                    top.edge_faces[e][1] = static_cast<std::uint32_t>(t);
+                    if (top.edge_places[e][0] == a) twisted[e] = 1;
+                }
+                ++top.edge_count[e];
+            }
+            top.corner_edge[3 * t + k] = e;
+        }
+    }
+    top.seam.assign(top.edge_places.size(), 0);
+    for (std::size_t e = 0; e < top.seam.size(); ++e) {
+        if (top.edge_count[e] != 2 || twisted[e]) top.seam[e] = 1;
+    }
+    return top;
+}
+
+// Marks as seams the shortest runs of edges between the vertices nearest each path's points.
+void mark_seam_paths(const Topology& top, const std::vector<std::vector<glm::vec3>>& paths, std::vector<std::uint8_t>& seam) {
+    if (paths.empty() || top.place_position.empty()) return;
+    const std::size_t places = top.place_position.size();
+    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> around(places);  // (other place, edge)
+    for (std::size_t e = 0; e < top.edge_places.size(); ++e) {
+        around[top.edge_places[e][0]].emplace_back(top.edge_places[e][1], static_cast<std::uint32_t>(e));
+        around[top.edge_places[e][1]].emplace_back(top.edge_places[e][0], static_cast<std::uint32_t>(e));
+    }
+    const auto nearest = [&](const glm::vec3& p) {
+        std::uint32_t best = 0;
+        float best_d = std::numeric_limits<float>::max();
+        for (std::size_t i = 0; i < places; ++i) {
+            const float d = glm::dot(top.place_position[i] - p, top.place_position[i] - p);
+            if (d < best_d) best_d = d, best = static_cast<std::uint32_t>(i);
+        }
+        return best;
+    };
+    std::vector<double> distance(places);
+    std::vector<std::uint32_t> via(places);
+    for (const std::vector<glm::vec3>& path : paths) {
+        for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+            const std::uint32_t from = nearest(path[i]), to = nearest(path[i + 1]);
+            if (from == to) continue;
+            std::fill(distance.begin(), distance.end(), std::numeric_limits<double>::max());
+            std::fill(via.begin(), via.end(), kNone);
+            using Entry = std::pair<double, std::uint32_t>;
+            std::priority_queue<Entry, std::vector<Entry>, std::greater<>> queue;
+            distance[from] = 0.0;
+            queue.emplace(0.0, from);
+            while (!queue.empty()) {
+                const auto [d, p] = queue.top();
+                queue.pop();
+                if (p == to) break;
+                if (d > distance[p]) continue;
+                for (const auto& [q, e] : around[p]) {
+                    const double next = d + glm::length(top.place_position[q] - top.place_position[p]);
+                    if (next < distance[q]) {
+                        distance[q] = next;
+                        via[q] = e;
+                        queue.emplace(next, q);
+                    }
+                }
+            }
+            for (std::uint32_t p = to; p != from && via[p] != kNone;) {
+                const std::uint32_t e = via[p];
+                seam[e] = 1;
+                p = top.edge_places[e][0] == p ? top.edge_places[e][1] : top.edge_places[e][0];
+            }
+        }
+    }
+}
+
+class Unwrapper {
+public:
+    Unwrapper(const Mesh& mesh, const Topology& top) : mesh_(mesh), top_(top), seam_(top.seam), slot_(mesh.indices.size() / 3, -1) {}
+
+    bool joinable(std::uint32_t e) const { return !seam_[e]; }
+
+    std::uint32_t across(std::uint32_t t, std::size_t k) const {
+        const std::uint32_t e = top_.corner_edge[3 * t + k];
+        if (!joinable(e)) return kNone;
+        return top_.edge_faces[e][0] == t ? top_.edge_faces[e][1] : top_.edge_faces[e][0];
+    }
+
+    // The pieces of `faces` that hang together through joinable edges.
+    std::vector<std::vector<std::uint32_t>> pieces(const std::vector<std::uint32_t>& faces) {
+        for (std::size_t i = 0; i < faces.size(); ++i) slot_[faces[i]] = -2;
+        std::vector<std::vector<std::uint32_t>> out;
+        for (const std::uint32_t seed : faces) {
+            if (slot_[seed] != -2) continue;
+            out.emplace_back();
+            std::vector<std::uint32_t> stack{seed};
+            slot_[seed] = -3;
+            while (!stack.empty()) {
+                const std::uint32_t t = stack.back();
+                stack.pop_back();
+                out.back().push_back(t);
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const std::uint32_t o = across(t, k);
+                    if (o != kNone && slot_[o] == -2) {
+                        slot_[o] = -3;
+                        stack.push_back(o);
+                    }
+                }
+            }
+        }
+        for (const std::uint32_t t : faces) slot_[t] = -1;
+        return out;
+    }
+
+    // Splits a piece in two around its two faces farthest apart.
+    std::array<std::vector<std::uint32_t>, 2> split(const std::vector<std::uint32_t>& faces) {
+        for (std::size_t i = 0; i < faces.size(); ++i) slot_[faces[i]] = static_cast<int>(i);
+        std::vector<glm::vec3> center(faces.size());
+        for (std::size_t i = 0; i < faces.size(); ++i) {
+            const std::size_t t = faces[i];
+            center[i] = (mesh_.positions[mesh_.indices[3 * t]] + mesh_.positions[mesh_.indices[3 * t + 1]] + mesh_.positions[mesh_.indices[3 * t + 2]]) / 3.0f;
+        }
+        const auto distances = [&](std::size_t from) {
+            std::vector<double> d(faces.size(), std::numeric_limits<double>::max());
+            using Entry = std::pair<double, std::size_t>;
+            std::priority_queue<Entry, std::vector<Entry>, std::greater<>> queue;
+            d[from] = 0.0;
+            queue.emplace(0.0, from);
+            while (!queue.empty()) {
+                const auto [di, i] = queue.top();
+                queue.pop();
+                if (di > d[i]) continue;
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const std::uint32_t o = across(faces[i], k);
+                    if (o == kNone || slot_[o] < 0) continue;
+                    const std::size_t j = static_cast<std::size_t>(slot_[o]);
+                    const double next = di + glm::length(center[j] - center[i]);
+                    if (next < d[j]) {
+                        d[j] = next;
+                        queue.emplace(next, j);
+                    }
+                }
+            }
+            return d;
+        };
+        const auto farthest = [](const std::vector<double>& d) {
+            std::size_t best = 0;
+            for (std::size_t i = 0; i < d.size(); ++i) {
+                if (d[i] != std::numeric_limits<double>::max() && d[i] > d[best]) best = i;
+            }
+            return best;
+        };
+        const std::size_t a = farthest(distances(0));
+        const std::vector<double> from_a = distances(a);
+        const std::vector<double> from_b = distances(farthest(from_a));
+        std::vector<std::uint8_t> half(faces.size());
+        for (std::size_t i = 0; i < faces.size(); ++i) half[i] = from_a[i] <= from_b[i] ? 0 : 1;
+        // Straighten the cut: a face with two or three neighbors in the other half joins it, so the
+        // seam runs along edges instead of zigzagging through the triangles.
+        for (int pass = 0; pass < 6; ++pass) {
+            std::vector<std::uint8_t> next = half;
+            bool changed = false;
+            for (std::size_t i = 0; i < faces.size(); ++i) {
+                int other = 0;
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const std::uint32_t o = across(faces[i], k);
+                    if (o != kNone && slot_[o] >= 0 && half[static_cast<std::size_t>(slot_[o])] != half[i]) ++other;
+                }
+                if (other >= 2) {
+                    next[i] = half[i] ^ 1;
+                    changed = true;
+                }
+            }
+            half.swap(next);
+            if (!changed) break;
+        }
+        std::array<std::vector<std::uint32_t>, 2> halves;
+        for (std::size_t i = 0; i < faces.size(); ++i) halves[half[i]].push_back(faces[i]);
+        if (halves[0].empty() || halves[1].empty()) {
+            halves[0].assign(faces.begin(), faces.begin() + static_cast<std::ptrdiff_t>(faces.size() / 2));
+            halves[1].assign(faces.begin() + static_cast<std::ptrdiff_t>(faces.size() / 2), faces.end());
+        }
+        for (const std::uint32_t t : faces) slot_[t] = -1;
+        return halves;
+    }
+
+    // Done: laid flat. Cut: a seam was added to make it more like a disc; try again. NotDisc: closed
+    // or with handles; split it. Distorted: it would turn over or stretch too much; split it.
+    enum class Flat { Done, Cut, NotDisc, Distorted };
+
+    // Lays a connected piece flat when it is a disc and flattens well; writes its corners' coordinates.
+    Flat flatten(const std::vector<std::uint32_t>& faces, std::vector<std::array<glm::vec2, 3>>& uv) {
+        const std::size_t f = faces.size();
+        for (std::size_t i = 0; i < f; ++i) slot_[faces[i]] = static_cast<int>(i);
+        // Corners that are one vertex of the piece: joined across its joinable edges.
+        std::vector<std::uint32_t> parent(3 * f);
+        for (std::size_t c = 0; c < parent.size(); ++c) parent[c] = static_cast<std::uint32_t>(c);
+        const auto root = [&](std::uint32_t c) {
+            while (parent[c] != c) c = parent[c] = parent[parent[c]];
+            return c;
+        };
+        double edges = 0.0;
+        std::vector<std::uint32_t> open;  // corners 3i+k whose edge is on the border of the piece
+        for (std::size_t i = 0; i < f; ++i) {
+            const std::uint32_t t = faces[i];
+            for (std::size_t k = 0; k < 3; ++k) {
+                const std::uint32_t o = across(t, k);
+                if (o == kNone || slot_[o] < 0) {
+                    edges += 1.0;
+                    open.push_back(static_cast<std::uint32_t>(3 * i + k));
+                    continue;
+                }
+                edges += 0.5;
+                if (o < t) continue;
+                const std::size_t j = static_cast<std::size_t>(slot_[o]);
+                for (std::size_t end = 0; end < 2; ++end) {
+                    const std::uint32_t p = top_.place[mesh_.indices[3 * t + (k + end) % 3]];
+                    for (std::size_t m = 0; m < 3; ++m) {
+                        if (top_.place[mesh_.indices[3 * o + m]] == p) {
+                            const std::uint32_t x = root(static_cast<std::uint32_t>(3 * i + (k + end) % 3)), y = root(static_cast<std::uint32_t>(3 * j + m));
+                            if (x != y) parent[x] = y;
+                        }
+                    }
+                }
+            }
+        }
+        std::vector<std::uint32_t> vertex(3 * f);
+        std::vector<glm::dvec3> position;
+        {
+            std::vector<std::uint32_t> id(3 * f, kNone);
+            for (std::size_t c = 0; c < 3 * f; ++c) {
+                const std::uint32_t r = root(static_cast<std::uint32_t>(c));
+                if (id[r] == kNone) {
+                    id[r] = static_cast<std::uint32_t>(position.size());
+                    position.emplace_back(mesh_.positions[mesh_.indices[3 * faces[c / 3] + c % 3]]);
+                }
+                vertex[c] = id[r];
+            }
+        }
+        for (const std::uint32_t t : faces) slot_[t] = -1;
+        const double euler = static_cast<double>(position.size()) - edges + static_cast<double>(f);
+        if (std::abs(euler - 1.0) > 0.25) return cut_between_borders(faces, vertex, position, open) ? Flat::Cut : Flat::NotDisc;
+
+        const std::size_t n = position.size();
+        // Start from the piece seen along its average facing.
+        glm::dvec3 normal(0.0);
+        double area3 = 0.0;
+        std::vector<double> face_area3(f);
+        for (std::size_t i = 0; i < f; ++i) {
+            const glm::dvec3 a = position[vertex[3 * i]], b = position[vertex[3 * i + 1]], c = position[vertex[3 * i + 2]];
+            const glm::dvec3 cr = glm::cross(b - a, c - a);
+            normal += cr;
+            face_area3[i] = 0.5 * glm::length(cr);
+            area3 += face_area3[i];
+        }
+        if (!(area3 > 0.0)) return Flat::Distorted;
+        std::size_t p0 = 0, p1 = 0;
+        {
+            double best = -1.0;
+            for (std::size_t v = 0; v < n; ++v) {
+                const double d = glm::dot(position[v] - position[0], position[v] - position[0]);
+                if (d > best) best = d, p0 = v;
+            }
+            best = -1.0;
+            for (std::size_t v = 0; v < n; ++v) {
+                const double d = glm::dot(position[v] - position[p0], position[v] - position[p0]);
+                if (d > best) best = d, p1 = v;
+            }
+        }
+        if (glm::length(normal) < 0.2 * 2.0 * area3) {
+            // Curling round (a strip of a tube): the plane through its two ends and its middle bulge.
+            const glm::dvec3 axis = position[p1] - position[p0];
+            double best = -1.0;
+            glm::dvec3 side(0.0);
+            for (std::size_t v = 0; v < n; ++v) {
+                const glm::dvec3 off = glm::cross(axis, position[v] - position[p0]);
+                if (glm::dot(off, off) > best) best = glm::dot(off, off), side = position[v] - position[p0];
+            }
+            const glm::dvec3 cr = glm::cross(axis, side);
+            normal = glm::dot(cr, normal) < 0.0 ? -cr : cr;
+            if (glm::length(normal) == 0.0) normal = glm::dvec3(0, 0, 1);
+        }
+        normal = glm::normalize(normal);
+        glm::dvec3 right = position[p1] - position[p0];
+        right -= normal * glm::dot(right, normal);
+        right = glm::length(right) > 0.0 ? glm::normalize(right) : glm::normalize(glm::cross(std::abs(normal.z) < 0.9 ? glm::dvec3(0, 0, 1) : glm::dvec3(1, 0, 0), normal));
+        const glm::dvec3 up = glm::cross(normal, right);
+        std::vector<double> w(2 * n);
+        for (std::size_t v = 0; v < n; ++v) {
+            w[2 * v] = glm::dot(position[v], right);
+            w[2 * v + 1] = glm::dot(position[v], up);
+        }
+
+        // Least squares conformal map: each triangle as nearly as possible a turned and scaled copy
+        // of itself, with the two vertices farthest apart held where they started.
+        if (f > 1 && p0 != p1) {
+            std::vector<std::array<glm::dvec2, 3>> coef(f);
+            for (std::size_t i = 0; i < f; ++i) {
+                const glm::dvec3 a = position[vertex[3 * i]], b = position[vertex[3 * i + 1]], c = position[vertex[3 * i + 2]];
+                const glm::dvec3 x = b - a;
+                const double lx = glm::length(x);
+                const double twice = 2.0 * face_area3[i];
+                if (!(lx > 0.0) || !(twice > 1e-14 * area3)) {
+                    coef[i] = {};
+                    continue;
+                }
+                const glm::dvec3 ex = x / lx, ey = glm::normalize(glm::cross(glm::cross(x, c - a), x));
+                const std::array<glm::dvec2, 3> q{glm::dvec2(0.0), glm::dvec2(lx, 0.0), glm::dvec2(glm::dot(c - a, ex), glm::dot(c - a, ey))};
+                // The gradient of a linear function over the triangle, times the root of its area.
+                const double scale = 1.0 / (2.0 * std::sqrt(0.5 * twice));
+                for (std::size_t j = 0; j < 3; ++j) {
+                    const glm::dvec2& q1 = q[(j + 1) % 3];
+                    const glm::dvec2& q2 = q[(j + 2) % 3];
+                    coef[i][j] = glm::dvec2(q1.y - q2.y, q2.x - q1.x) * scale;
+                }
+            }
+            const auto apply = [&](const std::vector<double>& in, std::vector<double>& out) {
+                for (std::size_t i = 0; i < f; ++i) {
+                    double r1 = 0.0, r2 = 0.0;
+                    for (std::size_t j = 0; j < 3; ++j) {
+                        const std::size_t v = vertex[3 * i + j];
+                        r1 += coef[i][j].x * in[2 * v] - coef[i][j].y * in[2 * v + 1];
+                        r2 += coef[i][j].y * in[2 * v] + coef[i][j].x * in[2 * v + 1];
+                    }
+                    out[2 * i] = r1;
+                    out[2 * i + 1] = r2;
+                }
+            };
+            const auto apply_transposed = [&](const std::vector<double>& r, std::vector<double>& out) {
+                std::fill(out.begin(), out.end(), 0.0);
+                for (std::size_t i = 0; i < f; ++i) {
+                    for (std::size_t j = 0; j < 3; ++j) {
+                        const std::size_t v = vertex[3 * i + j];
+                        out[2 * v] += coef[i][j].x * r[2 * i] + coef[i][j].y * r[2 * i + 1];
+                        out[2 * v + 1] += -coef[i][j].y * r[2 * i] + coef[i][j].x * r[2 * i + 1];
+                    }
+                }
+                out[2 * p0] = out[2 * p0 + 1] = out[2 * p1] = out[2 * p1 + 1] = 0.0;
+            };
+            if (!solve_directly(f, n, vertex, coef, p0, p1, position, w)) {
+            // Conjugate gradients on the normal equations (CGLS).
+            std::vector<double> r(2 * f), s(2 * n), p(2 * n), q(2 * f);
+            apply(w, r);
+            for (double& x : r) x = -x;
+            apply_transposed(r, s);
+            p = s;
+            double gamma = 0.0;
+            for (const double x : s) gamma += x * x;
+            const double stop = gamma * 1e-16;
+            const int limit = static_cast<int>(std::min<double>(6000.0, 200.0 + 30.0 * std::sqrt(static_cast<double>(n))));
+            for (int it = 0; it < limit && gamma > stop && gamma > 0.0; ++it) {
+                apply(p, q);
+                double qq = 0.0;
+                for (const double x : q) qq += x * x;
+                if (!(qq > 0.0)) break;
+                const double alpha = gamma / qq;
+                for (std::size_t k = 0; k < w.size(); ++k) w[k] += alpha * p[k];
+                for (std::size_t k = 0; k < r.size(); ++k) r[k] -= alpha * q[k];
+                apply_transposed(r, s);
+                double next = 0.0;
+                for (const double x : s) next += x * x;
+                const double beta = next / gamma;
+                gamma = next;
+                for (std::size_t k = 0; k < p.size(); ++k) p[k] = s[k] + beta * p[k];
+            }
+            }
+        }
+
+        // Check: no triangle turned over, and no part stretched far more than the rest.
+        std::vector<double> ratio;
+        ratio.reserve(f);
+        double area2 = 0.0;
+        double flipped = 0.0;
+        for (std::size_t i = 0; i < f; ++i) {
+            const glm::dvec2 a(w[2 * vertex[3 * i]], w[2 * vertex[3 * i] + 1]);
+            const glm::dvec2 b(w[2 * vertex[3 * i + 1]], w[2 * vertex[3 * i + 1] + 1]);
+            const glm::dvec2 c(w[2 * vertex[3 * i + 2]], w[2 * vertex[3 * i + 2] + 1]);
+            const double signed_area = 0.5 * ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+            area2 += signed_area;
+            if (signed_area < 0.0) flipped += face_area3[i];
+            if (face_area3[i] > 1e-12 * area3) ratio.push_back(signed_area / face_area3[i]);
+        }
+        if (!(area2 > 0.0) || flipped > 1e-4 * area3) return Flat::Distorted;
+        if (f >= 16 && ratio.size() >= 16) {
+            std::sort(ratio.begin(), ratio.end());
+            const double low = ratio[ratio.size() / 20], high = ratio[ratio.size() - 1 - ratio.size() / 20];
+            if (!(low > 0.0) || high / low > 6.0) return Flat::Distorted;
+        }
+        // The same scale as the surface, so every patch gets the same detail.
+        const double scale = std::sqrt(area3 / area2);
+        for (std::size_t i = 0; i < f; ++i) {
+            for (std::size_t j = 0; j < 3; ++j) {
+                const std::size_t v = vertex[3 * i + j];
+                uv[faces[i]][j] = glm::vec2(static_cast<float>(w[2 * v] * scale), static_cast<float>(w[2 * v + 1] * scale));
+            }
+        }
+        return Flat::Done;
+    }
+
+private:
+    // Solves the least squares problem exactly with a sparse Cholesky factorization of its normal
+    // equations, the vertices ordered by nested dissection so the factor stays sparse.
+    static bool solve_directly(std::size_t f, std::size_t n, const std::vector<std::uint32_t>& vertex,
+                               const std::vector<std::array<glm::dvec2, 3>>& coef, std::size_t p0, std::size_t p1,
+                               const std::vector<glm::dvec3>& position, std::vector<double>& w) {
+        std::vector<std::vector<std::uint32_t>> neighbors(n);
+        for (std::size_t i = 0; i < f; ++i) {
+            for (std::size_t k = 0; k < 3; ++k) {
+                const std::uint32_t a = vertex[3 * i + k], b = vertex[3 * i + (k + 1) % 3];
+                if (a != b) {
+                    neighbors[a].push_back(b);
+                    neighbors[b].push_back(a);
+                }
+            }
+        }
+        std::vector<std::uint32_t> set;
+        set.reserve(n);
+        for (std::size_t v = 0; v < n; ++v) {
+            if (v != p0 && v != p1) set.push_back(static_cast<std::uint32_t>(v));
+        }
+        std::vector<std::uint32_t> order;
+        order.reserve(n);
+        std::vector<std::uint8_t> label(n, 0);
+        dissect(set, position, neighbors, label, order);
+        std::vector<std::uint32_t> var(n, kNone);
+        for (std::size_t r = 0; r < order.size(); ++r) var[order[r]] = static_cast<std::uint32_t>(2 * r);
+        const std::size_t unknowns = 2 * order.size();
+        if (unknowns == 0) return true;
+
+        std::vector<std::uint32_t> rows, columns;
+        std::vector<double> values, rhs(unknowns, 0.0);
+        rows.reserve(f * 2 * 21);
+        columns.reserve(f * 2 * 21);
+        values.reserve(f * 2 * 21);
+        std::vector<double> diagonal(unknowns, 0.0);
+        for (std::size_t i = 0; i < f; ++i) {
+            for (int row = 0; row < 2; ++row) {
+                // The row's coefficients by unknown, merged when a vertex repeats.
+                std::array<std::pair<std::uint32_t, double>, 6> entry{};
+                std::size_t count = 0;
+                double pinned = 0.0;
+                for (std::size_t j = 0; j < 3; ++j) {
+                    const std::size_t v = vertex[3 * i + j];
+                    const glm::dvec2 c = coef[i][j];
+                    const double cu = row == 0 ? c.x : c.y, cv = row == 0 ? -c.y : c.x;
+                    if (var[v] == kNone) {
+                        pinned += cu * w[2 * v] + cv * w[2 * v + 1];
+                        continue;
+                    }
+                    for (const auto& [x, value] : {std::pair<std::uint32_t, double>{var[v], cu}, std::pair<std::uint32_t, double>{var[v] + 1, cv}}) {
+                        std::size_t e = 0;
+                        while (e < count && entry[e].first != x) ++e;
+                        if (e == count) entry[count++] = {x, 0.0};
+                        entry[e].second += value;
+                    }
+                }
+                for (std::size_t e = 0; e < count; ++e) {
+                    rhs[entry[e].first] -= entry[e].second * pinned;
+                    for (std::size_t g = 0; g < count; ++g) {
+                        if (entry[e].first > entry[g].first) continue;
+                        const double value = entry[e].second * entry[g].second;
+                        if (entry[e].first == entry[g].first) diagonal[entry[e].first] += value;
+                        rows.push_back(entry[e].first);
+                        columns.push_back(entry[g].first);
+                        values.push_back(value);
+                    }
+                }
+            }
+        }
+        // A whisper of pull towards the start, so vertices only on degenerate triangles stay put.
+        double mean = 0.0;
+        for (const double d : diagonal) mean += d;
+        mean /= static_cast<double>(unknowns);
+        const double hold = std::max(mean, 1e-300) * 1e-9;
+        for (std::size_t v = 0; v < n; ++v) {
+            if (var[v] == kNone) continue;
+            for (std::uint32_t c = 0; c < 2; ++c) {
+                rows.push_back(var[v] + c);
+                columns.push_back(var[v] + c);
+                values.push_back(hold);
+                rhs[var[v] + c] += hold * w[2 * v + c];
+            }
+        }
+        detail::SparseCholesky cholesky;
+        if (!cholesky.factor(unknowns, rows, columns, values)) return false;
+        cholesky.solve(rhs);
+        for (std::size_t v = 0; v < n; ++v) {
+            if (var[v] == kNone) continue;
+            if (!std::isfinite(rhs[var[v]]) || !std::isfinite(rhs[var[v] + 1])) return false;
+        }
+        for (std::size_t v = 0; v < n; ++v) {
+            if (var[v] == kNone) continue;
+            w[2 * v] = rhs[var[v]];
+            w[2 * v + 1] = rhs[var[v] + 1];
+        }
+        return true;
+    }
+
+    // Nested dissection: halve the set across its longest side, eliminate each half, then the
+    // vertices along the cut.
+    static void dissect(std::vector<std::uint32_t>& set, const std::vector<glm::dvec3>& position,
+                        const std::vector<std::vector<std::uint32_t>>& neighbors, std::vector<std::uint8_t>& label,
+                        std::vector<std::uint32_t>& order) {
+        if (set.size() <= 64) {
+            order.insert(order.end(), set.begin(), set.end());
+            return;
+        }
+        glm::dvec3 low(std::numeric_limits<double>::max()), high(-std::numeric_limits<double>::max());
+        for (const std::uint32_t v : set) {
+            low = glm::min(low, position[v]);
+            high = glm::max(high, position[v]);
+        }
+        const glm::dvec3 size = high - low;
+        const int axis = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
+        const auto middle = set.begin() + static_cast<std::ptrdiff_t>(set.size() / 2);
+        std::nth_element(set.begin(), middle, set.end(), [&](std::uint32_t a, std::uint32_t b) { return position[a][axis] < position[b][axis]; });
+        for (auto it = set.begin(); it != set.end(); ++it) label[*it] = it < middle ? 1 : 2;
+        std::vector<std::uint32_t> left, right, cut;
+        for (auto it = set.begin(); it != set.end(); ++it) {
+            const std::uint32_t v = *it;
+            if (label[v] == 2) {
+                right.push_back(v);
+                continue;
+            }
+            bool on_cut = false;
+            for (const std::uint32_t o : neighbors[v]) on_cut = on_cut || label[o] == 2;
+            (on_cut ? cut : left).push_back(v);
+        }
+        for (const std::uint32_t v : set) label[v] = 0;
+        std::vector<std::uint32_t>().swap(set);
+        dissect(left, position, neighbors, label, order);
+        dissect(right, position, neighbors, label, order);
+        order.insert(order.end(), cut.begin(), cut.end());
+    }
+
+    // A piece with more than one border (a tube, a ring) is cut along the shortest run of edges from
+    // its first border to the nearest other one, which joins the two into one.
+    bool cut_between_borders(const std::vector<std::uint32_t>& faces, const std::vector<std::uint32_t>& vertex,
+                             const std::vector<glm::dvec3>& position, const std::vector<std::uint32_t>& open) {
+        if (open.empty()) return false;
+        const std::size_t n = position.size();
+        std::vector<std::uint32_t> loop(n, kNone);
+        {
+            std::vector<std::vector<std::uint32_t>> along(n);
+            for (const std::uint32_t c : open) {
+                const std::uint32_t a = vertex[c], b = vertex[c - c % 3 + (c % 3 + 1) % 3];
+                along[a].push_back(b);
+                along[b].push_back(a);
+            }
+            std::uint32_t loops = 0;
+            for (const std::uint32_t c : open) {
+                if (loop[vertex[c]] != kNone) continue;
+                std::vector<std::uint32_t> stack{vertex[c]};
+                loop[vertex[c]] = loops;
+                while (!stack.empty()) {
+                    const std::uint32_t v = stack.back();
+                    stack.pop_back();
+                    for (const std::uint32_t w : along[v]) {
+                        if (loop[w] == kNone) {
+                            loop[w] = loops;
+                            stack.push_back(w);
+                        }
+                    }
+                }
+                ++loops;
+            }
+            if (loops < 2) return false;
+        }
+        std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> around(n);  // (vertex, edge)
+        for (std::size_t i = 0; i < faces.size(); ++i) {
+            for (std::size_t k = 0; k < 3; ++k) {
+                const std::uint32_t a = vertex[3 * i + k], b = vertex[3 * i + (k + 1) % 3];
+                const std::uint32_t e = top_.corner_edge[3 * static_cast<std::size_t>(faces[i]) + k];
+                around[a].emplace_back(b, e);
+                around[b].emplace_back(a, e);
+            }
+        }
+        std::vector<double> distance(n, std::numeric_limits<double>::max());
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> via(n, {kNone, kNone});
+        using Entry = std::pair<double, std::uint32_t>;
+        std::priority_queue<Entry, std::vector<Entry>, std::greater<>> queue;
+        for (std::uint32_t v = 0; v < n; ++v) {
+            if (loop[v] == 0) {
+                distance[v] = 0.0;
+                queue.emplace(0.0, v);
+            }
+        }
+        std::uint32_t reached = kNone;
+        while (!queue.empty()) {
+            const auto [d, v] = queue.top();
+            queue.pop();
+            if (d > distance[v]) continue;
+            if (loop[v] != kNone && loop[v] != 0) {
+                reached = v;
+                break;
+            }
+            for (const auto& [w, e] : around[v]) {
+                const double next = d + glm::length(position[w] - position[v]);
+                if (next < distance[w]) {
+                    distance[w] = next;
+                    via[w] = {v, e};
+                    queue.emplace(next, w);
+                }
+            }
+        }
+        if (reached == kNone) return false;
+        bool cut = false;
+        for (std::uint32_t v = reached; via[v].first != kNone; v = via[v].first) {
+            if (!seam_[via[v].second]) cut = true;
+            seam_[via[v].second] = 1;
+        }
+        return cut;
+    }
+
+    const Mesh& mesh_;
+    const Topology& top_;
+    std::vector<std::uint8_t> seam_;
+    std::vector<int> slot_;
+};
+
+std::vector<std::array<glm::vec2, 3>> unwrap_uvs(const Mesh& mesh, const UnwrapOptions& options) {
+    const std::size_t triangles = mesh.indices.size() / 3;
+    Topology top = build_topology(mesh);
+    // Seams: sharp edges, and the paths asked for.
+    if (options.seam_angle < 180.0f) {
+        const float limit = std::cos(glm::radians(std::max(options.seam_angle, 0.0f)));
+        for (std::size_t e = 0; e < top.seam.size(); ++e) {
+            if (top.seam[e]) continue;
+            const glm::vec3 n1 = face_normal(mesh, 3 * static_cast<std::size_t>(top.edge_faces[e][0]));
+            const glm::vec3 n2 = face_normal(mesh, 3 * static_cast<std::size_t>(top.edge_faces[e][1]));
+            if (glm::dot(n1, n2) < limit) top.seam[e] = 1;
+        }
+    }
+    mark_seam_paths(top, options.seams, top.seam);
+
+    Unwrapper unwrapper(mesh, top);
+    std::vector<std::array<glm::vec2, 3>> uv(triangles);
+    std::vector<int> chart(triangles, -1);
+    int charts = 0;
+    std::vector<std::uint32_t> all(triangles);
+    for (std::size_t t = 0; t < triangles; ++t) all[t] = static_cast<std::uint32_t>(t);
+    std::vector<std::vector<std::uint32_t>> work = unwrapper.pieces(all);
+    while (!work.empty()) {
+        std::vector<std::uint32_t> faces = std::move(work.back());
+        work.pop_back();
+        const Unwrapper::Flat flat = unwrapper.flatten(faces, uv);
+        if (flat == Unwrapper::Flat::Cut) {
+            work.push_back(std::move(faces));
+            continue;
+        }
+        if (flat == Unwrapper::Flat::Done || faces.size() == 1) {
+            if (flat != Unwrapper::Flat::Done) {
+                // A lone sliver: lay it flat as it is.
+                const std::size_t t = faces[0];
+                const glm::vec3 a = mesh.positions[mesh.indices[3 * t]], b = mesh.positions[mesh.indices[3 * t + 1]], c = mesh.positions[mesh.indices[3 * t + 2]];
+                const float lx = glm::length(b - a);
+                const glm::vec3 ex = lx > 0.0f ? (b - a) / lx : glm::vec3(1, 0, 0);
+                const glm::vec3 n = face_normal(mesh, 3 * t);
+                const glm::vec3 ey = glm::cross(n, ex);
+                uv[t] = {glm::vec2(0.0f), glm::vec2(lx, 0.0f), glm::vec2(glm::dot(c - a, ex), glm::dot(c - a, ey))};
+            }
+            for (const std::uint32_t t : faces) chart[t] = charts;
+            ++charts;
+            continue;
+        }
+        for (std::vector<std::uint32_t>& half : unwrapper.split(faces)) {
+            for (std::vector<std::uint32_t>& piece : unwrapper.pieces(half)) work.push_back(std::move(piece));
+        }
+    }
+    pack(uv, chart, static_cast<std::size_t>(charts), 0.999f);
+    return uv;
+}
 }  // namespace
 
-Mesh project_uvs(const Mesh& mesh, UvProjection projection, int axis, float tile_size) {
+Mesh project_uvs(const Mesh& mesh, UvProjection projection, int axis, float tile_size, const UnwrapOptions& unwrap) {
     if (axis < 0 || axis > 2) throw std::invalid_argument("the projection axis must be x, y or z");
     const std::size_t triangles = mesh.indices.size() / 3;
     const Bounds bounds = mesh.bounds();
@@ -220,6 +950,8 @@ Mesh project_uvs(const Mesh& mesh, UvProjection projection, int axis, float tile
     std::vector<std::array<glm::vec2, 3>> uv;
     if (projection == UvProjection::Smart) {
         uv = smart_uvs(mesh);
+    } else if (projection == UvProjection::Unwrap) {
+        uv = unwrap_uvs(mesh, unwrap);
     } else {
         uv.resize(triangles);
         for (std::size_t t = 0; t < triangles; ++t) {
@@ -260,6 +992,7 @@ Mesh project_uvs(const Mesh& mesh, UvProjection projection, int axis, float tile
                         break;
                     }
                     case UvProjection::Smart:
+                    case UvProjection::Unwrap:
                         break;
                 }
             }

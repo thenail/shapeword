@@ -84,7 +84,7 @@ constexpr const char* kInstructions =
     "volume_anisotropy 0.3-0.8 makes clouds and mist glow when looking toward the sun. They show in render_image.\n"
     "Images: set_material 'image' puts a PNG or JPEG file on a surface (posters, labels, photos, logos); "
     "'fit' stretches it once over each side, 'tile' repeats it. To wrap an image around a curved shape add "
-    "a uv_project modifier: cylinder for a label around a bottle, sphere for a globe, smart for anything else. Texture maps (from photo-scanned "
+    "a uv_project modifier: cylinder for a label around a bottle, sphere for a globe, unwrap for characters, animals and smooth curved shapes (cut into a few large pieces with little stretch; 'seams' paths choose where), smart for anything else. Texture maps (from photo-scanned "
     "or game material packs) go on the same way: normal_map for dents, grooves and weave that catch the light, roughness_map (shiny "
     "and dull patches), metallic_map, occlusion_map (dark creases) and emission_map (glowing parts); grey or packed glTF pictures both work. "
     "import_gltf keeps a model's maps. See-through parts: a PNG with transparent pixels is cut out along them (alpha_mode mask: "

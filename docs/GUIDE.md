@@ -202,6 +202,19 @@ default: the surface split into nearly flat patches, laid out without stretching
 square, like Blender's Smart UV Project; a slanted patch is turned to fill its box when that saves space). Images always read upright and unmirrored from outside.
 Exported glTF files carry the coordinates.
 
+`unwrap` lays the surface out like a sewing pattern, as Blender's Unwrap does: in as few, large pieces
+as lie flat with little stretch, so a painted or baked texture, or one made in another program from the
+exported glTF, covers it evenly. The surface is cut along seams, then each piece is flattened as a least
+squares conformal map, which keeps every small part of it in shape and changes only its size a little,
+and the pieces are scaled to the same detail and packed into one square. Seams run along edges sharper
+than `seam_angle` (60 degrees by default; 180 for none) and along `seams`, paths of world points on the
+surface: the cut follows the edges between the vertices nearest them and moves with the object, so put
+them where they will not be seen, under the arms or down the back. Where a piece still would not lie flat
+it is cut further: a tube or ring along its shortest side, a closed shape (a ball, a head) in two halves
+along an edge loop, and a piece that would stretch too much or fold over in two. A ball comes out in two
+pieces, a torus in two, a cylinder in three (the side and the caps). Large meshes take a moment: a
+50,000-triangle ball unwraps in about 0.6 s and a 260,000-triangle one in about 7 s.
+
 ## Face editing
 
 `edit_faces` does what Blender's edit mode does with whole faces. A face is a flat region: a box has six,

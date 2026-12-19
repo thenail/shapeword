@@ -168,6 +168,16 @@ json modifier_json(const Modifier& m, const std::map<ObjectId, std::size_t>& obj
             j["projection"] = m.uv_projection;
             j["axis"] = m.deform_axis;
             j["tile_size"] = m.uv_tile;
+            j["seam_angle"] = m.uv_seam_angle;
+            if (!m.uv_seams.empty()) {
+                json paths = json::array();
+                for (const std::vector<glm::vec3>& path : m.uv_seams) {
+                    json points = json::array();
+                    for (const glm::vec3& p : path) points.push_back(vec3_json(p));
+                    paths.push_back(points);
+                }
+                j["seams"] = paths;
+            }
             break;
         case ModifierType::Conform:
             j["direction"] = vec3_json(m.direction);
@@ -239,6 +249,11 @@ glm::vec3 vec3_field(const json& object, const char* key) {
     const json& value = field(object, key);
     if (!value.is_array() || value.size() != 3) bad(std::string("'") + key + "' must be [x, y, z]");
     return {number(value[0], key), number(value[1], key), number(value[2], key)};
+}
+
+glm::vec3 vec3_value(const json& value) {
+    if (!value.is_array() || value.size() != 3) bad("a point must be [x, y, z]");
+    return {number(value[0], "point"), number(value[1], "point"), number(value[2], "point")};
 }
 
 glm::mat4 matrix_field(const json& value, const char* what) {
@@ -906,9 +921,22 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                     mod.voxel_size = number_field(mj, "voxel_size", 1e-6f, 1e6f);
                     break;
                 case ModifierType::UvProject:
-                    mod.uv_projection = integer_field(mj, "projection", 0, 4);
+                    mod.uv_projection = integer_field(mj, "projection", 0, 5);
                     mod.deform_axis = integer_field(mj, "axis", 0, 2);
                     mod.uv_tile = number_field(mj, "tile_size", 0.0f, 1e6f);
+                    if (mj.contains("seam_angle")) mod.uv_seam_angle = number_field(mj, "seam_angle", 0.0f, 180.0f);
+                    if (mj.contains("seams")) {
+                        const json& paths = mj.at("seams");
+                        if (!paths.is_array() || paths.size() > 64) bad("a uv_project modifier has too many seams");
+                        std::size_t points = 0;
+                        for (const json& path : paths) {
+                            if (!path.is_array() || path.size() > 1000) bad("a uv_project seam is not a list of points");
+                            points += path.size();
+                            if (points > 1000) bad("a uv_project modifier has too many seam points");
+                            mod.uv_seams.emplace_back();
+                            for (const json& point : path) mod.uv_seams.back().push_back(vec3_value(point));
+                        }
+                    }
                     break;
                 case ModifierType::Conform:
                     mod.direction = vec3_field(mj, "direction");

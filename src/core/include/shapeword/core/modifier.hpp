@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <glm/vec3.hpp>
 
@@ -88,9 +89,13 @@ struct Modifier {
     float voxel_size = 0.05f;
 
     // UV project: texture coordinates by `uv_projection` (0 box, 1 plane, 2 cylinder, 3 sphere,
-    // 4 smart) around or along `deform_axis`; box and plane repeat every `uv_tile` meters when it is > 0.
+    // 4 smart, 5 unwrap) around or along `deform_axis`; box and plane repeat every `uv_tile` meters when
+    // it is > 0. Unwrap cuts seams along edges sharper than `uv_seam_angle` degrees and along
+    // `uv_seams`, paths of points in the object's own coordinates (before its scale).
     int uv_projection = 4;
     float uv_tile = 0.0f;
+    float uv_seam_angle = 60.0f;
+    std::vector<std::vector<glm::vec3>> uv_seams;
 
     // Evaluation feedback, not input: why the modifier was skipped, and the bevel width
     // actually used when `width` had to be reduced to fit the geometry.

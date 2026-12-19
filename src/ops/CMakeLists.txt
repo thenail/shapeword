@@ -5,6 +5,7 @@ add_library(shapeword_ops
     src/deform.cpp
     src/face_edit.cpp
     src/generators.cpp
+    src/sparse_cholesky.cpp
     src/hair.cpp
     src/boolean.cpp
     src/mesh_tools.cpp
