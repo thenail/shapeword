@@ -251,7 +251,9 @@ the objects named, into the clip), and `play_clip` puts it on the timeline: from
 times through or looped `until` a time, at a `speed`, fading in over `blend` seconds from whatever
 played before. Plays without a start follow the last one and blend in over 0.3 s, so walk, then run,
 then stand is three calls. A clip that travels (a walk that carries its root forward) keeps going on
-each repeat, and the play after it carries on from where it got to instead of jumping back. An
+each repeat, and the play after it carries on from where it got to instead of jumping back. Smooth
+keys keep their pace across the seam of a repeating clip (Blender's cycle-aware keying), and a
+looping play keeps moving while the next one fades in over it, so walk into run has no stall. An
 object's own keys override a clip on the channels they key, as an action does over NLA strips in
 Blender.
 
@@ -358,6 +360,9 @@ Blender reads).
     only those parts light the scene.
   - "none" removes a map. Maps and a procedural `pattern` do not mix: setting one clears the other.
 
+  `import_gltf` also loads files that require the extensions it reads (texture transforms, emissive
+  strength, transmission, IOR) and quantized meshes (`KHR_mesh_quantization`, as optimizers write);
+  it refuses only files that require something else, such as Draco compression.
   `import_gltf` reads all five maps with their texture transforms (`KHR_texture_transform`) and
   texture coordinate sets, and `export_gltf` writes them back, packing separate roughness and metallic
   pictures into one. Scene files keep them.
@@ -557,7 +562,9 @@ Agents place things best when they do not have to compute heights and spacings t
   `align` tilts them to the surface; `onto` limits the surface to one object and first brings them
   over it. Children travel with their parent.
 - `align_objects` and `distribute_objects` work on world bounding boxes, like Blender's align tools.
-- `scatter_objects` places copies over the parts of a surface that face up within `max_slope`, weighted
+- `scatter_objects` keeps copies from running into each other (`keep_apart`, on by default; turn it
+  off for grass, leaves and pebbles that may overlap), stands each on its lowest point however it is
+  turned, and lowers upright copies on a slope until their low side touches. It places copies over the parts of a surface that face up within `max_slope`, weighted
   by area, at least `min_distance` apart, not under other objects (`uncovered_only`) and not into
   them (`avoid_objects`: every object, or only the ones named, such as a path or a house), and only where the surface holds them up, not over an edge or on a rim (fruit lands in a crate, not on its walls). When copies do not fit, the warning names what covered or blocked the spots. Objects attached to the source (its children) are copied with it, so a tree
   built from a trunk and a crown scatters whole. The copies share the original's meshes and hang from

@@ -629,6 +629,7 @@ bool apply_look_at(const Scene& scene, Object& object, const json& args) {
         fail("'look_at' is the object's own location; there is no direction to look in");
     }
     const glm::vec3 world_rotation = look_at_rotation(position, target);
+    const glm::vec3 before = object.transform.rotation;
     if (object.parent == 0) {
         object.transform.rotation = world_rotation;
     } else {
@@ -637,6 +638,8 @@ bool apply_look_at(const Scene& scene, Object& object, const json& args) {
         aimed.rotation = world_rotation;
         object.transform.rotation = transform_from_matrix(glm::inverse(parent) * aimed.matrix()).rotation;
     }
+    // The same aim the short way from where it pointed: keys made one after another turn smoothly.
+    object.transform.rotation = nearest_angles(object.transform.rotation, before);
     return true;
 }
 

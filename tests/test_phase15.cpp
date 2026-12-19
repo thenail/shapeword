@@ -60,7 +60,7 @@ void test_flat_shading_command(const std::filesystem::path& dir) {
     CHECK(rock->evaluated && rock->evaluated->vertex_count() == rock->mesh->triangle_count() * 3);
 
     // Scattered copies share one faceted mesh, so the ray index still shares their geometry.
-    CHECK(p.execute("scatter_objects", {{"source", "Rock"}, {"target", "Ground"}, {"count", 50}, {"seed", 3}}).ok);
+    CHECK(p.execute("scatter_objects", {{"source", "Rock"}, {"target", "Ground"}, {"count", 50}, {"seed", 3}, {"keep_apart", false}}).ok);
     std::set<const Mesh*> shown;
     std::size_t copies = 0;
     for (const Object& o : p.scene().objects()) {

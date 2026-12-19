@@ -117,11 +117,17 @@ public:
         const json asset = doc_.value("asset", json::object());
         const std::string version = asset.is_object() ? asset.value("version", "") : "";
         if (version.rfind("2.", 0) != 0) bad("only glTF 2.0 is supported (asset.version is '" + version + "')");
+        // Extensions a file may require that are read here; any other required one is refused.
+        static const std::set<std::string> understood = {"KHR_texture_transform", "KHR_mesh_quantization", "KHR_materials_emissive_strength",
+                                                         "KHR_materials_transmission", "KHR_materials_ior"};
         const json required = doc_.value("extensionsRequired", json::array());
-        if (required.is_array() && !required.empty()) {
-            throw std::invalid_argument("the file requires the extension " + required.front().dump() +
-                                        ", which is not supported (often mesh compression such as Draco); "
-                                        "re-export it without compression");
+        if (required.is_array()) {
+            for (const json& name : required) {
+                if (name.is_string() && understood.count(name.get<std::string>()) != 0) continue;
+                throw std::invalid_argument("the file requires the extension " + name.dump() +
+                                            ", which is not supported (often mesh compression such as Draco); "
+                                            "re-export it without compression");
+            }
         }
     }
 
@@ -261,14 +267,14 @@ private:
                     std::uint16_t u;
                     std::memcpy(&u, q, 2);
                     to[c] = normalized ? static_cast<Out>(static_cast<float>(u) / unit) : static_cast<Out>(u);
-                } else if (type == 5122 || type == 5120) {  // signed: only read as normalized floats
+                } else if (type == 5122 || type == 5120) {  // signed: whole numbers unless normalized
                     std::int16_t i16 = 0;
                     if (type == 5122) {
                         std::memcpy(&i16, q, 2);
                     } else {
                         i16 = static_cast<std::int8_t>(*q);
                     }
-                    to[c] = static_cast<Out>(std::max(static_cast<float>(i16) / unit, -1.0f));
+                    to[c] = normalized ? static_cast<Out>(std::max(static_cast<float>(i16) / unit, -1.0f)) : static_cast<Out>(i16);
                 } else {
                     to[c] = normalized ? static_cast<Out>(static_cast<float>(*q) / unit) : static_cast<Out>(*q);
                 }
@@ -571,7 +577,8 @@ private:
             const json attributes = primitive.value("attributes", json::object());
             if (!attributes.is_object() || !attributes.contains("POSITION")) bad("a primitive has no POSITION attribute");
             Mesh out;
-            const std::vector<float> p = read_accessor<float>(index_field(attributes, "POSITION"), 3, {5126});
+            // Floats, or whole or normalized integers (KHR_mesh_quantization; the node's scale sizes them).
+            const std::vector<float> p = read_accessor<float>(index_field(attributes, "POSITION"), 3, {5126, 5120, 5121, 5122, 5123});
             const std::size_t vertices = p.size() / 3;
             total_vertices_ += vertices;
             if (total_vertices_ > max_vertices_) {
@@ -596,7 +603,7 @@ private:
             bool have_normals = false;
             if (attributes.contains("NORMAL")) {
                 try {
-                    const std::vector<float> n = read_accessor<float>(index_field(attributes, "NORMAL"), 3, {5126});
+                    const std::vector<float> n = read_accessor<float>(index_field(attributes, "NORMAL"), 3, {5126, 5120, 5122});
                     if (n.size() == p.size()) {
                         for (std::size_t i = 0; i < vertices; ++i) {
                             glm::vec3 v(n[3 * i], n[3 * i + 1], n[3 * i + 2]);
@@ -610,7 +617,7 @@ private:
             }
             if (attributes.contains("TEXCOORD_0")) {
                 try {
-                    const std::vector<float> t = read_accessor<float>(index_field(attributes, "TEXCOORD_0"), 2, {5126, 5121, 5123});
+                    const std::vector<float> t = read_accessor<float>(index_field(attributes, "TEXCOORD_0"), 2, {5126, 5120, 5121, 5122, 5123});
                     if (t.size() == vertices * 2) {
                         for (std::size_t i = 0; i < vertices; ++i) {
                             const glm::vec2 uv(t[2 * i], t[2 * i + 1]);
@@ -1331,17 +1338,6 @@ private:
                 clip.tracks.emplace_back(use.object, std::move(weights));
             }
         }
-    }
-
-    // Of the Euler angles that give this rotation, those closest to `previous` (no 360-degree jumps).
-    static glm::vec3 nearest_angles(const glm::vec3& euler, const glm::vec3& previous) {
-        const auto wrap = [&](glm::vec3 v) {
-            for (int c = 0; c < 3; ++c) v[c] += 360.0f * std::round((previous[c] - v[c]) / 360.0f);
-            return v;
-        };
-        const glm::vec3 a = wrap(euler);
-        const glm::vec3 b = wrap(glm::vec3(euler.x + 180.0f, 180.0f - euler.y, euler.z + 180.0f));  // the same rotation
-        return glm::dot(a - previous, a - previous) <= glm::dot(b - previous, b - previous) ? a : b;
     }
 
     // Adds the keys of one channel: one if it holds still (a clip still sets it, so a clip played

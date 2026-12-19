@@ -742,6 +742,7 @@ void register_layout_commands(CommandProcessor& processor) {
                 "count": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "How many copies to place."},
                 "seed": {"type": "integer", "minimum": 0, "description": "Change it for a different arrangement. Default 1."},
                 "min_distance": {"type": "number", "minimum": 0, "description": "Least distance in meters between copies' base points. Default 0. Fewer copies are placed if they do not fit."},
+                "keep_apart": {"type": "boolean", "description": "Copies do not run into each other: each keeps its footprint clear of the others (trees, rocks, crates). Default true; false lets them overlap freely (grass tufts, leaves, pebbles)."},
                 "max_slope": {"type": "number", "minimum": 0, "maximum": 180, "description": "Steepest surface in degrees from flat to use. Default 45: only ground-like parts; 90 includes walls; 180 everything."},
                 "rotation_random": {"type": "number", "minimum": 0, "maximum": 360, "description": "Random turn about the up axis, up to this many degrees. Default 360."},
                 "scale_range": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "[smallest, largest] size factor applied to the original's scale. Default [1, 1]."},
@@ -763,6 +764,7 @@ void register_layout_commands(CommandProcessor& processor) {
             const std::vector<ObjectId> source_body = ops::with_descendants(scene, source_object.id);
             const glm::mat4 source_inverse = glm::inverse(scene.world_matrix(source_object));
             Bounds local;  // the whole body in the source's own frame
+            std::vector<glm::vec3> local_points;  // some of its vertices, to find its bottom once turned
             for (const ObjectId part_id : source_body) {
                 const Object& part = *scene.find(part_id);
                 if (part.type != ObjectType::Mesh || !part.shown_mesh()) continue;
@@ -773,6 +775,9 @@ void register_layout_commands(CommandProcessor& processor) {
                     const glm::vec3 corner((k & 1) ? b.max.x : b.min.x, (k & 2) ? b.max.y : b.min.y, (k & 4) ? b.max.z : b.min.z);
                     local.expand(glm::vec3(to_source * glm::vec4(corner, 1.0f)));
                 }
+                const std::vector<glm::vec3>& vertices = part.shown_mesh()->positions;
+                const std::size_t step = std::max<std::size_t>(1, vertices.size() / 512);
+                for (std::size_t v = 0; v < vertices.size(); v += step) local_points.push_back(glm::vec3(to_source * glm::vec4(vertices[v], 1.0f)));
             }
             if (source_object.type != ObjectType::Mesh || local.empty) {
                 throw std::invalid_argument("'" + source_object.name + "' has no shape to copy (nor do the objects attached to it)");
@@ -802,6 +807,7 @@ void register_layout_commands(CommandProcessor& processor) {
                 }
             }
             const bool align = boolean(args, "align_to_normal", false);
+            const bool keep_apart = boolean(args, "keep_apart", true);
             const bool uncovered_only = boolean(args, "uncovered_only", true);
             // true: keep clear of every other object; a list: only of these (and their parts).
             bool avoid_objects = true;
@@ -887,6 +893,37 @@ void register_layout_commands(CommandProcessor& processor) {
             const Object& source = body.front();
             Random random(static_cast<std::uint32_t>(seed));
             std::vector<glm::vec3> spots;
+            // The copies placed so far, by their base points in a grid of cells as wide as two of
+            // them can reach each other: each with its footprint radius (a little under half its
+            // width, so crowns may brush).
+            struct Placed {
+                glm::vec3 point;
+                float radius;
+            };
+            std::vector<Placed> placed;
+            const glm::vec3 local_size = local.size() * glm::abs(source.transform.scale) * scale_range.y;
+            const float widest = 0.7f * glm::length(local_size);  // more than any copy's radius, however turned
+            const float cell = std::max({min_distance, keep_apart ? 2.0f * widest : 0.0f, 1e-3f});
+            std::unordered_map<std::int64_t, std::vector<std::uint32_t>> grid;
+            const auto cell_key = [&](const glm::vec3& p, int dx, int dy, int dz) {
+                const glm::ivec3 c = glm::ivec3(glm::floor(p / cell)) + glm::ivec3(dx, dy, dz);
+                return (static_cast<std::int64_t>(c.x & 0x1fffff) << 42) | (static_cast<std::int64_t>(c.y & 0x1fffff) << 21) | static_cast<std::int64_t>(c.z & 0x1fffff);
+            };
+            const auto near_placed = [&](const glm::vec3& p, const auto& test) {
+                for (int dz = -1; dz <= 1; ++dz) {
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const auto it = grid.find(cell_key(p, dx, dy, dz));
+                            if (it == grid.end()) continue;
+                            for (const std::uint32_t k : it->second) {
+                                if (test(placed[k])) return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            };
+            int crowded_out = 0;
             json created = json::array();
             const int attempts = count * 30 + 100;
             for (int attempt = 0; attempt < attempts && static_cast<int>(spots.size()) < count; ++attempt) {
@@ -902,14 +939,7 @@ void register_layout_commands(CommandProcessor& processor) {
                 }
                 const glm::vec3 point = c[0] + a * (c[1] - c[0]) + b * (c[2] - c[0]);
                 const glm::vec3 normal = glm::normalize(glm::cross(c[1] - c[0], c[2] - c[0]));
-                bool crowded = false;
-                for (const glm::vec3& s : spots) {
-                    if (glm::distance(s, point) < min_distance) {
-                        crowded = true;
-                        break;
-                    }
-                }
-                if (crowded) continue;
+                if (min_distance > 0.0f && near_placed(point, [&](const Placed& p) { return glm::distance(p.point, point) < min_distance; })) continue;
                 if (uncovered_only) {
                     const glm::vec3 from(point.x, point.y, std::max(top, point.z + 1.0f));
                     const std::optional<ops::SceneHit> first = everything.cast(from, glm::vec3(0, 0, -1), kFar);
@@ -923,14 +953,12 @@ void register_layout_commands(CommandProcessor& processor) {
                 shape.rotation = source.transform.rotation;
                 shape.scale = source.transform.scale * size;
                 const glm::mat4 turned = glm::rotate(glm::mat4(1.0f), glm::radians(yaw), glm::vec3(0, 0, 1)) * shape.matrix();
+                // Its lowest point as turned (a tilted source's box reaches lower than its shape).
                 float bottom = kInfinity;
-                for (int k = 0; k < 8; ++k) {
-                    const glm::vec3 corner((k & 1) ? local.max.x : local.min.x, (k & 2) ? local.max.y : local.min.y, (k & 4) ? local.max.z : local.min.z);
-                    bottom = std::min(bottom, glm::vec3(turned * glm::vec4(corner, 1.0f)).z);
-                }
+                for (const glm::vec3& p : local_points) bottom = std::min(bottom, glm::vec3(turned * glm::vec4(p, 1.0f)).z);
                 const glm::vec3 up = align ? normal : glm::vec3(0, 0, 1);
-                const glm::mat4 world = glm::translate(glm::mat4(1.0f), point - up * bottom) *
-                                        (align ? rotation_between(glm::vec3(0, 0, 1), normal) : glm::mat4(1.0f)) * turned;
+                glm::mat4 world = glm::translate(glm::mat4(1.0f), point - up * bottom) *
+                                  (align ? rotation_between(glm::vec3(0, 0, 1), normal) : glm::mat4(1.0f)) * turned;
                 Bounds box;
                 for (int k = 0; k < 8; ++k) {
                     const glm::vec3 corner((k & 1) ? local.max.x : local.min.x, (k & 2) ? local.max.y : local.min.y, (k & 4) ? local.max.z : local.min.z);
@@ -950,6 +978,7 @@ void register_layout_commands(CommandProcessor& processor) {
                         along = glm::cross(up, glm::normalize(across)) * (2.0f * reach);
                     }
                     bool held = true;
+                    float lowest = 0.0f;  // how far the surface under the footprint drops below the spot
                     for (const glm::vec2 corner : {glm::vec2(-0.35f, -0.35f), glm::vec2(0.35f, -0.35f), glm::vec2(-0.35f, 0.35f), glm::vec2(0.35f, 0.35f)}) {
                         const glm::vec3 from = point + corner.x * across + corner.y * along + up * reach;
                         const std::optional<ops::SceneHit> under = everything.cast(from, -up, 2.0f * reach);
@@ -957,11 +986,25 @@ void register_layout_commands(CommandProcessor& processor) {
                             held = false;
                             break;
                         }
+                        lowest = std::max(lowest, under->distance - reach);
                     }
                     if (!held) {
                         ++unsupported;
                         continue;
                     }
+                    // Upright on a slope: down to where the surface falls away under its footprint,
+                    // so its low side does not float (the high side sinks into the slope instead).
+                    if (!align && lowest > 0.0f) {
+                        world = glm::translate(glm::mat4(1.0f), -up * std::min(lowest, 0.5f * extent.z)) * world;
+                        box.min -= up * std::min(lowest, 0.5f * extent.z);
+                        box.max -= up * std::min(lowest, 0.5f * extent.z);
+                    }
+                }
+                // Clear of the copies already placed.
+                const float radius = 0.4f * glm::length(glm::vec2(box.size()));
+                if (keep_apart && near_placed(point, [&](const Placed& p) { return glm::distance(p.point, point) < p.radius + radius; })) {
+                    ++crowded_out;
+                    continue;
                 }
                 if (avoid_objects) {
                     // Shrunk a little, so resting on the target or touching is not running into things.
@@ -981,13 +1024,13 @@ void register_layout_commands(CommandProcessor& processor) {
                     // its base (what it would stand on or overhang), looked for with vertical rays.
                     if (!blocked && !obstacle_shapes.empty()) {
                         const float below = std::clamp(0.25f * box.size().z, 0.1f, 2.0f);
-                        const float bottom = box.min.z - below;
+                        const float floor_z = box.min.z - below;
                         for (int i = 0; i < 6 && !blocked; ++i) {  // edges included
                             for (int j = 0; j < 6 && !blocked; ++j) {
                                 const glm::vec3 from(box.min.x + (box.max.x - box.min.x) * static_cast<float>(i) / 5.0f,
                                                      box.min.y + (box.max.y - box.min.y) * static_cast<float>(j) / 5.0f,
                                                      box.max.z);
-                                if (const auto hit = obstacle_shapes.cast(from, glm::vec3(0.0f, 0.0f, -1.0f), from.z - bottom)) {
+                                if (const auto hit = obstacle_shapes.cast(from, glm::vec3(0.0f, 0.0f, -1.0f), from.z - floor_z)) {
                                     blocked = true;
                                     ++blocked_by[hit->object];
                                 }
@@ -1013,6 +1056,8 @@ void register_layout_commands(CommandProcessor& processor) {
                     if (part.id == source_id) id = new_id;
                 }
                 spots.push_back(point);
+                grid[cell_key(point, 0, 0, 0)].push_back(static_cast<std::uint32_t>(placed.size()));
+                placed.push_back({point, radius});
                 if (created.size() < 20) created.push_back(scene.find(id)->name);
             }
             if (hide_source) {
@@ -1036,6 +1081,7 @@ void register_layout_commands(CommandProcessor& processor) {
                     why += "; spots were covered by " + most(covered_by) + " (uncovered_only false places copies under them)";
                 }
                 if (unsupported > 0) why += "; some spots were too near an edge or rim to hold a copy";
+                if (crowded_out > 0) why += "; copies would run into each other (keep_apart false lets them overlap)";
                 if (!blocked_by.empty()) {
                     why += "; copies would run into " + most(blocked_by) + " (avoid_objects false or a list of names allows overlaps)";
                 }

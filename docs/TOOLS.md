@@ -1031,6 +1031,7 @@ Scatter copies of an object over the surface of another: trees on terrain, rocks
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `group` | string |  | Name of the group object the copies are attached to. Default: '<source> scatter'. An existing empty group is reused. |
 | `hide_source` | boolean |  | Hide the original afterwards. Default false. |
+| `keep_apart` | boolean |  | Copies do not run into each other: each keeps its footprint clear of the others (trees, rocks, crates). Default true; false lets them overlap freely (grass tufts, leaves, pebbles). |
 | `max_slope` | number (0 to 180) |  | Steepest surface in degrees from flat to use. Default 45: only ground-like parts; 90 includes walls; 180 everything. |
 | `min_distance` | number (at least 0) |  | Least distance in meters between copies' base points. Default 0. Fewer copies are placed if they do not fit. |
 | `rotation_random` | number (0 to 360) |  | Random turn about the up axis, up to this many degrees. Default 360. |

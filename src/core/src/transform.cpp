@@ -102,4 +102,14 @@ Transform transform_from_matrix(const glm::mat4& matrix, bool* exact) {
     return t;
 }
 
+glm::vec3 nearest_angles(const glm::vec3& euler, const glm::vec3& previous) {
+    const auto wrap = [&](glm::vec3 v) {
+        for (int c = 0; c < 3; ++c) v[c] += 360.0f * std::round((previous[c] - v[c]) / 360.0f);
+        return v;
+    };
+    const glm::vec3 a = wrap(euler);
+    const glm::vec3 b = wrap(glm::vec3(euler.x + 180.0f, 180.0f - euler.y, euler.z + 180.0f));  // the same rotation
+    return glm::dot(a - previous, a - previous) <= glm::dot(b - previous, b - previous) ? a : b;
+}
+
 }  // namespace shapeword

@@ -777,8 +777,15 @@ private:
                 const glm::vec3 dv = velocity(c.a, c.ra) - velocity(c.b, c.rb);
                 // Friction, within the cone the normal impulse allows.
                 const float limit = mu * c.jn;
-                const float j1 = std::clamp(c.jt1 - glm::dot(c.t1, dv) * c.mass_t1, -limit, limit);
-                const float j2 = std::clamp(c.jt2 - glm::dot(c.t2, dv) * c.mass_t2, -limit, limit);
+                float j1 = c.jt1 - glm::dot(c.t1, dv) * c.mass_t1;
+                float j2 = c.jt2 - glm::dot(c.t2, dv) * c.mass_t2;
+                // A round cone, not a square one: the same grip sliding in any direction.
+                const float sideways = std::sqrt(j1 * j1 + j2 * j2);
+                if (sideways > limit) {
+                    const float keep = sideways > 0.0f ? limit / sideways : 0.0f;
+                    j1 *= keep;
+                    j2 *= keep;
+                }
                 apply(c, c.t1 * (j1 - c.jt1) + c.t2 * (j2 - c.jt2));
                 c.jt1 = j1;
                 c.jt2 = j2;

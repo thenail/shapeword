@@ -688,6 +688,8 @@ void register_rig_commands(CommandProcessor& processor) {
                 touched.push_back(id);
             }
             json reached = json::array();
+            std::vector<ObjectId> posed_directly = touched;  // rotations given as numbers stay as given
+            std::sort(posed_directly.begin(), posed_directly.end());
             for (const Reach& r : reaches) {
                 glm::vec3 target(0.0f);
                 if (r.point) {
@@ -708,7 +710,12 @@ void register_rig_commands(CommandProcessor& processor) {
             json warnings = json::array();
             for (const ObjectId id : touched) {
                 Object& bone = *scene.find(id);
-                const glm::vec3 rotation = work.find(id)->transform.rotation;
+                glm::vec3 rotation = work.find(id)->transform.rotation;
+                if (!std::binary_search(posed_directly.begin(), posed_directly.end(), id)) {
+                    // A solved turn continues the short way from the bone's rotation then.
+                    const glm::vec3 before = time ? animated_transform(bone.transform, bone.animation, *time).rotation : bone.transform.rotation;
+                    rotation = nearest_angles(rotation, before);
+                }
                 const bool clip_turns = std::any_of(bone.animation.plays.begin(), bone.animation.plays.end(),
                                                     [](const ClipPlay& p) { return p.track && !p.track->rotation.empty(); });
                 if (time) {

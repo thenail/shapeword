@@ -268,7 +268,7 @@ void test_scatter_on_ball() {
     CHECK(p.execute("create_primitive", {{"shape", "uv_sphere"}, {"name", "Crown"}, {"radius", 1}, {"location", {0, 0, 3}}}).ok);
     CHECK(p.execute("create_primitive", {{"shape", "plane"}, {"name", "Leaf"}, {"size", 0.1}, {"location", {0, 0, -5}}}).ok);
     const CommandResult r = p.execute("scatter_objects", {{"source", "Leaf"}, {"target", "Crown"}, {"count", 600}, {"max_slope", 180},
-                                                          {"align_to_normal", true}, {"uncovered_only", false}, {"avoid_objects", false}});
+                                                          {"align_to_normal", true}, {"uncovered_only", false}, {"avoid_objects", false}, {"keep_apart", false}});
     print_failure(r);
     CHECK(r.ok);
     // By area, a ball's band within a third of its radius of the middle holds a third of it.

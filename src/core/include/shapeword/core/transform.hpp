@@ -39,4 +39,9 @@ glm::vec3 aim_rotation(const glm::vec3& direction, Facing facing);  // the same 
 // `exact`, if given, is set to false.
 Transform transform_from_matrix(const glm::mat4& matrix, bool* exact = nullptr);
 
+// Of the XYZ Euler angles (degrees) that give the same rotation as `euler`, those closest to
+// `previous`: no 360-degree jumps and no flip through the other solution, so a key made from a
+// direction turns the short way from the key before it.
+glm::vec3 nearest_angles(const glm::vec3& euler, const glm::vec3& previous);
+
 }  // namespace shapeword

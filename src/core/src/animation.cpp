@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/trigonometric.hpp>
@@ -11,14 +12,61 @@ namespace {
 
 constexpr float kSameTime = 0.001f;
 
+// A channel of a clip that plays over and over: its last key leads into its first again, one pass
+// `length` later and `travel` further on (a walk's step forward, a wheel's whole turn).
+struct Cycle {
+    float length;
+    glm::vec3 travel;
+};
+
 // Slope at key i for smooth interpolation: the average of its neighbours' slopes, flattened at the
-// ends and wherever the value turns around, so curves ease in and out and never overshoot.
-float auto_clamped_slope(const std::vector<Keyframe>& keys, std::size_t i, int axis) {
-    if (i == 0 || i + 1 >= keys.size()) return 0.0f;
-    const float before = keys[i - 1].value[axis], here = keys[i].value[axis], after = keys[i + 1].value[axis];
+// ends and wherever the value turns around, so curves ease in and out and never overshoot. In a
+// cycle the ends take their neighbours from across the seam, so a looping motion keeps its pace
+// there instead of stopping at every repeat.
+float auto_clamped_slope(const std::vector<Keyframe>& keys, std::size_t i, int axis, const Cycle* cycle = nullptr) {
+    const std::size_t n = keys.size();
+    float before_time = 0.0f, before = 0.0f, after_time = 0.0f, after = 0.0f;
+    if (i > 0) {
+        before_time = keys[i - 1].time;
+        before = keys[i - 1].value[axis];
+    } else if (cycle != nullptr && n >= 2) {
+        before_time = keys[n - 2].time - cycle->length;
+        before = keys[n - 2].value[axis] - cycle->travel[axis];
+    } else {
+        return 0.0f;
+    }
+    if (i + 1 < n) {
+        after_time = keys[i + 1].time;
+        after = keys[i + 1].value[axis];
+    } else if (cycle != nullptr && n >= 2) {
+        after_time = keys[1].time + cycle->length;
+        after = keys[1].value[axis] + cycle->travel[axis];
+    } else {
+        return 0.0f;
+    }
+    const float here = keys[i].value[axis];
     if ((here - before) * (after - here) <= 0.0f) return 0.0f;  // a peak, a valley or a hold
-    const float span = keys[i + 1].time - keys[i - 1].time;
+    const float span = after_time - before_time;
     return span > 0.0f ? (after - before) / span : 0.0f;
+}
+
+glm::vec3 sample_keys(const std::vector<Keyframe>& keys, float time, const glm::vec3& rest, const Cycle* cycle);
+
+// The cycle of a channel in a play that repeats, if its ends meet: keys from the start to the end
+// of the clip whose last value is the first plus the travel (whole turns for rotations; the same
+// for sizes; anything for locations, which a repeat carries on from where they got to).
+std::optional<Cycle> cycle_of(const std::vector<Keyframe>& keys, const ClipPlay& p, int channel) {
+    if (p.repeat <= 1.0f + 1e-4f || keys.size() < 2 || p.length <= 0.0f) return std::nullopt;
+    if (std::abs(keys.front().time) > kSameTime || std::abs(keys.back().time - p.length) > kSameTime) return std::nullopt;
+    const glm::vec3 travel = keys.back().value - keys.front().value;
+    if (channel == 1) {
+        for (int axis = 0; axis < 3; ++axis) {
+            if (std::abs(travel[axis] - 360.0f * std::round(travel[axis] / 360.0f)) > 1e-3f) return std::nullopt;
+        }
+    } else if (channel == 2 && glm::length(travel) > 1e-5f) {
+        return std::nullopt;
+    }
+    return Cycle{p.length, travel};
 }
 
 }  // namespace
@@ -66,6 +114,12 @@ void set_keyframe(std::vector<Keyframe>& keys, const Keyframe& key) {
 }
 
 glm::vec3 sample(const std::vector<Keyframe>& keys, float time, const glm::vec3& rest) {
+    return sample_keys(keys, time, rest, nullptr);
+}
+
+namespace {
+
+glm::vec3 sample_keys(const std::vector<Keyframe>& keys, float time, const glm::vec3& rest, const Cycle* cycle) {
     if (keys.empty()) return rest;
     if (time <= keys.front().time) return keys.front().value;
     if (time >= keys.back().time) return keys.back().value;
@@ -91,13 +145,11 @@ glm::vec3 sample(const std::vector<Keyframe>& keys, float time, const glm::vec3&
             if (secant == 0.0f || slope * secant <= 0.0f) return 0.0f;
             return secant > 0.0f ? std::min(slope, 3.0f * secant) : std::max(slope, 3.0f * secant);
         };
-        const float m0 = limit(auto_clamped_slope(keys, i, axis)), m1 = limit(auto_clamped_slope(keys, i + 1, axis));
+        const float m0 = limit(auto_clamped_slope(keys, i, axis, cycle)), m1 = limit(auto_clamped_slope(keys, i + 1, axis, cycle));
         result[axis] = h00 * a.value[axis] + h10 * span * m0 + h01 * b.value[axis] + h11 * span * m1;
     }
     return result;
 }
-
-namespace {
 
 // One play's pose at `time`, falling back to `under` for channels the clip does not move.
 bool travels(const ClipPlay& p) {
@@ -105,10 +157,12 @@ bool travels(const ClipPlay& p) {
 }
 
 // `offset` moves the play's locations: where a walk before it left off.
-Transform play_pose(const ClipPlay& p, float time, const Transform& under, const glm::vec3& offset = glm::vec3(0.0f)) {
+// `overrun`: a looping play goes on past its end (while the next one fades in over it).
+Transform play_pose(const ClipPlay& p, float time, const Transform& under, const glm::vec3& offset = glm::vec3(0.0f), bool overrun = false) {
     const ClipTrack& track = *p.track;
     const float total = p.length * p.repeat;
-    float u = std::clamp((time - p.start) * p.speed, 0.0f, total);
+    float u = std::max((time - p.start) * p.speed, 0.0f);
+    if (!(overrun && p.repeat > 1.0f + 1e-4f)) u = std::min(u, total);
     float passes = 0.0f;  // whole passes done
     float local = u;
     if (p.length > 0.0f) {
@@ -120,13 +174,14 @@ Transform play_pose(const ClipPlay& p, float time, const Transform& under, const
         }
     }
     Transform t = under;
-    t.translation = sample(track.location, local, under.translation);
+    const std::optional<Cycle> moves = cycle_of(track.location, p, 0), turns = cycle_of(track.rotation, p, 1), sizes = cycle_of(track.scale, p, 2);
+    t.translation = sample_keys(track.location, local, under.translation, moves ? &*moves : nullptr);
     if (passes > 0.0f && track.location.size() > 1) {
         t.translation += passes * (track.location.back().value - track.location.front().value);
     }
     if (!track.location.empty()) t.translation += offset;
-    t.rotation = sample(track.rotation, local, under.rotation);
-    t.scale = sample(track.scale, local, under.scale);
+    t.rotation = sample_keys(track.rotation, local, under.rotation, turns ? &*turns : nullptr);
+    t.scale = sample_keys(track.scale, local, under.scale, sizes ? &*sizes : nullptr);
     return t;
 }
 
@@ -148,10 +203,19 @@ Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& p
     bool first = true;
     const ClipPlay* previous = nullptr;
     glm::vec3 previous_offset(0.0f);
-    for (const ClipPlay& p : plays) {
+    for (std::size_t k = 0; k < plays.size(); ++k) {
+        const ClipPlay& p = plays[k];
         if (!p.track) continue;
         if (time < p.start) {
             if (first) result = play_pose(p, p.start, rest);  // hold the first pose
+            break;
+        }
+        // A looping play keeps going while the next one fades in over it, instead of freezing on
+        // its last frame (a walk keeps walking into a run).
+        bool overrun = false;
+        for (std::size_t j = k + 1; j < plays.size(); ++j) {
+            if (!plays[j].track) continue;
+            overrun = time >= plays[j].start && time < plays[j].start + plays[j].blend;
             break;
         }
         // After a play that travels (a walk), the next one carries on from where it got to instead of
@@ -160,7 +224,7 @@ Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& p
         if (previous != nullptr && travels(*previous) && !p.track->location.empty()) {
             offset = play_pose(*previous, p.start, rest, previous_offset).translation - p.track->location.front().value;
         }
-        const Transform pose = play_pose(p, time, result, offset);
+        const Transform pose = play_pose(p, time, result, offset, overrun);
         previous = &p;
         previous_offset = offset;
         const float w = p.blend > 0.0f ? std::clamp((time - p.start) / p.blend, 0.0f, 1.0f) : 1.0f;
@@ -192,7 +256,8 @@ float played_shape(const std::string& name, float rest, const std::vector<ClipPl
             if (first) result = sample(channel->second, 0.0f, glm::vec3(rest)).x;  // hold the first pose
             break;
         }
-        const float pose = sample(channel->second, play_local_time(p, time), glm::vec3(result)).x;
+        const std::optional<Cycle> cycle = cycle_of(channel->second, p, 2);
+        const float pose = sample_keys(channel->second, play_local_time(p, time), glm::vec3(result), cycle ? &*cycle : nullptr).x;
         const float w = p.blend > 0.0f ? std::clamp((time - p.start) / p.blend, 0.0f, 1.0f) : 1.0f;
         result = result + (pose - result) * w;
         first = false;

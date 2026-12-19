@@ -100,7 +100,7 @@ void test_loops_and_sequences() {
     CHECK(r.ok && r.data["played"]["start"] == 3.0 && std::abs(r.data["played"]["blend"].get<float>() - 0.3f) < 1e-4f);
     CHECK(r.data["timeline"].size() == 2);
     CHECK(near(where(p.scene(), "Box", 3.5f), {3.5f, 0, 0}));
-    CHECK(near(where(p.scene(), "Box", 3.15f), {3.075f, 0, 0}));  // halfway into the blend
+    CHECK(near(where(p.scene(), "Box", 3.15f), {3.15f, 0, 0}));  // halfway into the blend: the first keeps sliding meanwhile
     CHECK(near(where(p.scene(), "Box", 4.0f), {4, 0, 0}));
 
     // The lid turns back, blending over half a second from where Slide left it.
