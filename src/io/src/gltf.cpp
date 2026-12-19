@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <unordered_set>
 
 #include <glm/geometric.hpp>
 #include <glm/matrix.hpp>
@@ -18,6 +19,7 @@
 #include <glm/trigonometric.hpp>
 #include <nlohmann/json.hpp>
 
+#include "shapeword/core/ik.hpp"
 #include "shapeword/io/png.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/pattern.hpp"
@@ -131,6 +133,19 @@ ChannelSamples sample_channel(const std::vector<Keyframe>& keys, const glm::vec3
         if (i + 1 < keys.size() && keys[i].interpolation == Interpolation::Step) {
             times.push_back(std::max(keys[i].time, keys[i + 1].time - 0.0005f));
         }
+        // A bounce's landings are sharp corners: sample each one, and its springs and overshoots
+        // at 120 fps, so a player that blends linearly shows the same motion.
+        if (i + 1 < keys.size()) {
+            const Interpolation kind = keys[i].interpolation;
+            const float a = keys[i].time, span = keys[i + 1].time - keys[i].time;
+            if (kind == Interpolation::Bounce) {
+                for (const float f : {1.0f / 2.75f, 2.0f / 2.75f, 2.5f / 2.75f}) times.push_back(a + f * span);
+            }
+            if (kind == Interpolation::Bounce || kind == Interpolation::Elastic || kind == Interpolation::Back) {
+                const auto dense = static_cast<long>(std::min(std::floor(span * 120.0f), 20000.0f));
+                for (long s = 1; s < dense; ++s) times.push_back(a + span * static_cast<float>(s) / static_cast<float>(dense));
+            }
+        }
     }
     std::sort(times.begin(), times.end());
     for (const float t : times) {
@@ -168,7 +183,11 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
         }
         return add_floats(&quats[0].x, quats.size(), 4, json::object());
     };
-    const auto baked = [](const Object& o) { return o.animation.has_path() || o.animation.track != 0 || !o.animation.plays.empty(); };
+    // Bones turned by live reaches are baked too, though they may have no animation of their own.
+    const std::unordered_set<ObjectId> driven = ik_driven(scene);
+    const auto baked = [&driven](const Object& o) {
+        return o.animation.has_path() || o.animation.track != 0 || !o.animation.plays.empty() || driven.count(o.id) > 0;
+    };
     // Clips may scale: then the scale is sampled too (lamps and cameras are not scaled).
     const auto sampled_scale = [](const Object& o) {
         if (o.type == ObjectType::Light || o.type == ObjectType::Camera) return false;
@@ -187,7 +206,8 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
         if (times.back() < scene.animation_end() - 1e-5f) times.push_back(scene.animation_end());
         std::vector<std::vector<Transform>> poses(sampled.size());
         // Trackers need the whole scene posed; the others only their own motion (no bending of skins).
-        const bool tracking = std::any_of(sampled.begin(), sampled.end(), [](const auto& e) { return e.first->animation.track != 0; });
+        const bool tracking = !driven.empty() ||
+                              std::any_of(sampled.begin(), sampled.end(), [](const auto& e) { return e.first->animation.track != 0; });
         for (const float t : times) {
             if (tracking) {
                 const Scene pose = posed(scene, t);
@@ -599,6 +619,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
     json cameras = json::array();
     json lights = json::array();
     std::vector<std::pair<const Object*, int>> animated;  // exported objects with keyframes, and their nodes
+    const std::unordered_set<ObjectId> reached = ik_driven(scene);
     const auto add_node = [&nodes](json node) {
         nodes.push_back(std::move(node));
         nodes[0]["children"].push_back(static_cast<int>(nodes.size() - 1));
@@ -611,7 +632,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         const int index = static_cast<int>(nodes.size() - 1);
         placed.emplace_back(&object, index);
         node_of.emplace(object.id, index);
-        if (!object.animation.empty()) animated.emplace_back(&object, index);
+        if (!object.animation.empty() || reached.count(object.id) > 0) animated.emplace_back(&object, index);
     };
     const auto rigid_node = [&scene](const Object& object) {
         const glm::quat q(glm::radians(object.transform.rotation));

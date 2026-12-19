@@ -60,6 +60,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [create_bones](#create_bones)
 - [bind_skin](#bind_skin)
 - [pose_bones](#pose_bones)
+- [set_ik](#set_ik)
 - [create_clip](#create_clip)
 - [play_clip](#play_clip)
 - [create_shape_key](#create_shape_key)
@@ -885,7 +886,7 @@ Animate an object: record its location, rotation and/or scale at a time in secon
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out` |  | How values move from this key to the next. Default smooth (slow at both keys). ease_in starts slow and speeds up into the next key (falling, a car pulling away); ease_out starts fast and slows into it (thrown up, braking); linear keeps one speed; step holds, then jumps. |
+| `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out`, `ease_in_out`, `back`, `bounce`, `elastic` |  | How values move from this key to the next. Default smooth (slow at both keys). ease_in starts slow and speeds up into the next key (falling, a car pulling away); ease_out starts fast and slows into it (thrown up, braking); ease_in_out stops at both keys even mid-motion; back overshoots the next key a little and settles (a pop, a snap into place); bounce lands on the next key and bounces three times, ever lower (a dropped ball, a falling crate); elastic springs past it and wobbles in (a spring, jelly, a boing); linear keeps one speed; step holds, then jumps. |
 | `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
 | `look_at` | number[3] or string |  | Lights and cameras: aim at this [x, y, z] point or at the center of the named object (sets the rotation). |
 | `name` | string | yes | The object to animate. |
@@ -906,14 +907,16 @@ Remove keyframes from an object: all of them, one channel's, or only those at on
 
 ## follow_path
 
-Animate an object along a path: from 'start' to 'end' seconds it travels once along a curve through the points (a car on a road, a train on its track, a bird circling, a camera fly-through) and turns to face the way it goes, banking neither left nor right. Before 'start' it waits at the first point, after 'end' it stays at the last; closed: true makes one lap back to the start. Points are in the parent's space if the object has a parent, else in the world. The path replaces the object's location keys, and while it faces along the path its rotation keys; scale keys still apply. Point a camera that follows a path at something with track_object. remove: true takes the path away.
+Animate an object along a path: from 'start' to 'end' seconds it travels once along a curve through the points (a car on a road, a train on its track, a bird circling, a camera fly-through) and turns to face the way it goes, upright unless 'bank' leans it into the turns (a bike, a plane, a bobsleigh) or 'follow_up' lets it roll with the path (a roller coaster through a loop, a plane in a barrel roll). Before 'start' it waits at the first point, after 'end' it stays at the last; closed: true makes one lap back to the start. Points are in the parent's space if the object has a parent, else in the world. The path replaces the object's location keys, and while it faces along the path its rotation keys; scale keys still apply. Point a camera that follows a path at something with track_object. remove: true takes the path away.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `bank` | number (-80 to 80) |  | Lean into the turns: the most it leans, in degrees, at the path's sharpest turn, less on gentler ones (a bike 20-40, a plane 30-60, a car 2-5 for body roll; negative leans outward). Default 0: upright. |
 | `closed` | boolean |  | Come back to the first point at the end: a lap. Default false. |
 | `end` | number (at least 0) |  | When it arrives, in seconds. Default 'start' + 5. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `facing` | `x`, `-x`, `y`, `-y`, `z`, `-z` |  | Which of the object's own axes is its front. Default -z for cameras and lights (the way they look) and -y for anything else (the side the front view sees, as in Blender): a car or a character modeled facing -y needs nothing. A model built facing +x takes "x". |
+| `follow_up` | boolean |  | Let its up turn with the path (carried along without twisting), so it goes upside down through a loop or a corkscrew. Default false: it stays upright and only turns about the vertical. |
 | `name` | string | yes | The object that moves. |
 | `orient` | boolean |  | Turn to face the way it travels. false keeps its own rotation (or its rotation keys). Default true. |
 | `points` | number[3][] |  | Where the path goes, [[x, y, z], ...] in meters, at least two. |
@@ -1108,7 +1111,7 @@ Make a skeleton for posing and animating: bones from a head point to a tail poin
 
 ## bind_skin
 
-Bind meshes to bones so they bend with them, with automatic weights as Blender's: each part follows the bones nearest to it that it can reach without leaving the mesh (one leg does not pull the other), blending smoothly at the joints. The shape after its modifiers is what bends, so subdivision and bevels bend too. The mesh then follows only its bones: move the root bone to move the character. Bind with the bones in their rest pose (as made). The result counts the vertices each bone moves; a bone that moves none is outside the mesh or hidden by nearer ones. 'unbind' frees the meshes again.
+Bind meshes to bones so they bend with them, with automatic weights as Blender's: each part follows the bones nearest to it that it can reach without leaving the mesh (one leg does not pull the other), blending smoothly at the joints. The shape after its modifiers is what bends, so subdivision and bevels bend too. The mesh then follows only its bones: move the root bone to move the character. Bind with the bones in their rest pose (as made). The result counts the vertices each bone moves; a bone that moves none is outside the mesh or hidden by nearer ones. 'preserve_volume' bends with dual quaternions (Blender's Preserve Volume): twisted wrists and sharply bent elbows and knees keep their thickness instead of pinching. 'smooth' blurs the weights over the surface for softer joints (also on imported weights). On meshes already bound, 'preserve_volume' or 'smooth' alone changes just that and keeps the binding. 'unbind' frees the meshes again.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1116,7 +1119,9 @@ Bind meshes to bones so they bend with them, with automatic weights as Blender's
 | `collection` | string |  | Every object in this collection (with or instead of 'names'). |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `names` | string[] |  | Objects by name. |
+| `preserve_volume` | boolean |  | Dual quaternion skinning: joints keep their volume when bent or twisted. Default false (linear, as glTF players bend). |
 | `root` | string |  | A bone: it and every bone below it. |
+| `smooth` | integer (0 to 20) |  | Rounds of weight smoothing over the surface (0 none, 2-5 softer joints). |
 | `unbind` | boolean |  | Free the meshes from their bones; they keep their unbent shape. |
 
 ## pose_bones
@@ -1126,11 +1131,26 @@ Pose a skeleton: turn bones by XYZ Euler degrees from their rest pose (about the
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out` |  | With 'time': how the keys move to the next one. Default smooth. |
+| `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out`, `ease_in_out`, `back`, `bounce`, `elastic` |  | With 'time': how the keys move to the next one. Default smooth. |
 | `pose` | object |  | Bone name -> rotation [x, y, z] in degrees from rest, e.g. {"Forearm.L": [-90, 0, 0], "Head": [0, 0, 30]}. |
-| `reach` | any |  | A goal or a list of up to 8: {"bone": the last bone of the chain (a hand, a foot), "target": [x, y, z] or an object name, "chain": bones that turn (default 2: an arm or leg; 1 aims just this bone), "bend": [x, y, z] a direction for the middle joint (default: the way it bends now; a straight limb bends toward +y, backward for a figure facing -y: give [0, -1, 0] for knees)}. |
+| `reach` | any |  | A goal or a list of up to 8: {"bone": the last bone of the chain (a hand, a foot), "target": [x, y, z] or an object name, "chain": bones that turn (default 2: an arm or leg; 1 aims just this bone), "bend": [x, y, z] a direction for the middle joint (default: the way it bends now; a straight limb bends toward +y, backward for a figure facing -y: give [0, -1, 0] for knees), or "pole": an object the middle joint points toward}. For a reach that holds while things move (a foot planted on a moving marker) use set_ik. |
 | `rest` | boolean |  | First put every bone in the scene back to its rest pose (rotation [0, 0, 0]). |
 | `time` | number (at least 0) |  | Keyframe the pose at this time in seconds instead of setting the still pose. |
+
+## set_ik
+
+Give a bone a live reach (inverse kinematics, Blender's IK constraint): at every moment of the animation the chain of bones ending at it turns so its tail touches the target object's origin, wherever the target is then. Key or path the target (an empty-like small object, often hidden) and the limb follows: feet that stay planted while the body moves, a hand that holds a moving handle, a tail or tentacle reaching for something. 'pole' names an object the elbow or knee points toward (put one in front of each knee); without it 'bend' gives that direction, kept relative to the body so it turns with the character. 'influence' mixes it with the keyed pose. Bound meshes bend with it in the viewer, renders and exports (baked into the glTF's keys). remove: true takes it away.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `bend` | number[3] |  | Without 'pole': the world direction the middle joints point now, e.g. [0, -1, 0] for knees of a figure facing -y. Kept relative to the body. Default: the way the limb bends in its keyed pose. |
+| `bone` | string | yes | The last bone of the chain: a hand, a foot, the tip of a tail. |
+| `chain` | integer (1 to 10) |  | How many bones turn, from this one up: 2 for an arm or leg (default), 1 aims just this bone, more for a spine or tail. |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `influence` | number (0 to 1) |  | 1 (default) reaches fully, 0 keeps the keyed pose, between mixes them. |
+| `pole` | string |  | An object the middle joints point toward (knee or elbow direction); it may move too. |
+| `remove` | boolean |  | Take the reach away; the bones go back to their own pose and keys. |
+| `target` | string |  | The object whose origin it reaches for. |
 
 ## create_clip
 
@@ -1185,7 +1205,7 @@ Set how much of each shape key a mesh shows: 0 none, 1 the whole shape (a full s
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out` |  | With 'time': how the weights move to the next key. Default smooth. |
+| `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out`, `ease_in_out`, `back`, `bounce`, `elastic` |  | With 'time': how the weights move to the next key. Default smooth. |
 | `name` | string | yes | The mesh. |
 | `remove_keys` | string[] |  | Delete the keyframes of these shape keys. |
 | `time` | number (at least 0) |  | Keyframe the weights at this time in seconds. |

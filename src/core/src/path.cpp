@@ -38,7 +38,8 @@ std::vector<glm::vec3> smooth_path(const std::vector<glm::vec3>& p, bool closed,
 
 PathCurve::PathCurve(const std::vector<glm::vec3>& points, bool smooth, bool closed) {
     if (points.empty()) return;
-    line_ = smooth && points.size() > 2 ? smooth_path(points, closed, 32) : points;
+    steps_ = smooth && points.size() > 2 ? 32 : 1;
+    line_ = steps_ > 1 ? smooth_path(points, closed, steps_) : points;
     if (closed && line_.size() > 1) line_.push_back(line_.front());
     distance_.resize(line_.size(), 0.0f);
     for (std::size_t i = 1; i < line_.size(); ++i) distance_[i] = distance_[i - 1] + glm::length(line_[i] - line_[i - 1]);
@@ -76,6 +77,109 @@ glm::vec3 PathCurve::direction_at(float distance) const {
     const glm::vec3 d = b - a;
     const float l = glm::length(d);
     return l > 0.0f ? d / l : glm::vec3(1.0f, 0.0f, 0.0f);
+}
+
+namespace {
+
+glm::vec3 rotate_about(const glm::vec3& v, const glm::vec3& axis, float angle) {
+    const float c = std::cos(angle), s = std::sin(angle);
+    return v * c + glm::cross(axis, v) * s + axis * glm::dot(axis, v) * (1.0f - c);
+}
+
+// `v` made at right angles to the unit direction `d`, unit length; `fallback` if it lies along d.
+glm::vec3 across(const glm::vec3& v, const glm::vec3& d) {
+    glm::vec3 u = v - d * glm::dot(v, d);
+    float l = glm::length(u);
+    if (l < 1e-6f) {
+        u = glm::vec3(0, 1, 0) - d * d.y;
+        l = glm::length(u);
+        if (l < 1e-6f) {
+            u = glm::vec3(1, 0, 0) - d * d.x;
+            l = glm::length(u);
+        }
+    }
+    return u / l;
+}
+
+}  // namespace
+
+void PathCurve::transport() const {
+    if (!up_.empty() || line_.size() < 2) return;
+    const std::size_t n = line_.size();
+    std::vector<glm::vec3> tangent(n);
+    for (std::size_t i = 0; i < n; ++i) tangent[i] = direction_at(distance_[i]);
+    up_.resize(n);
+    up_[0] = across(glm::vec3(0, 0, 1), tangent[0]);
+    for (std::size_t i = 1; i < n; ++i) {
+        // The double reflection method (Wang et al. 2008): the frame that turns least between points.
+        const glm::vec3 v1 = line_[i] - line_[i - 1];
+        const float c1 = glm::dot(v1, v1);
+        glm::vec3 r = up_[i - 1], t = tangent[i - 1];
+        if (c1 > 1e-20f) {
+            r = r - (2.0f / c1) * glm::dot(v1, r) * v1;
+            t = t - (2.0f / c1) * glm::dot(v1, t) * v1;
+        }
+        const glm::vec3 v2 = tangent[i] - t;
+        const float c2 = glm::dot(v2, v2);
+        if (c2 > 1e-20f) r = r - (2.0f / c2) * glm::dot(v2, r) * v2;
+        up_[i] = across(r, tangent[i]);
+    }
+    const bool closed = n > 2 && glm::length(line_.front() - line_.back()) < 1e-6f * std::max(total_, 1.0f);
+    if (closed && total_ > 0.0f) {
+        // The up that comes back after a lap is turned from the one that set off: spread the
+        // difference along the lap so the seam does not jump.
+        const glm::vec3 t = tangent[n - 1];
+        const glm::vec3 a = across(up_[0], t), b = up_[n - 1];
+        const float twist = std::atan2(glm::dot(glm::cross(b, a), t), glm::dot(a, b));
+        for (std::size_t i = 1; i < n; ++i) up_[i] = across(rotate_about(up_[i], tangent[i], twist * distance_[i] / total_), tangent[i]);
+    }
+}
+
+glm::vec3 PathCurve::transported_up_at(float distance) const {
+    const glm::vec3 d = direction_at(distance);
+    if (line_.size() < 2 || !(total_ > 0.0f)) return across(glm::vec3(0, 0, 1), d);
+    transport();
+    distance = std::clamp(distance, 0.0f, total_);
+    const std::size_t i = static_cast<std::size_t>(std::upper_bound(distance_.begin(), distance_.end(), distance) - distance_.begin());
+    glm::vec3 up;
+    if (i == 0) {
+        up = up_.front();
+    } else if (i >= line_.size()) {
+        up = up_.back();
+    } else {
+        const float span = distance_[i] - distance_[i - 1];
+        const float t = span > 0.0f ? (distance - distance_[i - 1]) / span : 0.0f;
+        up = up_[i - 1] + (up_[i] - up_[i - 1]) * t;
+    }
+    return across(up, d);
+}
+
+float PathCurve::turn_at(float distance, const glm::vec3& up) const {
+    if (line_.size() < 2 || !(total_ > 0.0f)) return 0.0f;
+    // Over half a span of the curve either side (and at least a hundredth of the path): a curve
+    // through points bends a little more near them than between them, which would rock a banking
+    // vehicle, and corners of a straight-line path turn over a stretch rather than at a point.
+    const float piece = total_ / static_cast<float>(line_.size() - 1);
+    const float h = std::min(std::max(0.5f * static_cast<float>(steps_) * piece, 0.01f * total_), 0.25f * total_);
+    const bool closed = glm::length(line_.front() - line_.back()) < 1e-6f * std::max(total_, 1.0f) && line_.size() > 2;
+    float from = distance - h, to = distance + h;
+    if (!closed) {
+        from = std::max(from, 0.0f);
+        to = std::min(to, total_);
+    }
+    if (!(to > from)) return 0.0f;
+    const glm::vec3 a = direction_at(from), b = direction_at(to);
+    return std::atan2(glm::dot(glm::cross(a, b), up), glm::dot(a, b)) / (to - from);
+}
+
+float PathCurve::sharpest_turn(bool transported) const {
+    float most = 0.0f;
+    constexpr int kSamples = 400;
+    for (int k = 0; k <= kSamples; ++k) {
+        const float s = total_ * static_cast<float>(k) / kSamples;
+        most = std::max(most, std::abs(turn_at(s, transported ? transported_up_at(s) : glm::vec3(0, 0, 1))));
+    }
+    return most;
 }
 
 }  // namespace shapeword

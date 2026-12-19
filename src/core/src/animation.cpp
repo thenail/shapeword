@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <stdexcept>
+#include <string>
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/trigonometric.hpp>
@@ -78,8 +80,71 @@ const char* to_string(Interpolation interpolation) {
         case Interpolation::Step: return "step";
         case Interpolation::EaseIn: return "ease_in";
         case Interpolation::EaseOut: return "ease_out";
+        case Interpolation::EaseInOut: return "ease_in_out";
+        case Interpolation::Back: return "back";
+        case Interpolation::Bounce: return "bounce";
+        case Interpolation::Elastic: return "elastic";
     }
     return "smooth";
+}
+
+const std::vector<Interpolation>& all_interpolations() {
+    static const std::vector<Interpolation> all = {Interpolation::Smooth, Interpolation::Linear, Interpolation::Step,
+                                                   Interpolation::EaseIn, Interpolation::EaseOut, Interpolation::EaseInOut,
+                                                   Interpolation::Back, Interpolation::Bounce, Interpolation::Elastic};
+    return all;
+}
+
+Interpolation interpolation_named(const std::string& name) {
+    std::string names;
+    for (const Interpolation i : all_interpolations()) {
+        if (name == to_string(i)) return i;
+        names += std::string(names.empty() ? "" : ", ") + to_string(i);
+    }
+    throw std::invalid_argument("'interpolation' must be one of " + names);
+}
+
+float eased(Interpolation interpolation, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    switch (interpolation) {
+        case Interpolation::Step: return t < 1.0f ? 0.0f : 1.0f;
+        case Interpolation::EaseIn: return t * t;
+        case Interpolation::EaseOut: return t * (2.0f - t);
+        case Interpolation::EaseInOut: return t * t * (3.0f - 2.0f * t);
+        case Interpolation::Back: {
+            // Penner's ease-out-back: about 10% past the key at two thirds of the way, then back.
+            constexpr float c1 = 1.70158f, c3 = c1 + 1.0f;
+            const float u = t - 1.0f;
+            return 1.0f + c3 * u * u * u + c1 * u * u;
+        }
+        case Interpolation::Bounce: {
+            // Penner's ease-out-bounce: falls onto the key, then bounces 3/4, 1/16 and 1/64 as high
+            // (a ball losing most of its energy at each landing).
+            constexpr float n = 7.5625f, d = 2.75f;
+            if (t < 1.0f / d) return n * t * t;
+            if (t < 2.0f / d) {
+                t -= 1.5f / d;
+                return n * t * t + 0.75f;
+            }
+            if (t < 2.5f / d) {
+                t -= 2.25f / d;
+                return n * t * t + 0.9375f;
+            }
+            t -= 2.625f / d;
+            return n * t * t + 0.984375f;
+        }
+        case Interpolation::Elastic: {
+            if (t <= 0.0f) return 0.0f;
+            if (t >= 1.0f) return 1.0f;
+            // Ease-out-elastic, with the tiny miss at the end taken out so it lands on the key.
+            constexpr float c4 = 2.0f * 3.14159265f / 3.0f;
+            const auto f = [](float x) { return std::pow(2.0f, -10.0f * x) * std::sin((x * 10.0f - 0.75f) * c4) + 1.0f; };
+            return f(t) - t * (f(1.0f) - 1.0f);
+        }
+        case Interpolation::Linear:
+        case Interpolation::Smooth: break;
+    }
+    return t;
 }
 
 float Animation::end_time() const {
@@ -130,9 +195,7 @@ glm::vec3 sample_keys(const std::vector<Keyframe>& keys, float time, const glm::
     const float span = b.time - a.time;
     if (span <= 0.0f || a.interpolation == Interpolation::Step) return a.value;
     const float t = (time - a.time) / span;
-    if (a.interpolation == Interpolation::Linear) return a.value + (b.value - a.value) * t;
-    if (a.interpolation == Interpolation::EaseIn) return a.value + (b.value - a.value) * (t * t);
-    if (a.interpolation == Interpolation::EaseOut) return a.value + (b.value - a.value) * (t * (2.0f - t));
+    if (a.interpolation != Interpolation::Smooth) return a.value + (b.value - a.value) * eased(a.interpolation, t);
     // Cubic Hermite with auto-clamped slopes.
     const float t2 = t * t, t3 = t2 * t;
     const float h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;

@@ -32,6 +32,8 @@ glm::vec3 axis_of(Facing facing);
 // local +Z (local +Y when it faces along Z, as cameras do) as close to world +Z as possible. Facing
 // straight up or down, its top turns toward world +Y instead. Identity for a zero direction.
 glm::mat3 aim_basis(const glm::vec3& direction, Facing facing);
+// The same with the object's up (local +Z, or +Y when it faces along Z) along `up` instead of world +Z.
+glm::mat3 aim_basis(const glm::vec3& direction, Facing facing, const glm::vec3& up);
 glm::vec3 aim_rotation(const glm::vec3& direction, Facing facing);  // the same as XYZ Euler degrees
 
 // Splits a matrix into location, XYZ Euler rotation and scale. A matrix with shear (a non-uniformly

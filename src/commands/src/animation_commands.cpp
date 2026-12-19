@@ -41,12 +41,7 @@ float read_time(const json& args, const char* key) {
 
 Interpolation read_interpolation(const json& args) {
     const std::string value = optional_string(args, "interpolation").value_or("smooth");
-    if (value == "smooth") return Interpolation::Smooth;
-    if (value == "linear") return Interpolation::Linear;
-    if (value == "step") return Interpolation::Step;
-    if (value == "ease_in") return Interpolation::EaseIn;
-    if (value == "ease_out") return Interpolation::EaseOut;
-    throw std::invalid_argument("'interpolation' must be \"smooth\", \"linear\", \"step\", \"ease_in\" or \"ease_out\"");
+    return interpolation_named(value);
 }
 
 constexpr std::size_t kMaxPathPoints = 10000;
@@ -110,8 +105,8 @@ void register_animation_commands(CommandProcessor& processor) {
                 "name": {"type": "string", "description": "The object to animate."},
                 "time": {"type": "number", "minimum": 0, "description": "Seconds from the start, e.g. 0, 1.5, 4."},)") +
                                      kTransformProperties + "," + kLookAtProperty + R"(,
-                "interpolation": {"type": "string", "enum": ["smooth", "linear", "step", "ease_in", "ease_out"],
-                                  "description": "How values move from this key to the next. Default smooth (slow at both keys). ease_in starts slow and speeds up into the next key (falling, a car pulling away); ease_out starts fast and slows into it (thrown up, braking); linear keeps one speed; step holds, then jumps."}
+                "interpolation": {"type": "string", "enum": ["smooth", "linear", "step", "ease_in", "ease_out", "ease_in_out", "back", "bounce", "elastic"],
+                                  "description": "How values move from this key to the next. Default smooth (slow at both keys). ease_in starts slow and speeds up into the next key (falling, a car pulling away); ease_out starts fast and slows into it (thrown up, braking); ease_in_out stops at both keys even mid-motion; back overshoots the next key a little and settles (a pop, a snap into place); bounce lands on the next key and bounces three times, ever lower (a dropped ball, a falling crate); elastic springs past it and wobbles in (a spring, jelly, a boing); linear keeps one speed; step holds, then jumps."}
             },
             "required": ["name", "time"],
             "additionalProperties": false
@@ -206,7 +201,8 @@ void register_animation_commands(CommandProcessor& processor) {
         c.description =
             "Animate an object along a path: from 'start' to 'end' seconds it travels once along a curve through "
             "the points (a car on a road, a train on its track, a bird circling, a camera fly-through) and turns "
-            "to face the way it goes, banking neither left nor right. Before 'start' it waits at the first point, "
+            "to face the way it goes, upright unless 'bank' leans it into the turns (a bike, a plane, a bobsleigh) "
+            "or 'follow_up' lets it roll with the path (a roller coaster through a loop, a plane in a barrel roll). Before 'start' it waits at the first point, "
             "after 'end' it stays at the last; closed: true makes one lap back to the start. Points are in the "
             "parent's space if the object has a parent, else in the world. The path replaces the object's "
             "location keys, and while it faces along the path its rotation keys; scale keys still apply. Point a "
@@ -223,7 +219,9 @@ void register_animation_commands(CommandProcessor& processor) {
                 "start": {"type": "number", "minimum": 0, "description": "When it sets off, in seconds. Default 0."},
                 "end": {"type": "number", "minimum": 0, "description": "When it arrives, in seconds. Default 'start' + 5."},
                 "timing": {"type": "string", "enum": ["smooth", "linear"], "description": "smooth speeds up from the start and slows into the end; linear keeps one speed all the way (a lap that loops). Default smooth, or linear for a closed path."},
-                "orient": {"type": "boolean", "description": "Turn to face the way it travels. false keeps its own rotation (or its rotation keys). Default true."},)") +
+                "orient": {"type": "boolean", "description": "Turn to face the way it travels. false keeps its own rotation (or its rotation keys). Default true."},
+                "bank": {"type": "number", "minimum": -80, "maximum": 80, "description": "Lean into the turns: the most it leans, in degrees, at the path's sharpest turn, less on gentler ones (a bike 20-40, a plane 30-60, a car 2-5 for body roll; negative leans outward). Default 0: upright."},
+                "follow_up": {"type": "boolean", "description": "Let its up turn with the path (carried along without twisting), so it goes upside down through a loop or a corkscrew. Default false: it stays upright and only turns about the vertical."},)") +
                                      kFacingProperty + R"(,
                 "remove": {"type": "boolean", "description": "Take the path away instead; the object goes back to its own location (or its location keys)."}
             },
@@ -235,7 +233,7 @@ void register_animation_commands(CommandProcessor& processor) {
             Animation& animation = object.animation;
             if (read_flag(args, "remove", false)) {
                 if (!animation.has_path()) throw std::invalid_argument("'" + object.name + "' does not follow a path");
-                for (const char* key : {"points", "smooth", "closed", "start", "end", "timing", "orient", "facing"}) {
+                for (const char* key : {"points", "smooth", "closed", "start", "end", "timing", "orient", "facing", "bank", "follow_up"}) {
                     if (args.contains(key)) throw std::invalid_argument(std::string("'") + key + "' does not go with 'remove'");
                 }
                 animation.path = PathMotion{};
@@ -256,6 +254,15 @@ void register_animation_commands(CommandProcessor& processor) {
             if (timing != "smooth" && timing != "linear") throw std::invalid_argument("'timing' must be \"smooth\" or \"linear\"");
             path.ease = timing == "smooth";
             path.orient = read_flag(args, "orient", true);
+            if (args.contains("bank")) {
+                if (!args.at("bank").is_number()) throw std::invalid_argument("'bank' must be a number of degrees, -80 to 80");
+                path.bank = args.at("bank").get<float>();
+                if (!(std::abs(path.bank) <= 80.0f)) throw std::invalid_argument("'bank' must be -80 to 80 degrees");
+            }
+            path.follow_up = read_flag(args, "follow_up", false);
+            if ((path.bank != 0.0f || path.follow_up) && !path.orient) {
+                throw std::invalid_argument("'bank' and 'follow_up' turn it along the path, so they need 'orient' true");
+            }
             const PathCurve curve(path.points, path.smooth, path.closed);
             if (!(curve.length() > 1e-6f)) throw std::invalid_argument("the path has no length: its points are all in one place");
             read_facing(args, animation);

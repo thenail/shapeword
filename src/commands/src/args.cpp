@@ -962,6 +962,8 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
             if (const Object* bone = scene_of_object.find(object.skin.bones[j])) names.push_back(bone->name);
         }
         skin["bone_names"] = std::move(names);
+        if (object.skin.preserve_volume) skin["preserve_volume"] = true;
+        if (object.skin.smooth > 0) skin["smooth"] = object.skin.smooth;
         if (!object.skin.error.empty()) skin["error"] = object.skin.error;
         result["skin"] = std::move(skin);
     }
@@ -1089,6 +1091,7 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
             json path = {{"points", points}, {"smooth", a.path.smooth}, {"closed", a.path.closed},
                          {"start", round4(a.path.start)}, {"end", round4(a.path.end)},
                          {"timing", a.path.ease ? "smooth" : "linear"}, {"orient", a.path.orient},
+                         {"bank", round4(a.path.bank)}, {"follow_up", a.path.follow_up},
                          {"length", round4(PathCurve(a.path.points, a.path.smooth, a.path.closed).length())}};
             if (a.path.points.size() > 30) path["points_not_listed"] = a.path.points.size() - 30;
             animation["path"] = path;
@@ -1103,6 +1106,14 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
         if (a.track != 0) {
             const Object* target = scene_of_object.find(a.track);
             animation["track"] = target != nullptr ? json(target->name) : json(nullptr);
+        }
+        if (a.ik.target != 0) {
+            const Object* target = scene_of_object.find(a.ik.target);
+            json ik = {{"target", target != nullptr ? json(target->name) : json(nullptr)}, {"chain", a.ik.chain}};
+            if (const Object* pole = scene_of_object.find(a.ik.pole); a.ik.pole != 0) ik["pole"] = pole != nullptr ? json(pole->name) : json(nullptr);
+            if (a.ik.bend_set && a.ik.pole == 0) ik["bend_in_parent"] = to_json(a.ik.bend);
+            if (a.ik.influence < 1.0f) ik["influence"] = round4(a.ik.influence);
+            animation["ik"] = std::move(ik);
         }
         if (a.has_path() || a.track != 0 || a.facing_set) animation["facing"] = to_string(facing_of(object));
         const Transform now = posed_transform(scene_of_object, object, scene_of_object.time());

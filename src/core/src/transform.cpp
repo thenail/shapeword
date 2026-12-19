@@ -54,10 +54,21 @@ glm::vec3 axis_of(Facing facing) {
 }
 
 glm::mat3 aim_basis(const glm::vec3& direction, Facing facing) {
+    return aim_basis(direction, facing, glm::vec3(0, 0, 1));
+}
+
+glm::mat3 aim_basis(const glm::vec3& direction, Facing facing, const glm::vec3& wanted_up) {
     const float length = glm::length(direction);
     if (!(length > 1e-9f)) return glm::mat3(1.0f);
     const glm::vec3 f = direction / length;
-    const glm::vec3 up = std::abs(f.z) > 0.9999f ? glm::vec3(0, f.z > 0 ? -1 : 1, 0) : glm::vec3(0, 0, 1);
+    const float ul = glm::length(wanted_up);
+    const glm::vec3 w = ul > 1e-9f ? wanted_up / ul : glm::vec3(0, 0, 1);
+    glm::vec3 up = w;
+    if (std::abs(glm::dot(f, w)) > 0.9999f) {
+        // Straight along the up: the world Z rule (or Y) decides the roll.
+        up = std::abs(f.z) > 0.9999f ? glm::vec3(0, f.z > 0 ? -1 : 1, 0) : glm::vec3(0, 0, 1);
+        if (std::abs(glm::dot(f, up)) > 0.9999f) up = glm::vec3(0, 1, 0);
+    }
     const glm::vec3 side = glm::normalize(glm::cross(f, up));
     const glm::vec3 u = glm::cross(side, f);
     // The local axes that go to f and u, and the third one, which goes to f x u.

@@ -295,7 +295,7 @@ void register_shape_commands(CommandProcessor& processor) {
                 "values": {"type": "object", "additionalProperties": {"type": "number", "minimum": -10, "maximum": 10},
                            "description": "Key name -> weight, e.g. {\"Smile\": 1, \"Blink\": 0}."},
                 "time": {"type": "number", "minimum": 0, "description": "Keyframe the weights at this time in seconds."},
-                "interpolation": {"type": "string", "enum": ["smooth", "linear", "step", "ease_in", "ease_out"], "description": "With 'time': how the weights move to the next key. Default smooth."},
+                "interpolation": {"type": "string", "enum": ["smooth", "linear", "step", "ease_in", "ease_out", "ease_in_out", "back", "bounce", "elastic"], "description": "With 'time': how the weights move to the next key. Default smooth."},
                 "remove_keys": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Delete the keyframes of these shape keys."}
             },
             "required": ["name"],
@@ -335,11 +335,7 @@ void register_shape_commands(CommandProcessor& processor) {
                 Interpolation interpolation = Interpolation::Smooth;
                 if (const std::optional<std::string> i = optional_string(args, "interpolation")) {
                     if (!time) fail("'interpolation' needs 'time'");
-                    if (*i == "linear") interpolation = Interpolation::Linear;
-                    else if (*i == "step") interpolation = Interpolation::Step;
-                    else if (*i == "ease_in") interpolation = Interpolation::EaseIn;
-                    else if (*i == "ease_out") interpolation = Interpolation::EaseOut;
-                    else if (*i != "smooth") fail("'interpolation' must be smooth, linear, step, ease_in or ease_out");
+                    interpolation = interpolation_named(*i);
                 }
                 o.shape_values.resize(o.shapes->keys.size(), 0.0f);
                 for (const auto& [name, v] : values.items()) {

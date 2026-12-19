@@ -34,13 +34,16 @@ struct SkinWeights {
 };
 
 // A mesh bound to bones: when the bones move, it bends with them (linear blend skinning, as glTF
-// and Blender's armature modifier do). Everything is remembered as it was when it was bound, so the
+// and Blender's armature modifier do, or with `preserve_volume` dual quaternion skinning, Blender's
+// "Preserve Volume", which keeps a twisted or sharply bent joint from collapsing). Everything is remembered as it was when it was bound, so the
 // bones' poses since then decide the shape. The skin follows the bones alone: to move a skinned
 // character, move its root bone.
 struct Skin {
     std::vector<ObjectId> bones;
     std::vector<glm::mat4> bind_bones;  // each bone's world matrix when bound
     glm::mat4 bind_mesh{1.0f};          // the mesh's world matrix when bound
+    bool preserve_volume = false;       // dual quaternion skinning
+    int smooth = 0;                     // rounds of weight smoothing over the surface (0-20)
 
     // Weights that came with the mesh (an imported file), used while the mesh is the one they were
     // made for (their `base`); otherwise weights are made automatically.
@@ -58,7 +61,13 @@ struct Skin {
 // matrices now).
 std::vector<glm::mat4> skin_matrices(const Skin& skin, const glm::mat4& mesh_world, const std::vector<glm::mat4>& bone_worlds);
 
-// The base mesh bent by the bones. Normals are turned with the vertices and renormalized.
-Mesh skinned(const Mesh& base, const SkinWeights& weights, const std::vector<glm::mat4>& matrices);
+// The base mesh bent by the bones. Normals are turned with the vertices and renormalized. With
+// `dual_quaternion` each vertex is turned by the blend of its bones' turns, as a rigid motion (any
+// stretch of the bones is blended linearly first), instead of by the blend of their matrices.
+Mesh skinned(const Mesh& base, const SkinWeights& weights, const std::vector<glm::mat4>& matrices, bool dual_quaternion = false);
+
+// The weights averaged `rounds` times with those of each vertex's neighbours over the surface
+// (vertices at one place count as one, so seams stay closed), keeping the four strongest bones.
+SkinWeights smoothed_weights(const SkinWeights& weights, const Mesh& mesh, int rounds);
 
 }  // namespace shapeword

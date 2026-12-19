@@ -321,7 +321,7 @@ void register_clip_commands(CommandProcessor& processor) {
             for (const ObjectId id : ids) {
                 const Animation& a = scene.find(id)->animation;
                 std::vector<const std::vector<Keyframe>*> channels = {&a.location, &a.rotation, &a.scale};
-                for (const auto& [name, keys] : a.shapes) channels.push_back(&keys);
+                for (const auto& [shape, keys] : a.shapes) channels.push_back(&keys);
                 for (const std::vector<Keyframe>* keys : channels) {
                     if (keys->empty()) continue;
                     first = std::min(first, keys->front().time);

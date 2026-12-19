@@ -19,9 +19,25 @@ enum class Interpolation {
     Step,    // holds the value, then jumps at the next key
     EaseIn,  // starts slow and speeds up into the next key, like something falling (t^2)
     EaseOut, // starts fast and slows down into the next key, like something thrown up
+    EaseInOut,  // starts and stops gently at both keys, whatever the keys around do
+    Back,       // overshoots the next key by about a tenth and settles back (a snappy pop)
+    Bounce,     // reaches the next key and bounces on it three times, ever lower (a dropped ball)
+    Elastic,    // springs past the next key and wobbles into it (a spring, jelly)
 };
 
 const char* to_string(Interpolation interpolation);
+
+// The interpolation named `name` ("smooth", "linear", "step", "ease_in", "ease_out", "ease_in_out",
+// "back", "bounce", "elastic"); throws std::invalid_argument naming them otherwise.
+Interpolation interpolation_named(const std::string& name);
+
+// All of them, in the order of the enum.
+const std::vector<Interpolation>& all_interpolations();
+
+// How far along from one key to the next (0 to 1, past 1 for an overshoot) a key with this
+// interpolation is at fraction `t` of the time between them. Not for Smooth, which depends on the
+// keys around.
+float eased(Interpolation interpolation, float t);
 
 struct Keyframe {
     float time = 0.0f;  // seconds
@@ -41,6 +57,26 @@ struct PathMotion {
     float end = 5.0f;
     bool ease = true;  // start and stop gently; false: the same speed all the way
     bool orient = true;  // face the way it travels (along `Animation::facing`)
+    // Leaning into turns: the most it leans, in degrees, reached at the path's sharpest turn (the
+    // lean follows how sharply it turns there). 0: stays upright.
+    float bank = 0.0f;
+    // Keeps its up the way the path carries it (parallel transport), so it goes upside down through
+    // a loop, as a roller coaster does; false: stays upright, turning only about the vertical.
+    bool follow_up = false;
+};
+
+// A live reach (inverse kinematics) on a bone: at every moment the chain of bones ending at it
+// turns so its tail reaches the target object, wherever that is then (a foot planted on a moving
+// marker, a hand on a door handle, a head on a neck following a ball).
+struct IkConstraint {
+    ObjectId target = 0;  // 0: none
+    int chain = 2;        // bones that turn, from this one up
+    ObjectId pole = 0;    // the middle joints point toward this object (a knee toward a marker in front)
+    // Without a pole: which way the middle joints point, in the space of the chain's top bone's
+    // parent (so it turns with the body); none: the way they bend in the pose below.
+    bool bend_set = false;
+    glm::vec3 bend{0.0f, 1.0f, 0.0f};
+    float influence = 1.0f;  // 0: the keyed pose, 1: fully reaching
 };
 
 // Keyed weights of an object's shape keys, by the key's name (the weight is the value's x).
@@ -89,6 +125,7 @@ struct Animation {
     ShapeChannels shapes;  // shape key weights
     PathMotion path;
     ObjectId track = 0;  // keep facing this object (0: none)
+    IkConstraint ik;     // reach for an object (ik.target 0: none)
     // Clips played on the object, sorted by start. Its own keys, where it has any, override them.
     std::vector<ClipPlay> plays;
     // The object's front, for following a path and tracking: -Z for cameras and lights (the way
@@ -98,7 +135,7 @@ struct Animation {
 
     bool has_path() const { return !path.points.empty(); }
     bool keyed() const { return !location.empty() || !rotation.empty() || !scale.empty() || !shapes.empty() || !plays.empty(); }
-    bool empty() const { return !keyed() && !has_path() && track == 0; }
+    bool empty() const { return !keyed() && !has_path() && track == 0 && ik.target == 0; }
     float end_time() const;  // time of the last key or the path's end, 0 if there are none
 };
 

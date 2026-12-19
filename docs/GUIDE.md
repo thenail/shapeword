@@ -97,12 +97,13 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `create_light` / `set_light` | Point, spot and area (rectangle `size` x `size_y`) lights, power in watts as in Blender, aimed with `look_at` |
 | `create_camera` / `set_camera` | Cameras with lens in mm and depth of field (`fstop`, `focus_on` an object or `focus_distance`); the active one is used by `capture_view` view `camera` |
 | `set_environment` | What surrounds the scene (`sky`: studio, a daylight sky that follows the sun, or an HDRI `image`), sun direction, color and strength, ambient strength, background or visible sky, shadows on or off, `fog` density and color, `fog_height` (ground fog that thins upward) and `fog_anisotropy` |
-| `set_keyframe` / `delete_keyframes` | Animates location, rotation and scale over time (smooth, linear or step) |
-| `follow_path` | Sends an object or camera along a curve through points, facing the way it goes |
+| `set_keyframe` / `delete_keyframes` | Animates location, rotation and scale over time (smooth, linear, step, ease in or out, back, bounce or elastic) |
+| `follow_path` | Sends an object or camera along a curve through points, facing the way it goes, upright, banking into turns or rolling with the path through loops |
 | `track_object` | Keeps objects facing another one wherever either moves (a camera on a moving car) |
 | `create_bones` | Makes a skeleton: bones from joint to joint, each turning with its parent, the other side mirrored if asked, rigid parts hung on bones |
-| `bind_skin` | Binds meshes to bones with automatic weights so they bend at the joints; reports the vertices each bone moves and triangles too long to bend |
+| `bind_skin` | Binds meshes to bones with automatic weights so they bend at the joints, linear or volume-preserving (dual quaternions), with optional weight smoothing; reports the vertices each bone moves and triangles too long to bend |
 | `pose_bones` | Turns bones by degrees from rest, or lets a chain reach for a point or object (an arm, a leg, a tail), as a still pose or keyed at a time |
+| `set_ik` | A live reach: a chain of bones keeps its end on a target object at every moment (planted feet, a hand on a moving handle), with a pole object or a bend for the knee or elbow |
 | `create_clip` | Makes a named clip from keyframes (a walk cycle, a wave) to play any number of times; reports how fast a walk or run moves over the ground |
 | `play_clip` | Plays a clip on the timeline: repeated or looped until a time, at a speed, blended in from what played before; `pace_path` fits a walk to the path its character follows so the feet do not slide |
 | `create_shape_key` | Gives a mesh a shape key (a smile, a bulge, a squash): from its deformers, from another mesh with the same vertices, or by pulling the surface around a point |
@@ -240,11 +241,33 @@ bends smoothly. The result counts the vertices each bone moves and warns about l
 reach across a joint, which cannot bend. Rigid pieces (a robot's segments, a hat, a sword) are hung
 on a bone instead, with `parts` or `set_parent`.
 
+Bound meshes bend by linear blend skinning by default, as glTF players do. `preserve_volume: true`
+bends with dual quaternions instead, as Blender's *Preserve Volume*: a wrist twisted half a turn keeps
+its full thickness where the linear blend pinches it to a quarter (measured on a 0.3 m limb twisted
+150 degrees: 0.30 m against 0.08 m), and elbows and knees bent sharply keep more of their round.
+`smooth` (1-20 rounds) averages each vertex's weights with its neighbours', as Blender's *Smooth*
+vertex weights: softer joints on a low-poly body, on automatic and imported weights alike. Vertices
+at one place (seams) keep sharing their weights. On a mesh already bound, either one alone changes
+just that. Exported glTF keeps the weights as made; a glTF player bends them linearly.
+
 `pose_bones` turns bones by XYZ degrees from their rest pose, about their parent's axes, so a forearm
 bends the same way however the upper arm is turned. `reach` turns a chain so its end gets to a point or
 an object: two bones (an arm or a leg) bend at the middle joint toward `bend`, longer chains (a spine,
-a tail) curl evenly. With `time` the pose is keyed, so a few poses make an animation; moving the root
-bone moves the whole character.
+a tail) curl evenly; `pole` names an object for the middle joint to point toward instead. With `time`
+the pose is keyed, so a few poses make an animation; moving the root bone moves the whole character.
+
+`set_ik` makes a reach live, as Blender's IK constraint: at every moment of the animation the chain
+of `chain` bones ending at `bone` turns so its tail touches the `target` object's origin, wherever the
+target is then. Key the targets and the limbs follow: feet that stay planted on markers while the hips
+sway and travel, a hand that holds a door handle as the door swings, a tail that reaches for a moving
+ball. The knee or elbow points toward a `pole` object (one in front of each knee, keyed or parented to
+the body), or along `bend`, given as a world direction now and kept relative to the body, so it turns
+when the character turns. `influence` mixes the reach with the keyed pose (0 keyed, 1 reaching), and
+rotation keys on the chain still decide which way it bends when there is neither pole nor bend. A
+target the chain cannot reach is pointed at as far as the bones go. Reaches go after tracking, so a
+hand can reach for a tracked lamp and a camera can track the hand. Viewer, renders and scene files
+show and keep them; glTF export bakes the turned bones into keys 30 times a second, so other programs
+play the same motion.
 
 Exported glTF files carry the skeleton as a skin: joints, weights and the bones' animation, which
 Blender imports as an armature with a vertex group per bone and plays back the same.
@@ -396,8 +419,9 @@ Blender reads).
   - `blend` lets light through in proportion: a sheer curtain or veil, tinted film, smoke and cloud
     cards. `opacity` below 1 sets it by default. In renders a ray passes such a surface as often as
     it lets light through, spread evenly over each pixel's samples, and shadows are dimmed by exactly
-    its share, so it renders without extra grain. The viewer blends it over what is behind, inner faces first so a glass's far side shows through its near side, and casts
-    its shadow where it is at least half there.
+    its share, so it renders without extra grain. The viewer blends it over what is behind, inner
+    faces first so a glass's far side shows through its near side, and casts its shadow where it
+    is at least half there.
   - For glass use `transmission` instead: it bends and tints light, which blend does not.
 
   glTF's `alphaMode`, `alphaCutoff` and base color alpha come in with `import_gltf` and go out with
@@ -418,8 +442,12 @@ Blender reads).
   takes its color from the thickness and the attenuation color.
 - **Animation** keys an object's location, rotation and scale at times in seconds. Smooth keys ease in
   and out without overshoot (like Blender's auto-clamped curves); `ease_in` speeds up into the next key
-  (a fall), `ease_out` slows into it (a throw), and keys set only the channels given, so squash can be
-  keyed around a contact on its own. An object's own transform is its rest
+  (a fall), `ease_out` slows into it (a throw), `ease_in_out` stops at both keys even in the middle
+  of a motion. Three more follow Blender's easing modes: `back` overshoots the next key by a tenth and
+  settles (a pop, a snap into place), `bounce` lands on it and bounces three times, ever lower (a
+  dropped ball, a crate falling), `elastic` springs past it and wobbles in (a spring, jelly). Exports
+  sample those at 120 fps and at each landing, so glTF players show the same bounces. Keys set only
+  the channels given, so squash can be keyed around a contact on its own. An object's own transform is its rest
   pose; keyed channels override it, and modifiers use the rest pose. Export bakes smooth curves at
   30 fps. Keys can be gathered into [clips](#animation-clips) that loop, follow each other and blend.
 - **Paths** (`follow_path`) send an object along a smooth curve through points (or straight from point
@@ -428,7 +456,12 @@ Blender reads).
   unless `timing` is `linear`, and turns to face the way it goes while staying upright, tilting up and
   down slopes. Its front is -Z for cameras and lights and -Y for anything else (what Blender's front
   view sees); `facing` names another axis for models built pointing elsewhere. The path is in the
-  parent's space, so a path on a moving parent rides along with it.
+  parent's space, so a path on a moving parent rides along with it. `bank` leans it into the turns,
+  the given angle at the path's sharpest turn and less on gentler ones (a bike 20-40 degrees, a plane
+  30-60, a car's body roll 2-5), averaged over each stretch of the curve so it does not rock between
+  points. `follow_up` carries its up along the path without twisting (parallel transport, a
+  rotation-minimizing frame), so it goes upside down through a loop or a corkscrew and comes round
+  without a twist; on a closed path the twist left at the end of a lap is spread over the lap.
 - **Tracking** (`track_object`) keeps objects facing another one: a camera that keeps a moving car in
   the frame, a spot following a dancer, a turret watching a target. It aims at the middle of the
   target's shape and stays upright, from any parent; combined with a path it makes a tracking shot.

@@ -19,6 +19,7 @@
 #include "args.hpp"
 #include "scene_commands.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/core/ik.hpp"
 #include "shapeword/ops/modifiers.hpp"
 
 namespace shapeword::detail {
@@ -63,52 +64,12 @@ Object& require_bone(Scene& scene, const std::string& name) {
     return *o;
 }
 
-// The turn of a matrix, without its scale.
-glm::mat3 turn_of(const glm::mat4& m) {
-    glm::mat3 r(m);
-    for (int i = 0; i < 3; ++i) {
-        const float length = glm::length(r[i]);
-        r[i] = length > 1e-12f ? r[i] / length : glm::vec3(0.0f);
-    }
-    return r;
-}
-
-// The shortest turn taking direction `from` to direction `to`.
-glm::quat turn_between(const glm::vec3& from, const glm::vec3& to) {
-    const glm::vec3 a = glm::normalize(from), b = glm::normalize(to);
-    const float c = glm::dot(a, b);
-    if (c > 0.999999f) return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-    if (c < -0.999999f) {
-        glm::vec3 axis = glm::cross(a, glm::vec3(1.0f, 0.0f, 0.0f));
-        if (glm::length(axis) < 1e-3f) axis = glm::cross(a, glm::vec3(0.0f, 1.0f, 0.0f));
-        return glm::angleAxis(glm::pi<float>(), glm::normalize(axis));
-    }
-    return glm::angleAxis(std::acos(std::clamp(c, -1.0f, 1.0f)), glm::normalize(glm::cross(a, b)));
-}
-
 glm::vec3 head_of(const Scene& scene, const Object& bone) {
-    return glm::vec3(scene.world_matrix(bone)[3]);
+    return bone_head(scene, bone);
 }
 
 glm::vec3 tail_of(const Scene& scene, const Object& bone) {
-    return glm::vec3(scene.world_matrix(bone) * glm::vec4(bone.bone.tail, 1.0f));
-}
-
-// Turns a bone in the world by `turn` about its head: its rotation relative to its parent changes.
-void turn_bone(Scene& scene, Object& bone, const glm::quat& turn) {
-    const glm::mat3 world = turn_of(scene.world_matrix(bone));
-    const glm::mat3 parent = turn_of(scene.parent_matrix(bone));
-    const glm::mat3 local = glm::transpose(parent) * glm::mat3_cast(turn) * world;
-    bone.transform.rotation = transform_from_matrix(glm::mat4(local)).rotation;
-}
-
-// Points a bone's tail at `target`, turning it about its head the shortest way.
-void aim_bone(Scene& scene, Object& bone, const glm::vec3& target) {
-    const glm::vec3 head = head_of(scene, bone);
-    const glm::vec3 now = tail_of(scene, bone) - head;
-    const glm::vec3 wanted = target - head;
-    if (glm::length(now) < 1e-6f || glm::length(wanted) < 1e-6f) return;
-    turn_bone(scene, bone, turn_between(now, wanted));
+    return bone_tail(scene, bone);
 }
 
 std::string swap_side(const std::string& name) {
@@ -157,6 +118,7 @@ struct Reach {
     std::string object;
     int chain = 2;
     std::optional<glm::vec3> bend;
+    std::string pole;
 };
 
 std::vector<Reach> read_reaches(const json& args) {
@@ -168,8 +130,8 @@ std::vector<Reach> read_reaches(const json& args) {
     for (const json& r : list) {
         if (!r.is_object()) fail("each 'reach' goal must be an object such as {\"bone\": \"Hand.L\", \"target\": [0.3, -0.2, 1.1]}");
         for (const auto& [key, _] : r.items()) {
-            if (key != "bone" && key != "target" && key != "chain" && key != "bend") {
-                fail("unknown key '" + key + "' in 'reach' (expected bone, target, chain, bend)");
+            if (key != "bone" && key != "target" && key != "chain" && key != "bend" && key != "pole") {
+                fail("unknown key '" + key + "' in 'reach' (expected bone, target, chain, bend, pole)");
             }
         }
         Reach goal;
@@ -190,6 +152,11 @@ std::vector<Reach> read_reaches(const json& args) {
             goal.bend = vec3_of(r.at("bend"), "'bend'");
             if (glm::length(*goal.bend) < 1e-6f) fail("'bend' must be a direction, not [0, 0, 0]");
         }
+        if (r.contains("pole")) {
+            if (!r.at("pole").is_string()) fail("'pole' must be an object name: the middle joint points toward it");
+            if (r.contains("bend")) fail("give 'bend' or 'pole', not both");
+            goal.pole = r.at("pole").get<std::string>();
+        }
         result.push_back(std::move(goal));
     }
     return result;
@@ -197,109 +164,15 @@ std::vector<Reach> read_reaches(const json& args) {
 
 // Poses the chain ending at goal.bone so its tail reaches the target; returns the distance left.
 float solve_reach(Scene& work, const Reach& goal, const glm::vec3& target, std::vector<ObjectId>& touched) {
-    std::vector<Object*> chain;  // tip first
-    Object* tip = &require_bone(work, goal.bone);
-    for (Object* b = tip; b != nullptr && static_cast<int>(chain.size()) < goal.chain; b = work.find(b->parent)) {
-        if (b->type != ObjectType::Bone) break;
-        chain.push_back(b);
+    Object& tip = require_bone(work, goal.bone);
+    std::optional<glm::vec3> bend = goal.bend;
+    if (!goal.pole.empty()) {
+        const Object* pole = work.find_by_name(goal.pole);
+        if (pole == nullptr) fail("'reach' pole names no object called '" + goal.pole + "'");
+        const std::vector<Object*> chain = bone_chain(work, tip, goal.chain);
+        bend = glm::vec3(work.world_matrix(*pole)[3]) - head_of(work, *chain.back());
     }
-    for (const Object* b : chain) touched.push_back(b->id);
-
-    if (chain.size() == 1) {
-        aim_bone(work, *chain[0], target);
-    } else if (chain.size() == 2) {
-        // Two bones (an arm, a leg): the middle joint goes where both lengths fit, bending toward
-        // `bend`, or the way it already bends.
-        Object& upper = *chain[1];
-        Object& lower = *chain[0];
-        const glm::vec3 root = head_of(work, upper);
-        const glm::vec3 joint = head_of(work, lower);
-        const float a = glm::length(joint - root);
-        const float b = glm::length(tail_of(work, lower) - joint);
-        glm::vec3 to_target = target - root;
-        float d = glm::length(to_target);
-        if (d < 1e-6f || a < 1e-6f || b < 1e-6f) {
-            aim_bone(work, upper, target);
-        } else {
-            const glm::vec3 u = to_target / d;
-            d = std::clamp(d, std::abs(a - b) + 1e-4f, a + b - 1e-4f);
-            glm::vec3 pole = goal.bend ? *goal.bend : glm::vec3(0.0f);
-            if (!goal.bend) {
-                // The way it bends now: the joint's offset from the root-to-tip line.
-                const glm::vec3 tip_now = tail_of(work, lower);
-                const glm::vec3 line = tip_now - root;
-                const float length = glm::length(line);
-                if (length > 1e-6f) {
-                    const glm::vec3 along = line / length;
-                    pole = (joint - root) - glm::dot(joint - root, along) * along;
-                }
-                if (glm::length(pole) < 1e-4f * a) pole = glm::vec3(0.0f, 1.0f, 0.0f);  // straight: bend back
-            }
-            glm::vec3 side = pole - glm::dot(pole, u) * u;
-            if (glm::length(side) < 1e-6f) {
-                side = glm::cross(u, glm::vec3(1.0f, 0.0f, 0.0f));
-                if (glm::length(side) < 1e-3f) side = glm::cross(u, glm::vec3(0.0f, 1.0f, 0.0f));
-            }
-            side = glm::normalize(side);
-            const float cos_a = std::clamp((a * a + d * d - b * b) / (2.0f * a * d), -1.0f, 1.0f);
-            const glm::vec3 elbow = root + a * (cos_a * u + std::sqrt(std::max(0.0f, 1.0f - cos_a * cos_a)) * side);
-            // Aim the upper bone at the elbow (its tail is the lower bone's head when they join).
-            const glm::vec3 upper_now = joint - root;
-            turn_bone(work, upper, turn_between(upper_now, elbow - root));
-            aim_bone(work, lower, target);
-        }
-    } else {
-        // Longer chains (a spine, a tail, a tentacle): FABRIK on the joint points, which spreads the
-        // bend along the chain, then each bone is aimed at its next joint from the root out.
-        const std::size_t n = chain.size();
-        std::vector<glm::vec3> p(n + 1);
-        std::vector<float> length(n);
-        for (std::size_t k = 0; k < n; ++k) {
-            const Object& b = *chain[n - 1 - k];  // root first
-            p[k] = head_of(work, b);
-            length[k] = glm::length(tail_of(work, b) - p[k]);
-        }
-        p[n] = tail_of(work, *tip);
-        const glm::vec3 root = p[0];
-        float total = 0.0f;
-        for (const float l : length) total += l;
-        if (glm::length(target - root) >= total) {
-            const glm::vec3 u = glm::normalize(target - root);
-            for (std::size_t k = 0; k < n; ++k) p[k + 1] = p[k] + u * length[k];
-        } else {
-            if (goal.bend) {
-                // Start bowed toward 'bend', so the chain curls that way.
-                const glm::vec3 side = *goal.bend;
-                for (std::size_t k = 1; k < n; ++k) {
-                    const float t = static_cast<float>(k) / static_cast<float>(n);
-                    p[k] += side * (0.25f * total * std::sin(t * glm::pi<float>()) / glm::length(side));
-                }
-            }
-            for (int pass = 0; pass < 64; ++pass) {
-                p[n] = target;
-                for (std::size_t k = n; k-- > 0;) {
-                    const glm::vec3 d = p[k] - p[k + 1];
-                    const float l = glm::length(d);
-                    p[k] = p[k + 1] + (l > 1e-9f ? d / l : glm::vec3(0.0f, 0.0f, -1.0f)) * length[k];
-                }
-                p[0] = root;
-                for (std::size_t k = 0; k < n; ++k) {
-                    const glm::vec3 d = p[k + 1] - p[k];
-                    const float l = glm::length(d);
-                    p[k + 1] = p[k] + (l > 1e-9f ? d / l : glm::vec3(0.0f, 0.0f, 1.0f)) * length[k];
-                }
-                if (glm::length(p[n] - target) < 1e-5f) break;
-            }
-        }
-        for (std::size_t k = 0; k < n; ++k) {
-            Object& b = *chain[n - 1 - k];
-            const glm::vec3 head = head_of(work, b);
-            const glm::vec3 now = tail_of(work, b) - head;
-            const glm::vec3 wanted = p[k + 1] - head;
-            if (glm::length(now) > 1e-6f && glm::length(wanted) > 1e-6f) turn_bone(work, b, turn_between(now, wanted));
-        }
-    }
-    return glm::length(tail_of(work, *tip) - target);
+    return reach_with_chain(work, tip, goal.chain, target, bend, &touched);
 }
 
 }  // namespace
@@ -474,12 +347,17 @@ void register_rig_commands(CommandProcessor& processor) {
             "so subdivision and bevels bend too. The mesh then follows only its bones: move the root bone to "
             "move the character. Bind with the bones in their rest pose (as made). The result counts the "
             "vertices each bone moves; a bone that moves none is outside the mesh or hidden by nearer ones. "
-            "'unbind' frees the meshes again.";
+            "'preserve_volume' bends with dual quaternions (Blender's Preserve Volume): twisted wrists and sharply "
+            "bent elbows and knees keep their thickness instead of pinching. 'smooth' blurs the weights over the "
+            "surface for softer joints (also on imported weights). On meshes already bound, 'preserve_volume' or "
+            "'smooth' alone changes just that and keeps the binding. 'unbind' frees the meshes again.";
         c.input_schema = json::parse(std::string(R"({
             "type": "object",
             "properties": {)") + kTargetProperties + R"(,
                 "bones": {"type": "array", "items": {"type": "string"}, "description": "The bones to follow. Default every bone under 'root', or every bone in the scene."},
                 "root": {"type": "string", "description": "A bone: it and every bone below it."},
+                "preserve_volume": {"type": "boolean", "description": "Dual quaternion skinning: joints keep their volume when bent or twisted. Default false (linear, as glTF players bend)."},
+                "smooth": {"type": "integer", "minimum": 0, "maximum": 20, "description": "Rounds of weight smoothing over the surface (0 none, 2-5 softer joints)."},
                 "unbind": {"type": "boolean", "description": "Free the meshes from their bones; they keep their unbent shape."}
             },
             "additionalProperties": false
@@ -487,8 +365,40 @@ void register_rig_commands(CommandProcessor& processor) {
         c.run = [](Scene& scene, const json& args) {
             const std::vector<ObjectId> targets = target_objects(scene, args);
             const bool unbind = args.contains("unbind") && args.at("unbind").is_boolean() && args.at("unbind").get<bool>();
+            std::optional<bool> preserve;
+            if (args.contains("preserve_volume")) {
+                if (!args.at("preserve_volume").is_boolean()) fail("'preserve_volume' must be true or false");
+                preserve = args.at("preserve_volume").get<bool>();
+            }
+            std::optional<int> smooth;
+            if (args.contains("smooth")) {
+                if (!args.at("smooth").is_number_integer() || args.at("smooth").get<int>() < 0 || args.at("smooth").get<int>() > 20) {
+                    fail("'smooth' must be a whole number of rounds, 0 to 20");
+                }
+                smooth = args.at("smooth").get<int>();
+            }
+            const auto settings = [&](Object& o) {
+                if (preserve) o.skin.preserve_volume = *preserve;
+                if (smooth) o.skin.smooth = *smooth;
+                o.skinned.reset();
+                o.skinned_for.clear();
+            };
+            if (!unbind && (preserve || smooth) && !args.contains("bones") && !args.contains("root")) {
+                bool all_bound = !targets.empty();
+                for (const ObjectId id : targets) all_bound = all_bound && scene.find(id)->skin.bound();
+                if (all_bound) {
+                    json changed = json::array();
+                    for (const ObjectId id : targets) {
+                        Object& o = *scene.find(id);
+                        settings(o);
+                        changed.push_back({{"name", o.name}, {"preserve_volume", o.skin.preserve_volume}, {"smooth", o.skin.smooth}});
+                    }
+                    ops::evaluate_modifiers(scene);
+                    return CommandResult::success({{"changed", std::move(changed)}});
+                }
+            }
             if (unbind) {
-                if (args.contains("bones") || args.contains("root")) fail("'unbind' takes no 'bones' or 'root'");
+                if (args.contains("bones") || args.contains("root") || preserve || smooth) fail("'unbind' takes no 'bones', 'root', 'preserve_volume' or 'smooth'");
                 json freed = json::array();
                 for (const ObjectId id : targets) {
                     Object& o = *scene.find(id);
@@ -537,8 +447,7 @@ void register_rig_commands(CommandProcessor& processor) {
                 o.skin.bones = bones;
                 for (const ObjectId b : bones) o.skin.bind_bones.push_back(scene.world_matrix(*scene.find(b)));
                 o.skin.bind_mesh = scene.world_matrix(o);
-                o.skinned.reset();
-                o.skinned_for.clear();
+                settings(o);
             }
             ops::evaluate_modifiers(scene);
 
@@ -640,10 +549,10 @@ void register_rig_commands(CommandProcessor& processor) {
             "properties": {
                 "pose": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                          "description": "Bone name -> rotation [x, y, z] in degrees from rest, e.g. {\"Forearm.L\": [-90, 0, 0], \"Head\": [0, 0, 30]}."},
-                "reach": {"description": "A goal or a list of up to 8: {\"bone\": the last bone of the chain (a hand, a foot), \"target\": [x, y, z] or an object name, \"chain\": bones that turn (default 2: an arm or leg; 1 aims just this bone), \"bend\": [x, y, z] a direction for the middle joint (default: the way it bends now; a straight limb bends toward +y, backward for a figure facing -y: give [0, -1, 0] for knees)}."},
+                "reach": {"description": "A goal or a list of up to 8: {\"bone\": the last bone of the chain (a hand, a foot), \"target\": [x, y, z] or an object name, \"chain\": bones that turn (default 2: an arm or leg; 1 aims just this bone), \"bend\": [x, y, z] a direction for the middle joint (default: the way it bends now; a straight limb bends toward +y, backward for a figure facing -y: give [0, -1, 0] for knees), or \"pole\": an object the middle joint points toward}. For a reach that holds while things move (a foot planted on a moving marker) use set_ik."},
                 "rest": {"type": "boolean", "description": "First put every bone in the scene back to its rest pose (rotation [0, 0, 0])."},
                 "time": {"type": "number", "minimum": 0, "description": "Keyframe the pose at this time in seconds instead of setting the still pose."},
-                "interpolation": {"type": "string", "enum": ["smooth", "linear", "step", "ease_in", "ease_out"], "description": "With 'time': how the keys move to the next one. Default smooth."}
+                "interpolation": {"type": "string", "enum": ["smooth", "linear", "step", "ease_in", "ease_out", "ease_in_out", "back", "bounce", "elastic"], "description": "With 'time': how the keys move to the next one. Default smooth."}
             },
             "additionalProperties": false
         })");
@@ -653,12 +562,7 @@ void register_rig_commands(CommandProcessor& processor) {
             Interpolation interpolation = Interpolation::Smooth;
             if (const std::optional<std::string> value = optional_string(args, "interpolation")) {
                 if (!time) fail("'interpolation' needs 'time'");
-                if (*value == "smooth") interpolation = Interpolation::Smooth;
-                else if (*value == "linear") interpolation = Interpolation::Linear;
-                else if (*value == "step") interpolation = Interpolation::Step;
-                else if (*value == "ease_in") interpolation = Interpolation::EaseIn;
-                else if (*value == "ease_out") interpolation = Interpolation::EaseOut;
-                else fail("'interpolation' must be \"smooth\", \"linear\", \"step\", \"ease_in\" or \"ease_out\"");
+                interpolation = interpolation_named(*value);
             }
             const bool rest = args.contains("rest") && args.at("rest").is_boolean() && args.at("rest").get<bool>();
             std::vector<std::pair<ObjectId, glm::vec3>> pose;
@@ -748,6 +652,112 @@ void register_rig_commands(CommandProcessor& processor) {
                 result["animation_end"] = scene.animation_end();
             }
             if (!reached.empty()) result["reach"] = std::move(reached);
+            if (!warnings.empty()) result["warnings"] = std::move(warnings);
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "set_ik";
+        c.description =
+            "Give a bone a live reach (inverse kinematics, Blender's IK constraint): at every moment of the "
+            "animation the chain of bones ending at it turns so its tail touches the target object's origin, "
+            "wherever the target is then. Key or path the target (an empty-like small object, often hidden) "
+            "and the limb follows: feet that stay planted while the body moves, a hand that holds a moving "
+            "handle, a tail or tentacle reaching for something. 'pole' names an object the elbow or knee "
+            "points toward (put one in front of each knee); without it 'bend' gives that direction, kept "
+            "relative to the body so it turns with the character. 'influence' mixes it with the keyed pose. "
+            "Bound meshes bend with it in the viewer, renders and exports (baked into the glTF's keys). "
+            "remove: true takes it away.";
+        c.input_schema = json::parse(R"({
+            "type": "object",
+            "properties": {
+                "bone": {"type": "string", "description": "The last bone of the chain: a hand, a foot, the tip of a tail."},
+                "target": {"type": "string", "description": "The object whose origin it reaches for."},
+                "chain": {"type": "integer", "minimum": 1, "maximum": 10, "description": "How many bones turn, from this one up: 2 for an arm or leg (default), 1 aims just this bone, more for a spine or tail."},
+                "pole": {"type": "string", "description": "An object the middle joints point toward (knee or elbow direction); it may move too."},
+                "bend": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Without 'pole': the world direction the middle joints point now, e.g. [0, -1, 0] for knees of a figure facing -y. Kept relative to the body. Default: the way the limb bends in its keyed pose."},
+                "influence": {"type": "number", "minimum": 0, "maximum": 1, "description": "1 (default) reaches fully, 0 keeps the keyed pose, between mixes them."},
+                "remove": {"type": "boolean", "description": "Take the reach away; the bones go back to their own pose and keys."}
+            },
+            "required": ["bone"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            Object& tip = require_bone(scene, required_string(args, "bone"));
+            IkConstraint& ik = tip.animation.ik;
+            if (args.contains("remove") && args.at("remove").is_boolean() && args.at("remove").get<bool>()) {
+                for (const char* key : {"target", "chain", "pole", "bend", "influence"}) {
+                    if (args.contains(key)) fail(std::string("'") + key + "' does not go with 'remove'");
+                }
+                if (ik.target == 0) fail("'" + tip.name + "' has no reach to remove");
+                ik = IkConstraint{};
+                ops::evaluate_modifiers(scene);
+                return CommandResult::success({{"removed", tip.name}});
+            }
+            IkConstraint next = ik;
+            if (args.contains("target")) {
+                const Object* target = scene.find_by_name(required_string(args, "target"));
+                if (target == nullptr) fail("there is no object called '" + required_string(args, "target") + "' to reach for");
+                next.target = target->id;
+            }
+            if (next.target == 0) fail("give 'target': the object whose origin the bone reaches for");
+            if (args.contains("chain")) {
+                if (!args.at("chain").is_number_integer() || args.at("chain").get<int>() < 1 || args.at("chain").get<int>() > kMaxChain) {
+                    fail("'chain' must be 1 to 10 bones");
+                }
+                next.chain = args.at("chain").get<int>();
+            }
+            const std::vector<Object*> chain = bone_chain(scene, tip, next.chain);
+            if (static_cast<int>(chain.size()) < next.chain) fail("'" + tip.name + "' has only " + std::to_string(chain.size()) + " bones above it (itself included); give a shorter 'chain'");
+            // A target or pole that hangs from the chain would move as the chain reaches: no fixed goal.
+            const auto hangs_from_chain = [&](ObjectId id) {
+                for (const Object* o = scene.find(id); o != nullptr; o = scene.find(o->parent)) {
+                    if (std::any_of(chain.begin(), chain.end(), [&](const Object* b) { return b->id == o->id; })) return true;
+                }
+                return false;
+            };
+            if (hangs_from_chain(next.target)) fail("the target hangs from the bones that reach for it; give an object outside the chain");
+            if (args.contains("pole") && args.contains("bend")) fail("give 'pole' or 'bend', not both");
+            if (args.contains("pole")) {
+                const Object* pole = scene.find_by_name(required_string(args, "pole"));
+                if (pole == nullptr) fail("there is no object called '" + required_string(args, "pole") + "' for the pole");
+                if (hangs_from_chain(pole->id)) fail("the pole hangs from the bones it steers; give an object outside the chain");
+                next.pole = pole->id;
+                next.bend_set = false;
+            }
+            if (args.contains("bend")) {
+                const glm::vec3 bend = vec3_of(args.at("bend"), "'bend'");
+                if (glm::length(bend) < 1e-6f) fail("'bend' must be a direction, not [0, 0, 0]");
+                // Into the space of the top bone's parent, so it turns with the body.
+                next.bend = glm::transpose(turn_of(scene.parent_matrix(*chain.back()))) * glm::normalize(bend);
+                next.bend_set = true;
+                next.pole = 0;
+            }
+            if (args.contains("influence")) {
+                const std::optional<float> v = optional_number(args, "influence");
+                if (!v || !(*v >= 0.0f && *v <= 1.0f)) fail("'influence' must be 0 to 1");
+                next.influence = *v;
+            }
+            ik = next;
+            ops::evaluate_modifiers(scene);
+            const Scene shown = posed(scene, scene.time());
+            json bones = json::array();
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it) bones.push_back((*it)->name);
+            const Object& posed_tip = *shown.find(tip.id);
+            const glm::vec3 goal(shown.world_matrix(*shown.find(ik.target))[3]);
+            const float left = glm::length(tail_of(shown, posed_tip) - goal);
+            json result = {{"bone", tip.name}, {"target", scene.find(ik.target)->name}, {"chain", bones},
+                           {"tail_now", to_json(tail_of(shown, posed_tip))}, {"distance_left", std::round(left * 10000.0f) / 10000.0f}};
+            if (ik.pole != 0) result["pole"] = scene.find(ik.pole)->name;
+            if (left > 1e-3f && ik.influence >= 1.0f) result["note"] = "out of reach at the scene's time: the chain points at the target as far as it goes";
+            json warnings = json::array();
+            for (const Object* b : chain) {
+                if (!b->animation.rotation.empty() && ik.influence >= 1.0f) {
+                    warnings.push_back("'" + b->name + "' has rotation keys, which the reach overrides (they still decide which way it bends)");
+                }
+            }
             if (!warnings.empty()) result["warnings"] = std::move(warnings);
             return CommandResult::success(result);
         };

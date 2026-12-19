@@ -1,5 +1,6 @@
 add_library(shapeword_core
     src/animation.cpp
+    src/ik.cpp
     src/display.cpp
     src/exposure.cpp
     src/mesh.cpp

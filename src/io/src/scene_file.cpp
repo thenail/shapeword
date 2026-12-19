@@ -301,7 +301,8 @@ std::vector<Keyframe> read_keys(const json& list, const char* channel) {
     if (!list.is_array()) bad(std::string("animation '") + channel + "' must be a list");
     if (list.size() > kMaxKeys) bad(std::string("animation '") + channel + "' has too many keys");
     constexpr Interpolation kInterpolations[] = {Interpolation::Smooth, Interpolation::Linear, Interpolation::Step,
-                                                  Interpolation::EaseIn, Interpolation::EaseOut};
+                                                  Interpolation::EaseIn, Interpolation::EaseOut, Interpolation::EaseInOut,
+                                                  Interpolation::Back, Interpolation::Bounce, Interpolation::Elastic};
     std::vector<Keyframe> keys;
     for (const json& k : list) {
         if (!k.is_array() || k.size() != 5 || !k[4].is_string()) bad("a keyframe must be [time, x, y, z, interpolation]");
@@ -472,6 +473,15 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             for (const glm::vec3& point : p.points) points.push_back(vec3_json(point));
             object["animation"]["path"] = {{"points", std::move(points)}, {"smooth", p.smooth}, {"closed", p.closed},
                                            {"start", p.start}, {"end", p.end}, {"ease", p.ease}, {"orient", p.orient}};
+            if (p.bank != 0.0f) object["animation"]["path"]["bank"] = p.bank;
+            if (p.follow_up) object["animation"]["path"]["follow_up"] = true;
+        }
+        if (auto it = object_index.find(o.animation.ik.target); o.animation.ik.target != 0 && it != object_index.end()) {
+            const IkConstraint& ik = o.animation.ik;
+            json reach = {{"target", it->second}, {"chain", ik.chain}, {"influence", ik.influence}};
+            if (auto pole = object_index.find(ik.pole); ik.pole != 0 && pole != object_index.end()) reach["pole"] = pole->second;
+            if (ik.bend_set) reach["bend"] = vec3_json(ik.bend);
+            object["animation"]["ik"] = std::move(reach);
         }
         if (auto it = object_index.find(o.animation.track); o.animation.track != 0 && it != object_index.end()) {
             object["animation"]["track"] = it->second;
@@ -492,6 +502,8 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             }
             if (complete) {
                 json skin = {{"bones", std::move(bones)}, {"bind_bones", std::move(bind)}, {"bind_mesh", matrix_json(o.skin.bind_mesh)}};
+                if (o.skin.preserve_volume) skin["preserve_volume"] = true;
+                if (o.skin.smooth > 0) skin["smooth"] = o.skin.smooth;
                 if (live && o.skin.weights && o.skin.weights->base == stored) {
                     skin["joints"] = binary.add(o.skin.weights->joints);
                     skin["weights"] = binary.add(o.skin.weights->weights);
@@ -720,6 +732,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     std::vector<std::vector<std::size_t>> tool_indices;  // per object, per modifier; SIZE_MAX for none
     std::vector<std::size_t> focus_indices;              // per object: what a camera focuses on; SIZE_MAX for none
     std::vector<std::size_t> track_indices;              // per object: what it keeps facing; SIZE_MAX for none
+    std::vector<std::pair<std::size_t, std::size_t>> ik_indices;  // per object: what it reaches for, and its pole
     std::vector<std::vector<std::size_t>> skin_indices;  // per object: the bones it bends with
     for (const json& j : object_list) {
         Object o;
@@ -932,6 +945,25 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             if (!(path.end > path.start)) bad("a path ends before it starts");
             path.ease = bool_field(p, "ease");
             path.orient = bool_field(p, "orient");
+            if (p.contains("bank")) path.bank = number_field(p, "bank", -80.0f, 80.0f);  // added later: optional
+            if (p.contains("follow_up")) path.follow_up = bool_field(p, "follow_up");
+        }
+        if (a.contains("ik")) {  // added later: optional
+            const json& r = a.at("ik");
+            const float chain = number_field(r, "chain", 1.0f, 10.0f);
+            if (chain != std::floor(chain)) bad("an ik chain must be a whole number of bones");
+            o.animation.ik.chain = static_cast<int>(chain);
+            o.animation.ik.influence = number_field(r, "influence", 0.0f, 1.0f);
+            if (r.contains("bend")) {
+                const json& b = r.at("bend");
+                if (!b.is_array() || b.size() != 3) bad("an ik bend must be [x, y, z]");
+                o.animation.ik.bend = {number(b[0], "ik bend"), number(b[1], "ik bend"), number(b[2], "ik bend")};
+                o.animation.ik.bend_set = true;
+            }
+            ik_indices.push_back({index_field(field(r, "target"), object_list.size(), "ik target"),
+                                  r.contains("pole") ? index_field(r.at("pole"), object_list.size(), "ik pole") : SIZE_MAX});
+        } else {
+            ik_indices.push_back({SIZE_MAX, SIZE_MAX});
         }
         track_indices.push_back(a.contains("track") ? index_field(a.at("track"), object_list.size(), "tracked object") : SIZE_MAX);
         if (a.contains("shapes")) o.animation.shapes = read_shape_channels(a.at("shapes"));  // added later: optional
@@ -968,6 +1000,16 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                 o.skin.bind_bones.push_back(matrix_field(bind[b], "bind matrix"));
             }
             o.skin.bind_mesh = matrix_field(field(sk, "bind_mesh"), "bind matrix");
+            if (sk.contains("preserve_volume")) {  // added later: optional
+                if (!sk.at("preserve_volume").is_boolean()) bad("a skin's preserve_volume must be true or false");
+                o.skin.preserve_volume = sk.at("preserve_volume").get<bool>();
+            }
+            if (sk.contains("smooth")) {
+                if (!sk.at("smooth").is_number_integer() || sk.at("smooth").get<int>() < 0 || sk.at("smooth").get<int>() > 20) {
+                    bad("a skin's smooth must be 0 to 20 rounds");
+                }
+                o.skin.smooth = sk.at("smooth").get<int>();
+            }
             for (const bool given : {false, true}) {
                 const char* joints_key = given ? "given_joints" : "joints";
                 const char* weights_key = given ? "given_weights" : "weights";
@@ -1062,6 +1104,10 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         }
         if (focus_indices[i] != SIZE_MAX && focus_indices[i] != i) o.camera.focus_object = ids[focus_indices[i]];
         if (track_indices[i] != SIZE_MAX && track_indices[i] != i) o.animation.track = ids[track_indices[i]];
+        if (const auto [target, pole] = ik_indices[i]; target != SIZE_MAX && target != i && o.type == ObjectType::Bone) {
+            o.animation.ik.target = ids[target];
+            if (pole != SIZE_MAX && pole != i) o.animation.ik.pole = ids[pole];
+        }
         for (const std::size_t bone : skin_indices[i]) o.skin.bones.push_back(ids[bone]);
     }
     if (document.contains("clips")) {

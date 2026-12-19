@@ -1,4 +1,5 @@
 #include "shapeword/core/scene.hpp"
+#include "shapeword/core/ik.hpp"
 
 #include "shapeword/core/path.hpp"
 
@@ -9,6 +10,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/mat3x3.hpp>
 #include <glm/matrix.hpp>
 #include <glm/vec4.hpp>
@@ -262,7 +264,23 @@ Transform own_pose(const Object& o, float time) {
         const PathCurve curve(a.path.points, a.path.smooth, a.path.closed);
         const float distance = path_distance(a.path, curve.length(), time);
         t.translation = curve.point_at(distance);
-        if (a.path.orient) t.rotation = aim_rotation(curve.direction_at(distance), facing_of(o));
+        if (a.path.orient) {
+            const glm::vec3 forward = curve.direction_at(distance);
+            if (a.path.bank == 0.0f && !a.path.follow_up) {
+                t.rotation = aim_rotation(forward, facing_of(o));
+            } else {
+                const glm::vec3 up = a.path.follow_up ? curve.transported_up_at(distance) : glm::vec3(0, 0, 1);
+                glm::mat3 basis = aim_basis(forward, facing_of(o), up);
+                if (a.path.bank != 0.0f) {
+                    // Lean into the turn (the top toward its inside), the most at the sharpest turn.
+                    const float sharpest = curve.sharpest_turn(a.path.follow_up);
+                    const float turn = curve.turn_at(distance, up);
+                    const float lean = sharpest > 1e-9f ? glm::radians(a.path.bank) * std::clamp(turn / sharpest, -1.0f, 1.0f) : 0.0f;
+                    basis = glm::mat3(glm::rotate(glm::mat4(1.0f), -lean, forward)) * basis;
+                }
+                t.rotation = transform_from_matrix(glm::mat4(basis)).rotation;
+            }
+        }
     }
     return t;
 }
@@ -270,7 +288,7 @@ Transform own_pose(const Object& o, float time) {
 }  // namespace
 
 Transform posed_transform(const Scene& scene, const Object& object, float time) {
-    if (object.animation.track != 0) {
+    if (object.animation.track != 0 || (object.type == ObjectType::Bone && ik_driven(scene).count(object.id))) {
         const Scene pose = posed(scene, time);
         if (const Object* o = pose.find(object.id)) return o->transform;
     }
@@ -292,19 +310,22 @@ std::vector<float> shape_values_at(const Object& object, float time) {
 
 Scene posed(const Scene& scene, float time) {
     Scene result = scene;
-    bool tracking = false;
+    bool tracking = false, reaching = false;
     for (Object& o : result.objects_for_update()) {
         if (o.animation.empty()) continue;
         if (o.shapes) o.shape_values = shape_values_at(o, time);
         o.transform = own_pose(o, time);
         tracking = tracking || o.animation.track != 0;
+        reaching = reaching || o.animation.ik.target != 0;
     }
     // Trackers last, as they look at where everything else is. Twice, so one that looks at another
-    // tracker's child (or rides on a tracker) settles.
-    for (int pass = 0; tracking && pass < 2; ++pass) {
+    // tracker's child (or rides on a tracker) settles. Live reaches go after the first pass (a hand
+    // reaching for a tracked lamp) and before the second (a camera tracking the hand).
+    for (int pass = 0; (tracking || reaching) && pass < 2; ++pass) {
         for (Object& o : result.objects_for_update()) {
             if (o.animation.track != 0) aim_tracker(result, o);
         }
+        if (pass == 0 && reaching) solve_live_ik(result);
     }
     update_skins(result);
     result.set_time(time);
@@ -353,10 +374,10 @@ std::size_t update_skins(Scene& scene) {
         if (shaping && bending) {
             const std::vector<glm::mat4> bones(placement.begin() + 1, placement.end());
             o.skinned = std::make_shared<const Mesh>(
-                skinned(shaped(*o.unskinned_mesh(), *o.shapes, values), *weights, skin_matrices(o.skin, world[i], bones)));
+                skinned(shaped(*o.unskinned_mesh(), *o.shapes, values), *weights, skin_matrices(o.skin, world[i], bones), o.skin.preserve_volume));
         } else if (bending) {
             const std::vector<glm::mat4> bones(placement.begin() + 1, placement.end());
-            o.skinned = std::make_shared<const Mesh>(skinned(*weights->base, *weights, skin_matrices(o.skin, world[i], bones)));
+            o.skinned = std::make_shared<const Mesh>(skinned(*weights->base, *weights, skin_matrices(o.skin, world[i], bones), o.skin.preserve_volume));
         } else {
             o.skinned = std::make_shared<const Mesh>(shaped(*o.unskinned_mesh(), *o.shapes, values));
         }

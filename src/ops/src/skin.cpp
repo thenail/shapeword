@@ -174,13 +174,17 @@ void update_skin_weights(Scene& scene) {
             o.skin.weights.reset();
             continue;
         }
-        if (o.skin.given && o.skin.given->base == base) {
+        const int smooth = std::clamp(o.skin.smooth, 0, 20);
+        const bool given = o.skin.given && o.skin.given->base == base;
+        if (given && smooth == 0) {
             o.skin.weights = o.skin.given;
             continue;
         }
-        const std::string key = skin_key(scene, o);
+        const std::string key = (given ? std::string("given") : skin_key(scene, o)) + "|smooth " + std::to_string(smooth);
         if (o.skin.weights && o.skin.weights->base == base && o.skin.weights->key == key) continue;
-        SkinWeights weights = automatic_weights(base, bound_segments(scene, o), o.skin.bind_mesh);
+        SkinWeights weights = given ? *o.skin.given : automatic_weights(base, bound_segments(scene, o), o.skin.bind_mesh);
+        if (smooth > 0) weights = smoothed_weights(weights, *base, smooth);
+        weights.base = base;
         weights.key = key;
         o.skin.weights = std::make_shared<const SkinWeights>(std::move(weights));
     }
