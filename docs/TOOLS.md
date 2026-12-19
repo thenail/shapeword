@@ -31,6 +31,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [create_rock](#create_rock)
 - [create_furniture](#create_furniture)
 - [create_backdrop](#create_backdrop)
+- [grow_hair](#grow_hair)
 - [add_modifier](#add_modifier)
 - [set_modifier](#set_modifier)
 - [remove_modifier](#remove_modifier)
@@ -656,6 +657,29 @@ Add a seamless photo-studio backdrop: a floor that curves up into a wall at the 
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
 | `width` | number |  | Along X in meters. Default 4. |
 
+## grow_hair
+
+Grow grass, fur or hair on an object's surface: thousands of thin strands as one child object of kind 'hair' (default name '<target> grass', '<target> fur' or '<target> hair') that moves with it. grass: folded blades 15 cm long on the parts that face up (a lawn on a plane, a meadow on terrain, moss on a rock); fur: short dense strands all over (an animal, a rug, a teddy); hair: long fine strands that hang (a head, a mop, a tassel). Strands are spread evenly by area and the same seed gives the same strands; growing again with the same name replaces them, so tune and grow again. Strands are colored from 'color' at the root to 'tip_color' at the tip.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `clump` | number (0 to 1) |  | How much neighboring tips gather into tufts or locks. Default 0 (hair 0.3). |
+| `color` | string |  | sRGB hex color at the root. Default grass "#3d6b24", fur "#7a5a3c", hair "#3a2a1f". |
+| `curl` | number (0 to 1) |  | 0 straight, 1 tight curls. Default 0. |
+| `density` | number |  | Strands per square meter. Default grass 2000, fur 20000, hair 30000. |
+| `droop` | number (0 to 1) |  | 0 stands straight out, 1 hangs down. Default grass 0.15, fur 0.2, hair 0.6. |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `length` | number |  | Strand length in meters. Default grass 0.15, fur 0.03, hair 0.3. |
+| `max_slope` | number (0 to 180) |  | Steepest surface in degrees from facing up that grows strands. Default grass 60, fur and hair 180 (everywhere). |
+| `max_strands` | integer (1 to 300000) |  | Upper limit on the strand count. Default 100000. |
+| `name` | string |  | Name of the hair object. Default '<target> <style>'. |
+| `randomness` | number (0 to 1) |  | Spread of length and direction. Default 0.4. |
+| `seed` | integer (at least 0) |  | Picks the strands. Default 1. |
+| `style` | `grass`, `fur`, `hair` |  | Default grass. |
+| `target` | string | yes | The object to grow on (a mesh). |
+| `thickness` | number |  | Meters across a blade or strand at the root. Default grass 0.008, fur 0.0015, hair 0.001. |
+| `tip_color` | string |  | sRGB hex color at the tip. Default grass "#9dbf55", otherwise the root color. |
+
 ## add_modifier
 
 Add a non-destructive modifier to the end of an object's modifier stack. The object's own shape is kept; modifiers are re-applied automatically whenever anything they depend on changes, and can be adjusted (set_modifier), reordered, removed or applied later. Prefer this over the one-off boolean, array_object and mirror_object commands when the design may still change. Types: 'bevel' rounds the sharp edges of any solid (after booleans too: put bevel last); 'array' repeats the shape; 'mirror' adds the mirror image across world planes; 'subdivision' smooths a blocky shape into an organic one (start from a box, then subdivide: a cube becomes a rounded pebble; add a bevel or more geometry first to keep parts tighter); 'boolean' cuts, merges or intersects with another object, which is hidden by default and can still be moved to move the hole. Deformers: 'bend' curves a shape along an axis (a bent pipe, a horn, an arch, a ring with angle 360), 'twist' turns it (twisted columns, drill bits, candy), 'taper' narrows or flares one end (table legs, vases, spires), 'displace' roughens the surface with noise (rocks, terrain, bark; subdivide first so there are vertices to move), 'solidify' gives open surfaces a wall thickness (a lampshade from an open cylinder, a bowl from a half sphere, a slab from a plane), 'conform' lays a shape onto another object's surface like a sheet (a path or road following hills, a rug over steps, a label or lettering hugging a curved bottle: put it in front and give 'direction' toward the bottle); it keeps the shape's thickness. Bend, twist and taper add the slices they need by themselves, so a plain box bends smoothly. 'uv_project' gives the shape texture coordinates (put it last) so an image set with image_mapping 'uv' wraps around it: a label around a bottle (cylinder), a map on a globe (sphere), any texture on any shape (smart); it is switched to 'uv' mapping for you. Mesh cleanup: 'weld' merges vertices that lie on top of each other (an imported STL made of loose triangles becomes one surface), 'decimate' keeps a share of the triangles for a lighter model of nearly the same shape, 'remesh' rebuilds the surface from a grid of small cells into one closed, watertight shell (overlapping parts merge, holes and cracks close: ready for 3D printing; detail smaller than voxel_size is lost). Pass only the arguments of the chosen type.
@@ -1004,12 +1028,13 @@ Let objects fall under gravity and settle where they come to rest, tumbling, sli
 | `bounce` | number (0 to 1) |  | How much speed a hit gives back: 0 (default) lands dead, 0.5 a lively ball. |
 | `collection` | string |  | Every object in this collection (with or instead of 'names'). |
 | `compound` | boolean |  | Each part and separate piece of an object collides as its own outline (default true). false: one outline around all of it, as Blender's default convex hull. |
-| `each` | object |  | Per object, by name: {"friction", "bounce" (as above, instead of the shared values), "density" (relative weight, default 1: 8 for iron among wooden blocks, 0.1 for a balloon), "velocity" [x, y, z] m/s and "spin" [x, y, z] degrees per second at the start (a throw, a rolled die)}. Where two meet, friction is between theirs and bounce the livelier. |
+| `each` | object |  | Per object, by name: {"friction", "bounce", "rolling" (as above, instead of the shared values), "density" (relative weight, default 1: 8 for iron among wooden blocks, 0.1 for a balloon), "velocity" [x, y, z] m/s and "spin" [x, y, z] degrees per second at the start (a throw, a rolled die)}. Where two meet, friction is between theirs and bounce the livelier. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `fps` | number (1 to 60) |  | With animate: keys per second. Default 24. |
 | `friction` | number (0 to 2) |  | How much they grip what they touch: 0 ice, 0.5 (default) wood or plastic, 1 rubber. |
 | `ground` | boolean |  | The ground plane z = 0 catches them. Default true. |
 | `names` | string[] |  | Objects by name. |
+| `rolling` | number (0 to 0.5) |  | Rolling resistance: how soon rolled or spun things stop turning. 0.005 a ball that should roll far (bowling, billiards), 0.05 (default) settles within seconds like a wooden floor, 0.2 carpet, grass or sand. |
 | `start` | number (at least 0) |  | With animate: when the fall begins, in seconds. Default 0. |
 | `time` | number (0.1 to 60) |  | Seconds of falling at most; it stops sooner once everything is still. Default 10. |
 

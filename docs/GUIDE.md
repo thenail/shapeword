@@ -74,6 +74,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `create_tree` / `create_rock` | A finished tree (round, pine, low_poly) or bush with its crown as a child, or a rock with a flat base; the seed picks the shape |
 | `create_furniture` | A table, chair, stool, bench, bookcase, sofa, armchair, crate, table lamp or floor lamp (lamps with a glowing shade and a light), at default or given dimensions, optionally in a material preset (walnut, leather, brass, ...) |
 | `create_backdrop` | A seamless photo-studio sweep: a floor curving up into a wall, no horizon line |
+| `grow_hair` | Grass, fur or hair strands grown out of an object as its child: length, density, thickness, droop, curl, clump, slope limit, root-to-tip colors |
 | `create_tube` | Sweeps a circle or custom profile along a smooth or cornered 3D path, open or closed (pipes, rails, handles, rings) |
 | `boolean` | Difference, union or intersect of closed solids (Manifold); the target keeps its name |
 | `array_object` | Repeats an object's shape along a world-space offset |
@@ -352,6 +353,27 @@ different ones for a natural wood. Round and low-poly trees branch into three to
 crown, and rocks are cut by two or three planes into flat facets and sharp edges, as broken stone is. Chairs, sofas, armchairs and benches face -Y, and the backdrop's wall stands at +Y.
 `create_furniture` takes a `material` preset for its main part: a walnut table, a leather sofa (cushions
 included, unless `accent_color` gives them their own), a brass lamp.
+
+### Grass, fur and hair
+
+`grow_hair` grows thousands of thin strands out of an object's surface, as one child object of kind
+`hair` (`Lawn grass`, `Bear fur`, `Head hair`) that moves, turns and scales with it:
+
+- **grass**: slightly folded blades, 15 cm long, that taper to a point, only where the surface faces up
+  (`max_slope` 60 degrees): a lawn on a plane, a meadow on displaced terrain, moss on top of a rock.
+  Blades are colored dark at the root and lighter at the tip.
+- **fur**: short dense strands all over the surface: an animal, a rug, a teddy bear.
+- **hair**: long fine strands combed down the surface, parting at the crown: a head, a mop, a tassel.
+  Give it a `max_slope` (around 100 on a ball-shaped head) to keep the face and neck bare.
+
+Strands start at random points spread evenly by area (`density` per square meter, up to `max_strands`,
+at most 300,000), leave the surface along its normal, a little tilted at random, and bend under gravity
+(`droop`), wind round (`curl`) and gather at the tips with their neighbors (`clump`). `randomness` varies
+their length and direction. The same seed gives the same strands, and growing again with the same name
+replaces them in place, so tune the look and grow again. `color` is the root and `tip_color` the tip:
+between them the strand is shaded through a small gradient picture laid on with the strands' texture
+coordinates, which exports to glTF as it is. Strands are real triangles, so they render, cast shadows
+and export like any mesh: 30,000 blades are about 400,000 triangles.
 
 ## Material presets
 

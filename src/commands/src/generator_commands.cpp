@@ -1,6 +1,9 @@
 // create_tree, create_rock, create_furniture and create_backdrop: finished things in one call,
 // built by ops/generators from simple shapes and standing on the ground at their location.
+// grow_hair: grass, fur or hair strands on an object, as its child.
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -10,6 +13,11 @@
 #include "scene_commands.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/ops/generators.hpp"
+#include "shapeword/ops/hair.hpp"
+#include "shapeword/ops/modifiers.hpp"
+
+#include <glm/gtc/matrix_inverse.hpp>
+#include <glm/matrix.hpp>
 
 namespace shapeword::detail {
 namespace {
@@ -243,6 +251,158 @@ void register_generator_commands(CommandProcessor& processor) {
             options.radius = optional_number(args, "radius").value_or(std::min({options.radius, 0.4f * options.depth, 0.4f * options.height}));
             options.color = optional_color(args, "color");
             return add_generated(scene, ops::make_backdrop(options), args, "Backdrop");
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "grow_hair";
+        c.description =
+            "Grow grass, fur or hair on an object's surface: thousands of thin strands as one child object of kind "
+            "'hair' (default name '<target> grass', '<target> fur' or '<target> hair') that moves with it. grass: "
+            "folded blades 15 cm long on the parts that face up (a lawn on a plane, a meadow on terrain, moss on a "
+            "rock); fur: short dense strands all over (an animal, a rug, a teddy); hair: long fine strands that "
+            "hang (a head, a mop, a tassel). Strands are spread evenly by area and the same seed gives the same "
+            "strands; growing again with the same name replaces them, so tune and grow again. Strands are colored "
+            "from 'color' at the root to 'tip_color' at the tip.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "The object to grow on (a mesh)."},
+                "style": {"type": "string", "enum": ["grass", "fur", "hair"], "description": "Default grass."},
+                "name": {"type": "string", "description": "Name of the hair object. Default '<target> <style>'."},
+                "length": {"type": "number", "description": "Strand length in meters. Default grass 0.15, fur 0.03, hair 0.3."},
+                "density": {"type": "number", "description": "Strands per square meter. Default grass 2000, fur 20000, hair 30000."},
+                "max_strands": {"type": "integer", "minimum": 1, "maximum": 300000, "description": "Upper limit on the strand count. Default 100000."},
+                "thickness": {"type": "number", "description": "Meters across a blade or strand at the root. Default grass 0.008, fur 0.0015, hair 0.001."},
+                "droop": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 stands straight out, 1 hangs down. Default grass 0.15, fur 0.2, hair 0.6."},
+                "curl": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 straight, 1 tight curls. Default 0."},
+                "clump": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much neighboring tips gather into tufts or locks. Default 0 (hair 0.3)."},
+                "randomness": {"type": "number", "minimum": 0, "maximum": 1, "description": "Spread of length and direction. Default 0.4."},
+                "max_slope": {"type": "number", "minimum": 0, "maximum": 180, "description": "Steepest surface in degrees from facing up that grows strands. Default grass 60, fur and hair 180 (everywhere)."},
+                "color": {"type": "string", "description": "sRGB hex color at the root. Default grass \"#3d6b24\", fur \"#7a5a3c\", hair \"#3a2a1f\"."},
+                "tip_color": {"type": "string", "description": "sRGB hex color at the tip. Default grass \"#9dbf55\", otherwise the root color."},
+                "seed": {"type": "integer", "minimum": 0, "description": "Picks the strands. Default 1."}
+            },
+            "required": ["target"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            Object& target = require_object(scene, required_string(args, "target"));
+            if (target.type != ObjectType::Mesh || !target.shown_mesh() || target.shown_mesh()->indices.empty()) {
+                throw std::invalid_argument("'" + target.name + "' has no surface to grow on");
+            }
+            const std::string style = optional_string(args, "style").value_or("grass");
+            ops::HairOptions o;
+            float roughness = 0.6f;
+            const char* root_hex = "#3d6b24";
+            const char* tip_hex = "#9dbf55";
+            if (style == "grass") {
+                o.style = ops::HairStyle::Grass;
+                o.max_slope = 60.0f;
+            } else if (style == "fur") {
+                o.style = ops::HairStyle::Fur;
+                o.length = 0.03f, o.density = 20000.0f, o.thickness = 0.0015f, o.droop = 0.2f, o.segments = 3;
+                roughness = 0.7f, root_hex = "#7a5a3c", tip_hex = nullptr;
+            } else if (style == "hair") {
+                o.style = ops::HairStyle::Hair;
+                o.length = 0.3f, o.density = 30000.0f, o.thickness = 0.001f, o.droop = 0.6f, o.clump = 0.3f, o.segments = 8;
+                roughness = 0.35f, root_hex = "#3a2a1f", tip_hex = nullptr;
+            } else {
+                throw std::invalid_argument("'style' must be one of grass, fur, hair");
+            }
+            o.randomness = 0.4f;
+            const auto fraction = [&](const char* key, float& value) {
+                if (const std::optional<float> v = optional_number(args, key)) {
+                    if (!(*v >= 0.0f && *v <= 1.0f)) throw std::invalid_argument(std::string("'") + key + "' must be between 0 and 1");
+                    value = *v;
+                }
+            };
+            o.length = optional_number(args, "length").value_or(o.length);
+            o.density = optional_number(args, "density").value_or(o.density);
+            o.thickness = optional_number(args, "thickness").value_or(o.thickness);
+            if (!args.contains("thickness")) o.thickness = std::min(o.thickness, 0.5f * o.length);
+            fraction("droop", o.droop);
+            fraction("curl", o.curl);
+            fraction("clump", o.clump);
+            fraction("randomness", o.randomness);
+            o.max_slope = optional_number(args, "max_slope").value_or(o.max_slope);
+            if (!(o.max_slope >= 0.0f && o.max_slope <= 180.0f)) throw std::invalid_argument("'max_slope' must be between 0 and 180");
+            const int max_strands = optional_integer(args, "max_strands").value_or(100000);
+            if (max_strands < 1 || max_strands > 300000) throw std::invalid_argument("'max_strands' must be between 1 and 300000");
+            if (o.curl > 0.0f) o.segments = std::max(o.segments, 8);
+            o.seed = seed_of(args);
+            // Keep the mesh within what the viewer and modifiers handle.
+            const std::size_t per_strand = static_cast<std::size_t>(o.segments) * 3 + 1;
+            o.max_strands = std::min<std::size_t>(static_cast<std::size_t>(max_strands), ops::kMaxModifierVertices / per_strand);
+
+            // Grow in the world, where down is down, and keep the strands in the target's own space.
+            const glm::mat4 world = scene.world_matrix(target);
+            const glm::mat3 normal_world = glm::transpose(glm::inverse(glm::mat3(world)));
+            Mesh surface = *target.shown_mesh();
+            for (glm::vec3& p : surface.positions) p = glm::vec3(world * glm::vec4(p, 1.0f));
+            for (glm::vec3& n : surface.normals) n = glm::normalize(normal_world * n);
+            ops::HairResult grown = ops::grow_hair(surface, o);
+            const glm::mat4 to_local = glm::inverse(world);
+            const glm::mat3 normal_local = glm::transpose(glm::mat3(world));
+            for (glm::vec3& p : grown.mesh.positions) p = glm::vec3(to_local * glm::vec4(p, 1.0f));
+            for (glm::vec3& n : grown.mesh.normals) n = glm::normalize(normal_local * n);
+
+            Material material;
+            material.roughness = roughness;
+            const glm::vec3 root = optional_color(args, "color").value_or(*optional_color(json{{"c", root_hex}}, "c"));
+            std::optional<glm::vec3> tip = optional_color(args, "tip_color");
+            if (!tip && tip_hex && !args.contains("color")) tip = optional_color(json{{"c", tip_hex}}, "c");
+            if (tip && *tip != root) {
+                // A picture two pixels wide, root color at the top row (v = 0) to tip color at the bottom.
+                auto gradient = std::make_shared<Image>();
+                gradient->width = 2;
+                gradient->height = 32;
+                gradient->mime_type = "image/png";
+                gradient->source = "grow_hair root-to-tip colors";
+                for (int r = 0; r < gradient->height; ++r) {
+                    const glm::vec3 c = glm::mix(root, *tip, static_cast<float>(r) / static_cast<float>(gradient->height - 1));
+                    for (int x = 0; x < gradient->width; ++x) {
+                        for (int k = 0; k < 3; ++k) gradient->rgba.push_back(static_cast<std::uint8_t>(std::lround(255.0f * std::clamp(linear_to_srgb(c[k]), 0.0f, 1.0f))));
+                        gradient->rgba.push_back(255);
+                    }
+                }
+                material.image = std::move(gradient);
+                material.image_mapping = ImageMapping::UV;
+                material.image_wrap = ImageWrap::Clamp;
+                material.base_color = glm::vec3(1.0f);
+            } else {
+                material.base_color = root;
+            }
+
+            const std::string name = optional_string(args, "name").value_or(target.name + " " + style);
+            if (name.empty()) throw std::invalid_argument("'name' must not be empty");
+            const ObjectId target_id = target.id;
+            json result;
+            Object* existing = scene.find_by_name(name);
+            if (existing && existing->kind == "hair" && existing->parent == target_id) {
+                existing->mesh = std::make_shared<const Mesh>(std::move(grown.mesh));
+                existing->modifiers.clear();
+                existing->evaluated.reset();
+                existing->material = material;
+                result["replaced"] = true;
+            } else {
+                Object hair;
+                hair.name = name;
+                hair.kind = "hair";
+                hair.mesh = std::make_shared<const Mesh>(std::move(grown.mesh));
+                hair.material = material;
+                hair.parent = target_id;
+                existing = scene.find(scene.add(std::move(hair)));
+            }
+            result["created"] = describe(scene, *existing);
+            result["strands"] = grown.strands;
+            result["triangles"] = existing->mesh->indices.size() / 3;
+            if (grown.wanted > grown.strands) {
+                result["warnings"] = json::array({"the density asked for " + std::to_string(grown.wanted) + " strands; grew " +
+                                                  std::to_string(grown.strands) + " (raise max_strands, up to 300000, or lower density)"});
+            }
+            return CommandResult::success(result);
         };
         processor.add(std::move(c));
     }
