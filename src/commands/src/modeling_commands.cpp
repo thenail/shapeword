@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -199,6 +200,114 @@ std::filesystem::path export_path(const std::filesystem::path& directory, const 
         path = directory / path;
     }
     return path.lexically_normal();
+}
+
+// import_gltf with 'rig': the file's animations as clips for the skeleton that `rig_name` (a bone or a
+// skinned mesh) belongs to.
+CommandResult load_rig_animations(Scene& scene, const std::string& rig_name, const std::filesystem::path& path, const std::string& extension,
+                                  const io::BufferLoader& loader, const std::string& animation, bool animation_given) {
+    const Object* named = scene.find_by_name(rig_name);
+    if (named == nullptr) throw std::invalid_argument("'rig': there is no object named '" + rig_name + "'");
+    std::vector<ObjectId> seeds;
+    if (named->type == ObjectType::Bone) {
+        seeds.push_back(named->id);
+    } else if (!named->skin.bones.empty()) {
+        seeds = named->skin.bones;
+    } else {
+        throw std::invalid_argument("'rig' must name a bone or a mesh bound to bones; '" + rig_name + "' is neither");
+    }
+    const auto bone_above = [&](const Object& o) -> const Object* {
+        const Object* p = o.parent != 0 ? scene.find(o.parent) : nullptr;
+        return p != nullptr && p->type == ObjectType::Bone ? p : nullptr;
+    };
+    // The whole skeleton: from the top bone of each seed, every bone below, parents first.
+    std::vector<ObjectId> order;
+    std::set<ObjectId> seen;
+    for (const ObjectId seed : seeds) {
+        const Object* top = scene.find(seed);
+        if (top == nullptr) continue;
+        while (const Object* up = bone_above(*top)) top = up;
+        if (!seen.insert(top->id).second) continue;
+        order.push_back(top->id);
+        for (std::size_t i = order.size() - 1; i < order.size(); ++i) {
+            for (const ObjectId child : scene.children(order[i])) {
+                const Object* c = scene.find(child);
+                if (c != nullptr && c->type == ObjectType::Bone && seen.insert(child).second) order.push_back(child);
+            }
+        }
+    }
+    // Each bone's rest relative to the bone above: from where the skins were bound, which posing does
+    // not change; the top bones (and any no skin was bound to) where they are now.
+    std::map<ObjectId, glm::mat4> bound;
+    for (const Object& o : scene.objects()) {
+        for (std::size_t i = 0; i < o.skin.bones.size() && i < o.skin.bind_bones.size(); ++i) bound.emplace(o.skin.bones[i], o.skin.bind_bones[i]);
+    }
+    std::vector<io::RigBone> rig;
+    std::map<ObjectId, std::size_t> index;
+    for (const ObjectId id : order) {
+        const Object& bone = *scene.find(id);
+        io::RigBone r;
+        r.name = bone.name;
+        r.rest = bone.transform.matrix();
+        if (const Object* up = bone_above(bone)) {
+            r.parent = index.at(up->id);
+            const auto a = bound.find(up->id), b = bound.find(id);
+            if (a != bound.end() && b != bound.end()) r.rest = glm::inverse(a->second) * b->second;
+        }
+        index[id] = rig.size();
+        rig.push_back(std::move(r));
+    }
+    const io::ImportResult imported = extension == ".fbx" ? io::import_fbx(read_file(path), loader, 4'000'000, animation, &rig)
+                                                           : io::import_gltf(read_file(path), loader, 4'000'000, animation, &rig);
+    bool playing = false;
+    for (const ObjectId id : order) playing = playing || !scene.find(id)->animation.plays.empty();
+    // A file named character@Walk.fbx (Unity's and Mixamo's habit) names its one animation.
+    const std::u8string stem = path.stem().u8string();
+    const std::size_t at = stem.find(u8'@');
+    const std::string after_at = at == std::u8string::npos ? std::string() : std::string(stem.begin() + static_cast<std::ptrdiff_t>(at) + 1, stem.end());
+    std::set<std::size_t> matched;
+    for (const io::ImportedObject& o : imported.objects) {
+        if (o.rig_bone != SIZE_MAX) matched.insert(o.rig_bone);
+    }
+    json clips = json::array();
+    std::string played;
+    for (std::size_t c = 0; c < imported.clips.size(); ++c) {
+        const io::ImportedClip& source = imported.clips[c];
+        Clip clip;
+        clip.name = imported.clips.size() == 1 && !after_at.empty() ? after_at : source.name;
+        clip.length = source.length;
+        for (const auto& [object, track] : source.tracks) {
+            const std::size_t bone = imported.objects[object].rig_bone;
+            if (bone != SIZE_MAX) clip.tracks[order[bone]] = std::make_shared<ClipTrack>(track);
+        }
+        if (clip.tracks.empty()) continue;
+        const std::string name = scene.add_clip(std::move(clip));
+        if (c == imported.play && (animation_given || !playing)) {
+            play_clip(scene, name, ClipPlay{});
+            played = name;
+        }
+        json j = clip_to_json(scene, *scene.find_clip(name), true);
+        j.erase("moves");
+        j.erase("objects_not_listed");
+        j.erase("plays");
+        clips.push_back(std::move(j));
+    }
+    json result = {{"rig", scene.find(order.front())->name}, {"bones_matched", matched.size()}, {"rig_bones", rig.size()}, {"clips", clips}};
+    if (matched.size() < rig.size()) {
+        json missing = json::array();
+        for (std::size_t b = 0; b < rig.size() && missing.size() < 10; ++b) {
+            if (!matched.count(b)) missing.push_back(rig[b].name);
+        }
+        result["bones_not_in_file"] = missing;
+    }
+    if (!played.empty()) {
+        result["playing"] = played;
+    } else if (playing) {
+        result["note"] = "the rig already plays a clip, so none was started: play_clip plays these";
+    }
+    result["animation_end"] = scene.animation_end();
+    if (!imported.warnings.empty()) result["warnings"] = imported.warnings;
+    return CommandResult::success(result);
 }
 
 }  // namespace
@@ -572,7 +681,8 @@ void register_modeling_commands(CommandProcessor& processor) {
                 "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
                              "description": "[x, y, z] offset added to every imported object. Default [0, 0, 0]."},
                 "scale": {"type": "number", "description": "Uniform size factor for the whole import. Default 1."},
-                "animation": {"type": "string", "description": "Which of the file's animations to play from time 0, by name or number from 0, or \"none\". Default: the first. All of them become clips."}
+                "animation": {"type": "string", "description": "Which of the file's animations to play from time 0, by name or number from 0, or \"none\". Default: the first. All of them become clips."},
+                "rig": {"type": "string", "description": "Load only the file's animations, as clips for a character already in the scene: the name of one of its bones or of its skinned mesh. For animation files (a walk.fbx or character@Run.fbx next to the character, Mixamo animations without skin, an animation pack for the same rig). Bones are matched by name; the keys are put onto the character's own rest pose, so it plays them where it stands. Not with location or scale."}
             },
             "required": ["path"],
             "additionalProperties": false
@@ -597,6 +707,12 @@ void register_modeling_commands(CommandProcessor& processor) {
                 if (loaded > kMaxImportBytes) throw std::invalid_argument("the files it uses are larger than 512 MB");
                 return bytes;
             };
+            if (const std::optional<std::string> rig = optional_string(args, "rig")) {
+                if (args.contains("location") || args.contains("scale")) {
+                    throw std::invalid_argument("'location' and 'scale' do not apply with 'rig': the animations play where the character stands");
+                }
+                return load_rig_animations(scene, *rig, path, extension, loader, animation, args.contains("animation"));
+            }
             const io::ImportResult imported = extension == ".fbx" ? io::import_fbx(read_file(path), loader, 4'000'000, animation)
                                                                    : io::import_gltf(read_file(path), loader, 4'000'000, animation);
 

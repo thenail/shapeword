@@ -108,8 +108,8 @@ float number(const json& value, float fallback) {
 
 class Reader {
 public:
-    Reader(const Bytes& file, const BufferLoader& load_buffer, std::size_t max_vertices, std::string animation)
-        : load_buffer_(load_buffer), max_vertices_(max_vertices), animation_choice_(std::move(animation)) {
+    Reader(const Bytes& file, const BufferLoader& load_buffer, std::size_t max_vertices, std::string animation, const std::vector<RigBone>* rig)
+        : rig_(rig), load_buffer_(load_buffer), max_vertices_(max_vertices), animation_choice_(std::move(animation)) {
         if (file.size() >= 12 && read32(file, 0) == kGlbMagic) {
             parse_glb(file);
         } else {
@@ -153,6 +153,7 @@ public:
                 if (!children.count(i)) roots.push_back(i);
             }
         }
+        if (rig_) return run_for_rig(roots);
         for (const json& skin : doc_.value("skins", json::array())) {
             if (!skin.is_object()) continue;
             for (const json& j : skin.value("joints", json::array())) {
@@ -161,6 +162,11 @@ public:
         }
         for (std::size_t root : roots) visit(root, SIZE_MAX, to_z_up_, 0, SIZE_MAX);
         if (result_.objects.empty()) {
+            const json animations = doc_.value("animations", json::array());
+            if (animations.is_array() && !animations.empty()) {
+                throw std::invalid_argument("the file holds only animations: give 'rig' the name of a bone or skinned mesh of a character "
+                                            "already in the scene (import it first) to load them onto it");
+            }
             throw std::invalid_argument("the file contains no triangle meshes, lights or cameras to import");
         }
         make_bones();
@@ -170,6 +176,85 @@ public:
     }
 
 private:
+    // Only the animations, for the bones of a skeleton in the scene (see import_gltf).
+    ImportResult run_for_rig(const std::vector<std::size_t>& roots) {
+        // Which node is which bone: exact names first, then names without prefixes, suffixes or case.
+        const auto key = [](std::string s) {
+            if (const std::size_t at = s.find_last_of(":|"); at != std::string::npos) s = s.substr(at + 1);
+            if (const std::size_t dot = s.find_last_of('.');
+                dot != std::string::npos && dot + 1 < s.size() && s.find_first_not_of("0123456789", dot + 1) == std::string::npos) {
+                s = s.substr(0, dot);
+            }
+            for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return s;
+        };
+        const json nodes = doc_.value("nodes", json::array());
+        if (!nodes.is_array()) bad("'nodes' must be an array");
+        std::vector<bool> taken(rig_->size(), false);
+        for (int pass = 0; pass < 2; ++pass) {
+            for (std::size_t n = 0; n < nodes.size(); ++n) {
+                if (rig_match_.count(n) || !nodes[n].is_object()) continue;
+                const std::string name = nodes[n].value("name", "");
+                if (name.empty()) continue;
+                for (std::size_t b = 0; b < rig_->size(); ++b) {
+                    if (taken[b]) continue;
+                    if (pass == 0 ? (*rig_)[b].name == name : key((*rig_)[b].name) == key(name)) {
+                        rig_match_[n] = b;
+                        taken[b] = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for (const auto& [node, bone] : rig_match_) joints_.insert(node);
+        for (const std::size_t root : roots) walk(root, SIZE_MAX, to_z_up_, 0);
+        for (auto it = rig_match_.begin(); it != rig_match_.end();) {  // named like a bone, but not in the scene
+            if (!nodes_.count(it->first)) {
+                joints_.erase(it->first);
+                it = rig_match_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (rig_match_.empty()) {
+            std::string names;
+            for (std::size_t b = 0; b < rig_->size() && b < 5; ++b) names += (b ? ", '" : "'") + (*rig_)[b].name + "'";
+            throw std::invalid_argument("none of the file's nodes is named like a bone of the rig (" + names +
+                                        (rig_->size() > 5 ? ", ..." : "") + ")");
+        }
+        const json animations = doc_.value("animations", json::array());
+        if (!animations.is_array() || animations.empty()) throw std::invalid_argument("the file has no animations");
+        make_bones();
+        // A bone the file hangs from another than the rig does moves the wrong way.
+        std::string moved_about;
+        for (const auto& [node, bone] : rig_match_) {
+            const std::size_t parent = parent_joint(node);
+            const std::size_t file_parent = parent == SIZE_MAX ? SIZE_MAX : rig_match_.at(parent);
+            if (file_parent != (*rig_)[bone].parent && moved_about.empty()) moved_about = (*rig_)[bone].name;
+        }
+        if (!moved_about.empty()) {
+            warn_once("the file's skeleton is not built like the rig ('" + moved_about +
+                      "' hangs from another bone), so some bones may not move as in the file");
+        }
+        read_animations();
+        if (result_.clips.empty()) throw std::invalid_argument("the file's animations move none of the rig's bones");
+        return std::move(result_);
+    }
+
+    // The nodes' places at rest, for run_for_rig (which makes no meshes, lights or cameras).
+    void walk(std::size_t index, std::size_t parent_node, const glm::mat4& parent, int depth) {
+        if (depth > kMaxNodeDepth) bad("the node hierarchy is too deep or loops");
+        if (nodes_.count(index)) return;
+        const json& node = element(doc_, "nodes", index);
+        const glm::mat4 local = local_matrix(node);
+        nodes_[index] = {parent_node, local, parent * local};
+        order_.push_back(index);
+        for (const json& c : node.value("children", json::array())) {
+            if (!c.is_number_unsigned()) bad("node children must be integers");
+            walk(c.get<std::size_t>(), index, parent * local, depth + 1);
+        }
+    }
+
     void parse_json(const std::string& text) {
         try {
             doc_ = json::parse(text);
@@ -1395,6 +1480,7 @@ private:
 
     void make_bones() {
         std::set<std::size_t> joints;
+        for (const auto& [node, bone] : rig_match_) joints.insert(node);
         for (const MeshUse& use : meshes_) {
             if (use.skin == SIZE_MAX) continue;
             const json& skin = element(doc_, "skins", use.skin);
@@ -1419,6 +1505,13 @@ private:
                 children[parent].push_back(node);
             }
             bone.transform = transform_from_matrix(local);
+            if (rig_) {
+                // Keys are put onto the rig's rest: rig rest * (file rest)^-1 * the file's placement.
+                const RigBone& target = (*rig_)[rig_match_.at(node)];
+                bone.rig_bone = rig_match_.at(node);
+                rig_shift_[node] = target.rest * glm::inverse(local);
+                bone.transform = transform_from_matrix(target.rest);
+            }
             bone_object_[node] = result_.objects.size();
             result_.objects.push_back(std::move(bone));
         }
@@ -1664,9 +1757,10 @@ private:
         for (const auto& [joint, index] : bone_object_) {
             const std::size_t node = joint;
             const std::size_t parent = parent_joint(node);
-            key_object(index, node, parent, false, [&, node, parent](float t) {
+            const glm::mat4 shift = rig_ ? rig_shift_.at(node) : glm::mat4(1.0f);
+            key_object(index, node, parent, false, [&, node, parent, shift](float t) {
                 const glm::mat4 own = bone_world_at(node, t);
-                return parent == SIZE_MAX ? own : glm::inverse(bone_world_at(parent, t)) * own;
+                return shift * (parent == SIZE_MAX ? own : glm::inverse(bone_world_at(parent, t)) * own);
             });
         }
         if (sheared) warn_once("objects whose placement has shear are moved, but not turned or scaled, by the animation");
@@ -1831,6 +1925,9 @@ private:
     std::size_t sampled_keys_ = 0;                    // keys made for all the clips
     std::map<std::size_t, glm::mat4> bone_rest_;      // each joint's rotation at rest
     std::map<std::size_t, std::size_t> bone_object_;  // joint node -> index into result_.objects
+    const std::vector<RigBone>* rig_ = nullptr;       // loading only animations, for these bones
+    std::map<std::size_t, std::size_t> rig_match_;    // node -> the rig's bone it is
+    std::map<std::size_t, glm::mat4> rig_shift_;      // node -> from the file's rest to the rig's
     json doc_;
     std::optional<Bytes> glb_bin_;
     std::vector<std::optional<Bytes>> buffers_;
@@ -1846,9 +1943,9 @@ private:
 }  // namespace
 
 ImportResult import_gltf(const std::vector<std::uint8_t>& file, const BufferLoader& load_buffer, std::size_t max_vertices,
-                         const std::string& animation) {
+                         const std::string& animation, const std::vector<RigBone>* rig) {
     try {
-        return Reader(file, load_buffer, max_vertices, animation).run();
+        return Reader(file, load_buffer, max_vertices, animation, rig).run();
     } catch (const json::exception& e) {
         // A field of the wrong JSON type somewhere the reader's checks did not look.
         throw std::invalid_argument(std::string("not a valid glTF file: a value has the wrong type (") + e.what() + ")");

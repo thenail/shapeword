@@ -1227,11 +1227,11 @@ private:
 }  // namespace
 
 ImportResult import_fbx(const std::vector<std::uint8_t>& file, const BufferLoader& load_file, std::size_t max_vertices,
-                        const std::string& animation) {
+                        const std::string& animation, const std::vector<RigBone>* rig) {
     const std::vector<Node> top = Parser(file).read();
     Translator translator(top, load_file, max_vertices);
     const Bytes glb = translator.translate();
-    ImportResult result = import_gltf(glb, nullptr, max_vertices, animation);
+    ImportResult result = import_gltf(glb, nullptr, max_vertices, animation, rig);
     for (const std::string& w : translator.warnings()) result.warnings.insert(result.warnings.begin(), w);
     return result;
 }

@@ -43,6 +43,7 @@ struct ImportedObject {
     ImportedSkin skin;
     std::shared_ptr<const ShapeKeys> shapes;  // the morph targets, if it has any
     std::vector<float> shape_values;          // their weights at rest
+    std::size_t rig_bone = SIZE_MAX;          // with a rig: the bone of it this is (index into the rig)
 };
 
 // One of the file's animations: keys for the objects it moves, relative to their parents like
@@ -69,6 +70,13 @@ struct ImportResult {
     std::vector<std::string> animations;  // the names of all the file's animations
 };
 
+// A bone of a skeleton already in the scene, for loading only a file's animations onto it.
+struct RigBone {
+    std::string name;
+    glm::mat4 rest{1.0f};            // its rest placement relative to its parent (the bone above, or the world)
+    std::size_t parent = SIZE_MAX;   // index into the rig of the bone above it, or none
+};
+
 // Loads the bytes of an external buffer named by a relative URI in a .gltf file; throws if it may not.
 using BufferLoader = std::function<std::vector<std::uint8_t>(const std::string& uri)>;
 
@@ -84,7 +92,14 @@ using BufferLoader = std::function<std::vector<std::uint8_t>(const std::string& 
 // objects it moves sampled at least 30 times a second where the file interpolates; `animation` (by
 // name or "0", "1"...; empty for the first, "none" for none) picks the one to play. The file is untrusted: every offset, count and
 // index is checked. Throws std::invalid_argument describing what is wrong with the file.
+//
+// With a `rig`, only the file's animations are read, for that skeleton: the file's nodes named like
+// its bones (exactly, else without a "name:" or "name|" prefix, a ".001" suffix or case) become the
+// only objects, each with its `rig_bone`, and every animation's keys for them are made relative to
+// the file's rest pose and put onto the rig's own rest (`rest`), so a character of the same rig
+// moved, turned or slightly differently proportioned plays them from where it stands.
 ImportResult import_gltf(const std::vector<std::uint8_t>& file, const BufferLoader& load_buffer,
-                         std::size_t max_vertices = 4'000'000, const std::string& animation = {});
+                         std::size_t max_vertices = 4'000'000, const std::string& animation = {},
+                         const std::vector<RigBone>* rig = nullptr);
 
 }  // namespace shapeword::io

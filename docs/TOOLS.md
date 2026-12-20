@@ -526,6 +526,7 @@ Load the meshes of a glTF file (.glb or .gltf) or a binary FBX file (.fbx, as as
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
 | `path` | string | yes | File ending in .glb, .gltf or .fbx. |
+| `rig` | string |  | Load only the file's animations, as clips for a character already in the scene: the name of one of its bones or of its skinned mesh. For animation files (a walk.fbx or character@Run.fbx next to the character, Mixamo animations without skin, an animation pack for the same rig). Bones are matched by name; the keys are put onto the character's own rest pose, so it plays them where it stands. Not with location or scale. |
 | `scale` | number |  | Uniform size factor for the whole import. Default 1. |
 
 ## export_gltf

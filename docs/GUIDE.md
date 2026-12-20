@@ -298,6 +298,21 @@ On the Khronos sample characters (Fox, CesiumMan, BrainStem, RiggedFigure) every
 within 0.01% of the model's size of where the glTF specification puts it (BrainStem, the fastest
 mover, 0.18 mm on a 2.4 m figure), at every time tried; Blender's import is within 0.03%.
 
+Animations often come in files of their own: a `character@Walk.fbx` next to the character, Mixamo
+animations downloaded without skin, or an animation pack for a whole family of characters on one rig.
+Import the character first, then the animation file with `rig` set to one of its bones or its
+skinned mesh: no objects are made, and each of the file's animations becomes a clip for that
+character's bones, matched by name (exactly, else without a `mixamorig:` or `Armature|` prefix, a
+`.001` suffix or case, so the second copy of a character works too). The keys are taken relative to
+the file's own rest pose and put onto the character's rest pose, as Blender plays an action on
+another armature with the same bones: a character that has been moved or turned plays them where it
+stands, and one with slightly longer or shorter bones keeps its own proportions. A file named with
+an `@` gives its one animation the name after it (`nurse@Hold_Clipboard.fbx` makes the clip
+`Hold_Clipboard`). The first one starts playing unless the character already plays a clip (then
+`animation` chooses one to start, or `play_clip` plays them later). Over the KayKit characters, all
+538 loads of their animation packs (8 per rig, in FBX and glTF) match every bone, and a walk put
+on the nurse moves every bone to within 0.1 mm of where the pack's own mannequin puts it.
+
 ## Animation clips
 
 A clip is a named piece of animation kept with the scene: one walk cycle, a wave, a jump, a door
