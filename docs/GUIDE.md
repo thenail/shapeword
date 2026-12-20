@@ -118,7 +118,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `shading` draws it solid, as a wireframe or as x-ray; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
 | `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file and opens it again |
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
-| `import_gltf` | Loads meshes from `.glb` / `.gltf` with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale |
+| `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
 | `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials, textures and maps; reports the size and names parts that are not watertight |
 | `import_mesh` | Loads an OBJ (objects, groups, materials, textures, see-through, normal, roughness, metallic and glow maps, UVs) or an ASCII or binary STL (millimeters by default) |
@@ -475,6 +475,18 @@ Blender reads).
   first sun light sets the scene's sun. Vertex colors (`COLOR_0`) become a small color picture on
   the mesh, so they render, export and save like any image; tinted glass (`KHR_materials_volume`)
   takes its color from the thickness and the attenuation color.
+- <a id="fbx-files"></a>**FBX files** load with the same `import_gltf` tool: give it a `.fbx` path.
+  Binary FBX 7.0 to 7.7 is read (what Blender, Maya, 3ds Max, Unity and Mixamo write); ASCII FBX is
+  refused with a hint to save it as binary. The file's axes and units are worked out from its own
+  settings, so Y-up files in centimeters and Z-up files in meters both stand up the right size. It
+  brings in the model hierarchy with FBX's pre- and post-rotations, pivots and offsets, polygons of
+  any number of corners (concave ones cut by ear clipping), normals, UVs and vertex colors, one part
+  per material, materials (diffuse color and factor, opacity, emission, shininess turned into
+  roughness as Blender does) with their diffuse, normal and emission pictures (embedded in the file,
+  or files next to it), skins with up to four bones per vertex, shape keys, and every animation stack
+  as a clip. Lights and cameras are skipped with a note. Over the 8,801 FBX files of the KayKit asset
+  packs all but two import (those two hold only an animation, and say so), in 16 ms each at the
+  median.
 - **Animation** keys an object's location, rotation and scale at times in seconds. Smooth keys ease in
   and out without overshoot (like Blender's auto-clamped curves); `ease_in` speeds up into the next key
   (a fall), `ease_out` slows into it (a throw), `ease_in_out` stops at both keys even in the middle

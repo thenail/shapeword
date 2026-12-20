@@ -2,6 +2,7 @@ add_library(shapeword_io
     src/fonts.cpp
     src/gltf.cpp
     src/gltf_import.cpp
+    src/fbx_import.cpp
     src/mesh_files.cpp
     src/image.cpp
     src/gif.cpp

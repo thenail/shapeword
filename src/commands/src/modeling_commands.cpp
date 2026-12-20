@@ -21,6 +21,7 @@
 #include "scene_commands.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/io/fonts.hpp"
+#include "shapeword/io/fbx.hpp"
 #include "shapeword/io/gltf.hpp"
 #include "shapeword/io/mesh_files.hpp"
 #include "shapeword/ops/boolean.hpp"
@@ -553,7 +554,8 @@ void register_modeling_commands(CommandProcessor& processor) {
         CommandSpec c;
         c.name = "import_gltf";
         c.description =
-            "Load the meshes of a glTF file (.glb or .gltf) as new objects, converted to Z-up. Colors, metallic "
+            "Load the meshes of a glTF file (.glb or .gltf) or a binary FBX file (.fbx, as asset packs, Mixamo, Unity and "
+            "Maya give them; its units and axes are converted) as new objects, converted to Z-up. Colors, metallic "
             "and roughness are kept, with the model's textures and texture coordinates. Parts keep their parents "
             "from the file (wheels hang from a car's body; a node that only holds parts together becomes a group). "
             "Point and spot lights and perspective cameras come too, and a directional light becomes the sun. Rigged characters come with their skeleton: each joint becomes a bone "
@@ -561,12 +563,12 @@ void register_modeling_commands(CommandProcessor& processor) {
             "rest pose) and skinned meshes bend with them using the file's own weights. Each of the file's animations "
             "(a walk, a run, an idle) becomes a clip in the scene's clip library, and the first (or the one named by "
             "'animation'; \"none\" for none) is played from time 0: loop, sequence and blend them with play_clip. A relative path is read from Shapeword's working directory. Use "
-            "'scale' for files made in other units (0.01 for centimeters). Returns the created objects; check their "
+            "'scale' for glTF files made in other units (0.01 for centimeters); FBX files carry their unit. Returns the created objects; check their "
             "dimensions with get_scene.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "File ending in .glb or .gltf."},
+                "path": {"type": "string", "description": "File ending in .glb, .gltf or .fbx."},
                 "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
                              "description": "[x, y, z] offset added to every imported object. Default [0, 0, 0]."},
                 "scale": {"type": "number", "description": "Uniform size factor for the whole import. Default 1."},
@@ -581,7 +583,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             if (path.is_relative()) path = processor.export_directory() / path;
             path = path.lexically_normal();
             const std::string extension = lower_extension(path);
-            if (extension != ".glb" && extension != ".gltf") throw std::invalid_argument("'path' must end in .glb or .gltf");
+            if (extension != ".glb" && extension != ".gltf" && extension != ".fbx") throw std::invalid_argument("'path' must end in .glb, .gltf or .fbx");
             const glm::vec3 offset = optional_vec3(args, "location").value_or(glm::vec3(0.0f));
             const float factor = optional_number(args, "scale").value_or(1.0f);
             if (!(factor > 0.0f)) throw std::invalid_argument("'scale' must be greater than 0");
@@ -589,15 +591,14 @@ void register_modeling_commands(CommandProcessor& processor) {
             const std::filesystem::path folder = path.parent_path();
             std::uintmax_t loaded = 0;
             const std::string animation = optional_string(args, "animation").value_or("");
-            const io::ImportResult imported = io::import_gltf(
-                read_file(path),
-                [&](const std::string& uri) {
-                    std::vector<std::uint8_t> bytes = read_file(buffer_path(folder, uri));
-                    loaded += bytes.size();
-                    if (loaded > kMaxImportBytes) throw std::invalid_argument("the glTF buffers are larger than 512 MB");
-                    return bytes;
-                },
-                4'000'000, animation);
+            const io::BufferLoader loader = [&](const std::string& uri) {
+                std::vector<std::uint8_t> bytes = read_file(buffer_path(folder, uri));
+                loaded += bytes.size();
+                if (loaded > kMaxImportBytes) throw std::invalid_argument("the files it uses are larger than 512 MB");
+                return bytes;
+            };
+            const io::ImportResult imported = extension == ".fbx" ? io::import_fbx(read_file(path), loader, 4'000'000, animation)
+                                                                   : io::import_gltf(read_file(path), loader, 4'000'000, animation);
 
             // The whole import is scaled and moved: objects without a parent, their keys, and where skins were bound.
             const glm::mat4 placement = glm::translate(glm::mat4(1.0f), offset) * glm::scale(glm::mat4(1.0f), glm::vec3(factor));

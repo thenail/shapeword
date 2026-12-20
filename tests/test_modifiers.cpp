@@ -267,7 +267,7 @@ void test_import() {
     r = p.execute("import_gltf", {{"path", "escape.gltf"}});
     CHECK(!r.ok && contains(error_of(r), "outside its folder"));
     r = p.execute("import_gltf", {{"path", "cube.obj"}});
-    CHECK(!r.ok && contains(error_of(r), ".glb or .gltf"));
+    CHECK(!r.ok && contains(error_of(r), ".glb, .gltf or .fbx"));
     r = p.execute("import_gltf", {{"path", "missing.glb"}});
     CHECK(!r.ok && contains(error_of(r), "cannot read"));
     std::filesystem::remove_all(dir);

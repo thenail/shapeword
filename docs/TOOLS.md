@@ -518,14 +518,14 @@ Add a mirror image to an object, so the object becomes both halves: model one si
 
 ## import_gltf
 
-Load the meshes of a glTF file (.glb or .gltf) as new objects, converted to Z-up. Colors, metallic and roughness are kept, with the model's textures and texture coordinates. Parts keep their parents from the file (wheels hang from a car's body; a node that only holds parts together becomes a group). Point and spot lights and perspective cameras come too, and a directional light becomes the sun. Rigged characters come with their skeleton: each joint becomes a bone (parented as in the file, with no rotation of its own at rest, so pose_bones angles are from the file's rest pose) and skinned meshes bend with them using the file's own weights. Each of the file's animations (a walk, a run, an idle) becomes a clip in the scene's clip library, and the first (or the one named by 'animation'; "none" for none) is played from time 0: loop, sequence and blend them with play_clip. A relative path is read from Shapeword's working directory. Use 'scale' for files made in other units (0.01 for centimeters). Returns the created objects; check their dimensions with get_scene.
+Load the meshes of a glTF file (.glb or .gltf) or a binary FBX file (.fbx, as asset packs, Mixamo, Unity and Maya give them; its units and axes are converted) as new objects, converted to Z-up. Colors, metallic and roughness are kept, with the model's textures and texture coordinates. Parts keep their parents from the file (wheels hang from a car's body; a node that only holds parts together becomes a group). Point and spot lights and perspective cameras come too, and a directional light becomes the sun. Rigged characters come with their skeleton: each joint becomes a bone (parented as in the file, with no rotation of its own at rest, so pose_bones angles are from the file's rest pose) and skinned meshes bend with them using the file's own weights. Each of the file's animations (a walk, a run, an idle) becomes a clip in the scene's clip library, and the first (or the one named by 'animation'; "none" for none) is played from time 0: loop, sequence and blend them with play_clip. A relative path is read from Shapeword's working directory. Use 'scale' for glTF files made in other units (0.01 for centimeters); FBX files carry their unit. Returns the created objects; check their dimensions with get_scene.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `animation` | string |  | Which of the file's animations to play from time 0, by name or number from 0, or "none". Default: the first. All of them become clips. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
-| `path` | string | yes | File ending in .glb or .gltf. |
+| `path` | string | yes | File ending in .glb, .gltf or .fbx. |
 | `scale` | number |  | Uniform size factor for the whole import. Default 1. |
 
 ## export_gltf

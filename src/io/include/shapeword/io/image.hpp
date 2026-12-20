@@ -17,6 +17,10 @@ inline constexpr int kMaxImageSide = 8192;                     // pixels
 // checked before any pixels are decoded. Throws std::invalid_argument describing the problem.
 std::shared_ptr<const Image> decode_image(std::vector<std::uint8_t> file, std::string source);
 
+// Inflates zlib-compressed data that must come out exactly `expected` bytes long (as FBX arrays do).
+// Throws std::invalid_argument when it is damaged or comes out another size.
+std::vector<std::uint8_t> inflate_zlib(const std::uint8_t* data, std::size_t size, std::size_t expected);
+
 inline constexpr std::size_t kMaxSkyFileBytes = 256u << 20;  // 256 MB
 inline constexpr int kMaxSkyWidth = 4096;                       // larger panoramas are shrunk to this
 
