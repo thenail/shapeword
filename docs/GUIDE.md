@@ -212,8 +212,10 @@ surface: the cut follows the edges between the vertices nearest them and moves w
 them where they will not be seen, under the arms or down the back. Where a piece still would not lie flat
 it is cut further: a tube or ring along its shortest side, a closed shape (a ball, a head) in two halves
 along an edge loop, and a piece that would stretch too much or fold over in two. A ball comes out in two
-pieces, a torus in two, a cylinder in three (the side and the caps). Large meshes take a moment: a
-50,000-triangle ball unwraps in about 0.6 s and a 260,000-triangle one in about 7 s.
+pieces, a torus in two, a cylinder in three (the side and the caps). Large pieces are solved by a
+multifrontal Cholesky factorization on all cores, and separate pieces are laid flat side by side: a
+50,000-triangle ball unwraps in about 0.35 s and a 260,000-triangle one in under 3 s (a bumpy one in
+about 3 s), four to five times faster than 1.29.
 
 ## Face editing
 

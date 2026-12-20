@@ -1,6 +1,9 @@
 #include "shapeword/ops/uv_project.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <thread>
+#include <cstdio>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -341,6 +344,9 @@ void mark_seam_paths(const Topology& top, const std::vector<std::vector<glm::vec
     }
 }
 
+// From this many unknowns on, the LSCM system is solved by FrontalCholesky (see solve_directly).
+constexpr std::size_t kFrontalUnknowns = 20000;
+
 class Unwrapper {
 public:
     Unwrapper(const Mesh& mesh, const Topology& top) : mesh_(mesh), top_(top), seam_(top.seam), slot_(mesh.indices.size() / 3, -1) {}
@@ -446,6 +452,16 @@ public:
         if (halves[0].empty() || halves[1].empty()) {
             halves[0].assign(faces.begin(), faces.begin() + static_cast<std::ptrdiff_t>(faces.size() / 2));
             halves[1].assign(faces.begin() + static_cast<std::ptrdiff_t>(faces.size() / 2), faces.end());
+            std::fill(half.begin(), half.end(), std::uint8_t{0});
+            std::fill(half.begin() + static_cast<std::ptrdiff_t>(faces.size() / 2), half.end(), std::uint8_t{1});
+        }
+        // The cut becomes a seam, so each half is a piece of its own that can be laid flat alongside
+        // the others without looking across into them.
+        for (std::size_t i = 0; i < faces.size(); ++i) {
+            for (std::size_t k = 0; k < 3; ++k) {
+                const std::uint32_t o = across(faces[i], k);
+                if (o != kNone && slot_[o] >= 0 && half[static_cast<std::size_t>(slot_[o])] != half[i]) seam_[top_.corner_edge[3 * faces[i] + k]] = 1;
+            }
         }
         for (const std::uint32_t t : faces) slot_[t] = -1;
         return halves;
@@ -688,7 +704,8 @@ private:
         std::vector<std::uint32_t> order;
         order.reserve(n);
         std::vector<std::uint8_t> label(n, 0);
-        dissect(set, position, neighbors, label, order);
+        std::vector<detail::FrontalCholesky::Node> tree;
+        dissect(set, position, neighbors, label, order, tree);
         std::vector<std::uint32_t> var(n, kNone);
         for (std::size_t r = 0; r < order.size(); ++r) var[order[r]] = static_cast<std::uint32_t>(2 * r);
         const std::size_t unknowns = 2 * order.size();
@@ -748,9 +765,15 @@ private:
                 rhs[var[v] + c] += hold * w[2 * v + c];
             }
         }
-        detail::SparseCholesky cholesky;
-        if (!cholesky.factor(unknowns, rows, columns, values)) return false;
-        cholesky.solve(rhs);
+        // Large systems by dense fronts on several threads; small ones row by row, which costs less to start.
+        detail::FrontalCholesky frontal;
+        if (unknowns >= kFrontalUnknowns && frontal.factor(unknowns, tree, rows, columns, values)) {
+            frontal.solve(rhs);
+        } else {
+            detail::SparseCholesky cholesky;
+            if (!cholesky.factor(unknowns, rows, columns, values)) return false;
+            cholesky.solve(rhs);
+        }
         for (std::size_t v = 0; v < n; ++v) {
             if (var[v] == kNone) continue;
             if (!std::isfinite(rhs[var[v]]) || !std::isfinite(rhs[var[v] + 1])) return false;
@@ -765,13 +788,19 @@ private:
 
     // Nested dissection: halve the set across its longest side, eliminate each half, then the
     // vertices along the cut.
-    static void dissect(std::vector<std::uint32_t>& set, const std::vector<glm::dvec3>& position,
-                        const std::vector<std::vector<std::uint32_t>>& neighbors, std::vector<std::uint8_t>& label,
-                        std::vector<std::uint32_t>& order) {
-        if (set.size() <= 64) {
-            order.insert(order.end(), set.begin(), set.end());
-            return;
-        }
+    // Each call adds a node to `tree` (its unknowns: two per vertex it orders) and returns its index.
+    static std::uint32_t dissect(std::vector<std::uint32_t>& set, const std::vector<glm::dvec3>& position,
+                                 const std::vector<std::vector<std::uint32_t>>& neighbors, std::vector<std::uint8_t>& label,
+                                 std::vector<std::uint32_t>& order, std::vector<detail::FrontalCholesky::Node>& tree) {
+        const auto add_node = [&](const std::vector<std::uint32_t>& own) {
+            detail::FrontalCholesky::Node node;
+            node.begin = static_cast<std::uint32_t>(2 * order.size());
+            order.insert(order.end(), own.begin(), own.end());
+            node.end = static_cast<std::uint32_t>(2 * order.size());
+            tree.push_back(node);
+            return static_cast<std::uint32_t>(tree.size() - 1);
+        };
+        if (set.size() <= 64) return add_node(set);
         glm::dvec3 low(std::numeric_limits<double>::max()), high(-std::numeric_limits<double>::max());
         for (const std::uint32_t v : set) {
             low = glm::min(low, position[v]);
@@ -795,9 +824,11 @@ private:
         }
         for (const std::uint32_t v : set) label[v] = 0;
         std::vector<std::uint32_t>().swap(set);
-        dissect(left, position, neighbors, label, order);
-        dissect(right, position, neighbors, label, order);
-        order.insert(order.end(), cut.begin(), cut.end());
+        const std::uint32_t a = dissect(left, position, neighbors, label, order, tree);
+        const std::uint32_t b = dissect(right, position, neighbors, label, order, tree);
+        const std::uint32_t x = add_node(cut);
+        tree[a].parent = tree[b].parent = x;
+        return x;
     }
 
     // A piece with more than one border (a tube, a ring) is cut along the shortest run of edges from
@@ -907,31 +938,52 @@ std::vector<std::array<glm::vec2, 3>> unwrap_uvs(const Mesh& mesh, const UnwrapO
     std::vector<std::uint32_t> all(triangles);
     for (std::size_t t = 0; t < triangles; ++t) all[t] = static_cast<std::uint32_t>(t);
     std::vector<std::vector<std::uint32_t>> work = unwrapper.pieces(all);
+    const unsigned cores = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
     while (!work.empty()) {
-        std::vector<std::uint32_t> faces = std::move(work.back());
-        work.pop_back();
-        const Unwrapper::Flat flat = unwrapper.flatten(faces, uv);
-        if (flat == Unwrapper::Flat::Cut) {
-            work.push_back(std::move(faces));
-            continue;
+        // Every piece waiting is laid flat at once, on as many threads as there are cores: pieces
+        // share no faces and no edges that are not seams, so they do not see each other.
+        std::vector<std::vector<std::uint32_t>> batch;
+        batch.swap(work);
+        std::vector<Unwrapper::Flat> flats(batch.size());
+        std::size_t faces_in_batch = 0;
+        for (const auto& b : batch) faces_in_batch += b.size();
+        if (batch.size() > 1 && cores > 1 && faces_in_batch > 4000) {
+            std::atomic<std::size_t> next{0};
+            const auto run = [&] {
+                for (std::size_t i; (i = next++) < batch.size();) flats[i] = unwrapper.flatten(batch[i], uv);
+            };
+            std::vector<std::thread> pool;
+            for (unsigned t = 1; t < std::min<std::size_t>(cores, batch.size()); ++t) pool.emplace_back(run);
+            run();
+            for (std::thread& t : pool) t.join();
+        } else {
+            for (std::size_t i = 0; i < batch.size(); ++i) flats[i] = unwrapper.flatten(batch[i], uv);
         }
-        if (flat == Unwrapper::Flat::Done || faces.size() == 1) {
-            if (flat != Unwrapper::Flat::Done) {
-                // A lone sliver: lay it flat as it is.
-                const std::size_t t = faces[0];
-                const glm::vec3 a = mesh.positions[mesh.indices[3 * t]], b = mesh.positions[mesh.indices[3 * t + 1]], c = mesh.positions[mesh.indices[3 * t + 2]];
-                const float lx = glm::length(b - a);
-                const glm::vec3 ex = lx > 0.0f ? (b - a) / lx : glm::vec3(1, 0, 0);
-                const glm::vec3 n = face_normal(mesh, 3 * t);
-                const glm::vec3 ey = glm::cross(n, ex);
-                uv[t] = {glm::vec2(0.0f), glm::vec2(lx, 0.0f), glm::vec2(glm::dot(c - a, ex), glm::dot(c - a, ey))};
+        for (std::size_t item = 0; item < batch.size(); ++item) {
+            std::vector<std::uint32_t>& faces = batch[item];
+            const Unwrapper::Flat flat = flats[item];
+            if (flat == Unwrapper::Flat::Cut) {
+                work.push_back(std::move(faces));
+                continue;
             }
-            for (const std::uint32_t t : faces) chart[t] = charts;
-            ++charts;
-            continue;
-        }
-        for (std::vector<std::uint32_t>& half : unwrapper.split(faces)) {
-            for (std::vector<std::uint32_t>& piece : unwrapper.pieces(half)) work.push_back(std::move(piece));
+            if (flat == Unwrapper::Flat::Done || faces.size() == 1) {
+                if (flat != Unwrapper::Flat::Done) {
+                    // A lone sliver: lay it flat as it is.
+                    const std::size_t t = faces[0];
+                    const glm::vec3 a = mesh.positions[mesh.indices[3 * t]], b = mesh.positions[mesh.indices[3 * t + 1]], c = mesh.positions[mesh.indices[3 * t + 2]];
+                    const float lx = glm::length(b - a);
+                    const glm::vec3 ex = lx > 0.0f ? (b - a) / lx : glm::vec3(1, 0, 0);
+                    const glm::vec3 n = face_normal(mesh, 3 * t);
+                    const glm::vec3 ey = glm::cross(n, ex);
+                    uv[t] = {glm::vec2(0.0f), glm::vec2(lx, 0.0f), glm::vec2(glm::dot(c - a, ex), glm::dot(c - a, ey))};
+                }
+                for (const std::uint32_t t : faces) chart[t] = charts;
+                ++charts;
+                continue;
+            }
+            for (std::vector<std::uint32_t>& half : unwrapper.split(faces)) {
+                for (std::vector<std::uint32_t>& piece : unwrapper.pieces(half)) work.push_back(std::move(piece));
+            }
         }
     }
     pack(uv, chart, static_cast<std::size_t>(charts), 0.999f);
