@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.29.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.30.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -215,7 +215,7 @@ along an edge loop, and a piece that would stretch too much or fold over in two.
 pieces, a torus in two, a cylinder in three (the side and the caps). Large pieces are solved by a
 multifrontal Cholesky factorization on all cores, and separate pieces are laid flat side by side: a
 50,000-triangle ball unwraps in about 0.35 s and a 260,000-triangle one in under 3 s (a bumpy one in
-about 3 s), four to five times faster than 1.29.
+about 3 s), four to five times faster than 1.29 did.
 
 ## Face editing
 
@@ -904,7 +904,7 @@ of those is made again when its object moves.
 (through bpy, timing the evaluated result); see [bench/README.md](../bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.29 | Blender 5.2 |
+| Work | Shapeword 1.30 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.20 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |

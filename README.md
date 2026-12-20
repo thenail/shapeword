@@ -8,7 +8,7 @@ Describe a scene to Claude, or any MCP client, and it builds it in Shapeword whi
 modeling, materials, lights, layout, animation and a path-traced final render.
 
 [![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
-[![version](https://img.shields.io/badge/version-1.29.0-blue)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-1.30.0-blue)](docs/ROADMAP.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -115,7 +115,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 `bench/` runs the same work in Shapeword, driven over MCP as an AI drives it, and in Blender 5.2
 through bpy. The table shows a selection of results, as medians on one desktop CPU:
 
-| Work | Shapeword 1.29 | Blender 5.2 |
+| Work | Shapeword 1.30 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a sphere (boolean) | 0.20 s | 2.3 s |
 | Export and import 960k triangles as glTF | 0.6 s | 7.4 s |
@@ -163,10 +163,12 @@ and stb.
 | [Tool reference](docs/TOOLS.md) | Every MCP tool and argument, generated from what the AI sees |
 | [Examples](examples/) | Scripts of tool calls: a still life, a forest, a street, a walk cycle, a race and more |
 | [Benchmarks](bench/README.md) | Shapeword against Blender and Cycles, and how to run the comparison |
-| [Roadmap](docs/ROADMAP.md) | The 51 phases so far |
+| [Roadmap](docs/ROADMAP.md) | The 52 phases so far |
 
 ## Recent releases
 
+- **1.30**: UV unwrapping four to five times faster on large meshes (a multifrontal solver on all
+  cores, pieces laid flat side by side)
 - **1.29**: animation files (a `character@Walk.fbx`, Mixamo animations, animation packs) loaded onto a
   character already in the scene, played from where it stands
 - **1.28**: FBX import (binary FBX from Blender, Maya, 3ds Max, Unity and Mixamo, with materials,
@@ -178,7 +180,6 @@ and stb.
 - **1.26**: cloth; live IK, dual quaternion skinning and new easings; banking paths; glTF lights,
   cameras and hierarchy; viewer shadows, ambient occlusion, wireframe and x-ray; less render noise;
   and many modeling, physics and layout improvements found by comparing every feature with Blender
-- **1.25**: volumes (smoke, clouds, glowing gas, liquid in glass) and ground fog that thins with height
 
 The [roadmap](docs/ROADMAP.md) lists every phase.
 

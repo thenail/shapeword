@@ -165,3 +165,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 51. **Animation files**: `import_gltf` `rig` loads a file's animations (glTF or FBX) onto a character
     in the scene, bones matched by name and keys moved onto its own rest pose; all 538 loads of the
     KayKit animation packs match every bone *(done)*
+52. **Faster unwrapping**: large patches solved by a multifrontal Cholesky factorization (dense
+    fronts, a packed SSE2 kernel, branches and top fronts on all cores) and pieces flattened side by
+    side: a 260,000-triangle ball unwraps four to five times faster *(done)*
