@@ -24,9 +24,9 @@ namespace {
 
 void test_display() {
     test::context = "display transform";
-    // Standard: gamma 2.2, clipped at white; exposure scales the light by 2^stops.
-    CHECK(test::approx(display_color(glm::vec3(0.18f), ViewTransform::Standard, 0.0f).x, std::pow(0.18f, 1.0f / 2.2f), 1e-5f));
-    CHECK(display_color(glm::vec3(3.0f), ViewTransform::Standard, 0.0f) == glm::vec3(1.0f));
+    // Standard: the sRGB curve, clipped at white; exposure scales the light by 2^stops.
+    CHECK(test::approx(test::from_display(display_color(glm::vec3(0.18f), ViewTransform::Standard, 0.0f).x), 0.18f, 1e-5f));
+    CHECK(test::approx(display_color(glm::vec3(3.0f), ViewTransform::Standard, 0.0f), glm::vec3(1.0f), 1e-6f));
     CHECK(test::approx(display_color(glm::vec3(0.1f), ViewTransform::Standard, 1.0f).x,
                        display_color(glm::vec3(0.2f), ViewTransform::Standard, 0.0f).x, 1e-5f));
     // AgX: mid grey stays mid grey, black stays black, and brighter light keeps getting brighter

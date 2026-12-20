@@ -85,7 +85,7 @@ void test_material_args() {
 
 float linear(const render::RenderResult& r, int x, int y) {
     const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(r.width) + static_cast<std::size_t>(x)) * 3;
-    return std::pow((r.rgb[i] + r.rgb[i + 1] + r.rgb[i + 2]) / (3.0f * 255.0f), 2.2f);
+    return test::from_display((r.rgb[i] + r.rgb[i + 1] + r.rgb[i + 2]) / (3.0f * 255.0f));
 }
 
 float mean(const render::RenderResult& r, int x0, int y0, int x1, int y1) {
@@ -251,10 +251,11 @@ void test_denoiser() {
     settings.denoise = true;
     const render::RenderResult smooth = render::render(scene, settings);
     CHECK(smooth.denoised && !raw.denoised);
+    // Measured in linear light, where the denoiser works.
     const auto error = [&](const render::RenderResult& r) {
         double sum = 0.0;
         for (std::size_t k = 0; k < r.rgb.size(); ++k) {
-            const double d = static_cast<double>(r.rgb[k]) - static_cast<double>(reference.rgb[k]);
+            const double d = test::from_display(r.rgb[k] / 255.0f) - test::from_display(reference.rgb[k] / 255.0f);
             sum += d * d;
         }
         return std::sqrt(sum / static_cast<double>(r.rgb.size()));

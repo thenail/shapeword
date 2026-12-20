@@ -26,6 +26,11 @@ inline bool approx(const glm::vec3& a, const glm::vec3& b, float tolerance = 1e-
     return approx(a.x, b.x, tolerance) && approx(a.y, b.y, tolerance) && approx(a.z, b.z, tolerance);
 }
 
+// Back from a displayed 0..1 value (Standard view, the sRGB curve) to linear light.
+inline float from_display(float c) {
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
 template <typename F>
 bool throws_invalid_argument(F&& f) {
     try {

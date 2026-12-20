@@ -221,6 +221,8 @@ private:
     gl::GLint ao_projection_ = -1;
     gl::GLint ao_texel_ = -1;
     gl::GLint ao_radius_ = -1;
+    gl::GLint blur_depth_ = -1;
+    gl::GLint blur_inverse_projection_ = -1;
     gl::GLint ao_depth_ = -1;
     gl::GLint blur_texel_ = -1;
     gl::GLint blur_source_ = -1;

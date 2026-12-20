@@ -129,6 +129,13 @@ out vec4 frag_color;
 uniform float u_exposure;  // 2^stops
 uniform int u_agx;         // 1: AgX view transform, 0: standard
 // Same as shapeword::display_color: linear light to gamma-encoded screen colors.
+vec3 srgb_encode(vec3 c) {
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}
+// Half a step of 8-bit noise, the same for a pixel every frame: smooth gradients show no bands.
+vec3 dither() {
+    return vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0);
+}
 vec3 agx_contrast(vec3 x) {
     vec3 x2 = x * x;
     vec3 x4 = x2 * x2;
@@ -136,7 +143,7 @@ vec3 agx_contrast(vec3 x) {
 }
 vec3 display(vec3 linear) {
     vec3 c = linear * u_exposure;
-    if (u_agx == 0) return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+    if (u_agx == 0) return srgb_encode(clamp(c, 0.0, 1.0));
     const mat3 inset = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
                             0.0784335999999992, 0.878468636469772, 0.0784336,
                             0.0792237451477643, 0.0791661274605434, 0.879142973793104);
@@ -273,11 +280,29 @@ vec3 mapped(vec3 n, vec2 uv) {
     return dot(r, r) > 1e-12 ? normalize(r) : n;
 }
 
+// The face's own normal (not smoothed or normal-mapped), set at the start of main.
+vec3 g_face_normal;
+
+// How far along the face's normal to look up a shadow map whose texels are `texel` meters wide,
+// so a surface does not shadow itself (as EEVEE does): more where the sun grazes it, whose texels
+// then stretch across more depth, and a little for the neighbouring faces; the 4 x 4 samples reach
+// two texels aside, hence the scale.
+float shadow_offset(float texel) {
+    float cos_t = abs(dot(g_face_normal, u_sun_direction));
+    float sin_t = sqrt(max(1.0 - cos_t * cos_t, 0.0));
+    return texel * (0.3 + min(sin_t / max(cos_t, 0.2), 2.0));
+}
+
 // 1 = in sunlight, 0 = in shadow, softened by sampling a 4 x 4 neighbourhood.
 float sunlit(vec3 n) {
     if (u_use_shadow == 0) return 1.0;
+    // A facet turned from the sun on a surface whose smooth normal still faces it (near where the
+    // light ends on a ball) would look up its own inside, shadowing whole facets: such facets look
+    // up along the smooth normal instead.
+    vec3 smooth_n = gl_FrontFacing ? normalize(v_normal) : -normalize(v_normal);
+    vec3 toward = dot(g_face_normal, u_sun_direction) >= 0.0 ? g_face_normal : smooth_n;
     if (u_use_near != 0) {
-        vec4 c = u_near_view_proj * vec4(v_world + n * u_near_offset * 1.5, 1.0);
+        vec4 c = u_near_view_proj * vec4(v_world + toward * shadow_offset(u_near_offset), 1.0);
         vec3 q = c.xyz / c.w * 0.5 + 0.5;
         float edge = 3.0 * u_shadow_texel;
         if (q.x > edge && q.x < 1.0 - edge && q.y > edge && q.y < 1.0 - edge && q.z <= 1.0) {
@@ -290,13 +315,13 @@ float sunlit(vec3 n) {
             return sum / 16.0;
         }
     }
-    vec4 l = u_light_view_proj * vec4(v_world + n * u_normal_offset * 1.5, 1.0);
+    vec4 l = u_light_view_proj * vec4(v_world + toward * shadow_offset(u_normal_offset), 1.0);
     vec3 p = l.xyz / l.w * 0.5 + 0.5;
     if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
     float sum = 0.0;
     for (int x = -2; x < 2; ++x) {
         for (int y = -2; y < 2; ++y) {
-            sum += texture(u_shadow_map, vec3(p.xy + (vec2(x, y) + 0.5) * u_shadow_texel, p.z - 0.0005));
+            sum += texture(u_shadow_map, vec3(p.xy + (vec2(x, y) + 0.5) * u_shadow_texel, p.z - 0.0001));
         }
     }
     return sum / 16.0;
@@ -327,6 +352,8 @@ float lamp_lit(int i, vec3 n) {
 }
 
 void main() {
+    g_face_normal = cross(dFdx(v_world), dFdy(v_world));
+    g_face_normal = dot(g_face_normal, g_face_normal) > 1e-20 ? normalize(g_face_normal) : normalize(v_normal);
     vec3 n = bumped(normalize(v_normal));
     vec2 uv = u_image_mode != 0 ? image_uv() : vec2(0.0);
     float alpha = u_opacity;
@@ -392,7 +419,7 @@ void main() {
     // A volume has no surface: the light it scatters, and its glow over its depth (blended by its opacity).
     if (u_volume > 0.0) color = albedo * (u_ambient * fill * 0.8 + scattered) + emission / u_volume;
     if (u_fog > 0.0) color = mix(color, u_fog_light, 1.0 - exp(-fog_depth(u_eye, v_world)));  // a simple haze
-    frag_color = vec4(display(color) * (1.0 - 0.5 * u_transmission), u_alpha_mode == 2 ? clamp(alpha, 0.0, 1.0) : 1.0);
+    frag_color = vec4(display(color) * (1.0 - 0.5 * u_transmission) + dither(), u_alpha_mode == 2 ? clamp(alpha, 0.0, 1.0) : 1.0);
 }
 )";
 
@@ -524,7 +551,8 @@ constexpr const char* kLineFragmentShader = R"(#version 330 core
 in vec3 v_color;
 out vec4 frag_color;
 void main() {
-    frag_color = vec4(pow(v_color, vec3(1.0 / 2.2)), 1.0);
+    vec3 c = clamp(v_color, 0.0, 1.0);
+    frag_color = vec4(mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)), 1.0);
 }
 )";
 
@@ -636,8 +664,14 @@ void main() {
 }
 )";
 
-// Ambient occlusion from the view's depth (after McGuire's "Alchemy" estimator): points around each
-// pixel, on a spiral turned by a per-pixel noise, that rise above its surface hide the sky.
+// Ambient occlusion from the view's depth, by horizons (after Jimenez et al., "Practical Real-Time
+// Strategies for Accurate Indirect Occlusion", the ground-truth AO that Blender's EEVEE builds on):
+// in a few slices through the view direction, the highest point on each side within the radius
+// bounds the sky the pixel sees, and the visible part of the cosine-weighted hemisphere is
+// integrated exactly. So occlusion never exceeds what is really hidden (a crease or a floating
+// brow darkens, but not to black), and points farther than the radius fade out of the horizon.
+// The slices and steps are turned by a pattern that repeats every 4 x 4 pixels, which the blur
+// after it averages away exactly.
 constexpr const char* kAoFragmentShader = R"(#version 330 core
 in vec2 v_ndc;
 uniform sampler2D u_depth;
@@ -651,6 +685,25 @@ vec3 view_position(vec2 uv) {
     vec4 p = u_inverse_projection * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
     return p.xyz / p.w;
 }
+// The highest horizon (as the cosine of its angle from the view direction) along one side.
+float horizon(vec2 uv, vec2 step_uv, vec3 p, vec3 v, float offset) {
+    const int kSteps = 6;
+    float best = -1.0;
+    for (int j = 0; j < kSteps; ++j) {
+        float t = (float(j) + offset) / float(kSteps);
+        vec2 q_uv = uv + step_uv * max(t * t, 0.0) + sign(step_uv) * u_texel * 0.5;
+        if (q_uv.x < 0.0 || q_uv.x > 1.0 || q_uv.y < 0.0 || q_uv.y > 1.0) break;
+        if (texture(u_depth, q_uv).r >= 1.0) continue;  // the background hides nothing
+        vec3 d = view_position(q_uv) - p;
+        float dist2 = dot(d, d);
+        if (dist2 < 1e-12) continue;
+        float c = dot(d, v) * inversesqrt(dist2);
+        // Farther points weigh less, so what lies beyond the radius hides nothing.
+        float falloff = clamp(1.0 - dist2 / (u_radius * u_radius), 0.0, 1.0);
+        best = max(best, mix(-1.0, c, falloff));
+    }
+    return best;
+}
 void main() {
     vec2 uv = v_ndc * 0.5 + 0.5;
     if (texture(u_depth, uv).r >= 1.0) {
@@ -658,38 +711,74 @@ void main() {
         return;
     }
     vec3 p = view_position(uv);
-    vec3 n = normalize(cross(dFdx(p), dFdy(p)));
-    float pixels = clamp(u_radius * u_projection[1][1] / max(-p.z, 1e-4) * 0.5 / u_texel.y, 3.0, 64.0);
-    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    const int kSamples = 12;
-    float sum = 0.0;
-    for (int i = 0; i < kSamples; ++i) {
-        float t = (float(i) + 0.5) / float(kSamples);
-        float angle = (7.0 * t + noise) * 6.2831853;
-        vec3 q = view_position(uv + vec2(cos(angle), sin(angle)) * (t * pixels) * u_texel);
-        vec3 v = q - p;
-        float vv = dot(v, v);
-        float falloff = max(0.0, 1.0 - vv / (u_radius * u_radius));
-        sum += max(0.0, dot(v, n) - 0.002 * -p.z) / (vv + 1e-3 * u_radius * u_radius) * falloff;
+    // The surface's slope from the neighbour on each side that lies nearer its plane: the GPU's
+    // dFdx/dFdy pair pixels two by two, and a pair across a crease between two faces gets a normal
+    // tilted into the surface, which drew dashed dark lines along the edges of low-poly models.
+    vec3 left = p - view_position(uv - vec2(u_texel.x, 0.0)), right = view_position(uv + vec2(u_texel.x, 0.0)) - p;
+    vec3 down = p - view_position(uv - vec2(0.0, u_texel.y)), up = view_position(uv + vec2(0.0, u_texel.y)) - p;
+    vec3 n = normalize(cross(abs(left.z) < abs(right.z) ? left : right, abs(down.z) < abs(up.z) ? down : up));
+    vec3 v = normalize(-p);
+    if (dot(n, v) < 0.0) n = -n;
+    // How many pixels the radius spans here.
+    float pixels = clamp(u_radius * u_projection[1][1] / max(-p.z, 1e-4) * 0.5 / u_texel.y, 4.0, 96.0);
+    ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
+    const float kOrder[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    float turn = (kOrder[cell.y * 4 + cell.x] + 0.5) / 16.0;
+    float offset = fract(turn * 4.0 + 0.125);
+    const int kSlices = 3;
+    float visible = 0.0, weight = 0.0;
+    for (int s = 0; s < kSlices; ++s) {
+        float angle = (float(s) + turn) / float(kSlices) * 3.14159265;
+        vec2 dir = vec2(cos(angle), sin(angle));
+        // The slice's plane holds the view direction and the screen direction.
+        vec3 side = normalize(vec3(dir, 0.0) - dot(vec3(dir, 0.0), v) * v);
+        vec3 axis = cross(side, v);
+        vec3 projected = n - axis * dot(n, axis);
+        float length_n = length(projected);
+        if (length_n < 1e-4) continue;
+        float cos_n = clamp(dot(projected, v) / length_n, -1.0, 1.0);
+        float gamma = sign(dot(projected, side)) * acos(cos_n);
+        vec2 step_uv = dir * pixels * u_texel;
+        float h1 = acos(clamp(horizon(uv, step_uv, p, v, offset), -1.0, 1.0));
+        float h0 = -acos(clamp(horizon(uv, -step_uv, p, v, offset), -1.0, 1.0));
+        h0 = gamma + max(h0 - gamma, -1.5707963);
+        h1 = gamma + min(h1 - gamma, 1.5707963);
+        float sin_g = sin(gamma);
+        float arc = 0.25 * (-cos(2.0 * h0 - gamma) + cos_n + 2.0 * h0 * sin_g) + 0.25 * (-cos(2.0 * h1 - gamma) + cos_n + 2.0 * h1 * sin_g);
+        visible += length_n * arc;
+        weight += length_n;
     }
-    float ao = clamp(1.0 - 1.5 * sum / float(kSamples), 0.0, 1.0);
+    float ao = weight > 0.0 ? clamp(visible / weight, 0.0, 1.0) : 1.0;
     frag_color = vec4(vec3(ao), 1.0);
 }
 )";
 
-// A 4 x 4 average, which takes out the noise the turned spirals leave.
+// A 4 x 4 average, which takes out the 4 x 4 pattern the horizons were turned by; only over
+// pixels at about the same depth, so a near edge does not smear its shade onto what lies behind.
 constexpr const char* kBlurFragmentShader = R"(#version 330 core
 in vec2 v_ndc;
 uniform sampler2D u_source;
+uniform sampler2D u_depth;
+uniform mat4 u_inverse_projection;
 uniform vec2 u_texel;
 out vec4 frag_color;
+float view_depth(vec2 uv) {
+    vec4 p = u_inverse_projection * vec4(uv * 2.0 - 1.0, texture(u_depth, uv).r * 2.0 - 1.0, 1.0);
+    return -p.z / p.w;
+}
 void main() {
     vec2 uv = v_ndc * 0.5 + 0.5;
-    float sum = 0.0;
+    float center = view_depth(uv);
+    float sum = 0.0, total = 0.0;
     for (int x = -2; x < 2; ++x) {
-        for (int y = -2; y < 2; ++y) sum += texture(u_source, uv + (vec2(x, y) + 0.5) * u_texel).r;
+        for (int y = -2; y < 2; ++y) {
+            vec2 q = uv + (vec2(x, y) + 0.5) * u_texel;
+            float w = 1.0 / (1.0 + 400.0 * abs(view_depth(q) - center) / max(center, 1e-4));
+            sum += texture(u_source, q).r * w;
+            total += w;
+        }
     }
-    frag_color = vec4(vec3(sum / 16.0), 1.0);
+    frag_color = vec4(vec3(sum / total), 1.0);
 }
 )";
 
@@ -704,6 +793,13 @@ out vec4 frag_color;
 uniform float u_exposure;  // 2^stops
 uniform int u_agx;         // 1: AgX view transform, 0: standard
 // Same as shapeword::display_color: linear light to gamma-encoded screen colors.
+vec3 srgb_encode(vec3 c) {
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}
+// Half a step of 8-bit noise, the same for a pixel every frame: smooth gradients show no bands.
+vec3 dither() {
+    return vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0);
+}
 vec3 agx_contrast(vec3 x) {
     vec3 x2 = x * x;
     vec3 x4 = x2 * x2;
@@ -711,7 +807,7 @@ vec3 agx_contrast(vec3 x) {
 }
 vec3 display(vec3 linear) {
     vec3 c = linear * u_exposure;
-    if (u_agx == 0) return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+    if (u_agx == 0) return srgb_encode(clamp(c, 0.0, 1.0));
     const mat3 inset = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
                             0.0784335999999992, 0.878468636469772, 0.0784336,
                             0.0792237451477643, 0.0791661274605434, 0.879142973793104);
@@ -736,7 +832,7 @@ void main() {
         color = d.z < 0.0 ? mix(horizon, vec3(0.16, 0.155, 0.15), smoothstep(0.0, 0.15, -d.z))
                           : mix(horizon, vec3(0.55, 0.60, 0.68), smoothstep(0.0, 0.15, d.z));
     }
-    frag_color = vec4(display(color * u_ambient), 1.0);
+    frag_color = vec4(display(color * u_ambient) + dither(), 1.0);
 }
 )";
 
@@ -904,6 +1000,8 @@ Renderer::Renderer() {
         blur_program_ = link_program(kSkyVertexShader, kBlurFragmentShader);
         blur_texel_ = gl::GetUniformLocation(blur_program_, "u_texel");
         blur_source_ = gl::GetUniformLocation(blur_program_, "u_source");
+        blur_depth_ = gl::GetUniformLocation(blur_program_, "u_depth");
+        blur_inverse_projection_ = gl::GetUniformLocation(blur_program_, "u_inverse_projection");
         mesh_ao_ = gl::GetUniformLocation(mesh_program_, "u_ao");
         mesh_use_ao_ = gl::GetUniformLocation(mesh_program_, "u_use_ao");
         mesh_screen_texel_ = gl::GetUniformLocation(mesh_program_, "u_screen_texel");
@@ -1340,8 +1438,14 @@ bool Renderer::draw_ambient_occlusion(const Scene& scene, const RenderView& view
     gl::UseProgram(blur_program_);
     gl::Uniform2f(blur_texel_, 1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height));
     gl::Uniform1i(blur_source_, 0);
+    gl::Uniform1i(blur_depth_, 1);
+    gl::UniformMatrix4fv(blur_inverse_projection_, 1, 0, glm::value_ptr(inverse_projection));
     gl::BindTexture(gl::TEXTURE_2D, ao_texture_[0]);
+    gl::ActiveTexture(gl::TEXTURE1);
+    gl::BindTexture(gl::TEXTURE_2D, ao_depth_texture_);
     gl::DrawArrays(gl::TRIANGLES, 0, 3);
+    gl::BindTexture(gl::TEXTURE_2D, 0);
+    gl::ActiveTexture(gl::TEXTURE0);
     gl::BindTexture(gl::TEXTURE_2D, 0);
     gl::BindVertexArray(0);
     gl::DepthMask(1);
@@ -1593,7 +1697,9 @@ void Renderer::draw_shadow_map(const Scene& scene, const SunShadow& light) {
 void Renderer::draw_casters(const Scene& scene, const glm::mat4& view_proj, bool for_lamps) {
     gl::Enable(gl::DEPTH_TEST);
     gl::Enable(gl::POLYGON_OFFSET_FILL);
-    gl::PolygonOffset(2.0f, 4.0f);  // keeps surfaces from shadowing themselves ("acne")
+    // Only a little: a slope-scaled offset pushes faces the light grazes (a fence's slats seen
+    // edge-on) behind what they should shadow; the receivers' normal offset keeps off the acne.
+    gl::PolygonOffset(0.0f, 4.0f);
     gl::UseProgram(shadow_program_);
     gl::UniformMatrix4fv(shadow_light_view_proj_, 1, 0, glm::value_ptr(view_proj));
     gl::Uniform1i(shadow_image_, 0);

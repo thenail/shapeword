@@ -381,7 +381,7 @@ void test_light_under_glass() {
         for (int y = 3; y <= 4; ++y) {
             for (int x = x0; x <= x1; ++x) {
                 const std::uint8_t* c = &r.rgb[(y * 16 + x) * 3];
-                for (int k = 0; k < 3; ++k) sum += std::pow(c[k] / 255.0, 2.2);  // linear light
+                for (int k = 0; k < 3; ++k) sum += test::from_display(c[k] / 255.0f);  // linear light
             }
         }
         return sum;

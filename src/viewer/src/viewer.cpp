@@ -107,8 +107,24 @@ detail::RenderView camera_view(const Scene& scene, const Object& camera, float a
         if (length > 0.0f) world[axis] /= length;
     }
     const Camera& lens = camera.camera;
-    return {glm::inverse(world), glm::perspective(vertical_fov(lens, aspect), aspect, lens.clip_start, lens.clip_end),
-            glm::vec3(world[3])};
+    // How far away what it looks at is, so the sun's shadows there get their own sharp map as in the
+    // orbit view: the camera's focus, else the middle of the scene along its view.
+    const glm::vec3 eye(world[3]), forward = -glm::normalize(glm::vec3(world[2]));
+    float focus = 0.0f;
+    if (const Object* target = lens.focus_object != 0 ? scene.find(lens.focus_object) : nullptr) {
+        focus = glm::dot(glm::vec3(scene.world_matrix(*target)[3]) - eye, forward);
+    } else if (lens.focus_distance > 0.0f) {
+        focus = lens.focus_distance;
+    }
+    if (!(focus > lens.clip_start)) {
+        const Bounds bounds = scene.world_bounds();
+        if (!bounds.empty) {
+            focus = glm::dot(bounds.center() - eye, forward);
+            if (!(focus > lens.clip_start)) focus = 0.5f * glm::length(bounds.size());
+        }
+    }
+    return {glm::inverse(world), glm::perspective(vertical_fov(lens, aspect), aspect, lens.clip_start, lens.clip_end), eye,
+            std::max(focus, 0.0f)};
 }
 
 bool same_bounds(const Bounds& a, const Bounds& b) {

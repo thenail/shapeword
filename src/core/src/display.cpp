@@ -38,8 +38,11 @@ glm::vec3 agx(const glm::vec3& linear) {
 glm::vec3 display_color(const glm::vec3& linear, ViewTransform view, float exposure) {
     const glm::vec3 c = linear * std::exp2(exposure);
     if (view == ViewTransform::AgX) return agx(c);
+    // The sRGB curve itself, as colors are read with it: a hex color shown unlit comes back as
+    // the same hex.
     const glm::vec3 clipped = glm::clamp(c, 0.0f, 1.0f);
-    return glm::pow(clipped, glm::vec3(1.0f / 2.2f));
+    const auto encode = [](float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; };
+    return {encode(clipped.r), encode(clipped.g), encode(clipped.b)};
 }
 
 }  // namespace shapeword

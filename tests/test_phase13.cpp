@@ -187,7 +187,7 @@ void test_environment_command(const std::filesystem::path& dir) {
 
 float linear(const render::RenderResult& r, int x, int y) {
     const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(r.width) + static_cast<std::size_t>(x)) * 3;
-    return std::pow((r.rgb[i] + r.rgb[i + 1] + r.rgb[i + 2]) / (3.0f * 255.0f), 2.2f);
+    return test::from_display((r.rgb[i] + r.rgb[i + 1] + r.rgb[i + 2]) / (3.0f * 255.0f));
 }
 
 float mean(const render::RenderResult& r, int x0, int y0, int x1, int y1) {

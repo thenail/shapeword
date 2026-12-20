@@ -6,7 +6,7 @@
 
 namespace shapeword {
 
-// Turns a linear scene color into what the screen shows, 0..1 and gamma-2.2 encoded, the way both
+// Turns a linear scene color into what the screen shows, 0..1 and sRGB encoded, the way both
 // renders and the viewer do: first scaled by 2^exposure, then either clipped (Standard: anything
 // brighter than white is white) or passed through AgX, which rolls bright light off gently and
 // desaturates it toward white like film, so white surfaces in strong light keep their shading.

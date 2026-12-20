@@ -43,9 +43,8 @@ render::RenderSettings settings(int samples) {
     return s;
 }
 
-// The Standard view transform encodes with a plain 2.2 gamma (not the sRGB curve).
 float linear(std::uint8_t v) {
-    return std::pow(static_cast<float>(v) / 255.0f, 2.2f);
+    return test::from_display(static_cast<float>(v) / 255.0f);
 }
 
 // The mean linear green over the middle `half` x `half` pixels.

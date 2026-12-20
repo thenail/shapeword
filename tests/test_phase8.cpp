@@ -100,7 +100,7 @@ Scene lit_plane(float sun_strength) {
 
 float linear_at(const render::RenderResult& r, int x, int y) {
     const float c = r.rgb[(static_cast<std::size_t>(y) * static_cast<std::size_t>(r.width) + static_cast<std::size_t>(x)) * 3] / 255.0f;
-    return std::pow(c, 2.2f);
+    return test::from_display(c);
 }
 
 void test_path_tracer() {
