@@ -156,3 +156,9 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     with sliver caps flipped before bevelling); faster bevels, skinning and glTF export *(done)*
 48. **Grass, fur and hair**: `grow_hair` grows folded grass blades, fur or combed hair out of any
     surface, spread by area, with droop, curl, clumps, a slope limit and root-to-tip colors *(done)*
+49. **UV unwrapping**: `uv_project` `unwrap` cuts a surface into few large pieces (at sharp edges,
+    then where it would stretch, and along `seams` paths) and flattens each with least-squares
+    conformal maps, solved by a sparse Cholesky factorization *(done)*
+50. **FBX import**: `import_gltf` reads binary FBX 7.0-7.7 with its axes and units, pre- and
+    post-rotations and pivots, concave polygons, materials and pictures, skins, shape keys and
+    animation stacks; all but two of 8,801 KayKit files import *(done)*

@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.27.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.28.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -887,7 +887,7 @@ of those is made again when its object moves.
 (through bpy, timing the evaluated result); see [bench/README.md](../bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.27 | Blender 5.2 |
+| Work | Shapeword 1.28 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.20 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -895,6 +895,7 @@ to five runs on one desktop CPU:
 | Array of 1,000 spheres (960k triangles) | 29 ms | 29 ms |
 | Terrain: subdivide a plane 5 levels and displace | 1.4 ms | 2.3 ms |
 | Export and import those 960k triangles as glTF | 0.6 s | 7.4 s |
+| Import a KayKit rig with 29 animations from a 4.4 MB FBX | 0.67 s | 0.77 s |
 | Bevel the cut edges of the 40 holes (3 segments) | 0.14 s | 90 ms |
 | Decimate a subdivided ball (262k triangles) to a tenth | 0.58 s | 1.9 s |
 | Weld 1,000 touching cubes into one bar | 14 ms | 15 ms |

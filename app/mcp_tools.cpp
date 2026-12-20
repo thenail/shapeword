@@ -58,7 +58,7 @@ constexpr const char* kInstructions =
     "weld, decimate and remesh clean meshes up: decimate lightens a heavy model, remesh turns overlapping or "
     "leaky parts into one closed shell. Results tell you about any "
     "modifier that stops working. import_gltf and export_gltf read and write .glb files (import keeps "
-    "the file's parents, lights and cameras); patterns are "
+    "the file's parents, lights and cameras; import_gltf also reads binary .fbx files, in their own units); patterns are "
     "exported as textures. For 3D printing, export_mesh writes an STL (in millimeters) or OBJ file and "
     "names any part that is not watertight (repair: true mends them in the file); import_mesh reads OBJ "
     "(with its .mtl materials and textures) "
