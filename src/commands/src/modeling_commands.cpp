@@ -205,7 +205,7 @@ std::filesystem::path export_path(const std::filesystem::path& directory, const 
 // import_gltf with 'rig': the file's animations as clips for the skeleton that `rig_name` (a bone or a
 // skinned mesh) belongs to.
 CommandResult load_rig_animations(Scene& scene, const std::string& rig_name, const std::filesystem::path& path, const std::string& extension,
-                                  const io::BufferLoader& loader, const std::string& animation, bool animation_given) {
+                                  const io::BufferLoader& loader, const std::string& animation, bool animation_given, io::RigOptions options) {
     const Object* named = scene.find_by_name(rig_name);
     if (named == nullptr) throw std::invalid_argument("'rig': there is no object named '" + rig_name + "'");
     std::vector<ObjectId> seeds;
@@ -244,6 +244,7 @@ CommandResult load_rig_animations(Scene& scene, const std::string& rig_name, con
     }
     std::vector<io::RigBone> rig;
     std::map<ObjectId, std::size_t> index;
+    if (const Object* holder = scene.find(order.empty() ? 0 : scene.find(order.front())->parent)) options.world = scene.world_matrix(*holder);
     for (const ObjectId id : order) {
         const Object& bone = *scene.find(id);
         io::RigBone r;
@@ -257,8 +258,8 @@ CommandResult load_rig_animations(Scene& scene, const std::string& rig_name, con
         index[id] = rig.size();
         rig.push_back(std::move(r));
     }
-    const io::ImportResult imported = extension == ".fbx" ? io::import_fbx(read_file(path), loader, 4'000'000, animation, &rig)
-                                                           : io::import_gltf(read_file(path), loader, 4'000'000, animation, &rig);
+    const io::ImportResult imported = extension == ".fbx" ? io::import_fbx(read_file(path), loader, 4'000'000, animation, &rig, &options)
+                                                           : io::import_gltf(read_file(path), loader, 4'000'000, animation, &rig, &options);
     bool playing = false;
     for (const ObjectId id : order) playing = playing || !scene.find(id)->animation.plays.empty();
     // A file named character@Walk.fbx (Unity's and Mixamo's habit) names its one animation.
@@ -293,6 +294,11 @@ CommandResult load_rig_animations(Scene& scene, const std::string& rig_name, con
         clips.push_back(std::move(j));
     }
     json result = {{"rig", scene.find(order.front())->name}, {"bones_matched", matched.size()}, {"rig_bones", rig.size()}, {"clips", clips}};
+    if (!imported.retargeted.empty()) {
+        json pairs = json::object();
+        for (const auto& [file_bone, rig_bone] : imported.retargeted) pairs[rig_bone] = file_bone;
+        result["retargeted"] = pairs;
+    }
     if (matched.size() < rig.size()) {
         json missing = json::array();
         for (std::size_t b = 0; b < rig.size() && missing.size() < 10; ++b) {
@@ -682,7 +688,9 @@ void register_modeling_commands(CommandProcessor& processor) {
                              "description": "[x, y, z] offset added to every imported object. Default [0, 0, 0]."},
                 "scale": {"type": "number", "description": "Uniform size factor for the whole import. Default 1."},
                 "animation": {"type": "string", "description": "Which of the file's animations to play from time 0, by name or number from 0, or \"none\". Default: the first. All of them become clips."},
-                "rig": {"type": "string", "description": "Load only the file's animations, as clips for a character already in the scene: the name of one of its bones or of its skinned mesh. For animation files (a walk.fbx or character@Run.fbx next to the character, Mixamo animations without skin, an animation pack for the same rig). Bones are matched by name; the keys are put onto the character's own rest pose, so it plays them where it stands. Not with location or scale."}
+                "rig": {"type": "string", "description": "Load only the file's animations, as clips for a character already in the scene: the name of one of its bones or of its skinned mesh. For animation files (a walk.fbx or character@Run.fbx next to the character, Mixamo animations without skin, an animation pack for the same rig). Bones are matched by name; the keys are put onto the character's own rest pose, so it plays them where it stands. A humanoid's animations made for another skeleton (Mixamo's onto a KayKit or Unity character, a T-pose onto an A-pose) are retargeted: bones are paired by the body part their names say, the file is turned to face as the character does, each bone first takes the file's rest pose and the hips' travel is scaled to the character's size. The result lists the pairs. Not with location or scale."},
+                "bone_map": {"type": "object", "additionalProperties": {"type": "string"}, "description": "With 'rig': pairs the file's bones with the character's, as {\"file bone\": \"character bone\"}, before any guess, and retargets. For skeletons whose names do not say the body part."},
+                "retarget": {"type": "boolean", "description": "With 'rig': true retargets even when the bones are named alike (a skeleton of other proportions or rest pose with the same names); false only matches names. Default: retarget when fewer than half the character's bones are named as in the file, or when they sit otherwise at rest (another size or pose)."}
             },
             "required": ["path"],
             "additionalProperties": false
@@ -707,11 +715,27 @@ void register_modeling_commands(CommandProcessor& processor) {
                 if (loaded > kMaxImportBytes) throw std::invalid_argument("the files it uses are larger than 512 MB");
                 return bytes;
             };
+            if (!args.contains("rig") && (args.contains("bone_map") || args.contains("retarget"))) {
+                throw std::invalid_argument("'bone_map' and 'retarget' go with 'rig'");
+            }
             if (const std::optional<std::string> rig = optional_string(args, "rig")) {
                 if (args.contains("location") || args.contains("scale")) {
                     throw std::invalid_argument("'location' and 'scale' do not apply with 'rig': the animations play where the character stands");
                 }
-                return load_rig_animations(scene, *rig, path, extension, loader, animation, args.contains("animation"));
+                io::RigOptions options;
+                if (args.contains("retarget")) {
+                    if (!args.at("retarget").is_boolean()) throw std::invalid_argument("'retarget' must be true or false");
+                    options.retarget = args.at("retarget").get<bool>() ? io::RigOptions::Retarget::Always : io::RigOptions::Retarget::Never;
+                }
+                if (args.contains("bone_map")) {
+                    if (!args.at("bone_map").is_object()) throw std::invalid_argument("'bone_map' must be an object of the file's bone names to the rig's");
+                    for (const auto& [file_bone, rig_bone] : args.at("bone_map").items()) {
+                        if (!rig_bone.is_string()) throw std::invalid_argument("'bone_map' must map each of the file's bone names to a rig bone's name");
+                        options.bone_map.emplace_back(file_bone, rig_bone.get<std::string>());
+                    }
+                    if (options.retarget == io::RigOptions::Retarget::Never) throw std::invalid_argument("'bone_map' retargets, so not with 'retarget' false");
+                }
+                return load_rig_animations(scene, *rig, path, extension, loader, animation, args.contains("animation"), std::move(options));
             }
             const io::ImportResult imported = extension == ".fbx" ? io::import_fbx(read_file(path), loader, 4'000'000, animation)
                                                                    : io::import_gltf(read_file(path), loader, 4'000'000, animation);

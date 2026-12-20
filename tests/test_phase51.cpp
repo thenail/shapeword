@@ -168,7 +168,7 @@ void test_refusals() {
     // Bones none of which the file names.
     run(p, "create_bones", {{"bones", {{{"name", "Tail"}, {"head", {5, 0, 0}}, {"tail", {5, 0, 1}}}}}});
     r = p.execute("import_gltf", {{"path", wave}, {"rig", "Tail"}});
-    CHECK(!r.ok && error_of(r).find("named like a bone") != std::string::npos);
+    CHECK(!r.ok && error_of(r).find("could be paired") != std::string::npos);
     // Undo takes the clips away again.
     const std::size_t clips_before = p.scene().clips().size();
     run(p, "import_gltf", {{"path", wave}, {"rig", "Upper"}});

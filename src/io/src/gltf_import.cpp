@@ -106,10 +106,119 @@ float number(const json& value, float fallback) {
     return value.is_number() ? value.get<float>() : fallback;
 }
 
+// A bone name without a "name:" or "name|" prefix, a ".001" suffix or case.
+std::string bone_key(std::string s) {
+    if (const std::size_t at = s.find_last_of(":|"); at != std::string::npos) s = s.substr(at + 1);
+    if (const std::size_t dot = s.find_last_of('.');
+        dot != std::string::npos && dot + 1 < s.size() && s.find_first_not_of("0123456789", dot + 1) == std::string::npos) {
+        s = s.substr(0, dot);
+    }
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// The part of a humanoid body a bone's name says it moves, for retargeting.
+enum class BodyPart { None, Hips, Spine, Neck, Head, Shoulder, UpperArm, ForeArm, Hand, Thigh, Shin, Foot, Toe, Finger };
+struct NamedPart {
+    BodyPart part = BodyPart::None;
+    int side = 0;    // 1 left, -1 right, 0 the middle
+    int finger = 0;  // a finger's: 0 thumb, 1 index, 2 middle, 3 ring, 4 little
+};
+
+// From the names of Mixamo, Unity, Unreal, 3ds Max Biped, Blender (Rigify) and KayKit rigs, among others.
+NamedPart body_part(const std::string& name) {
+    const std::string key = bone_key(name);
+    std::vector<std::string> tokens;
+    std::string token;
+    for (const char c : key) {
+        if (c == ' ' || c == '_' || c == '.' || c == '-') {
+            if (!token.empty()) tokens.push_back(std::move(token));
+            token.clear();
+        } else {
+            token += c;
+        }
+    }
+    if (!token.empty()) tokens.push_back(std::move(token));
+    NamedPart named;
+    std::string core;
+    for (const std::string& t : tokens) {
+        if (t == "l" || t == "left") {
+            named.side = 1;
+        } else if (t == "r" || t == "right") {
+            named.side = -1;
+        } else if (t == "ik" || t == "end" || t == "nub" || t == "tip" || t == "mch" || t == "ctrl" || t == "ear" || t == "lip") {
+            return {};
+        } else if (t != "mixamorig" && t != "def" && t != "org" && t != "bip01" && t != "bip001" && t != "bip") {
+            core += t;
+        }
+    }
+    const auto starts = [&](const char* s) { return core.rfind(s, 0) == 0; };
+    const auto ends = [&](const std::string& s) { return core.size() >= s.size() && core.compare(core.size() - s.size(), s.size(), s) == 0; };
+    const auto has = [&](const char* s) { return core.find(s) != std::string::npos; };
+    if (named.side == 0) {
+        for (const auto& [word, side] : {std::pair<const char*, int>{"left", 1}, {"right", -1}}) {
+            const std::string w(word);
+            if (starts(word)) {
+                core = core.substr(w.size());
+                named.side = side;
+            } else if (ends(w)) {
+                core = core.substr(0, core.size() - w.size());
+                named.side = side;
+            }
+            if (named.side != 0) break;
+        }
+    }
+    if (core.empty() || starts("ik") || ends("ik") || ends("end") || ends("nub")) return {};
+    if (named.side != 0 && !has("twist") && !has("meta")) {
+        int finger = 0;
+        for (const char* word : {"thumb", "index", "middle", "ring", "pinky", "little"}) {
+            if (has(word)) {
+                named.part = BodyPart::Finger;
+                named.finger = std::min(finger, 4);
+                return named;
+            }
+            ++finger;
+        }
+    }
+    for (const char* other : {"thumb", "index", "middle", "ring", "pinky", "little", "finger", "eye", "jaw", "tongue", "teeth", "brow",
+                              "twist", "roll", "helper", "pole", "target", "control", "socket", "weapon", "prop", "slot", "corrective",
+                              "hair", "top"}) {
+        if (has(other)) return {};
+    }
+    if (named.side == 0) {
+        if (core == "hips" || core == "hip" || core == "pelvis") named.part = BodyPart::Hips;
+        else if (starts("spine") || has("chest") || core == "torso" || core == "abdomen" || core == "stomach" || core == "belly") named.part = BodyPart::Spine;
+        else if (starts("neck")) named.part = BodyPart::Neck;
+        else if (starts("head")) named.part = BodyPart::Head;
+        return named;
+    }
+    if (has("upleg") || has("upperleg") || has("thigh") || core == "hip") named.part = BodyPart::Thigh;
+    else if (has("lowerleg") || has("lowleg") || has("shin") || has("calf") || has("knee") || core == "leg") named.part = BodyPart::Shin;
+    else if (has("foot") || has("ankle")) named.part = BodyPart::Foot;
+    else if (has("toe") || core == "ball") named.part = BodyPart::Toe;
+    else if (has("shoulder") || has("clavicle") || has("collar") || has("clav")) named.part = BodyPart::Shoulder;
+    else if (has("forearm") || has("lowerarm") || has("lowarm") || has("elbow")) named.part = BodyPart::ForeArm;
+    else if (has("upperarm") || has("uparm") || core == "arm") named.part = BodyPart::UpperArm;
+    else if (has("hand") || has("wrist")) named.part = BodyPart::Hand;
+    return named;
+}
+
+// The shortest turn taking the direction `from` onto `to` (both of length 1).
+glm::mat3 shortest_turn(const glm::vec3& from, const glm::vec3& to) {
+    const float c = glm::dot(from, to);
+    if (c < -0.99999f) {
+        const glm::vec3 side = std::abs(from.x) < 0.9f ? glm::cross(from, glm::vec3(1, 0, 0)) : glm::cross(from, glm::vec3(0, 1, 0));
+        return glm::mat3_cast(glm::angleAxis(glm::pi<float>(), glm::normalize(side)));
+    }
+    const glm::vec3 axis = glm::cross(from, to);
+    return glm::mat3_cast(glm::normalize(glm::quat(1.0f + c, axis.x, axis.y, axis.z)));
+}
+
 class Reader {
 public:
-    Reader(const Bytes& file, const BufferLoader& load_buffer, std::size_t max_vertices, std::string animation, const std::vector<RigBone>* rig)
-        : rig_(rig), load_buffer_(load_buffer), max_vertices_(max_vertices), animation_choice_(std::move(animation)) {
+    Reader(const Bytes& file, const BufferLoader& load_buffer, std::size_t max_vertices, std::string animation, const std::vector<RigBone>* rig,
+           const RigOptions* rig_options)
+        : rig_(rig), rig_options_(rig_options), load_buffer_(load_buffer), max_vertices_(max_vertices), animation_choice_(std::move(animation)) {
         if (file.size() >= 12 && read32(file, 0) == kGlbMagic) {
             parse_glb(file);
         } else {
@@ -216,7 +325,7 @@ private:
                 ++it;
             }
         }
-        if (rig_match_.empty()) {
+        if (rig_match_.empty() && rig_options_ != nullptr && rig_options_->retarget == RigOptions::Retarget::Never) {
             std::string names;
             for (std::size_t b = 0; b < rig_->size() && b < 5; ++b) names += (b ? ", '" : "'") + (*rig_)[b].name + "'";
             throw std::invalid_argument("none of the file's nodes is named like a bone of the rig (" + names +
@@ -224,6 +333,26 @@ private:
         }
         const json animations = doc_.value("animations", json::array());
         if (!animations.is_array() || animations.empty()) throw std::invalid_argument("the file has no animations");
+        const RigOptions defaults;
+        const RigOptions& options = rig_options_ != nullptr ? *rig_options_ : defaults;
+        // Bones named alike may still sit otherwise (a Mixamo skeleton of another size or rest pose):
+        // compare where each sits from the bone above it, in the file and in the rig.
+        double apart = 0.0, length = 0.0;
+        for (const auto& [node, bone] : rig_match_) {
+            std::size_t above = nodes_.at(node).parent;
+            while (above != SIZE_MAX && !rig_match_.count(above)) above = nodes_.at(above).parent;
+            if (above == SIZE_MAX || (*rig_)[bone].parent != rig_match_.at(above)) continue;
+            const glm::vec3 file_offset = glm::vec3(nodes_.at(node).world[3]) - glm::vec3(nodes_.at(above).world[3]);
+            apart += glm::length(glm::vec3((*rig_)[bone].rest[3]) - file_offset);
+            length += glm::length(file_offset);
+        }
+        const bool unlike = rig_match_.size() * 2 < rig_->size() || (length > 0.0 && apart > 0.2 * length);
+        if (options.retarget == RigOptions::Retarget::Always || !options.bone_map.empty() ||
+            (options.retarget == RigOptions::Retarget::Auto && unlike)) {
+            rig_match_.clear();
+            joints_.clear();
+            return run_retarget(options);
+        }
         make_bones();
         // A bone the file hangs from another than the rig does moves the wrong way.
         std::string moved_about;
@@ -239,6 +368,287 @@ private:
         read_animations();
         if (result_.clips.empty()) throw std::invalid_argument("the file's animations move none of the rig's bones");
         return std::move(result_);
+    }
+
+    // Retargeting: the file's animations onto a rig named or posed otherwise (see import_gltf).
+    ImportResult run_retarget(const RigOptions& options) {
+        const std::vector<RigBone>& rig = *rig_;
+        const std::size_t count = rig.size();
+        Retarget r;
+        r.source.assign(count, SIZE_MAX);
+        r.above.assign(count, SIZE_MAX);
+        r.object.assign(count, SIZE_MAX);
+        r.correct.assign(count, glm::mat3(1.0f));
+        std::vector<std::size_t> rig_depth(count, 0);
+        for (std::size_t b = 0; b < count; ++b) {
+            if (rig[b].parent != SIZE_MAX && rig[b].parent >= b) throw std::invalid_argument("the rig's bones must come after the bones they hang from");
+            rig_depth[b] = rig[b].parent == SIZE_MAX ? 0 : rig_depth[rig[b].parent] + 1;
+            r.rest.push_back((rig[b].parent == SIZE_MAX ? options.world : r.rest[rig[b].parent]) * rig[b].rest);
+        }
+        std::map<std::size_t, std::size_t> node_depth;
+        std::map<std::size_t, std::string> node_name;
+        for (const std::size_t n : order_) {
+            const std::size_t parent = nodes_.at(n).parent;
+            node_depth[n] = parent == SIZE_MAX ? 0 : node_depth.at(parent) + 1;
+            node_name[n] = element(doc_, "nodes", n).value("name", "");
+        }
+        std::set<std::size_t> taken;  // the file's nodes paired already
+        const auto pair = [&](std::size_t b, std::size_t n) {
+            if (r.source[b] != SIZE_MAX || taken.count(n)) return;
+            r.source[b] = n;
+            taken.insert(n);
+        };
+        // 1. As the caller says.
+        for (const auto& [file_bone, rig_bone] : options.bone_map) {
+            std::size_t n = SIZE_MAX, b = SIZE_MAX;
+            for (int pass = 0; pass < 2 && n == SIZE_MAX; ++pass) {
+                for (const std::size_t node : order_) {
+                    if (pass == 0 ? node_name[node] == file_bone : bone_key(node_name[node]) == bone_key(file_bone)) {
+                        n = node;
+                        break;
+                    }
+                }
+            }
+            for (int pass = 0; pass < 2 && b == SIZE_MAX; ++pass) {
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (pass == 0 ? rig[i].name == rig_bone : bone_key(rig[i].name) == bone_key(rig_bone)) {
+                        b = i;
+                        break;
+                    }
+                }
+            }
+            if (n == SIZE_MAX) throw std::invalid_argument("'bone_map': the file has no bone named '" + file_bone + "'");
+            if (b == SIZE_MAX) throw std::invalid_argument("'bone_map': the rig has no bone named '" + rig_bone + "'");
+            if (r.source[b] != SIZE_MAX) throw std::invalid_argument("'bone_map' pairs the rig's '" + rig_bone + "' twice");
+            if (taken.count(n)) throw std::invalid_argument("'bone_map' pairs the file's '" + file_bone + "' twice");
+            pair(b, n);
+        }
+        // 2. By the body part the names say: the one nearest the top of each (a wrist before a hand),
+        // and the spines, in order up the back, spread over each other.
+        struct Parts {
+            std::map<std::pair<BodyPart, int>, std::pair<std::size_t, std::size_t>> single;  // (part, side) -> (depth, bone)
+            std::vector<std::pair<std::size_t, std::size_t>> spine;                          // (depth, bone)
+            std::map<std::pair<int, int>, std::vector<std::pair<std::size_t, std::size_t>>> fingers;  // (finger, side) -> (depth, bone)
+            void add(const std::string& name, std::size_t depth, std::size_t bone) {
+                const NamedPart p = body_part(name);
+                if (p.part == BodyPart::None) return;
+                if (p.part == BodyPart::Finger) {
+                    fingers[{p.finger, p.side}].emplace_back(depth, bone);
+                    return;
+                }
+                if (p.part == BodyPart::Spine) {
+                    spine.emplace_back(depth, bone);
+                    return;
+                }
+                const auto key = std::make_pair(p.part, p.side);
+                const auto it = single.find(key);
+                if (it == single.end() || depth < it->second.first) single[key] = {depth, bone};
+            }
+            void finish() {
+                const auto by_depth = [](const auto& a, const auto& b) { return a.first < b.first; };
+                std::stable_sort(spine.begin(), spine.end(), by_depth);
+                for (auto& [key, list] : fingers) std::stable_sort(list.begin(), list.end(), by_depth);
+                const auto hips = std::make_pair(BodyPart::Hips, 0);
+                if (!single.count(hips) && spine.size() >= 2) {  // Rigify's hips are its first spine bone
+                    single[hips] = spine.front();
+                    spine.erase(spine.begin());
+                }
+            }
+        } rig_parts, file_parts;
+        for (std::size_t b = 0; b < count; ++b) rig_parts.add(rig[b].name, rig_depth[b], b);
+        for (const std::size_t n : order_) file_parts.add(node_name[n], node_depth[n], n);
+        rig_parts.finish();
+        file_parts.finish();
+        for (const auto& [key, at] : rig_parts.single) {
+            const auto it = file_parts.single.find(key);
+            if (it != file_parts.single.end()) pair(at.second, it->second.second);
+        }
+        for (const auto& [key, list] : rig_parts.fingers) {  // joint by joint from the hand
+            const auto it = file_parts.fingers.find(key);
+            if (it == file_parts.fingers.end()) continue;
+            for (std::size_t k = 0; k < list.size() && k < it->second.size(); ++k) pair(list[k].second, it->second[k].second);
+        }
+        const std::size_t rig_spines = rig_parts.spine.size(), file_spines = file_parts.spine.size();
+        for (std::size_t i = 0; i < rig_spines && file_spines > 0; ++i) {
+            const std::size_t j = rig_spines == 1 ? (file_spines - 1) / 2
+                                                  : static_cast<std::size_t>(std::lround(static_cast<double>(i) * static_cast<double>(file_spines - 1) /
+                                                                                         static_cast<double>(rig_spines - 1)));
+            pair(rig_parts.spine[i].second, file_parts.spine[j].second);
+        }
+        // 3. By name, for the rest (fingers, tails, props of the same name).
+        for (int pass = 0; pass < 2; ++pass) {
+            for (std::size_t b = 0; b < count; ++b) {
+                if (r.source[b] != SIZE_MAX) continue;
+                for (const std::size_t n : order_) {
+                    if (taken.count(n) || node_name[n].empty()) continue;
+                    if (pass == 0 ? node_name[n] == rig[b].name : bone_key(node_name[n]) == bone_key(rig[b].name)) {
+                        pair(b, n);
+                        break;
+                    }
+                }
+            }
+        }
+        std::size_t paired = 0;
+        for (std::size_t b = 0; b < count; ++b) paired += r.source[b] != SIZE_MAX;
+        if (paired == 0) {
+            throw std::invalid_argument("none of the file's bones could be paired with the rig's: name the body parts (hips, spine, "
+                                        "head, upperarm.l...) or pair them with 'bone_map'");
+        }
+        for (std::size_t b = 0; b < count; ++b) {
+            for (std::size_t up = rig[b].parent; up != SIZE_MAX; up = rig[up].parent) {
+                if (r.source[up] != SIZE_MAX) {
+                    r.above[b] = up;
+                    break;
+                }
+            }
+        }
+        const auto rig_at = [&](std::size_t b) { return glm::vec3(r.rest[b][3]); };
+        const auto file_at = [&](std::size_t n) { return glm::vec3(nodes_.at(n).world[3]); };
+
+        // Facing: the turn about the up axis that best lays the file's paired joints onto the rig's.
+        glm::vec3 rig_center(0.0f), file_center(0.0f);
+        for (std::size_t b = 0; b < count; ++b) {
+            if (r.source[b] == SIZE_MAX) continue;
+            rig_center += rig_at(b);
+            file_center += file_at(r.source[b]);
+        }
+        rig_center /= static_cast<float>(paired);
+        file_center /= static_cast<float>(paired);
+        double across = 0.0, along = 0.0;
+        for (std::size_t b = 0; b < count; ++b) {
+            if (r.source[b] == SIZE_MAX) continue;
+            const glm::vec3 t = rig_at(b) - rig_center, s = file_at(r.source[b]) - file_center;
+            across += static_cast<double>(s.x) * t.y - static_cast<double>(s.y) * t.x;
+            along += static_cast<double>(s.x) * t.x + static_cast<double>(s.y) * t.y;
+        }
+        if (std::abs(across) + std::abs(along) > 1e-12) {
+            r.face = glm::mat3(glm::rotate(glm::mat4(1.0f), static_cast<float>(std::atan2(across, along)), glm::vec3(0, 0, 1)));
+        }
+        // Size: the paired bones' lengths, the rig's against the file's.
+        double rig_length = 0.0, file_length = 0.0;
+        for (std::size_t b = 0; b < count; ++b) {
+            if (r.source[b] == SIZE_MAX || r.above[b] == SIZE_MAX) continue;
+            rig_length += glm::length(rig_at(b) - rig_at(r.above[b]));
+            file_length += glm::length(file_at(r.source[b]) - file_at(r.source[r.above[b]]));
+        }
+        if (file_length > 1e-9 && rig_length > 1e-9) r.scale = static_cast<float>(rig_length / file_length);
+        // The rest pose: each paired bone first turns to point as the file's does at rest, toward the
+        // paired bone below that carries on its line (the spine from the hips, the neck from the chest,
+        // the middle finger from the hand); a bone with none below turns with the one above.
+        std::vector<std::size_t> below_count(count, 0);
+        for (std::size_t b = count; b-- > 0;) {
+            if (r.source[b] != SIZE_MAX && r.above[b] != SIZE_MAX) below_count[r.above[b]] += below_count[b] + 1;
+        }
+        for (std::size_t b = 0; b < count; ++b) {
+            if (r.source[b] == SIZE_MAX) continue;
+            if (r.above[b] == SIZE_MAX && (r.travels == SIZE_MAX || below_count[b] > below_count[r.travels])) r.travels = b;
+            glm::vec3 incoming(0, 0, 1);
+            if (r.above[b] != SIZE_MAX && glm::length(rig_at(b) - rig_at(r.above[b])) > 1e-6f) incoming = glm::normalize(rig_at(b) - rig_at(r.above[b]));
+            std::size_t next = SIZE_MAX;
+            float best = -2.0f;
+            for (std::size_t c = b + 1; c < count; ++c) {
+                if (r.source[c] == SIZE_MAX || r.above[c] != b) continue;
+                const glm::vec3 to = rig_at(c) - rig_at(b);
+                const glm::vec3 from = file_at(r.source[c]) - file_at(r.source[b]);
+                if (!(glm::length(to) > 1e-6f) || !(glm::length(from) > 1e-9f)) continue;
+                const float d = glm::dot(glm::normalize(to), incoming);
+                if (d > best) {
+                    best = d;
+                    next = c;
+                }
+            }
+            if (next != SIZE_MAX) {
+                const glm::vec3 to = glm::normalize(rig_at(next) - rig_at(b));
+                const glm::vec3 from = glm::normalize(r.face * (file_at(r.source[next]) - file_at(r.source[b])));
+                r.correct[b] = shortest_turn(to, from);
+            } else if (r.above[b] != SIZE_MAX) {
+                r.correct[b] = r.correct[r.above[b]];
+            }
+        }
+        for (std::size_t b = 0; b < count; ++b) {
+            if (r.source[b] == SIZE_MAX) continue;
+            ImportedObject bone;
+            bone.type = ObjectType::Bone;
+            bone.name = rig[b].name;
+            bone.transform = transform_from_matrix(rig[b].rest);
+            bone.rig_bone = b;
+            r.object[b] = result_.objects.size();
+            result_.objects.push_back(std::move(bone));
+            result_.retargeted.emplace_back(node_name[r.source[b]], rig[b].name);
+        }
+        if (paired * 2 < count) {
+            warn_once("only " + std::to_string(paired) + " of the rig's " + std::to_string(count) +
+                      " bones could be paired with the file's; the others keep their rest pose (pair more with 'bone_map')");
+        }
+        retarget_ = std::move(r);
+        frame_ = {};
+        frame_.world.assign(count, std::nullopt);
+        read_animations();
+        if (result_.clips.empty()) throw std::invalid_argument("the file's animations move none of the bones paired with the rig's");
+        return std::move(result_);
+    }
+
+    // The file's node in the world at `time`, remembered for the frame being retargeted.
+    const glm::mat4& retarget_source(std::size_t node) const {
+        const auto it = frame_.source.find(node);
+        if (it != frame_.source.end()) return it->second;
+        const std::size_t parent = nodes_.at(node).parent;
+        const glm::mat4 world = (parent == SIZE_MAX ? to_z_up_ : retarget_source(parent)) * local_at(node, frame_.time);
+        return frame_.source[node] = world;
+    }
+
+    // How the file's node is turned from its rest in the world at the frame's time.
+    glm::mat3 source_turn(std::size_t n) const {
+        return glm::mat3(rotation_of(retarget_source(n))) * glm::transpose(glm::mat3(rotation_of(nodes_.at(n).world)));
+    }
+
+    // How a rig bone is turned from its rest in the world at the frame's time.
+    glm::mat3 retarget_turn(std::size_t b) const {
+        const Retarget& r = *retarget_;
+        if (r.source[b] == SIZE_MAX) return r.above[b] == SIZE_MAX ? glm::mat3(1.0f) : retarget_turn(r.above[b]);
+        return r.face * source_turn(r.source[b]) * glm::transpose(r.face) * r.correct[b];
+    }
+
+    // A rig bone in the world at the frame's time.
+    const glm::mat4& retarget_world(std::size_t b) const {
+        if (frame_.world[b]) return *frame_.world[b];
+        const Retarget& r = *retarget_;
+        const std::size_t parent = (*rig_)[b].parent;
+        glm::mat4 world = r.rest[b];
+        if (r.source[b] != SIZE_MAX || r.above[b] != SIZE_MAX) {
+            world = glm::mat4(retarget_turn(b) * glm::mat3(r.rest[b]));
+            if (b == r.travels) {
+                const std::size_t n = r.source[b];
+                const glm::vec3 moved = glm::vec3(retarget_source(n)[3]) - glm::vec3(nodes_.at(n).world[3]);
+                world[3] = glm::vec4(glm::vec3(r.rest[b][3]) + r.scale * (r.face * moved), 1.0f);
+            } else {
+                const glm::mat4& up = parent == SIZE_MAX ? rig_options_world() : retarget_world(parent);
+                world[3] = up * (*rig_)[b].rest[3];
+                if (r.source[b] != SIZE_MAX && r.above[b] != SIZE_MAX) {
+                    // Where the file moves the bone from the paired bone above it, other than by turning
+                    // with it (a hips' bob under a travelling root, a shrug of a shoulder the rig lacks).
+                    const std::size_t n = r.source[b], a = r.source[r.above[b]];
+                    const glm::vec3 now = glm::vec3(retarget_source(n)[3]) - glm::vec3(retarget_source(a)[3]);
+                    const glm::vec3 rest = glm::vec3(nodes_.at(n).world[3]) - glm::vec3(nodes_.at(a).world[3]);
+                    const glm::vec3 shift = now - source_turn(a) * rest;
+                    world[3] += glm::vec4(r.scale * (r.face * shift), 0.0f);
+                }
+            }
+        }
+        return *(frame_.world[b] = world);
+    }
+
+    glm::mat4 rig_options_world() const { return rig_options_ ? rig_options_->world : glm::mat4(1.0f); }
+
+    // A paired rig bone's placement relative to the bone above it (or the rig's holder) at `time`.
+    glm::mat4 retarget_local(std::size_t b, float time) const {
+        if (frame_.time != time) {
+            frame_.time = time;
+            frame_.source.clear();
+            std::fill(frame_.world.begin(), frame_.world.end(), std::nullopt);
+        }
+        const std::size_t parent = (*rig_)[b].parent;
+        return glm::inverse(parent == SIZE_MAX ? rig_options_world() : retarget_world(parent)) * retarget_world(b);
     }
 
     // The nodes' places at rest, for run_for_rig (which makes no meshes, lights or cameras).
@@ -1763,6 +2173,13 @@ private:
                 return shift * (parent == SIZE_MAX ? own : glm::inverse(bone_world_at(parent, t)) * own);
             });
         }
+        if (retarget_) {
+            frame_.time = -1.0f;  // a new clip: nothing remembered holds
+            for (std::size_t b = 0; b < retarget_->object.size(); ++b) {
+                if (retarget_->object[b] == SIZE_MAX) continue;
+                key_object(retarget_->object[b], retarget_->source[b], SIZE_MAX, false, [this, b](float t) { return retarget_local(b, t); });
+            }
+        }
         if (sheared) warn_once("objects whose placement has shear are moved, but not turned or scaled, by the animation");
 
         // Morph target weights: at the file's keys and at least 30 times a second between them.
@@ -1928,6 +2345,25 @@ private:
     const std::vector<RigBone>* rig_ = nullptr;       // loading only animations, for these bones
     std::map<std::size_t, std::size_t> rig_match_;    // node -> the rig's bone it is
     std::map<std::size_t, glm::mat4> rig_shift_;      // node -> from the file's rest to the rig's
+    const RigOptions* rig_options_ = nullptr;
+    // Retargeting (see run_retarget), by rig bone.
+    struct Retarget {
+        std::vector<std::size_t> source;   // the file's node it follows, or SIZE_MAX
+        std::vector<std::size_t> above;    // the nearest paired bone above it, or SIZE_MAX
+        std::vector<glm::mat4> rest;       // where it is at rest, in the world
+        std::vector<glm::mat3> correct;    // a paired bone's turn from the rig's rest onto the file's
+        std::vector<std::size_t> object;   // index into result_.objects, or SIZE_MAX
+        std::size_t travels = SIZE_MAX;    // the bone that carries the file's travel (the hips)
+        glm::mat3 face{1.0f};              // turns the file to face as the rig does
+        float scale = 1.0f;                // the rig's size against the file's
+    };
+    std::optional<Retarget> retarget_;
+    struct RetargetFrame {
+        float time = -1.0f;
+        std::map<std::size_t, glm::mat4> source;
+        std::vector<std::optional<glm::mat4>> world;
+    };
+    mutable RetargetFrame frame_;
     json doc_;
     std::optional<Bytes> glb_bin_;
     std::vector<std::optional<Bytes>> buffers_;
@@ -1943,9 +2379,9 @@ private:
 }  // namespace
 
 ImportResult import_gltf(const std::vector<std::uint8_t>& file, const BufferLoader& load_buffer, std::size_t max_vertices,
-                         const std::string& animation, const std::vector<RigBone>* rig) {
+                         const std::string& animation, const std::vector<RigBone>* rig, const RigOptions* rig_options) {
     try {
-        return Reader(file, load_buffer, max_vertices, animation, rig).run();
+        return Reader(file, load_buffer, max_vertices, animation, rig, rig_options).run();
     } catch (const json::exception& e) {
         // A field of the wrong JSON type somewhere the reader's checks did not look.
         throw std::invalid_argument(std::string("not a valid glTF file: a value has the wrong type (") + e.what() + ")");

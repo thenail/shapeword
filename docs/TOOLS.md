@@ -523,10 +523,12 @@ Load the meshes of a glTF file (.glb or .gltf) or a binary FBX file (.fbx, as as
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `animation` | string |  | Which of the file's animations to play from time 0, by name or number from 0, or "none". Default: the first. All of them become clips. |
+| `bone_map` | object |  | With 'rig': pairs the file's bones with the character's, as {"file bone": "character bone"}, before any guess, and retargets. For skeletons whose names do not say the body part. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
 | `path` | string | yes | File ending in .glb, .gltf or .fbx. |
-| `rig` | string |  | Load only the file's animations, as clips for a character already in the scene: the name of one of its bones or of its skinned mesh. For animation files (a walk.fbx or character@Run.fbx next to the character, Mixamo animations without skin, an animation pack for the same rig). Bones are matched by name; the keys are put onto the character's own rest pose, so it plays them where it stands. Not with location or scale. |
+| `retarget` | boolean |  | With 'rig': true retargets even when the bones are named alike (a skeleton of other proportions or rest pose with the same names); false only matches names. Default: retarget when fewer than half the character's bones are named as in the file, or when they sit otherwise at rest (another size or pose). |
+| `rig` | string |  | Load only the file's animations, as clips for a character already in the scene: the name of one of its bones or of its skinned mesh. For animation files (a walk.fbx or character@Run.fbx next to the character, Mixamo animations without skin, an animation pack for the same rig). Bones are matched by name; the keys are put onto the character's own rest pose, so it plays them where it stands. A humanoid's animations made for another skeleton (Mixamo's onto a KayKit or Unity character, a T-pose onto an A-pose) are retargeted: bones are paired by the body part their names say, the file is turned to face as the character does, each bone first takes the file's rest pose and the hips' travel is scaled to the character's size. The result lists the pairs. Not with location or scale. |
 | `scale` | number |  | Uniform size factor for the whole import. Default 1. |
 
 ## export_gltf

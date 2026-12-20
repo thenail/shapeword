@@ -118,7 +118,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `shading` draws it solid, as a wireframe or as x-ray; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
 | `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file and opens it again |
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
-| `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale |
+| `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale; with `rig`, only the animations, for a character already in the scene, retargeted onto other skeletons (`bone_map`, `retarget`) |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
 | `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials, textures and maps; reports the size and names parts that are not watertight |
 | `import_mesh` | Loads an OBJ (objects, groups, materials, textures, see-through, normal, roughness, metallic and glow maps, UVs) or an ASCII or binary STL (millimeters by default) |
@@ -314,6 +314,26 @@ an `@` gives its one animation the name after it (`nurse@Hold_Clipboard.fbx` mak
 `animation` chooses one to start, or `play_clip` plays them later). Over the KayKit characters, all
 538 loads of their animation packs (8 per rig, in FBX and glTF) match every bone, and a walk put
 on the nurse moves every bone to within 0.1 mm of where the pack's own mannequin puts it.
+
+Animations made for another skeleton are retargeted: a Mixamo walk onto a KayKit or Unity character,
+an animation made in a T-pose onto a character modeled in an A-pose. This happens by itself when
+fewer than half the character's bones are named as in the file, or when the bones named alike sit
+otherwise at rest (a smaller or differently posed skeleton with Mixamo's names); `retarget: true` or
+`false` decides it instead. Bones are paired by the body part their names say (hips, spine and chest,
+neck, head, shoulder, upper arm, forearm, hand or wrist, thigh, shin, foot, toe, and each finger
+joint, on either side), as Mixamo, Unity, Unreal, 3ds Max Biped, Rigify and KayKit name them, then by
+name. Bones whose names say nothing are paired with `bone_map`, `{"file bone": "character bone"}`;
+the result lists every pair under `retargeted`. The file is first turned to face the way the
+character does. Then each paired bone takes the direction its file bone has at rest, and turns from
+there in the world as its file bone turns. The hips' travel, and any other bone's shift, is scaled by
+how much longer or shorter the character's bones are. Bones left unpaired (a jaw, a prop slot) keep
+their rest pose relative to the bone above them. So a T-pose walk played on an A-pose character
+swings the arms from the T-pose's directions, as Mixamo's own animations expect, and a character at
+0.6 times the size travels 0.6 times as far. Sixteen Mixamo animations (walks, runs, jumps, idles, a victory dance) each load this way,
+in under 0.3 s, onto two KayKit characters (18 of 23 bones paired), Unity's humanoid (54 of 61, the
+fingers joint by joint), a Mixamo-named child of another size and rest pose (all 22) and a Mixamo
+character with horns and a skirt (all 99). Loading the file's own skeleton with `retarget: true`
+puts every bone where the file does, to within 2 mm in the tests.
 
 ## Animation clips
 

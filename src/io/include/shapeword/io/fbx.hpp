@@ -19,9 +19,9 @@ namespace shapeword::io {
 // name). Lights and cameras are skipped. The file is untrusted: every offset, count and index is
 // checked and compressed arrays are size-limited. Throws std::invalid_argument describing what is
 // wrong with the file (an ASCII FBX file is refused with a hint). `rig` loads only the animations,
-// for a skeleton in the scene, as with import_gltf.
+// for a skeleton in the scene (retargeted as `rig_options` say), as with import_gltf.
 ImportResult import_fbx(const std::vector<std::uint8_t>& file, const BufferLoader& load_file,
                         std::size_t max_vertices = 4'000'000, const std::string& animation = {},
-                        const std::vector<RigBone>* rig = nullptr);
+                        const std::vector<RigBone>* rig = nullptr, const RigOptions* rig_options = nullptr);
 
 }  // namespace shapeword::io
