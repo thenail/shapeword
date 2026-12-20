@@ -162,3 +162,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 50. **FBX import**: `import_gltf` reads binary FBX 7.0-7.7 with its axes and units, pre- and
     post-rotations and pivots, concave polygons, materials and pictures, skins, shape keys and
     animation stacks; all but two of 8,801 KayKit files import *(done)*
+51. **Animation files**: `import_gltf` `rig` loads a file's animations (glTF or FBX) onto a character
+    in the scene, bones matched by name and keys moved onto its own rest pose; all 538 loads of the
+    KayKit animation packs match every bone *(done)*
