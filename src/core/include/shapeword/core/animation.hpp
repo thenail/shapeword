@@ -77,6 +77,10 @@ struct IkConstraint {
     bool bend_set = false;
     glm::vec3 bend{0.0f, 1.0f, 0.0f};
     float influence = 1.0f;  // 0: the keyed pose, 1: fully reaching
+    // The bones hanging from this one (a foot below the shin) keep the way they face in the world in
+    // the keyed pose, as the chain bends: a foot stays flat on the ground (Blender: the IK's rotation,
+    // or a Copy Rotation on the foot).
+    bool keep_rotation = false;
 };
 
 // Keyed weights of an object's shape keys, by the key's name (the weight is the value's x).

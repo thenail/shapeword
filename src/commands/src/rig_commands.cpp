@@ -667,7 +667,9 @@ void register_rig_commands(CommandProcessor& processor) {
             "and the limb follows: feet that stay planted while the body moves, a hand that holds a moving "
             "handle, a tail or tentacle reaching for something. 'pole' names an object the elbow or knee "
             "points toward (put one in front of each knee); without it 'bend' gives that direction, kept "
-            "relative to the body so it turns with the character. 'influence' mixes it with the keyed pose. "
+            "relative to the body so it turns with the character. keep_rotation: true keeps the bones hanging "
+            "from it (the foot below a shin) turned as in the keyed pose, so a foot stays flat while the knee "
+            "bends. 'influence' mixes it with the keyed pose. "
             "Bound meshes bend with it in the viewer, renders and exports (baked into the glTF's keys). "
             "remove: true takes it away.";
         c.input_schema = json::parse(R"({
@@ -679,6 +681,7 @@ void register_rig_commands(CommandProcessor& processor) {
                 "pole": {"type": "string", "description": "An object the middle joints point toward (knee or elbow direction); it may move too."},
                 "bend": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Without 'pole': the world direction the middle joints point now, e.g. [0, -1, 0] for knees of a figure facing -y. Kept relative to the body. Default: the way the limb bends in its keyed pose."},
                 "influence": {"type": "number", "minimum": 0, "maximum": 1, "description": "1 (default) reaches fully, 0 keeps the keyed pose, between mixes them."},
+                "keep_rotation": {"type": "boolean", "description": "true: the bones hanging from this one (a foot below the shin, a hand below the forearm) keep the way they face in the world in the keyed pose, instead of tilting as the chain bends. Default false."},
                 "remove": {"type": "boolean", "description": "Take the reach away; the bones go back to their own pose and keys."}
             },
             "required": ["bone"],
@@ -688,7 +691,7 @@ void register_rig_commands(CommandProcessor& processor) {
             Object& tip = require_bone(scene, required_string(args, "bone"));
             IkConstraint& ik = tip.animation.ik;
             if (args.contains("remove") && args.at("remove").is_boolean() && args.at("remove").get<bool>()) {
-                for (const char* key : {"target", "chain", "pole", "bend", "influence"}) {
+                for (const char* key : {"target", "chain", "pole", "bend", "influence", "keep_rotation"}) {
                     if (args.contains(key)) fail(std::string("'") + key + "' does not go with 'remove'");
                 }
                 if (ik.target == 0) fail("'" + tip.name + "' has no reach to remove");
@@ -739,6 +742,10 @@ void register_rig_commands(CommandProcessor& processor) {
                 const std::optional<float> v = optional_number(args, "influence");
                 if (!v || !(*v >= 0.0f && *v <= 1.0f)) fail("'influence' must be 0 to 1");
                 next.influence = *v;
+            }
+            if (args.contains("keep_rotation")) {
+                if (!args.at("keep_rotation").is_boolean()) fail("'keep_rotation' must be true or false");
+                next.keep_rotation = args.at("keep_rotation").get<bool>();
             }
             ik = next;
             ops::evaluate_modifiers(scene);

@@ -28,10 +28,13 @@ Mesh make_box(const glm::vec3& dimensions, float bevel = 0.0f, int bevel_segment
 
 // A flat outline in the XY plane extruded along Z, centered on z = 0.
 // The outline must be a simple polygon (no self-intersections); either winding is accepted.
-Mesh make_extrusion(const std::vector<glm::vec2>& outline, float height);
+// `holes` are outlines cut through it (a washer, a frame, a wall with windows), each inside it.
+Mesh make_extrusion(const std::vector<glm::vec2>& outline, float height, const std::vector<std::vector<glm::vec2>>& holes = {});
 
 // A profile of (radius, z) points revolved 360 degrees around the Z axis. Start and end the
 // profile on the axis (radius 0) to get a closed solid.
-Mesh make_lathe(const std::vector<glm::vec2>& profile, int segments = 32);
+// With `smooth` the profile is a curve through its points (as Blender's spin of a curve), not
+// straight runs between them.
+Mesh make_lathe(const std::vector<glm::vec2>& profile, int segments = 32, bool smooth = false);
 
 }  // namespace shapeword::ops

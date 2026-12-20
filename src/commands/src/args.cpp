@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <memory>
 #include <stdexcept>
 
@@ -896,7 +897,7 @@ json describe(Scene& scene, const Object& object) {
     return object_to_json(object, scene);
 }
 
-json object_to_json(const Object& object, const Scene& scene_of_object) {
+json object_to_json(const Object& object, const Scene& scene_of_object, const Scene* shown) {
     json result = {
         {"name", object.name},
         {"kind", object.kind.empty() ? "mesh" : object.kind},
@@ -913,11 +914,26 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
     if (!object.collection.empty()) result["collection"] = object.collection;
     if (object.type == ObjectType::Bone) {
         result["type"] = "bone";
-        const glm::vec3 head(world[3]);
-        const glm::vec3 tail(world * glm::vec4(object.bone.tail, 1.0f));
+        const glm::vec3 rest_head(world[3]);
+        const glm::vec3 rest_tail(world * glm::vec4(object.bone.tail, 1.0f));
+        // Where the bone is at the scene's time (keys, clips and reaches applied), and where it rests
+        // when that differs.
+        std::optional<Scene> made;
+        if (shown == nullptr) shown = &made.emplace(posed(scene_of_object, scene_of_object.time()));
+        glm::vec3 head = rest_head, tail = rest_tail;
+        if (const Object* now = shown->find(object.id)) {
+            const glm::mat4 now_world = shown->world_matrix(*now);
+            head = glm::vec3(now_world[3]);
+            tail = glm::vec3(now_world * glm::vec4(now->bone.tail, 1.0f));
+        }
         result["head"] = to_json(head);
         result["tail"] = to_json(tail);
-        result["length"] = round4(glm::length(tail - head));
+        if (glm::length(head - rest_head) > 1e-5f || glm::length(tail - rest_tail) > 1e-5f) {
+            result["rest_head"] = to_json(rest_head);
+            result["rest_tail"] = to_json(rest_tail);
+        }
+        if (object.parent != 0) result["world_location"] = to_json(head);
+        result["length"] = round4(glm::length(rest_tail - rest_head));
     } else if (object.type != ObjectType::Mesh) {
         result["type"] = to_string(object.type);
         // Lamps and cameras point along their local -Z axis.
@@ -1117,6 +1133,7 @@ json object_to_json(const Object& object, const Scene& scene_of_object) {
             if (const Object* pole = scene_of_object.find(a.ik.pole); a.ik.pole != 0) ik["pole"] = pole != nullptr ? json(pole->name) : json(nullptr);
             if (a.ik.bend_set && a.ik.pole == 0) ik["bend_in_parent"] = to_json(a.ik.bend);
             if (a.ik.influence < 1.0f) ik["influence"] = round4(a.ik.influence);
+            if (a.ik.keep_rotation) ik["keep_rotation"] = true;
             animation["ik"] = std::move(ik);
         }
         if (a.has_path() || a.track != 0 || a.facing_set) animation["facing"] = to_string(facing_of(object));

@@ -103,11 +103,13 @@ constexpr std::size_t kListLimit = 150;  // objects get_scene lists in full befo
 json scene_summary(const Scene& scene, const std::vector<const Object*>* only = nullptr, bool brief = false) {
     json objects = json::array();
     std::size_t listed = 0, matching = 0;
+    std::optional<Scene> shown;  // posed once, for the bones
     for (const Object& o : scene.objects()) {
         if (only != nullptr && std::find(only->begin(), only->end(), &o) == only->end()) continue;
         ++matching;
         if (brief || (only == nullptr && listed >= kListLimit)) continue;
-        objects.push_back(object_to_json(o, scene));
+        if (o.type == ObjectType::Bone && !shown) shown.emplace(posed(scene, scene.time()));
+        objects.push_back(object_to_json(o, scene, shown ? &*shown : nullptr));
         ++listed;
     }
     json result = {{"object_count", scene.objects().size()}};

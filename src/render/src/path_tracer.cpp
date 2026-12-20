@@ -256,6 +256,64 @@ float fresnel_dielectric(float cos_i, float eta) {
     return 0.5f * (rs * rs + rp * rp);
 }
 
+// What one bounce off rough glass (reflected or refracted through a GGX microfacet, chosen by
+// Fresnel, as sample_glass does) keeps of white light arriving from `cos_v`, entering (`front`) or
+// leaving glass of index `ior`. Like ggx_albedo for metals: dividing by it gives back what bounces
+// between the microfacets, so frosted glass neither darkens nor glows. A table over cos_v,
+// sqrt(alpha) and ior (1-3), integrated once with a fixed set of directions.
+float glass_albedo(float cos_v, float alpha, float ior, bool front) {
+    constexpr int kSize = 24, kIors = 12, kDirections = 256;
+    constexpr float kMinIor = 1.0f, kMaxIor = 3.0f;
+    static const std::vector<float> table = [] {
+        std::vector<float> t(static_cast<std::size_t>(2 * kIors * kSize * kSize));
+        const glm::vec3 n(0.0f, 0.0f, 1.0f);
+        for (int side = 0; side < 2; ++side) {
+            for (int k = 0; k < kIors; ++k) {
+                const float index = kMinIor + (kMaxIor - kMinIor) * static_cast<float>(k) / (kIors - 1);
+                const float eta = side == 0 ? 1.0f / index : index;
+                for (int j = 0; j < kSize; ++j) {
+                    const float r = (static_cast<float>(j) + 0.5f) / kSize;
+                    const float a = std::max(r * r, kMinAlpha);
+                    for (int i = 0; i < kSize; ++i) {
+                        const float nv = (static_cast<float>(i) + 0.5f) / kSize;
+                        const glm::vec3 wo(std::sqrt(1.0f - nv * nv), 0.0f, nv);
+                        double sum = 0.0;
+                        for (int d = 0; d < kDirections; ++d) {
+                            const float u1 = (static_cast<float>(d) + 0.5f) / kDirections;
+                            const float u2 = static_cast<float>(reverse_bits(static_cast<std::uint32_t>(d))) * (1.0f / 4294967296.0f);
+                            const glm::vec3 m = sample_ggx(n, a, u2, u1);
+                            const float cos_o = glm::dot(wo, m);
+                            if (cos_o <= 0.0f) continue;
+                            const float f = fresnel_dielectric(cos_o, eta);
+                            const float scale = smith_g1(nv, a) * cos_o / (nv * std::max(m.z, 1e-6f));
+                            const glm::vec3 reflected = 2.0f * cos_o * m - wo;
+                            if (reflected.z > 0.0f) sum += f * scale * smith_g1(reflected.z, a);
+                            const float k2 = 1.0f - eta * eta * (1.0f - cos_o * cos_o);
+                            if (k2 > 0.0f) {
+                                const glm::vec3 refracted = glm::normalize(-eta * wo + (eta * cos_o - std::sqrt(k2)) * m);
+                                if (refracted.z < 0.0f) sum += (1.0f - f) * scale * smith_g1(refracted.z, a);
+                            }
+                        }
+                        t[static_cast<std::size_t>(((side * kIors + k) * kSize + j) * kSize + i)] = static_cast<float>(sum / kDirections);
+                    }
+                }
+            }
+        }
+        return t;
+    }();
+    const float x = std::clamp(cos_v * kSize - 0.5f, 0.0f, kSize - 1.0f), y = std::clamp(std::sqrt(alpha) * kSize - 0.5f, 0.0f, kSize - 1.0f);
+    const float z = std::clamp((ior - kMinIor) / (kMaxIor - kMinIor) * (kIors - 1), 0.0f, kIors - 1.0f);
+    const int x0 = static_cast<int>(x), y0 = static_cast<int>(y), z0 = static_cast<int>(z);
+    const int x1 = std::min(x0 + 1, kSize - 1), y1 = std::min(y0 + 1, kSize - 1), z1 = std::min(z0 + 1, kIors - 1);
+    const float fx = x - static_cast<float>(x0), fy = y - static_cast<float>(y0), fz = z - static_cast<float>(z0);
+    const int side = front ? 0 : 1;
+    const auto at = [&](int i, int j, int k) { return table[static_cast<std::size_t>(((side * kIors + k) * kSize + j) * kSize + i)]; };
+    const auto plane = [&](int k) {
+        return (at(x0, y0, k) * (1.0f - fx) + at(x1, y0, k) * fx) * (1.0f - fy) + (at(x0, y1, k) * (1.0f - fx) + at(x1, y1, k) * fx) * fy;
+    };
+    return std::max(plane(z0) * (1.0f - fz) + plane(z1) * fz, 0.05f);
+}
+
 float srgb_to_linear(float c) {
     return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
 }
@@ -428,6 +486,65 @@ struct AreaLamp {
     float area = 1.0f;
     glm::vec3 radiance;        // in this renderer's units
 };
+
+// An area lamp as seen from one point, for choosing points on it by the solid angle they cover
+// (Urena, Fajardo and King 2013, "An area-preserving parametrization for spherical rectangles"):
+// every sample then brings about the same light, so a large softbox close to a wall is not
+// noisy. Far or tiny lamps, whose solid angle a float cannot hold well, are sampled by area.
+struct LampView {
+    bool by_angle = false;
+    float solid_angle = 0.0f;
+    glm::vec3 origin, x, y, z;
+    float x0, x1, y0, y1, z0, b0, b1, k;
+};
+
+LampView view_lamp(const AreaLamp& a, const glm::vec3& from) {
+    LampView v;
+    const float width = 2.0f * glm::length(a.half_x), height = 2.0f * glm::length(a.half_y);
+    if (!(width > 0.0f && height > 0.0f)) return v;
+    v.origin = from;
+    v.x = a.half_x / (0.5f * width);
+    v.y = a.half_y - v.x * glm::dot(a.half_y, v.x);
+    if (glm::dot(v.y, v.y) <= 1e-12f) return v;
+    v.y = glm::normalize(v.y);
+    v.z = glm::cross(v.x, v.y);
+    const glm::vec3 d = a.center - a.half_x - a.half_y - from;  // to a corner
+    v.z0 = glm::dot(d, v.z);
+    if (v.z0 > 0.0f) {
+        v.z = -v.z;
+        v.z0 = -v.z0;
+    }
+    if (v.z0 > -1e-5f) return v;  // in the lamp's plane
+    v.x0 = glm::dot(d, v.x);
+    v.y0 = glm::dot(d, v.y);
+    v.x1 = v.x0 + width;
+    v.y1 = v.y0 + height;
+    const glm::vec3 v00(v.x0, v.y0, v.z0), v01(v.x0, v.y1, v.z0), v10(v.x1, v.y0, v.z0), v11(v.x1, v.y1, v.z0);
+    const glm::vec3 n0 = glm::normalize(glm::cross(v00, v10)), n1 = glm::normalize(glm::cross(v10, v11));
+    const glm::vec3 n2 = glm::normalize(glm::cross(v11, v01)), n3 = glm::normalize(glm::cross(v01, v00));
+    const auto angle = [](const glm::vec3& p, const glm::vec3& q) { return std::acos(std::clamp(-glm::dot(p, q), -1.0f, 1.0f)); };
+    const float g0 = angle(n0, n1), g1 = angle(n1, n2), g2 = angle(n2, n3), g3 = angle(n3, n0);
+    v.b0 = n0.z;
+    v.b1 = n2.z;
+    v.k = 2.0f * kPi - g2 - g3;
+    v.solid_angle = g0 + g1 - v.k;
+    v.by_angle = v.solid_angle > 1e-3f && std::isfinite(v.solid_angle);
+    return v;
+}
+
+// A point on the lamp, every solid angle as likely as any other (needs v.by_angle).
+glm::vec3 sample_lamp_view(const LampView& v, float u1, float u2) {
+    const float au = u1 * v.solid_angle + v.k;
+    const float fu = (std::cos(au) * v.b0 - v.b1) / std::sin(au);
+    float cu = (fu > 0.0f ? 1.0f : -1.0f) / std::sqrt(fu * fu + v.b0 * v.b0);
+    cu = std::clamp(cu, -0.99999f, 0.99999f);
+    const float xu = std::clamp(-(cu * v.z0) / std::sqrt(1.0f - cu * cu), v.x0, v.x1);
+    const float d = std::sqrt(xu * xu + v.z0 * v.z0);
+    const float h0 = v.y0 / std::sqrt(d * d + v.y0 * v.y0), h1 = v.y1 / std::sqrt(d * d + v.y1 * v.y1);
+    const float hv = h0 + u2 * (h1 - h0), hv2 = hv * hv;
+    const float yv = hv2 < 1.0f - 1e-6f ? std::clamp(hv * d / std::sqrt(1.0f - hv2), v.y0, v.y1) : v.y1;
+    return v.origin + v.x * xu + v.y * yv + v.z * v.z0;
+}
 
 // The inside of a volume object (smoke, a cloud, murky water), prepared for tracing.
 struct VolumeObject {
@@ -803,7 +920,8 @@ public:
                         const float d2 = glm::dot(to, to);
                         const float cos_l = d2 > 0.0f ? -glm::dot(to, a.normal) / std::sqrt(d2) : 0.0f;
                         if (cos_l > 0.0f) {
-                            const float light_pdf = d2 / (cos_l * a.area);
+                            const LampView view = view_lamp(a, from);
+                            const float light_pdf = view.by_angle ? 1.0f / view.solid_angle : d2 / (cos_l * a.area);
                             weight = last_pdf * last_pdf / (last_pdf * last_pdf + light_pdf * light_pdf);
                         }
                     }
@@ -1092,9 +1210,9 @@ private:
         lamp.spot = l.type == LightType::Spot;
         if (lamp.spot) {
             const float outer = glm::radians(std::clamp(l.spot_size, 1.0f, 180.0f) * 0.5f);
-            const float inner = outer * (1.0f - std::clamp(l.spot_blend, 0.0f, 1.0f));
+            // The edge softens over blend of the cosines inside the cone, as in Blender.
             lamp.cos_outer = std::cos(outer);
-            lamp.cos_inner = std::max(std::cos(inner), lamp.cos_outer + 1e-4f);
+            lamp.cos_inner = std::max(lamp.cos_outer + (1.0f - lamp.cos_outer) * std::clamp(l.spot_blend, 0.0f, 1.0f), lamp.cos_outer + 1e-4f);
         }
         if (l.power > 0.0f) lamps_.push_back(lamp);
     }
@@ -1679,7 +1797,9 @@ private:
         if (s.alpha > kMinAlpha) {
             const float nm = std::max(glm::dot(s.normal, m), 1e-6f), nv = std::max(glm::dot(s.normal, wo), 1e-6f);
             weight *= smith_g1(glm::dot(s.normal, wo), s.alpha) * smith_g1(glm::dot(s.normal, wi), s.alpha) * cos_o / (nv * nm);
-            weight /= ggx_albedo(nv, s.alpha);  // what masking loses comes out after more bounces: frosted glass stays clear
+            // What masking loses comes out after more bounces: frosted glass stays clear, and keeps
+            // no more light than it receives.
+            weight /= glass_albedo(nv, s.alpha, s.ior, s.front);
         }
         return std::isfinite(weight.r + weight.g + weight.b) && weight.r + weight.g + weight.b > 0.0f;
     }
@@ -1936,7 +2056,10 @@ private:
         for (const AreaLamp& a : area_lamps_) {
             if (!sample_lamps) break;
             // One point on the rectangle, weighed against finding it by bouncing.
-            const glm::vec3 point = a.center + a.half_x * (2.0f * random.uniform() - 1.0f) + a.half_y * (2.0f * random.uniform() - 1.0f);
+            const LampView view = view_lamp(a, s.position);
+            const float u1 = random.uniform(), u2 = random.uniform();
+            const glm::vec3 point = view.by_angle ? sample_lamp_view(view, u1, u2)
+                                                  : a.center + a.half_x * (2.0f * u1 - 1.0f) + a.half_y * (2.0f * u2 - 1.0f);
             const glm::vec3 to_light = point - s.position;
             const float d2 = glm::dot(to_light, to_light);
             if (d2 <= 1e-12f) continue;
@@ -1947,7 +2070,7 @@ private:
             if (cos_l <= 0.0f) continue;
             const glm::vec3 f = brdf(s, wo, wi);
             if (f.r + f.g + f.b <= 0.0f) continue;
-            const float light_pdf = d2 / (cos_l * a.area);
+            const float light_pdf = view.by_angle ? 1.0f / view.solid_angle : d2 / (cos_l * a.area);
             const float bsdf_pdf = pdf(s, wo, wi);
             const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bsdf_pdf * bsdf_pdf);
             const glm::vec3 unshadowed = f * a.radiance * (cosine(s, wi) * weight / light_pdf);

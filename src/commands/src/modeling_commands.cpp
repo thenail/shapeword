@@ -327,14 +327,17 @@ void register_modeling_commands(CommandProcessor& processor) {
             "custom profiles such as L-shaped walls, letters, gears, brackets or floor plans. The outline is a "
             "list of [x, y] points in meters forming a simple polygon (it must not cross itself; either winding "
             "works; do not repeat the first point at the end). The solid is centered on z = 0 in its own space, "
-            "so set the z location to half the height to rest it on the ground. Sharp corners stay crisp.";
+            "so set the z location to half the height to rest it on the ground. Sharp corners stay crisp. 'holes' "
+            "cuts outlines through it: a washer, a picture frame, a gear's bore, a wall with window openings.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
                 "points": {"type": "array", "minItems": 3,
                            "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                            "description": "Outline as [[x, y], ...] in meters."},
-                "height": {"type": "number", "description": "Extrusion height along Z in meters."},)" +
+                "height": {"type": "number", "description": "Extrusion height along Z in meters."},
+                "holes": {"type": "array", "items": {"type": "array", "minItems": 3, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}},
+                          "description": "Outlines cut all the way through, each a list of [x, y] points inside the outline."},)" +
                                 creation_properties() + R"(
             },
             "required": ["points", "height"],
@@ -343,7 +346,14 @@ void register_modeling_commands(CommandProcessor& processor) {
         c.run = [](Scene& scene, const json& args) {
             const std::vector<glm::vec2> points = required_points(args, "points", 3);
             const float height = *optional_number(args, "height");
-            return add_created(scene, ops::make_extrusion(points, height), "extrusion", args, "Extrusion");
+            std::vector<std::vector<glm::vec2>> holes;
+            if (args.contains("holes")) {
+                if (!args.at("holes").is_array()) throw std::invalid_argument("'holes' must be a list of outlines");
+                for (std::size_t h = 0; h < args.at("holes").size(); ++h) {
+                    holes.push_back(required_points(json{{"hole", args.at("holes")[h]}}, "hole", 3));
+                }
+            }
+            return add_created(scene, ops::make_extrusion(points, height, holes), "extrusion", args, "Extrusion");
         };
         processor.add(std::move(c));
     }
@@ -355,14 +365,16 @@ void register_modeling_commands(CommandProcessor& processor) {
             "it for vases, bottles, bowls, cups, lamp shades, chess pieces, columns and wheels. The profile is a "
             "list of [radius, z] points in meters, ordered from bottom to top. Start and end on the axis "
             "(radius 0) for a closed solid; to give a cup a wall thickness, go up the outside and back down the "
-            "inside. The Z values are used as given (not centered).";
+            "inside. The Z values are used as given (not centered). smooth: true makes the profile a curve "
+            "through its points (a vase's belly and neck from a few points) instead of straight runs.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
                 "profile": {"type": "array", "minItems": 2,
                             "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                             "description": "Profile as [[radius, z], ...] in meters, radius >= 0."},
-                "segments": {"type": "integer", "description": "Divisions around Z. Default 48."},)" +
+                "segments": {"type": "integer", "description": "Divisions around Z. Default 48."},
+                "smooth": {"type": "boolean", "description": "A curve through the profile points instead of straight runs between them. Default false."},)" +
                                 creation_properties() + R"(
             },
             "required": ["profile"],
@@ -371,7 +383,12 @@ void register_modeling_commands(CommandProcessor& processor) {
         c.run = [](Scene& scene, const json& args) {
             const std::vector<glm::vec2> profile = required_points(args, "profile", 2);
             const int segments = optional_integer(args, "segments").value_or(48);
-            return add_created(scene, ops::make_lathe(profile, segments), "lathe", args, "Lathe");
+            bool smooth = false;
+            if (args.contains("smooth")) {
+                if (!args.at("smooth").is_boolean()) throw std::invalid_argument("'smooth' must be true or false");
+                smooth = args.at("smooth").get<bool>();
+            }
+            return add_created(scene, ops::make_lathe(profile, segments, smooth), "lathe", args, "Lathe");
         };
         processor.add(std::move(c));
     }
@@ -384,8 +401,9 @@ void register_modeling_commands(CommandProcessor& processor) {
             "points unless smooth is false, which gives straight runs with mitred corners. Leave location out "
             "and the points are world positions; give one and the path is moved by it. The tube's origin "
             "(its reported location, and the point it turns and scales around) is the middle of the tube. Give 'profile' to "
-            "sweep a custom cross-section (e.g. a flat bar) instead of a round one. Keep the bend radius larger "
-            "than the tube radius or the surface folds into itself.";
+            "sweep a custom cross-section (e.g. a flat bar) instead of a round one. Give 'radii', one per point, "
+            "for a tube that thickens or thins along its path (horns, tusks, tree branches, tapered handles, "
+            "tentacles). Keep the bend radius larger than the tube radius or the surface folds into itself.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
@@ -393,6 +411,7 @@ void register_modeling_commands(CommandProcessor& processor) {
                            "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                            "description": "Path as [[x, y, z], ...] in meters."},
                 "radius": {"type": "number", "description": "Round tube radius in meters. Default 0.05."},
+                "radii": {"type": "array", "items": {"type": "number"}, "description": "Instead of 'radius': a radius in meters at each point (as many as the points), eased smoothly between them. With 'profile': the profile's size at each point (1 as drawn)."},
                 "sides": {"type": "integer", "description": "Divisions around a round tube. Default 16."},
                 "profile": {"type": "array", "minItems": 3,
                             "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
@@ -406,6 +425,18 @@ void register_modeling_commands(CommandProcessor& processor) {
         })");
         c.run = [](Scene& scene, const json& args) {
             const std::vector<glm::vec3> points = required_points3(args, "points", 2);
+            std::vector<float> radii;
+            if (args.contains("radii")) {
+                if (args.contains("radius")) throw std::invalid_argument("give either 'radius' or 'radii', not both");
+                const json& r = args.at("radii");
+                if (!r.is_array() || r.size() != points.size()) {
+                    throw std::invalid_argument("'radii' needs one number for each of the " + std::to_string(points.size()) + " points");
+                }
+                for (const json& v : r) {
+                    if (!v.is_number() || !(v.get<double>() > 0.0)) throw std::invalid_argument("each of 'radii' must be a number greater than 0");
+                    radii.push_back(v.get<float>());
+                }
+            }
             std::vector<glm::vec2> profile;
             if (args.contains("profile")) {
                 if (args.contains("radius") || args.contains("sides")) {
@@ -414,14 +445,14 @@ void register_modeling_commands(CommandProcessor& processor) {
                 profile = required_points(args, "profile", 3);
             } else {
                 const int sides = optional_integer(args, "sides").value_or(16);
-                profile = ops::circle_profile(optional_number(args, "radius").value_or(0.05f), sides);
+                profile = ops::circle_profile(radii.empty() ? optional_number(args, "radius").value_or(0.05f) : 1.0f, sides);
             }
             auto flag = [&](const char* key, bool fallback) {
                 if (!args.contains(key)) return fallback;
                 if (!args.at(key).is_boolean()) throw std::invalid_argument(std::string("'") + key + "' must be true or false");
                 return args.at(key).get<bool>();
             };
-            Mesh mesh = ops::make_sweep(points, profile, flag("smooth", true), flag("closed", false));
+            Mesh mesh = ops::make_sweep(points, profile, flag("smooth", true), flag("closed", false), radii);
             return add_created(scene, std::move(mesh), "tube", args, "Tube", true);
         };
         processor.add(std::move(c));

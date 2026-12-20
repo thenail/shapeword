@@ -231,14 +231,20 @@ public:
         // Extensions a file may require that are read here; any other required one is refused.
         static const std::set<std::string> understood = {"KHR_texture_transform", "KHR_mesh_quantization", "KHR_materials_emissive_strength",
                                                          "KHR_materials_transmission", "KHR_materials_ior", "KHR_lights_punctual",
-                                                         "KHR_materials_volume"};
+                                                         "KHR_materials_volume", "KHR_materials_unlit", "KHR_materials_pbrSpecularGlossiness",
+                                                         "KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_specular",
+                                                         "KHR_materials_iridescence", "KHR_materials_anisotropy", "KHR_materials_dispersion",
+                                                         "KHR_materials_variants", "EXT_mesh_gpu_instancing"};
+        static const std::set<std::string> compression = {"KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression"};
         const json required = doc_.value("extensionsRequired", json::array());
         if (required.is_array()) {
             for (const json& name : required) {
                 if (name.is_string() && understood.count(name.get<std::string>()) != 0) continue;
-                throw std::invalid_argument("the file requires the extension " + name.dump() +
-                                            ", which is not supported (often mesh compression such as Draco); "
-                                            "re-export it without compression");
+                if (name.is_string() && compression.count(name.get<std::string>()) != 0) {
+                    throw std::invalid_argument("the file requires the extension " + name.dump() +
+                                                ", mesh compression, which is not supported; re-export it without compression");
+                }
+                throw std::invalid_argument("the file requires the extension " + name.dump() + ", which is not supported");
             }
         }
     }
@@ -881,7 +887,18 @@ private:
             std::string name = node_name;
             if (name.empty()) name = element(doc_, "meshes", mesh).value("name", "");
             if (name.empty()) name = "Imported";
-            own = add_mesh(mesh, world, name, index, node.contains("skin") ? index_field(node, "skin") : SIZE_MAX, parent_object);
+            const std::size_t skin = node.contains("skin") ? index_field(node, "skin") : SIZE_MAX;
+            const std::vector<glm::mat4> copies = instances(node, index, skin);
+            if (copies.empty()) {
+                own = add_mesh(mesh, world, name, index, skin, parent_object);
+            } else {
+                // EXT_mesh_gpu_instancing: one object per copy, all sharing the mesh; what hangs from
+                // the node hangs from the first.
+                for (std::size_t k = 0; k < copies.size(); ++k) {
+                    const std::size_t made = add_mesh(mesh, world * copies[k], k == 0 ? name : name + "." + std::to_string(k), index, skin, parent_object);
+                    if (k == 0) own = made;
+                }
+            }
         }
         if (node.contains("camera")) {
             const std::size_t made = add_camera(index_field(node, "camera"), world, node_name, index, parent_object);
@@ -905,6 +922,50 @@ private:
             if (!c.is_number_unsigned()) bad("node children must be integers");
             visit(c.get<std::size_t>(), index, world, depth + 1, below);
         }
+    }
+
+    // The copies a node's EXT_mesh_gpu_instancing places, each relative to the node (none: not
+    // instanced, or instancing that cannot be used here, with a warning).
+    std::vector<glm::mat4> instances(const json& node, std::size_t index, std::size_t skin) {
+        constexpr std::size_t kMaxInstances = 20000;
+        const json ext = node.value("extensions", json::object());
+        if (!ext.is_object() || !ext.contains("EXT_mesh_gpu_instancing")) return {};
+        const json& use = ext.at("EXT_mesh_gpu_instancing");
+        const json attributes = use.is_object() ? use.value("attributes", json::object()) : json::object();
+        if (!attributes.is_object() || attributes.empty()) bad("a node's EXT_mesh_gpu_instancing has no attributes");
+        if (skin != SIZE_MAX) {
+            warn_once("instanced copies of a skinned mesh are not made: only the first is imported");
+            return {};
+        }
+        for (const json& a : doc_.value("animations", json::array())) {
+            for (const json& c : a.is_object() ? a.value("channels", json::array()) : json::array()) {
+                const json target = c.is_object() ? c.value("target", json::object()) : json::object();
+                if (target.is_object() && target.contains("node") && target.at("node").is_number_unsigned() && target.at("node").get<std::size_t>() == index) {
+                    warn_once("instanced copies of an animated node are not made: only the first is imported");
+                    return {};
+                }
+            }
+        }
+        std::vector<float> t, r, s;
+        if (attributes.contains("TRANSLATION")) t = read_accessor<float>(index_field(attributes, "TRANSLATION"), 3, {5126, 5120, 5122});
+        if (attributes.contains("ROTATION")) r = read_accessor<float>(index_field(attributes, "ROTATION"), 4, {5126, 5120, 5122});
+        if (attributes.contains("SCALE")) s = read_accessor<float>(index_field(attributes, "SCALE"), 3, {5126, 5120, 5122});
+        const std::size_t count = std::max({t.size() / 3, r.size() / 4, s.size() / 3});
+        if ((!t.empty() && t.size() / 3 != count) || (!r.empty() && r.size() / 4 != count) || (!s.empty() && s.size() / 3 != count)) {
+            bad("a node's EXT_mesh_gpu_instancing attributes have different counts");
+        }
+        if (count > kMaxInstances) bad("a node places more than " + std::to_string(kMaxInstances) + " instanced copies");
+        std::vector<glm::mat4> copies(count, glm::mat4(1.0f));
+        for (std::size_t k = 0; k < count; ++k) {
+            glm::vec3 move(0.0f), size(1.0f);
+            glm::quat turn(1.0f, 0.0f, 0.0f, 0.0f);
+            if (!t.empty()) move = {t[3 * k], t[3 * k + 1], t[3 * k + 2]};
+            if (!r.empty()) turn = glm::quat(r[4 * k + 3], r[4 * k], r[4 * k + 1], r[4 * k + 2]);
+            if (!s.empty()) size = {s[3 * k], s[3 * k + 1], s[3 * k + 2]};
+            if (glm::length(turn) > 0.0f) turn = glm::normalize(turn);
+            copies[k] = glm::translate(glm::mat4(1.0f), move) * glm::mat4_cast(turn) * glm::scale(glm::mat4(1.0f), size);
+        }
+        return copies;
     }
 
     static bool near_identity(const glm::mat4& m) {
@@ -1193,6 +1254,30 @@ private:
         }
         const json extensions = mat.value("extensions", json::object());
         if (extensions.is_object()) {
+            // Older files (KHR_materials_pbrSpecularGlossiness): turned into metal and roughness.
+            const json spec_gloss = extensions.value("KHR_materials_pbrSpecularGlossiness", json::object());
+            if (spec_gloss.is_object() && !spec_gloss.empty()) {
+                spec_gloss_material(spec_gloss, m, uv_transform, mixed);
+                m.metallic_map = m.roughness_map;
+            }
+            // Unlit (KHR_materials_unlit): shows its color whatever the light, so it glows with it.
+            if (extensions.contains("KHR_materials_unlit")) {
+                m.emission = m.base_color;
+                m.emission_strength = 1.0f;
+                if (m.image) {
+                    m.emission_map = m.image;  // the picture still cuts out its see-through parts
+                    m.image_tint = glm::vec3(0.0f);
+                }
+                m.base_color = glm::vec3(0.0f);
+                m.metallic = 0.0f;
+                m.roughness = 1.0f;
+                m.image_mapping = m.image || m.has_maps() ? ImageMapping::UV : m.image_mapping;
+                warn_once("unlit materials glow with their color, so they look the same in any light");
+            }
+            for (const char* lobe : {"KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_specular", "KHR_materials_iridescence",
+                                     "KHR_materials_anisotropy", "KHR_materials_dispersion"}) {
+                if (extensions.contains(lobe)) warn_once(std::string("materials with ") + lobe + " are imported without that layer");
+            }
             const json strength = extensions.value("KHR_materials_emissive_strength", json::object());
             if (strength.is_object() && strength.contains("emissiveStrength")) {
                 m.emission_strength = std::clamp(number(strength.at("emissiveStrength"), 1.0f), 0.0f, 1000.0f);
@@ -1230,6 +1315,120 @@ private:
             }
         }
         return m;
+    }
+
+    // A specular-glossiness material as metal and roughness, the way Khronos' converter does it:
+    // where the specular color is well above a dielectric's 4% the surface is a metal of that
+    // color, elsewhere the diffuse color is the base color; roughness is 1 - glossiness. With
+    // pictures the conversion is made per pixel, into a base color picture and a packed
+    // roughness (green) / metallic (blue) picture.
+    void spec_gloss_material(const json& sg, Material& m, std::optional<glm::mat3>& uv_transform, bool& mixed) {
+        const auto factor = [&](const char* key, int size, float fallback) {
+            std::vector<float> f(static_cast<std::size_t>(size), fallback);
+            const json a = sg.value(key, json::array());
+            if (a.is_array() && static_cast<int>(a.size()) >= size) {
+                for (int i = 0; i < size; ++i) f[static_cast<std::size_t>(i)] = std::clamp(number(a[static_cast<std::size_t>(i)], fallback), 0.0f, 1.0f);
+            }
+            return f;
+        };
+        const std::vector<float> diffuse = factor("diffuseFactor", 4, 1.0f), specular = factor("specularFactor", 3, 1.0f);
+        const float gloss = std::clamp(number(sg.value("glossinessFactor", json(1.0)), 1.0f), 0.0f, 1.0f);
+        struct Converted {
+            glm::vec3 base;
+            float metallic, roughness;
+        };
+        const auto convert = [](glm::vec3 d, glm::vec3 s, float g) {
+            constexpr float kDielectric = 0.04f;
+            const auto brightness = [](const glm::vec3& c) { return std::sqrt(0.299f * c.r * c.r + 0.587f * c.g * c.g + 0.114f * c.b * c.b); };
+            const float max_specular = std::max({s.r, s.g, s.b});
+            const float pd = brightness(d), ps = brightness(s), rest = 1.0f - max_specular;
+            float metallic = 0.0f;
+            if (ps >= kDielectric) {
+                const float a = kDielectric, b = pd * rest / (1.0f - kDielectric) + ps - 2.0f * kDielectric, c = kDielectric - ps;
+                const float disc = std::max(b * b - 4.0f * a * c, 0.0f);
+                metallic = std::clamp((-b + std::sqrt(disc)) / (2.0f * a), 0.0f, 1.0f);
+            }
+            const glm::vec3 from_diffuse = d * (rest / (1.0f - kDielectric) / std::max(1.0f - metallic, 1e-4f));
+            const glm::vec3 from_specular = (s - glm::vec3(kDielectric * (1.0f - metallic))) / std::max(metallic, 1e-4f);
+            const glm::vec3 base = glm::clamp(glm::mix(from_diffuse, from_specular, metallic * metallic), 0.0f, 1.0f);
+            return Converted{base, metallic, std::clamp(1.0f - g, 0.0f, 1.0f)};
+        };
+        m.opacity = diffuse[3];
+        std::shared_ptr<const Image> diffuse_map = map(sg, "diffuseTexture", uv_transform, mixed);
+        std::shared_ptr<const Image> sg_map = map(sg, "specularGlossinessTexture", uv_transform, mixed);
+        const glm::vec3 kd(diffuse[0], diffuse[1], diffuse[2]), ks(specular[0], specular[1], specular[2]);
+        if (!diffuse_map && !sg_map) {
+            const Converted c = convert(kd, ks, gloss);
+            m.base_color = c.base;
+            m.metallic = c.metallic;
+            m.roughness = c.roughness;
+            return;
+        }
+        const Image& size_of = sg_map ? *sg_map : *diffuse_map;
+        const int w = size_of.width, h = size_of.height;
+        auto base = std::make_shared<Image>();
+        auto packed = std::make_shared<Image>();
+        base->width = packed->width = w;
+        base->height = packed->height = h;
+        base->rgba.resize(static_cast<std::size_t>(w) * h * 4);
+        packed->rgba.resize(static_cast<std::size_t>(w) * h * 4);
+        base->source = (diffuse_map ? diffuse_map->source : sg_map->source) + " (as base color)";
+        packed->source = (sg_map ? sg_map->source : diffuse_map->source) + " (as roughness and metallic)";
+        const auto texel = [](const Image& image, int x, int y, int w0, int h0) {
+            const int sx = std::min(image.width - 1, x * image.width / std::max(w0, 1)), sy = std::min(image.height - 1, y * image.height / std::max(h0, 1));
+            return &image.rgba[(static_cast<std::size_t>(sy) * image.width + sx) * 4];
+        };
+        // The sRGB curve both ways, as tables: pictures have millions of pixels.
+        static const auto tables = [] {
+            std::pair<std::array<float, 256>, std::array<std::uint8_t, 4097>> t;
+            for (int v = 0; v < 256; ++v) {
+                const float c = v / 255.0f;
+                t.first[static_cast<std::size_t>(v)] = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+            }
+            for (int i = 0; i <= 4096; ++i) {
+                const float c = i / 4096.0f;
+                const float s = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+                t.second[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(std::lround(s * 255.0f));
+            }
+            return t;
+        }();
+        const auto linear = [](std::uint8_t v) { return tables.first[v]; };
+        const auto encode = [](float c) { return tables.second[static_cast<std::size_t>(std::lround(std::clamp(c, 0.0f, 1.0f) * 4096.0f))]; };
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                glm::vec3 d = kd, s = ks;
+                float g = gloss, alpha = 1.0f;
+                if (diffuse_map) {
+                    const std::uint8_t* p = texel(*diffuse_map, x, y, w, h);
+                    d *= glm::vec3(linear(p[0]), linear(p[1]), linear(p[2]));
+                    alpha = p[3] / 255.0f;
+                }
+                if (sg_map) {
+                    const std::uint8_t* p = texel(*sg_map, x, y, w, h);
+                    s *= glm::vec3(linear(p[0]), linear(p[1]), linear(p[2]));
+                    g *= p[3] / 255.0f;
+                }
+                const Converted c = convert(d, s, g);
+                std::uint8_t* b = &base->rgba[(static_cast<std::size_t>(y) * w + x) * 4];
+                b[0] = encode(c.base.r);
+                b[1] = encode(c.base.g);
+                b[2] = encode(c.base.b);
+                b[3] = static_cast<std::uint8_t>(std::lround(alpha * 255.0f));
+                std::uint8_t* q = &packed->rgba[(static_cast<std::size_t>(y) * w + x) * 4];
+                q[0] = 0;
+                q[1] = static_cast<std::uint8_t>(std::lround(c.roughness * 255.0f));
+                q[2] = static_cast<std::uint8_t>(std::lround(c.metallic * 255.0f));
+                q[3] = 255;
+            }
+        }
+        m.image = base;
+        m.image_tint = glm::vec3(1.0f);
+        m.image_wrap = wrap_of(sg.contains("diffuseTexture") ? sg.at("diffuseTexture") : sg.at("specularGlossinessTexture"));
+        m.base_color = glm::vec3(1.0f);
+        m.roughness_map = packed;
+        m.metallic = 1.0f;
+        m.roughness = 1.0f;
+        m.image_mapping = ImageMapping::UV;
     }
 
     // Decodes a texture's image once, however many materials use it. Returns null (with a warning)

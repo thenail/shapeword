@@ -183,18 +183,60 @@ std::vector<std::array<glm::vec2, 3>> smart_uvs(const Mesh& mesh) {
         normals[t] = face_normal(mesh, 3 * t);
         areas[t] = face_area(mesh, 3 * t);
     }
-    // Grow patches from the largest faces.
-    std::vector<std::uint32_t> order(triangles);
-    for (std::size_t t = 0; t < triangles; ++t) order[t] = static_cast<std::uint32_t>(t);
-    std::stable_sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return areas[a] > areas[b]; });
+    // Projection directions, as Blender's smart projection: start with the largest face's, then keep
+    // adding the normal of the face worst served until every face is within the angle of one; then
+    // turn each direction toward the faces it serves (their area-weighted mean normal), a few
+    // times. Faces then lie flat with little stretch, not squashed at a patch's edge.
+    constexpr std::size_t kMaxDirections = 256;
     const float limit = std::cos(glm::radians(kSmartAngle));
+    std::vector<glm::vec3> directions;
+    std::vector<float> best(triangles, -2.0f);
+    std::size_t largest = 0;
+    for (std::size_t t = 1; t < triangles; ++t) {
+        if (areas[t] > areas[largest]) largest = t;
+    }
+    for (std::size_t next = largest; triangles > 0 && directions.size() < kMaxDirections;) {
+        directions.push_back(normals[next]);
+        float worst = 2.0f;
+        for (std::size_t t = 0; t < triangles; ++t) {
+            best[t] = std::max(best[t], glm::dot(normals[t], directions.back()));
+            if (areas[t] > 0.0f && best[t] < worst) {
+                worst = best[t];
+                next = t;
+            }
+        }
+        if (worst >= limit) break;
+    }
+    std::vector<std::uint32_t> served(triangles, 0);
+    const auto assign = [&]() {
+        for (std::size_t t = 0; t < triangles; ++t) {
+            float most = -2.0f;
+            for (std::size_t d = 0; d < directions.size(); ++d) {
+                const float c = glm::dot(normals[t], directions[d]);
+                if (c > most) {
+                    most = c;
+                    served[t] = static_cast<std::uint32_t>(d);
+                }
+            }
+        }
+    };
+    for (int round = 0; round < 3; ++round) {
+        assign();
+        std::vector<glm::vec3> sum(directions.size(), glm::vec3(0.0f));
+        for (std::size_t t = 0; t < triangles; ++t) sum[served[t]] += normals[t] * areas[t];
+        for (std::size_t d = 0; d < directions.size(); ++d) {
+            if (glm::length(sum[d]) > 1e-20f) directions[d] = glm::normalize(sum[d]);
+        }
+    }
+    assign();
+    // Patches: faces joined through edges that share a direction.
     std::vector<int> chart(triangles, -1);
     std::vector<glm::vec3> chart_normal;
-    for (const std::uint32_t seed : order) {
+    for (std::size_t seed = 0; seed < triangles; ++seed) {
         if (chart[seed] >= 0) continue;
         const int id = static_cast<int>(chart_normal.size());
-        chart_normal.push_back(normals[seed]);
-        std::vector<std::uint32_t> stack{seed};
+        chart_normal.push_back(directions[served[seed]]);
+        std::vector<std::uint32_t> stack{static_cast<std::uint32_t>(seed)};
         chart[seed] = id;
         while (!stack.empty()) {
             const std::uint32_t t = stack.back();
@@ -203,7 +245,7 @@ std::vector<std::array<glm::vec2, 3>> smart_uvs(const Mesh& mesh) {
                 const std::uint32_t a = place[mesh.indices[3 * t + static_cast<std::size_t>(k)]];
                 const std::uint32_t b = place[mesh.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)]];
                 for (const std::uint32_t other : edge_faces[{std::min(a, b), std::max(a, b)}]) {
-                    if (chart[other] < 0 && glm::dot(normals[other], chart_normal[static_cast<std::size_t>(id)]) >= limit) {
+                    if (chart[other] < 0 && served[other] == served[t]) {
                         chart[other] = id;
                         stack.push_back(other);
                     }

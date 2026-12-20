@@ -9,7 +9,10 @@
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
+#include <manifold/cross_section.h>
+#include <manifold/manifold.h>
 
+#include "shapeword/core/path.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
 
@@ -206,21 +209,21 @@ Mesh make_box(const glm::vec3& dimensions, float bevel, int bevel_segments) {
     return mesh;
 }
 
-Mesh make_extrusion(const std::vector<glm::vec2>& outline, float height) {
-    if (!(height > 0.0f) || !std::isfinite(height)) {
-        fail("extrusion height must be a positive number");
-    }
+namespace {
+
+// An outline cleaned of repeated and in-line points, checked to be simple, counter-clockwise.
+std::vector<glm::vec2> simple_outline(const std::vector<glm::vec2>& outline, const std::string& what) {
     if (outline.size() < 3 || outline.size() > kMaxProfilePoints) {
-        fail("an outline needs between 3 and " + std::to_string(kMaxProfilePoints) + " points");
+        fail(what + " needs between 3 and " + std::to_string(kMaxProfilePoints) + " points");
     }
     float extent = 0.0f;
     for (const glm::vec2& p : outline) {
-        if (!finite(p)) fail("outline points must be finite numbers");
+        if (!finite(p)) fail(what + "'s points must be finite numbers");
         extent = std::max({extent, std::abs(p.x), std::abs(p.y)});
     }
     std::vector<glm::vec2> points = clean_outline(outline, 1e-6f * std::max(extent, 1.0f));
     if (points.size() < 3) {
-        fail("the outline needs at least 3 distinct points that are not all on one line");
+        fail(what + " needs at least 3 distinct points that are not all on one line");
     }
     float area = 0.0f;
     for (std::size_t i = 0; i < points.size(); ++i) {
@@ -236,10 +239,55 @@ Mesh make_extrusion(const std::vector<glm::vec2>& outline, float height) {
         for (std::size_t j = i + 1; j < n; ++j) {
             const bool adjacent = j == i + 1 || (i == 0 && j == n - 1);
             if (!adjacent && segments_intersect(points[i], points[(i + 1) % n], points[j], points[(j + 1) % n])) {
-                fail("the outline crosses itself; give the points in order around the shape");
+                fail(what + " crosses itself; give the points in order around the shape");
             }
         }
     }
+    return points;
+}
+
+manifold::SimplePolygon polygon_of(const std::vector<glm::vec2>& points, bool reversed) {
+    manifold::SimplePolygon p;
+    for (const glm::vec2& q : points) p.push_back({q.x, q.y});
+    if (reversed) std::reverse(p.begin(), p.end());
+    return p;
+}
+
+// An outline with holes, extruded through the cross-section library and centered on z = 0.
+Mesh extrude_with_holes(const std::vector<glm::vec2>& points, float height, const std::vector<std::vector<glm::vec2>>& holes) {
+    const manifold::CrossSection outer(polygon_of(points, false));
+    manifold::Polygons contours = {polygon_of(points, false)};
+    for (std::size_t h = 0; h < holes.size(); ++h) {
+        const std::string what = "hole " + std::to_string(h + 1);
+        const std::vector<glm::vec2> hole = simple_outline(holes[h], what);
+        const manifold::CrossSection cut(polygon_of(hole, false));
+        // Inside the outline: what of it lies outside would be lost.
+        if ((cut - outer).Area() > 1e-6 * cut.Area()) fail(what + " is not inside the outline");
+        contours.push_back(polygon_of(hole, true));  // clockwise: it takes away where it lies
+    }
+    // Positive: overlapping holes stay one hole.
+    const manifold::CrossSection section(contours, manifold::CrossSection::FillRule::Positive);
+    if (section.IsEmpty()) fail("the holes leave nothing of the outline");
+    const manifold::MeshGL out = manifold::Manifold::Extrude(section.ToPolygons(), height).GetMeshGL();
+    SharedVertexMesh g;
+    const std::size_t stride = out.numProp;
+    for (std::size_t v = 0; v < out.NumVert(); ++v) {
+        g.positions.emplace_back(out.vertProperties[v * stride], out.vertProperties[v * stride + 1], out.vertProperties[v * stride + 2] - 0.5f * height);
+    }
+    g.indices = out.triVerts;
+    return with_auto_smooth_normals(g);
+}
+
+}  // namespace
+
+Mesh make_extrusion(const std::vector<glm::vec2>& outline, float height, const std::vector<std::vector<glm::vec2>>& holes) {
+    if (!(height > 0.0f) || !std::isfinite(height)) {
+        fail("extrusion height must be a positive number");
+    }
+    if (holes.size() > 256) fail("at most 256 holes");
+    std::vector<glm::vec2> points = simple_outline(outline, "the outline");
+    if (!holes.empty()) return extrude_with_holes(points, height, holes);
+    const std::size_t n = points.size();
 
     const std::vector<std::uint32_t> cap = triangulate(points);
     SharedVertexMesh g;
@@ -259,7 +307,7 @@ Mesh make_extrusion(const std::vector<glm::vec2>& outline, float height) {
     return with_auto_smooth_normals(g);
 }
 
-Mesh make_lathe(const std::vector<glm::vec2>& profile, int segments) {
+Mesh make_lathe(const std::vector<glm::vec2>& profile, int segments, bool smooth) {
     if (profile.size() < 2 || profile.size() > kMaxProfilePoints) {
         fail("a lathe profile needs between 2 and " + std::to_string(kMaxProfilePoints) + " points");
     }
@@ -279,6 +327,17 @@ Mesh make_lathe(const std::vector<glm::vec2>& profile, int segments) {
     }
     if (points.size() < 2) {
         fail("the profile needs at least 2 distinct points");
+    }
+    if (smooth && points.size() > 2) {
+        // A curve through the points, 8 steps between each two; never inside the axis.
+        std::vector<glm::vec3> through;
+        for (const glm::vec2& p : points) through.emplace_back(p.x, 0.0f, p.y);
+        std::vector<glm::vec2> curve;
+        for (const glm::vec3& p : smooth_path(through, false, 8)) {
+            const glm::vec2 q(std::max(p.x, 0.0f), p.z);
+            if (curve.empty() || glm::length(q - curve.back()) > epsilon) curve.push_back(q);
+        }
+        points = std::move(curve);
     }
 
     SharedVertexMesh g;

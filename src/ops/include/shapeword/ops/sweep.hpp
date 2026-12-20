@@ -16,8 +16,10 @@ std::vector<glm::vec2> circle_profile(float radius, int sides);
 // frames. With `smooth` the path is a curve through the points (Catmull-Rom); without, it is a
 // polyline with mitred corners. A `closed_path` loops back to its first point (a ring); otherwise
 // both ends are capped. The profile is drawn in the plane across the path: x points sideways,
-// y "up" (as near world +Z as the path allows). Throws std::invalid_argument for bad input.
+// y "up" (as near world +Z as the path allows). `scales` (empty, or one per path point, each > 0)
+// sizes the profile at each point, eased smoothly between them: a horn, a branch, a tapered handle.
+// Throws std::invalid_argument for bad input.
 Mesh make_sweep(const std::vector<glm::vec3>& path, const std::vector<glm::vec2>& profile, bool smooth = true,
-                bool closed_path = false);
+                bool closed_path = false, const std::vector<float>& scales = {});
 
 }  // namespace shapeword::ops

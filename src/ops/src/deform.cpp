@@ -156,13 +156,46 @@ Mesh refine_along(const Mesh& mesh, int axis, float max_extent, std::size_t max_
 }
 
 void recompute_normals(Mesh& mesh) {
-    std::vector<glm::vec3> sums(mesh.positions.size(), glm::vec3(0.0f));
+    // Each face's normal weighted by its angle at the corner, so long thin faces (at a sphere's
+    // poles, along a bend) do not pull the normal their way.
+    std::vector<glm::vec3> own(mesh.positions.size(), glm::vec3(0.0f));
     for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
-        const std::uint32_t a = mesh.indices[t], b = mesh.indices[t + 1], c = mesh.indices[t + 2];
-        const glm::vec3 n = glm::cross(mesh.positions[b] - mesh.positions[a], mesh.positions[c] - mesh.positions[a]);  // length: twice the area
-        sums[a] += n;
-        sums[b] += n;
-        sums[c] += n;
+        const std::uint32_t v[3] = {mesh.indices[t], mesh.indices[t + 1], mesh.indices[t + 2]};
+        const glm::vec3 n = glm::cross(mesh.positions[v[1]] - mesh.positions[v[0]], mesh.positions[v[2]] - mesh.positions[v[0]]);
+        const float length = glm::length(n);
+        if (!(length > 1e-20f)) continue;
+        for (int k = 0; k < 3; ++k) {
+            const glm::vec3 e1 = mesh.positions[v[(k + 1) % 3]] - mesh.positions[v[k]];
+            const glm::vec3 e2 = mesh.positions[v[(k + 2) % 3]] - mesh.positions[v[k]];
+            const float l1 = glm::length(e1), l2 = glm::length(e2);
+            if (!(l1 > 0.0f && l2 > 0.0f)) continue;
+            own[v[k]] += n / length * std::acos(std::clamp(glm::dot(e1, e2) / (l1 * l2), -1.0f, 1.0f));
+        }
+    }
+    // Copies of a vertex at one place that were split only for a texture seam (their normals
+    // agreed) add up their faces, so no shading line appears along the seam; copies split for a
+    // sharp edge stay apart.
+    std::uint32_t group_count = 0;
+    const std::vector<std::uint32_t> group = same_place_groups(mesh, group_count);
+    std::vector<std::vector<std::uint32_t>> members(group_count);
+    for (std::size_t i = 0; i < group.size(); ++i) members[group[i]].push_back(static_cast<std::uint32_t>(i));
+    const bool had_normals = mesh.normals.size() == mesh.positions.size();
+    const auto agree = [&](std::uint32_t a, std::uint32_t b) {
+        if (!had_normals) return true;
+        const glm::vec3 &na = mesh.normals[a], &nb = mesh.normals[b];
+        if (glm::dot(na, na) < 0.25f || glm::dot(nb, nb) < 0.25f) return true;
+        return glm::dot(glm::normalize(na), glm::normalize(nb)) > 0.999f;
+    };
+    std::vector<glm::vec3> sums = own;
+    for (const std::vector<std::uint32_t>& copies : members) {
+        if (copies.size() < 2) continue;
+        for (const std::uint32_t i : copies) {
+            glm::vec3 sum(0.0f);
+            for (const std::uint32_t j : copies) {
+                if (j == i || agree(i, j)) sum += own[j];
+            }
+            sums[i] = sum;
+        }
     }
     mesh.normals.resize(mesh.positions.size());
     for (std::size_t i = 0; i < sums.size(); ++i) {

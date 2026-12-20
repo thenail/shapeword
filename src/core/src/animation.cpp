@@ -5,6 +5,8 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/trigonometric.hpp>
@@ -46,13 +48,103 @@ float auto_clamped_slope(const std::vector<Keyframe>& keys, std::size_t i, int a
     } else {
         return 0.0f;
     }
-    const float here = keys[i].value[axis];
+    const float here = keys[i].value[axis], here_time = keys[i].time;
     if ((here - before) * (after - here) <= 0.0f) return 0.0f;  // a peak, a valley or a hold
-    const float span = after_time - before_time;
-    return span > 0.0f ? (after - before) / span : 0.0f;
+    if (!(here_time > before_time && after_time > here_time)) return 0.0f;
+    // The mean of the slopes on either side, as Blender's automatic handles, limited to three times
+    // the gentler one (Fritsch-Carlson) so the curve overshoots neither neighbor. One slope for
+    // both sides: the motion keeps its speed through the key.
+    const float slope_before = (here - before) / (here_time - before_time), slope_after = (after - here) / (after_time - here_time);
+    const float slope = 0.5f * (slope_before + slope_after);
+    const float most = 3.0f * std::min(std::abs(slope_before), std::abs(slope_after));
+    return std::clamp(slope, -most, most);
 }
 
 glm::vec3 sample_keys(const std::vector<Keyframe>& keys, float time, const glm::vec3& rest, const Cycle* cycle);
+
+// The slopes at keys i and i + 1 for the smooth segment between them, as Blender's default
+// "continuous acceleration" smoothing: along a stretch of smooth keys the slopes are solved
+// together so the acceleration does not jump at any key. Keys whose slope is set by themselves
+// bound the stretch: the ends (flat), peaks, valleys and holds (flat), and keys next to a segment
+// that is not smooth (the mean slope). A slope that would overshoot a neighbor is held at three
+// times that segment's slope and the rest solved again, as Blender's automatic clamped handles.
+std::pair<float, float> smooth_slopes(const std::vector<Keyframe>& keys, std::size_t i, int axis, const Cycle* cycle) {
+    constexpr std::size_t kReach = 256;  // keys solved together at most on each side
+    const std::size_t n = keys.size();
+    const auto value = [&](std::size_t k) { return keys[k].value[axis]; };
+    const auto secant = [&](std::size_t k) { return (value(k + 1) - value(k)) / (keys[k + 1].time - keys[k].time); };
+    // The slope a key sets by itself, if it does.
+    const auto fixed = [&](std::size_t k) -> std::optional<float> {
+        if (k == 0 || k + 1 >= n) return auto_clamped_slope(keys, k, axis, cycle);
+        if ((value(k) - value(k - 1)) * (value(k + 1) - value(k)) <= 0.0f) return 0.0f;
+        if (keys[k - 1].interpolation != Interpolation::Smooth || keys[k].interpolation != Interpolation::Smooth) {
+            return auto_clamped_slope(keys, k, axis, cycle);
+        }
+        if (!(keys[k].time > keys[k - 1].time && keys[k + 1].time > keys[k].time)) return 0.0f;
+        return std::nullopt;
+    };
+    std::size_t first = i, last = i + 1;
+    while (!fixed(first) && i - first < kReach) --first;
+    while (!fixed(last) && last - (i + 1) < kReach) ++last;
+    const std::size_t count = last - first + 1;
+    std::vector<float> slope(count, 0.0f);
+    std::vector<char> held(count, 0);
+    for (std::size_t j = 0; j < count; ++j) {
+        if (const std::optional<float> f = (j == 0 || j + 1 == count) ? std::optional<float>(fixed(first + j).value_or(auto_clamped_slope(keys, first + j, axis, cycle))) : fixed(first + j)) {
+            slope[j] = *f;
+            held[j] = 1;
+        }
+    }
+    // For a free key k between segments of lengths h0, h1 and slopes d0, d1:
+    //   m[k-1] / h0 + 2 m[k] (1/h0 + 1/h1) + m[k+1] / h1 = 3 (d0 / h0 + d1 / h1).
+    std::vector<double> lower(count), diagonal(count), upper(count), right(count);
+    for (std::size_t round = 0; round <= count; ++round) {
+        for (std::size_t j = 0; j < count; ++j) {
+            if (held[j]) {
+                lower[j] = upper[j] = 0.0;
+                diagonal[j] = 1.0;
+                right[j] = slope[j];
+                continue;
+            }
+            const std::size_t k = first + j;
+            const double h0 = keys[k].time - keys[k - 1].time, h1 = keys[k + 1].time - keys[k].time;
+            lower[j] = 1.0 / h0;
+            upper[j] = 1.0 / h1;
+            diagonal[j] = 2.0 * (1.0 / h0 + 1.0 / h1);
+            right[j] = 3.0 * (secant(k - 1) / h0 + secant(k) / h1);
+        }
+        // Thomas' algorithm (the system is diagonally dominant).
+        for (std::size_t j = 1; j < count; ++j) {
+            const double w = lower[j] / diagonal[j - 1];
+            diagonal[j] -= w * upper[j - 1];
+            right[j] -= w * right[j - 1];
+        }
+        std::vector<double> m(count);
+        m[count - 1] = right[count - 1] / diagonal[count - 1];
+        for (std::size_t j = count - 1; j-- > 0;) m[j] = (right[j] - upper[j] * m[j + 1]) / diagonal[j];
+        bool clamped = false;
+        for (std::size_t j = 0; j < count; ++j) {
+            if (held[j]) continue;
+            const std::size_t k = first + j;
+            const float d0 = secant(k - 1), d1 = secant(k);
+            const float most = 3.0f * std::min(std::abs(d0), std::abs(d1));
+            float s = static_cast<float>(m[j]);
+            if (s * d0 < 0.0f) {
+                s = 0.0f;
+            } else if (std::abs(s) > most) {
+                s = std::copysign(most, d0);
+            } else {
+                slope[j] = s;
+                continue;
+            }
+            slope[j] = s;
+            held[j] = 1;
+            clamped = true;
+        }
+        if (!clamped) break;
+    }
+    return {slope[i - first], slope[i + 1 - first]};
+}
 
 // The cycle of a channel in a play that repeats, if its ends meet: keys from the start to the end
 // of the clip whose last value is the first plus the travel (whole turns for rotations; the same
@@ -208,7 +300,8 @@ glm::vec3 sample_keys(const std::vector<Keyframe>& keys, float time, const glm::
             if (secant == 0.0f || slope * secant <= 0.0f) return 0.0f;
             return secant > 0.0f ? std::min(slope, 3.0f * secant) : std::max(slope, 3.0f * secant);
         };
-        const float m0 = limit(auto_clamped_slope(keys, i, axis, cycle)), m1 = limit(auto_clamped_slope(keys, i + 1, axis, cycle));
+        const auto [s0, s1] = smooth_slopes(keys, i, axis, cycle);
+        const float m0 = limit(s0), m1 = limit(s1);
         result[axis] = h00 * a.value[axis] + h10 * span * m0 + h01 * b.value[axis] + h11 * span * m1;
     }
     return result;

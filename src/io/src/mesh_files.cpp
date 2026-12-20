@@ -16,6 +16,7 @@
 
 #include "shapeword/io/image.hpp"
 #include "shapeword/io/png.hpp"
+#include "polygons.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 
 namespace shapeword::io {
@@ -597,7 +598,14 @@ ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoad
         std::string material;
         std::vector<std::uint32_t> indices;
         std::vector<std::array<std::int64_t, 3>> corners;
-        std::map<std::array<std::int64_t, 3>, std::uint32_t> lookup;
+        struct KeyHash {
+            std::size_t operator()(const std::array<std::int64_t, 3>& k) const {
+                return static_cast<std::size_t>((static_cast<std::uint64_t>(k[0]) * 0x9E3779B97F4A7C15ull) ^
+                                                (static_cast<std::uint64_t>(k[1]) * 0xC2B2AE3D27D4EB4Full) ^
+                                                (static_cast<std::uint64_t>(k[2]) * 0x165667B19E3779F9ull));
+            }
+        };
+        std::unordered_map<std::array<std::int64_t, 3>, std::uint32_t, KeyHash> lookup;
     };
     Building current;
     current.name = "Imported";
@@ -705,6 +713,8 @@ ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoad
     std::string_view line;
     bool any_o = false;
     std::vector<std::uint32_t> polygon;
+    std::vector<glm::dvec3> polygon_points;
+    std::vector<std::array<std::size_t, 3>> polygon_triangles;
     while (lines.next(line)) {
         std::string_view rest = line;
         const std::string_view w = word(rest);
@@ -720,6 +730,10 @@ ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoad
             if (vn.size() >= max_vertices) bad("the OBJ file has more than " + std::to_string(max_vertices) + " normals");
             vn.push_back(floats3(rest, "normal", lines.number));
         } else if (w == "f") {
+            if (current.lookup.empty()) {  // most corners are a vertex's own: room for them up front
+                current.lookup.reserve(v.size() + v.size() / 4);
+                current.corners.reserve(v.size());
+            }
             polygon.clear();
             for (std::string_view corner = word(rest); !corner.empty(); corner = word(rest)) {
                 std::array<std::int64_t, 3> key{-1, -1, -1};
@@ -748,8 +762,15 @@ ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoad
                 warn("faces with fewer than three corners (points and lines) were skipped");
                 continue;
             }
-            for (std::size_t k = 1; k + 1 < polygon.size(); ++k) {  // a fan: fine for the convex polygons OBJ files hold
-                current.indices.insert(current.indices.end(), {polygon[0], polygon[k], polygon[k + 1]});
+            if (polygon.size() == 3) {
+                current.indices.insert(current.indices.end(), {polygon[0], polygon[1], polygon[2]});
+            } else {
+                // A fan for a convex polygon, ear clipping for one that is not (an L, a letter).
+                polygon_points.clear();
+                for (const std::uint32_t c : polygon) polygon_points.emplace_back(v[static_cast<std::size_t>(current.corners[c][0])]);
+                polygon_triangles.clear();
+                detail::triangulate_polygon(polygon_points, polygon_triangles);
+                for (const auto& t : polygon_triangles) current.indices.insert(current.indices.end(), {polygon[t[0]], polygon[t[1]], polygon[t[2]]});
             }
             if (current.indices.size() / 3 > 4 * max_vertices) bad("the OBJ file has too many faces");
         } else if (w == "o" || (w == "g" && !any_o)) {

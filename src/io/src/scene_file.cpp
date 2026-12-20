@@ -496,6 +496,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             json reach = {{"target", it->second}, {"chain", ik.chain}, {"influence", ik.influence}};
             if (auto pole = object_index.find(ik.pole); ik.pole != 0 && pole != object_index.end()) reach["pole"] = pole->second;
             if (ik.bend_set) reach["bend"] = vec3_json(ik.bend);
+            if (ik.keep_rotation) reach["keep_rotation"] = true;
             object["animation"]["ik"] = std::move(reach);
         }
         if (auto it = object_index.find(o.animation.track); o.animation.track != 0 && it != object_index.end()) {
@@ -982,6 +983,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             if (chain != std::floor(chain)) bad("an ik chain must be a whole number of bones");
             o.animation.ik.chain = static_cast<int>(chain);
             o.animation.ik.influence = number_field(r, "influence", 0.0f, 1.0f);
+            if (r.contains("keep_rotation")) o.animation.ik.keep_rotation = bool_field(r, "keep_rotation");  // added later: optional
             if (r.contains("bend")) {
                 const json& b = r.at("bend");
                 if (!b.is_array() || b.size() != 3) bad("an ik bend must be [x, y, z]");

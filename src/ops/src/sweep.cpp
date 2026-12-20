@@ -41,7 +41,12 @@ std::vector<glm::vec2> circle_profile(float radius, int sides) {
     return out;
 }
 
-Mesh make_sweep(const std::vector<glm::vec3>& input, const std::vector<glm::vec2>& profile, bool smooth, bool closed_path) {
+Mesh make_sweep(const std::vector<glm::vec3>& input, const std::vector<glm::vec2>& profile, bool smooth, bool closed_path,
+                const std::vector<float>& input_scales) {
+    if (!input_scales.empty() && input_scales.size() != input.size()) throw std::invalid_argument("give one size for each path point");
+    for (const float s : input_scales) {
+        if (!(s > 0.0f) || !std::isfinite(s)) throw std::invalid_argument("each size along the path must be greater than 0");
+    }
     if (profile.size() < 3) throw std::invalid_argument("the profile needs at least 3 points");
     if (profile.size() > 1024 || input.size() > 4096) throw std::invalid_argument("too many points");
     for (const glm::vec3& p : input) {
@@ -49,16 +54,46 @@ Mesh make_sweep(const std::vector<glm::vec3>& input, const std::vector<glm::vec2
     }
     // Drop repeated points (and a repeated first point at the end of a closed path).
     std::vector<glm::vec3> points;
-    for (const glm::vec3& p : input) {
-        if (points.empty() || glm::length(p - points.back()) > 1e-6f) points.push_back(p);
+    std::vector<float> point_scales;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        if (points.empty() || glm::length(input[i] - points.back()) > 1e-6f) {
+            points.push_back(input[i]);
+            point_scales.push_back(input_scales.empty() ? 1.0f : input_scales[i]);
+        }
     }
-    if (closed_path && points.size() > 1 && glm::length(points.front() - points.back()) <= 1e-6f) points.pop_back();
+    if (closed_path && points.size() > 1 && glm::length(points.front() - points.back()) <= 1e-6f) {
+        points.pop_back();
+        point_scales.pop_back();
+    }
     if (points.size() < (closed_path ? 3u : 2u)) {
         throw std::invalid_argument(closed_path ? "a closed path needs at least 3 distinct points" : "the path needs at least 2 distinct points");
     }
 
-    const std::vector<glm::vec3> path = smooth && points.size() > 2 ? smooth_path(points, closed_path, kStepsPerSegment) : points;
+    const bool curved = smooth && points.size() > 2;
+    const std::vector<glm::vec3> path = curved ? smooth_path(points, closed_path, kStepsPerSegment) : points;
     const std::size_t n = path.size();
+    // The size at each ring: on a curve, eased between the points' sizes (Catmull-Rom on the sizes,
+    // never below the smaller neighbor's half).
+    std::vector<float> scale(n, 1.0f);
+    if (!input_scales.empty()) {
+        const std::size_t count = point_scales.size();
+        const auto at = [&](long i) {
+            if (closed_path) return point_scales[static_cast<std::size_t>((i % static_cast<long>(count) + static_cast<long>(count)) % static_cast<long>(count))];
+            return point_scales[static_cast<std::size_t>(std::clamp(i, 0L, static_cast<long>(count) - 1))];
+        };
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!curved) {
+                scale[i] = point_scales[i];
+                continue;
+            }
+            const long s = static_cast<long>(i) / kStepsPerSegment;
+            const float u = static_cast<float>(static_cast<long>(i) % kStepsPerSegment) / kStepsPerSegment;
+            const float p0 = at(s - 1), p1 = at(s), p2 = at(s + 1), p3 = at(s + 2);
+            const float u2 = u * u, u3 = u2 * u;
+            const float v = 0.5f * (2.0f * p1 + (p2 - p0) * u + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * u2 + (3.0f * p1 - p0 - 3.0f * p2 + p3) * u3);
+            scale[i] = std::max(v, 0.5f * std::min(p1, p2));
+        }
+    }
 
     // Tangents: segment directions, averaged at interior points.
     std::vector<glm::vec3> segment(closed_path ? n : n - 1);
@@ -107,7 +142,7 @@ Mesh make_sweep(const std::vector<glm::vec3>& input, const std::vector<glm::vec2
     for (std::size_t i = 0; i < n; ++i) {
         const glm::vec3 side = glm::cross(up[i], tangent[i]);
         for (const glm::vec2& q : profile) {
-            glm::vec3 offset = side * q.x + up[i] * q.y;
+            glm::vec3 offset = (side * q.x + up[i] * q.y) * scale[i];
             const float along_bend = glm::dot(offset, bend[i]);
             offset += bend[i] * along_bend * (miter[i] - 1.0f);
             m.positions.push_back(path[i] + offset);

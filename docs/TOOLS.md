@@ -272,7 +272,7 @@ Delete every object to start over. Can be undone.
 
 ## create_extrusion
 
-Create a solid by extruding a flat outline straight up along Z, like a cookie cutter: use it for custom profiles such as L-shaped walls, letters, gears, brackets or floor plans. The outline is a list of [x, y] points in meters forming a simple polygon (it must not cross itself; either winding works; do not repeat the first point at the end). The solid is centered on z = 0 in its own space, so set the z location to half the height to rest it on the ground. Sharp corners stay crisp.
+Create a solid by extruding a flat outline straight up along Z, like a cookie cutter: use it for custom profiles such as L-shaped walls, letters, gears, brackets or floor plans. The outline is a list of [x, y] points in meters forming a simple polygon (it must not cross itself; either winding works; do not repeat the first point at the end). The solid is centered on z = 0 in its own space, so set the z location to half the height to rest it on the ground. Sharp corners stay crisp. 'holes' cuts outlines through it: a washer, a picture frame, a gear's bore, a wall with window openings.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -286,6 +286,7 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
 | `height` | number | yes | Extrusion height along Z in meters. |
+| `holes` | number[2][][] |  | Outlines cut all the way through, each a list of [x, y] points inside the outline. |
 | `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
 | `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
 | `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
@@ -320,7 +321,7 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 
 ## create_lathe
 
-Create a round solid by spinning a profile 360 degrees around the Z axis, like a potter's wheel: use it for vases, bottles, bowls, cups, lamp shades, chess pieces, columns and wheels. The profile is a list of [radius, z] points in meters, ordered from bottom to top. Start and end on the axis (radius 0) for a closed solid; to give a cup a wall thickness, go up the outside and back down the inside. The Z values are used as given (not centered).
+Create a round solid by spinning a profile 360 degrees around the Z axis, like a potter's wheel: use it for vases, bottles, bowls, cups, lamp shades, chess pieces, columns and wheels. The profile is a list of [radius, z] points in meters, ordered from bottom to top. Start and end on the axis (radius 0) for a closed solid; to give a cup a wall thickness, go up the outside and back down the inside. The Z values are used as given (not centered). smooth: true makes the profile a curve through its points (a vase's belly and neck from a few points) instead of straight runs.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -357,6 +358,7 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
 | `segments` | integer |  | Divisions around Z. Default 48. |
+| `smooth` | boolean |  | A curve through the profile points instead of straight runs between them. Default false. |
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
@@ -368,7 +370,7 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 
 ## create_tube
 
-Create a tube that follows a path through 3D points: pipes, cables, wires, mug and drawer handles, chair frames, railings, bent rods, rings (closed: true). The path is a smooth curve through the points unless smooth is false, which gives straight runs with mitred corners. Leave location out and the points are world positions; give one and the path is moved by it. The tube's origin (its reported location, and the point it turns and scales around) is the middle of the tube. Give 'profile' to sweep a custom cross-section (e.g. a flat bar) instead of a round one. Keep the bend radius larger than the tube radius or the surface folds into itself.
+Create a tube that follows a path through 3D points: pipes, cables, wires, mug and drawer handles, chair frames, railings, bent rods, rings (closed: true). The path is a smooth curve through the points unless smooth is false, which gives straight runs with mitred corners. Leave location out and the points are world positions; give one and the path is moved by it. The tube's origin (its reported location, and the point it turns and scales around) is the middle of the tube. Give 'profile' to sweep a custom cross-section (e.g. a flat bar) instead of a round one. Give 'radii', one per point, for a tube that thickens or thins along its path (horns, tusks, tree branches, tapered handles, tentacles). Keep the bend radius larger than the tube radius or the surface folds into itself.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -402,6 +404,7 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `points` | number[3][] | yes | Path as [[x, y, z], ...] in meters. |
 | `profile` | number[2][] |  | Custom cross-section as [[x, y], ...] in meters around the path: x sideways, y up. |
+| `radii` | number[] |  | Instead of 'radius': a radius in meters at each point (as many as the points), eased smoothly between them. With 'profile': the profile's size at each point (1 as drawn). |
 | `radius` | number |  | Round tube radius in meters. Default 0.05. |
 | `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
@@ -1171,7 +1174,7 @@ Pose a skeleton: turn bones by XYZ Euler degrees from their rest pose (about the
 
 ## set_ik
 
-Give a bone a live reach (inverse kinematics, Blender's IK constraint): at every moment of the animation the chain of bones ending at it turns so its tail touches the target object's origin, wherever the target is then. Key or path the target (an empty-like small object, often hidden) and the limb follows: feet that stay planted while the body moves, a hand that holds a moving handle, a tail or tentacle reaching for something. 'pole' names an object the elbow or knee points toward (put one in front of each knee); without it 'bend' gives that direction, kept relative to the body so it turns with the character. 'influence' mixes it with the keyed pose. Bound meshes bend with it in the viewer, renders and exports (baked into the glTF's keys). remove: true takes it away.
+Give a bone a live reach (inverse kinematics, Blender's IK constraint): at every moment of the animation the chain of bones ending at it turns so its tail touches the target object's origin, wherever the target is then. Key or path the target (an empty-like small object, often hidden) and the limb follows: feet that stay planted while the body moves, a hand that holds a moving handle, a tail or tentacle reaching for something. 'pole' names an object the elbow or knee points toward (put one in front of each knee); without it 'bend' gives that direction, kept relative to the body so it turns with the character. keep_rotation: true keeps the bones hanging from it (the foot below a shin) turned as in the keyed pose, so a foot stays flat while the knee bends. 'influence' mixes it with the keyed pose. Bound meshes bend with it in the viewer, renders and exports (baked into the glTF's keys). remove: true takes it away.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1180,6 +1183,7 @@ Give a bone a live reach (inverse kinematics, Blender's IK constraint): at every
 | `chain` | integer (1 to 10) |  | How many bones turn, from this one up: 2 for an arm or leg (default), 1 aims just this bone, more for a spine or tail. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `influence` | number (0 to 1) |  | 1 (default) reaches fully, 0 keeps the keyed pose, between mixes them. |
+| `keep_rotation` | boolean |  | true: the bones hanging from this one (a foot below the shin, a hand below the forearm) keep the way they face in the world in the keyed pose, instead of tilting as the chain bends. Default false. |
 | `pole` | string |  | An object the middle joints point toward (knee or elbow direction); it may move too. |
 | `remove` | boolean |  | Take the reach away; the bones go back to their own pose and keys. |
 | `target` | string |  | The object whose origin it reaches for. |

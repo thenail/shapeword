@@ -1787,8 +1787,9 @@ void Renderer::set_lights(const Scene& scene) {
         directions[count] = glm::length(axis) > 0.0f ? glm::normalize(axis) : glm::vec3(0, 0, -1);
         if (l.type == LightType::Spot) {
             const float outer = glm::radians(std::clamp(l.spot_size, 1.0f, 180.0f) * 0.5f);
-            const float inner = outer * (1.0f - std::clamp(l.spot_blend, 0.0f, 1.0f));
-            cones[count] = glm::vec2(std::cos(outer), std::max(std::cos(inner), std::cos(outer) + 1e-4f));
+            // The edge softens over blend of the cosines inside the cone, as in Blender.
+            const float cos_outer = std::cos(outer);
+            cones[count] = glm::vec2(cos_outer, std::max(cos_outer + (1.0f - cos_outer) * std::clamp(l.spot_blend, 0.0f, 1.0f), cos_outer + 1e-4f));
         } else if (l.type == LightType::Area) {
             cones[count] = glm::vec2(-3.0f, -3.0f);  // the shader's mark for an area light
         } else {

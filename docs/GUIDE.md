@@ -67,15 +67,15 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 |---|---|
 | `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names, collection or parent, or `summary` counts |
 | `create_primitive` | Adds a box (with optional rounded edges), cube, plane, uv_sphere, cylinder, cone or torus |
-| `create_extrusion` | Extrudes a flat `[x, y]` outline along Z (L-shapes, brackets, floor plans) |
-| `create_lathe` | Spins a `[radius, z]` profile around Z (vases, bottles, cups, columns) |
+| `create_extrusion` | Extrudes a flat `[x, y]` outline along Z, with optional `holes` through it (L-shapes, brackets, floor plans, washers, frames) |
+| `create_lathe` | Spins a `[radius, z]` profile around Z, cornered or `smooth` through its points (vases, bottles, cups, columns) |
 | `create_text` | Extruded 3D text in an installed font, with alignment, line and letter spacing |
 | `list_fonts` | Lists installed font families and their styles |
 | `create_tree` / `create_rock` | A finished tree (round, pine, low_poly) or bush with its crown as a child, or a rock with a flat base; the seed picks the shape |
 | `create_furniture` | A table, chair, stool, bench, bookcase, sofa, armchair, crate, table lamp or floor lamp (lamps with a glowing shade and a light), at default or given dimensions, optionally in a material preset (walnut, leather, brass, ...) |
 | `create_backdrop` | A seamless photo-studio sweep: a floor curving up into a wall, no horizon line |
 | `grow_hair` | Grass, fur or hair strands grown out of an object as its child: length, density, thickness, droop, curl, clump, slope limit, root-to-tip colors |
-| `create_tube` | Sweeps a circle or custom profile along a smooth or cornered 3D path, open or closed (pipes, rails, handles, rings) |
+| `create_tube` | Sweeps a circle or custom profile along a smooth or cornered 3D path, open or closed, of one `radius` or a `radii` list that changes along it (pipes, rails, handles, rings, horns, tentacles) |
 | `boolean` | Difference, union or intersect of closed solids (Manifold); the target keeps its name |
 | `array_object` | Repeats an object's shape along a world-space offset |
 | `mirror_object` | Adds the mirror image across a world plane |
@@ -104,7 +104,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `create_bones` | Makes a skeleton: bones from joint to joint, each turning with its parent, the other side mirrored if asked, rigid parts hung on bones |
 | `bind_skin` | Binds meshes to bones with automatic weights so they bend at the joints, linear or volume-preserving (dual quaternions), with optional weight smoothing; reports the vertices each bone moves and triangles too long to bend |
 | `pose_bones` | Turns bones by degrees from rest, or lets a chain reach for a point or object (an arm, a leg, a tail), as a still pose or keyed at a time |
-| `set_ik` | A live reach: a chain of bones keeps its end on a target object at every moment (planted feet, a hand on a moving handle), with a pole object or a bend for the knee or elbow |
+| `set_ik` | A live reach: a chain of bones keeps its end on a target object at every moment (planted feet, a hand on a moving handle), with a pole object or a bend for the knee or elbow; `keep_rotation` keeps a foot level |
 | `create_clip` | Makes a named clip from keyframes (a walk cycle, a wave) to play any number of times; reports how fast a walk or run moves over the ground |
 | `play_clip` | Plays a clip on the timeline: repeated or looped until a time, at a speed, blended in from what played before; `pace_path` fits a walk to the path its character follows so the feet do not slide |
 | `create_shape_key` | Gives a mesh a shape key (a smile, a bulge, a squash): from its deformers, from another mesh with the same vertices, or by pulling the surface around a point |
@@ -192,6 +192,9 @@ closes open edges with a rim. Conform lays the shape onto another object like a 
 `direction` until the shape's leading side touches the surface, and the rest keep their distance from
 it, so a path keeps its thickness and letters their depth. It splits long edges first (about 48 pieces
 across the shape) so it can bend, and it follows the surface when that moves or changes.
+After any deformer the normals are worked out again from the faces, weighted by their angle at each
+corner as Blender does, and corners split only for a texture seam share one, so the seam does not show
+in the shading.
 
 `uv_project` gives the shape texture coordinates, so an image with `image_mapping: "uv"` follows it (it
 switches the mapping when added). Put it last: bevels, booleans and subdivision rebuild the surface and
@@ -199,7 +202,9 @@ drop coordinates (subdivision and booleans keep them), but the projection after 
 bottle or a can, the image's middle facing the front), `sphere` (a globe), `plane` (one image seen along
 an axis), `box` (each face from its side, optionally tiled every `tile_size` meters) and `smart` (the
 default: the surface split into nearly flat patches, laid out without stretching and packed into one
-square, like Blender's Smart UV Project; a slanted patch is turned to fill its box when that saves space). Images always read upright and unmirrored from outside.
+square, like Blender's Smart UV Project: as there, a few directions are chosen that cover the surface
+(each new one aimed at the face the others suit worst, then at the mean of the faces it took), and each
+patch is the connected faces facing one of them, which stretches the picture a little less than Blender; a slanted patch is turned to fill its box when that saves space). Images always read upright and unmirrored from outside.
 Exported glTF files carry the coordinates.
 
 `unwrap` lays the surface out like a sewing pattern, as Blender's Unwrap does: in as few, large pieces
@@ -247,7 +252,8 @@ hose. `create_bones` makes bones from a head point to a tail point (from one joi
 joined to a parent bone so it turns with it; `mirror` makes the right side from the left, swapping
 `Left`/`Right`, `.L`/`.R` or `_L`/`_R` in the names. Bones are objects, so they can be parented,
 keyed, sent along paths and saved like anything else; the viewer draws them as Blender does, and they
-do not show in renders.
+do not show in renders. `get_scene` gives each bone's `head` and `tail` where they are at the scene's
+time, posed by keys and reaches, with `rest_head` and `rest_tail` when that differs from the rest pose.
 
 `bind_skin` binds meshes to the bones with automatic weights, as Blender's *with automatic weights*
 does: each part of the surface follows the bones nearest to it that it can reach without leaving the
@@ -280,7 +286,9 @@ ball. The knee or elbow points toward a `pole` object (one in front of each knee
 the body), or along `bend`, given as a world direction now and kept relative to the body, so it turns
 when the character turns. `influence` mixes the reach with the keyed pose (0 keyed, 1 reaching), and
 rotation keys on the chain still decide which way it bends when there is neither pole nor bend. A
-target the chain cannot reach is pointed at as far as the bones go. Reaches go after tracking, so a
+target the chain cannot reach is pointed at as far as the bones go. `keep_rotation` keeps the bones
+below the chain (a foot below the shin) turned in the world as they were before the reach, so a foot
+stays flat on the ground as the hips go down, like Blender's IK with *rotation* on a foot target. Reaches go after tracking, so a
 hand can reach for a tracked lamp and a camera can track the hand. Viewer, renders and scene files
 show and keep them; glTF export bakes the turned bones into keys 30 times a second, so other programs
 play the same motion.
@@ -478,7 +486,13 @@ Blender reads).
 
   `import_gltf` also loads files that require the extensions it reads (texture transforms, emissive
   strength, transmission, IOR) and quantized meshes (`KHR_mesh_quantization`, as optimizers write);
-  it refuses only files that require something else, such as Draco compression.
+  it refuses only files that require something else, saying which; for mesh compression (Draco,
+  meshopt) it says to save the file without it. Unlit materials (`KHR_materials_unlit`) come in as
+  glowing surfaces of their color, the older specular-glossiness materials
+  (`KHR_materials_pbrSpecularGlossiness`) are turned into metallic and roughness by Khronos' formula,
+  pixel by pixel when they have pictures, and meshes placed many times (`EXT_mesh_gpu_instancing`,
+  up to 20,000 copies) become one object per copy. Clearcoat, sheen, iridescence and the other extra
+  layers are left out with a warning that names them.
   `import_gltf` reads all five maps with their texture transforms (`KHR_texture_transform`) and
   their samplers' repeat, clamp or mirror wrapping, and `export_gltf` writes them back, packing
   separate roughness and metallic pictures into one. Scene files keep them. A map on a second set of
@@ -499,7 +513,8 @@ Blender reads).
   glTF's `alphaMode`, `alphaCutoff` and base color alpha come in with `import_gltf` and go out with
   `export_gltf`; scene files keep them. The viewer keeps thin cut-out details such as twigs, wire
   and lettering from fading out at a distance.
-- **Lights** follow Blender: power in watts, spot cone size and blend, pointing along their -Z axis.
+- **Lights** follow Blender: power in watts, spot cone size and blend (the soft edge spans the same
+  angles as in Cycles), pointing along their -Z axis.
   In the viewer the sun (`set_environment`) casts shadows over the whole scene and, close to what
   the view is on, a second sharper set; up to 8 lamps are drawn and the 4 brightest cast shadows of
   their own; all are exported. The viewer also darkens corners and contacts a little (ambient
@@ -525,7 +540,9 @@ Blender reads).
   packs all but two import (those two hold only an animation, and say so), in 16 ms each at the
   median.
 - **Animation** keys an object's location, rotation and scale at times in seconds. Smooth keys ease in
-  and out without overshoot (like Blender's auto-clamped curves); `ease_in` speeds up into the next key
+  and out without overshoot and follow the same curves as Blender's default (auto-clamped handles with
+  continuous acceleration: the speeds at a run of keys are solved together so the motion's acceleration
+  does not jump at a key); `ease_in` speeds up into the next key
   (a fall), `ease_out` slows into it (a throw), `ease_in_out` stops at both keys even in the middle
   of a motion. Three more follow Blender's easing modes: `back` overshoots the next key by a tenth and
   settles (a pop, a snap into place), `bounce` lands on it and bounces three times, ever lower (a
@@ -583,7 +600,8 @@ Blender reads them, and image textures next to it: the color picture (`map_Kd`),
 `import_mesh` reads OBJ files with their objects, groups, materials, UVs and textures (only from the
 OBJ's own folder), the same maps and `map_Bump` when it holds normals (a height bump map is
 reported and left out), and ASCII or binary STL files, taken as millimeters unless `scale` says otherwise.
-Imported shapes get their origin at their middle, and the file's normals or, without them, smooth or crisp
+Faces with more than three corners are cut into triangles by ear clipping, so concave ones (an L, a
+star) keep their shape; a 550k-triangle OBJ loads in about 3 s. Imported shapes get their origin at their middle, and the file's normals or, without them, smooth or crisp
 normals by the angles between faces.
 
 ## Final rendering
@@ -607,7 +625,8 @@ The first bounces of every sample use a scrambled Sobol sequence (Burley's shuff
 scrambling) instead of plain random numbers, so samples spread evenly over the lamps, the sky and
 each surface's reflection and the noise falls faster for the same samples. Rough metals keep the
 light that plain GGX loses between microfacets (Turquin's energy compensation), so a brushed metal
-is as bright as a polished one, as it is in Cycles. `bounces` (default 6, up to 32) is how often
+is as bright as a polished one, as it is in Cycles, and frosted glass the same way: a white glass
+ball in even light is as bright as the light around it, at every roughness. `bounces` (default 6, up to 32) is how often
 light may bounce; `clamp` (default 10, 0 for none) caps the light a single indirect sample can add,
 which removes fireflies at the cost of a little light, like Cycles' indirect light clamp. After a
 diffuse bounce, mirror-like surfaces are treated as a little rough (path regularization), which turns
@@ -682,7 +701,9 @@ import reads them back.
   with the viewer's renderer in a fraction of a second, from a view that holds still over the whole
   move; `path` saves them as an `.mp4` or `.gif`. Check the timing this way before a final render.
 - **Area lights** (`create_light` `type: "area"`, `size`, `size_y`) are glowing rectangles shining from
-  their -Z side, like Blender's: soft light and soft shadows, highlights shaped like the panel. glTF has
+  their -Z side, like Blender's: soft light and soft shadows, highlights shaped like the panel. Points
+  on the panel are chosen by how large they look from the lit point (Cycles does the same), so a panel
+  close to a wall lights it with little grain and the `clamp` takes almost nothing from it. glTF has
   no area lights, so export writes a half-space spot light with the panel's size in the node's `extras`.
 - **Fog** (`set_environment` `fog` density per meter, `fog_color`) fills the box around the scene and
   its lights: far things fade, and lamps light the air around them, so beams and glows show. Lamp light
@@ -964,6 +985,14 @@ machine than the rest of the table. Things Blender has no single step for: scatt
 scene about 3 ms per command. In the volumes scene Shapeword's picture is also less grainy at the same
 samples: for the same noise it is 4.4 times faster than Cycles at 64 samples and 9.9 times at 256, and
 the two engines' 512-sample references differ by 2.2/255 on average.
+
+A second comparison of every feature against Blender's own code and output (1.31) brought these in
+line: frosted glass in even light now stays within 1-8% of the light around it (it gained up to 99%),
+a panel lamp 5 cm from a wall renders with about a quarter of the noise at 16 samples (Cycles: a fifth),
+smooth keys match Blender's curves to 0.5 mm, bent and displaced shapes show no shading seam (they
+showed 11-33 degree steps), and the smart UV projection stretches the picture 2-5% less than
+Blender's on a ball, a torus, a rock and a bent cylinder. OBJ import is about twice as fast (550k
+triangles in 2.7-3.4 s; Blender 3.1 s).
 
 ## Source layout
 

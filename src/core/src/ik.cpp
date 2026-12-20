@@ -204,6 +204,12 @@ void solve_live_ik(Scene& scene) {
         }
         std::vector<glm::vec3> before;
         for (const Object* b : chain) before.push_back(b->transform.rotation);
+        std::vector<std::pair<Object*, glm::mat3>> kept;  // with keep_rotation: the tip's child bones' world turn
+        if (ik.keep_rotation) {
+            for (const Object& o : scene.objects()) {
+                if (o.type == ObjectType::Bone && o.parent == tip->id) kept.emplace_back(scene.find(o.id), turn_of(scene.world_matrix(o)));
+            }
+        }
         reach_with_chain(scene, *tip, static_cast<int>(chain.size()), glm::vec3(scene.world_matrix(*target)[3]), bend);
         if (ik.influence < 1.0f) {
             // Part way from the keyed pose to the reach, each joint turning the short way.
@@ -212,6 +218,12 @@ void solve_live_ik(Scene& scene) {
                 const glm::quat q = glm::slerp(a, glm::dot(a, b) < 0.0f ? -b : b, ik.influence);
                 chain[k]->transform.rotation = transform_from_matrix(glm::mat4(glm::mat3_cast(q))).rotation;
             }
+        }
+        for (const auto& [child, world] : kept) {
+            const glm::mat3 local = glm::transpose(turn_of(scene.parent_matrix(*child))) * world;
+            const glm::quat a(glm::radians(child->transform.rotation)), b = glm::quat_cast(local);
+            const glm::quat q = glm::slerp(a, glm::dot(a, b) < 0.0f ? -b : b, ik.influence);
+            child->transform.rotation = transform_from_matrix(glm::mat4(glm::mat3_cast(q))).rotation;
         }
     }
 }
