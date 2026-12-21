@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.thenail/shapeword",
+  "title": "Shapeword",
+  "description": "A 3D engine your AI drives: models, lights, animates and path-traces scenes. One exe, no Python.",
+  "repository": {
+    "url": "https://github.com/thenail/shapeword",
+    "source": "github"
+  },
+  "websiteUrl": "https://nagel.se/shapeword",
+  "version": "1.32.0",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/thenail/shapeword/releases/download/v1.32.0/shapeword-mcp-1.32.0.mcpb",
+      "fileSha256": "ae5bb4659e2208032f478102f7d3af2122f45def742d98a24b2f8acaa765008f",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
