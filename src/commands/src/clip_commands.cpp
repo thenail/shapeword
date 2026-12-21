@@ -144,7 +144,7 @@ std::optional<Gait> gait_of(const Scene& scene, const Clip& clip) {
             ClipPlay play;
             play.track = track;
             play.length = clip.length;
-            o->transform = played_transform(rest->transform, {play}, t);
+            o->transform = played_transform(rest->transform, {play}, t, rest->type == ObjectType::Bone);
         }
         std::vector<glm::vec3>& now = at[static_cast<std::size_t>(i)];
         if (skinned_mesh != nullptr) {

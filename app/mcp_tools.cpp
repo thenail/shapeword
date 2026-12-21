@@ -142,6 +142,8 @@ constexpr const char* kInstructions =
     "distribute_objects line things up and space them, and scatter_objects covers a surface with copies "
     "(forests, rocks, crowds, books); build a multi-part thing (a tree from trunk and crown, a lamp) as "
     "a parent with children (set_parent) and scatter the parent, and every copy gets all its parts. "
+    "place_along_path lines copies up along a path at even steps (fence posts, street lamps with an "
+    "'offset' beside a road, an avenue of trees, a ring of columns) instead of placing each by hand. "
     "For something that must bend to the surface under it (a path or road over hills, a rug, a label or "
     "lettering on a curved bottle) add a conform modifier with 'object' the surface. raycast tells what is at a spot and how high; measure tells whether "
     "two objects touch, overlap or float apart. On uneven ground (terrain, a displaced plane, rocks) never "

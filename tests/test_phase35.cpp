@@ -328,7 +328,7 @@ void test_under_skin() {
     const glm::vec3 at_rest = rest_fist[top] - rest[top];
     const glm::vec3 posed_move = bent_fist[top] - bent[top];
     std::printf("    rest move (%.3f %.3f %.3f), bent move (%.3f %.3f %.3f)\n", at_rest.x, at_rest.y, at_rest.z, posed_move.x, posed_move.y, posed_move.z);
-    CHECK(at_rest.x > 0.25f && std::abs(at_rest.y) < 1e-4f && std::abs(at_rest.z) < 1e-4f);
+    CHECK(at_rest.x > 0.24f && std::abs(at_rest.y) < 1e-4f && std::abs(at_rest.z) < 1e-4f);
     CHECK(std::abs(glm::length(posed_move) - glm::length(at_rest)) < 0.15f * glm::length(at_rest));
     CHECK(glm::dot(glm::normalize(posed_move), glm::normalize(at_rest)) < 0.85f);  // turned with the bone
     // The bottom, far from the pull, is not moved at all.

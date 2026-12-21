@@ -118,7 +118,7 @@ void register_animation_commands(CommandProcessor& processor) {
             const ObjectId id = object.id;
 
             // Read values with the same rules as set_transform, starting from the pose at `time`.
-            Transform pose = animated_transform(object.transform, object.animation, time);
+            Transform pose = animated_transform(object.transform, object.animation, time, object.type == ObjectType::Bone);
             if (!apply_transform_args(pose, args) && !args.contains("look_at")) {
                 throw std::invalid_argument("give at least one of 'location', 'rotation', 'scale' or 'look_at'");
             }

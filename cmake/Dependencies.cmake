@@ -57,6 +57,19 @@ if(SHAPEWORD_BUILD_VIEWER)
     FetchContent_MakeAvailable(glfw)
 endif()
 
+# meshoptimizer (MIT): only its decoders, for glTF files compressed with EXT/KHR_meshopt_compression.
+FetchContent_Declare(meshoptimizer
+    GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
+    GIT_TAG v1.3
+    GIT_SHALLOW TRUE
+    SYSTEM)
+set(MESHOPT_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(MESHOPT_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(meshoptimizer)
+if(MSVC)
+    target_compile_options(meshoptimizer PRIVATE /W0)
+endif()
+
 # MikkTSpace: the tangent frames normal maps are baked against (zlib), as glTF and Blender use them.
 FetchContent_Declare(mikktspace
     GIT_REPOSITORY https://github.com/mmikk/MikkTSpace.git

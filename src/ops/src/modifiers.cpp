@@ -138,7 +138,11 @@ private:
                     write(key, m.center);
                     break;
                 case ModifierType::Bevel:
-                    key << m.width << ';' << m.segments << ';' << m.angle << ';' << m.profile;
+                    key << m.width << ';' << m.segments << ';' << m.angle << ';' << m.profile << ';' << m.bevel_along << ';' << m.bevel_within;
+                    if (m.bevel_within) {
+                        write(key, m.within_low);
+                        write(key, m.within_high);
+                    }
                     break;
                 case ModifierType::Subdivision:
                     key << m.levels << ';' << m.simple << ';' << m.crease << ';' << m.crease_angle;
@@ -302,7 +306,12 @@ private:
                         break;
                     }
                     case ModifierType::Bevel: {
-                        BevelResult result = bevel(sized, m.width, m.segments, m.angle, m.profile);
+                        BevelEdges edges;
+                        edges.along = m.bevel_along;
+                        edges.boxed = m.bevel_within;
+                        edges.low = m.within_low;
+                        edges.high = m.within_high;
+                        BevelResult result = bevel(sized, m.width, m.segments, m.angle, m.profile, edges);
                         sized = std::move(result.mesh);
                         m.used_width = result.used_width;
                         break;

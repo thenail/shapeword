@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include <glm/common.hpp>
+#include <glm/geometric.hpp>
 #include <glm/gtc/constants.hpp>
 
 namespace shapeword::ops {
@@ -264,6 +265,33 @@ glm::vec2 pattern_uv(const glm::vec3& position, const glm::vec3& normal, float p
     if (a.x >= a.y && a.x >= a.z) return glm::vec2(p.z, p.y) * s;
     if (a.y >= a.z) return glm::vec2(p.x, p.z) * s;
     return glm::vec2(p.x, p.y) * s;
+}
+
+int pattern_projections(const glm::vec3& position, const glm::vec3& normal, float pattern_scale, bool swap_xy, PatternProjection out[3]) {
+    const glm::vec3 n = swap_xy ? glm::vec3(normal.y, normal.x, normal.z) : normal;
+    const float length = glm::length(n);
+    const glm::vec3 a = length > 0.0f && std::isfinite(length) ? glm::abs(n) / length : glm::vec3(0, 0, 1);
+    // Sixth powers: a side keeps 96% of the color 30 degrees away from its axis, and two share it
+    // evenly at 45 degrees.
+    glm::vec3 w = a * a * a;
+    w *= w;
+    const float total = w.x + w.y + w.z;
+    w /= total;
+    int count = 0;
+    float kept = 0.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (w[axis] < 0.01f) continue;
+        glm::vec3 side(0.0f);
+        side[axis] = 1.0f;
+        if (swap_xy) side = glm::vec3(side.y, side.x, side.z);  // back in the object's frame
+        PatternProjection& p = out[count++];
+        p.uv = pattern_uv(position, side, pattern_scale, swap_xy);
+        pattern_axes(side, swap_xy, p.along_u, p.along_v);
+        p.weight = w[axis];
+        kept += w[axis];
+    }
+    for (int k = 0; k < count; ++k) out[k].weight /= kept;
+    return count;
 }
 
 glm::vec2 image_uv(const glm::vec3& position, const glm::vec3& normal, ImageMapping mapping, float image_scale,

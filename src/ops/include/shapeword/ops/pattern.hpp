@@ -39,6 +39,21 @@ void pattern_axes(const glm::vec3& face_normal, bool swap_xy, glm::vec3& along_u
 // v follows local Y wherever the face contains it, or local X with `swap_xy`.
 glm::vec2 pattern_uv(const glm::vec3& position, const glm::vec3& face_normal, float pattern_scale, bool swap_xy = false);
 
+// One of the box projection's three sides: where it puts the point, how much of the color it gives,
+// and the directions its u and v grow in (sized frame, unit length).
+struct PatternProjection {
+    glm::vec2 uv{0.0f};
+    float weight = 0.0f;
+    glm::vec3 along_u{0.0f}, along_v{0.0f};
+};
+
+// The box projection blended where the surface turns from one side to the next, like Blender's box
+// mapping with a blend: by the smooth `normal` (sized frame), a face that points along an axis takes
+// that side alone, and a curve (a ball, a cylinder, a rounded edge) fades from one to the next
+// instead of showing a seam. Fills `out` with the sides that count (weights summing to 1) and returns
+// how many.
+int pattern_projections(const glm::vec3& position, const glm::vec3& normal, float pattern_scale, bool swap_xy, PatternProjection out[3]);
+
 // Wood grain runs along the object's longer horizontal side: true when that is X.
 // `sized_extent` is the object's size in meters along its own axes.
 bool grain_along_x(const Material& material, const glm::vec3& sized_extent);

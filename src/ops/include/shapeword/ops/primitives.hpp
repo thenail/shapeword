@@ -29,7 +29,10 @@ Mesh make_box(const glm::vec3& dimensions, float bevel = 0.0f, int bevel_segment
 // A flat outline in the XY plane extruded along Z, centered on z = 0.
 // The outline must be a simple polygon (no self-intersections); either winding is accepted.
 // `holes` are outlines cut through it (a washer, a frame, a wall with windows), each inside it.
-Mesh make_extrusion(const std::vector<glm::vec2>& outline, float height, const std::vector<std::vector<glm::vec2>>& holes = {});
+// `bevel` rounds the top and bottom edges over `bevel_segments` steps; where the outline is too thin
+// for it, less is used, and `bevel_used` (if given) says how much.
+Mesh make_extrusion(const std::vector<glm::vec2>& outline, float height, const std::vector<std::vector<glm::vec2>>& holes = {},
+                    float bevel = 0.0f, int bevel_segments = 4, float* bevel_used = nullptr);
 
 // A profile of (radius, z) points revolved 360 degrees around the Z axis. Start and end the
 // profile on the axis (radius 0) to get a closed solid.

@@ -14,6 +14,7 @@ add_library(shapeword_ops
     src/physics.cpp
     src/primitives.cpp
     src/remesh.cpp
+    src/rounded_extrude.cpp
     src/scene_check.cpp
     src/scene_query.cpp
     src/shapes.cpp

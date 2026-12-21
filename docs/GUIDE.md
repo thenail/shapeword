@@ -67,9 +67,9 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 |---|---|
 | `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names, collection or parent, or `summary` counts |
 | `create_primitive` | Adds a box (with optional rounded edges), cube, plane, uv_sphere, cylinder, cone or torus |
-| `create_extrusion` | Extrudes a flat `[x, y]` outline along Z, with optional `holes` through it (L-shapes, brackets, floor plans, washers, frames) |
+| `create_extrusion` | Extrudes a flat `[x, y]` outline along Z, with optional `holes` through it (L-shapes, brackets, floor plans, washers, frames) and a rounded `bevel` on its top and bottom edges |
 | `create_lathe` | Spins a `[radius, z]` profile around Z, cornered or `smooth` through its points (vases, bottles, cups, columns) |
-| `create_text` | Extruded 3D text in an installed font, with alignment, line and letter spacing |
+| `create_text` | Extruded 3D text in an installed font, with alignment, line and letter spacing, and rounded front and back edges (`bevel`) |
 | `list_fonts` | Lists installed font families and their styles |
 | `create_tree` / `create_rock` | A finished tree (round, pine, low_poly) or bush with its crown as a child, or a rock with a flat base; the seed picks the shape |
 | `create_furniture` | A table, chair, stool, bench, bookcase, sofa, armchair, crate, table lamp or floor lamp (lamps with a glowing shade and a light), at default or given dimensions, optionally in a material preset (walnut, leather, brass, ...) |
@@ -91,6 +91,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `drop_objects` | Lets things fall and settle on everything else and each other (fruit into a bowl, a heap of rocks), optionally keyed |
 | `simulate_cloth` | Makes meshes cloth that falls, drapes and folds over the scene (a tablecloth, a blanket), hangs from a pinned side (a curtain, a flag) and blows in the wind; silk, cotton, denim, leather or rubber; left draped or recorded as shape keys |
 | `align_objects` / `distribute_objects` | Lines objects up by their bounding boxes and spaces them evenly or by an exact gap |
+| `place_along_path` | Places copies at even steps along a smooth or cornered path (`count` or `spacing`): fence posts and rails, street lamps beside a road (`offset`), an avenue of trees, a ring of columns; upright, leaning with the path, or as they are |
 | `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) |
 | `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, two objects that run deep into each other, something standing on feet that would tip over, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
 | `raycast` / `measure` | What lies along a line (object, point, normal, distance); gaps and distances between two objects |
@@ -144,7 +145,10 @@ surface stays smooth right up to it. If the width does not fit, the widest that 
 reported. `profile` shapes the rounding like Blender's: 0.5 (default) is a round fillet, 0.25 a straight
 chamfer, 0.7-0.9 a squarer, machined edge, and below 0.25 it hollows in like a cove molding. Where three
 rounded edges meet at a box corner, the corner is filled with even rows of points on a ball, as in
-Blender, rather than a fan to one middle point.
+Blender, rather than a fan to one middle point. `along` (`x`, `y` or `z`) rounds only the edges that run
+along that axis of the object, such as a box's upright corners, and `within` only those inside a box of
+two corners in the object's own space, such as a table top's upper edges or a can's top rim; the
+others stay sharp, and where a rounded edge ends at a sharp one the face follows the rounding's end.
 
 Mirror joins its halves where they meet the plane (`merge`, on by default), so a model built as one
 half shades smoothly across the middle, and `bisect` first cuts away the smaller part that reaches
@@ -160,9 +164,13 @@ hold), and `remesh` rebuilds the surface from cells `voxel_size` across (default
 one closed, even shell: overlapping parts merge, inner walls and cracks narrower than a cell disappear,
 and holes close, so the result always prints.
 
-Subdivision is Catmull-Clark (1 to 5 levels). Triangulated faces that are flat or nearly so are first
-merged back into quads, so a box subdivides into a smooth rounded shape rather than a lumpy one; open
-borders stay in place and their corners stay sharp. `crease` keeps edges whose faces meet at more than
+Subdivision is Catmull-Clark (1 to 5 levels), with the points placed on the limit surface as Blender
+does by default, so the shape does not shrink as levels go up: a 2 m cube is 1.679 m across at every
+level, as in Blender. Triangulated faces that are flat or nearly so are first merged back into quads, and
+a flat face cut into triangles that is one polygon (a cylinder's or a cone's cap, an extrusion's
+L-shaped end) back into that polygon, so a box subdivides into a smooth rounded shape rather than a
+lumpy one and a cylinder into Blender's shape (within 0.2%); open borders stay in place and their
+corners stay sharp. `crease` keeps edges whose faces meet at more than
 `crease_angle` (default 30 degrees) from rounding off, with OpenSubdiv's semi-sharp rules: 1 keeps them
 sharp (a soft body with crisp seams, a phone with sharp rims), 0.5 rounds them a little, 0 (default)
 rounds everything. `simple` only splits the faces, keeping the shape, to give a displace or a bend
@@ -181,14 +189,16 @@ The deformers reshape what comes before them in the stack:
 | `conform` | `object` (the surface), `direction` (default down), `gap` | paths and roads over hills, rugs, labels and lettering on curved bottles |
 
 Bend, twist and taper run from the low end of the shape (which stays put) to the high end, along the
-object's own axis. They split long edges along that axis by themselves (about 32 slices, by halving, so
-no cracks open), so a plain box bends smoothly without extra steps. Displace moves the surface along its
+object's own axis. They cut the shape by themselves into 32 slices across that axis (where triangles
+meet, both cut their shared edge at the same points, so no cracks open), so a plain box bends smoothly
+without extra steps: 508 triangles, where halving edges made 1,948. Displace moves the surface along its
 normals with smooth noise; corners split for sharp edges move together, so it never tears, but it needs
 vertices to move: subdivide first (`simple` keeps a flat plane flat). With `axis` it moves only along
 that axis of the object (`z` for terrain heights), and `midlevel` picks the noise level that stays put:
 0.5 moves both ways, 0 only out (bumps on a flat floor), 1 only in. Solidify grows the wall inward,
 against the normals, keeping it as thick at corners as on the faces (Blender's even thickness), and
-closes open edges with a rim. Conform lays the shape onto another object like a sheet: each vertex moves along
+closes open edges with a rim; texture coordinates stay, on both walls, and the rim takes those of the
+edge it closes. Conform lays the shape onto another object like a sheet: each vertex moves along
 `direction` until the shape's leading side touches the surface, and the rest keep their distance from
 it, so a path keeps its thickness and letters their depth. It splits long edges first (about 48 pieces
 across the shape) so it can bend, and it follows the surface when that moves or changes.
@@ -198,7 +208,7 @@ in the shading.
 
 `uv_project` gives the shape texture coordinates, so an image with `image_mapping: "uv"` follows it (it
 switches the mapping when added). Put it last: bevels, booleans and subdivision rebuild the surface and
-drop coordinates (subdivision and booleans keep them), but the projection after them restores them. Projections: `cylinder` (a label around a
+drop coordinates (subdivision, solidify and booleans keep them), but the projection after them restores them. Projections: `cylinder` (a label around a
 bottle or a can, the image's middle facing the front), `sphere` (a globe), `plane` (one image seen along
 an axis), `box` (each face from its side, optionally tiled every `tile_size` meters) and `smart` (the
 default: the surface split into nearly flat patches, laid out without stretching and packed into one
@@ -431,7 +441,9 @@ their length and direction. The same seed gives the same strands, and growing ag
 replaces them in place, so tune the look and grow again. `color` is the root and `tip_color` the tip:
 between them the strand is shaded through a small gradient picture laid on with the strands' texture
 coordinates, which exports to glTF as it is. Strands are real triangles, so they render, cast shadows
-and export like any mesh: 30,000 blades are about 400,000 triangles.
+and export like any mesh: 30,000 blades are about 400,000 triangles. On a character bound to bones
+(`bind_skin`), strands grow from its rest shape and each is bound to the bones under its root, so fur
+and hair stay on the skin as it bends: a bent elbow keeps its fur within a few millimeters of the arm.
 
 ## Material presets
 
@@ -445,7 +457,10 @@ frosted_glass, water. Other arguments given with it adjust it (`material: "plast
 
 A material can carry a procedural pattern in a second color: checker, stripes, bricks, tiles, wood,
 marble or noise, with `pattern_scale` the size of one repeat in meters. Patterns are box-projected in the object's
-own frame, so they move and scale with the object without stretching. Wood is boards, four across each
+own frame, so they move and scale with the object without stretching. Where a curved surface turns from
+one side of the box to the next (a ball, a cylinder, a rounded edge) the sides blend by the surface's
+direction, as Blender's box mapping with a blend does, so marble, wood and noise show no seam; flat faces
+still take one side alone. Wood is boards, four across each
 repeat, with staggered ends, a shade of their own and dark joints; the grain runs along the object's
 longer horizontal side (`pattern_scale` 0.5 gives 12.5 cm floorboards). Tiles are square, two across
 each repeat like checker squares (`pattern_scale` 0.3 gives 15 cm kitchen tiles), each glazed a slightly
@@ -467,6 +482,10 @@ Blender reads).
 
 - **Text** uses fonts installed on the computer (only the system font folders are read). Missing glyphs
   are skipped and reported. Text is an ordinary mesh: bevel, booleans and patterns work on it.
+  `bevel` rounds the letters' front and back edges as Blender's bevel depth does, bevelling the outline
+  before extruding: the sides keep the letter shapes, and strokes too thin for the full rounding get as
+  much as fits (about 0.02 times the size looks cast or moulded). `create_extrusion` has the same for
+  signs, plaques and logos.
 - **Images** are PNG or JPEG files (at most 64 MB and 8192 pixels a side). `tile` repeats the picture
   every `image_scale` meters, `fit` stretches it once over each side, `uv` uses the mesh's own
   coordinates (imported models). The original file is embedded in exported glTF.
@@ -486,8 +505,9 @@ Blender reads).
 
   `import_gltf` also loads files that require the extensions it reads (texture transforms, emissive
   strength, transmission, IOR) and quantized meshes (`KHR_mesh_quantization`, as optimizers write);
-  it refuses only files that require something else, saying which; for mesh compression (Draco,
-  meshopt) it says to save the file without it. Unlit materials (`KHR_materials_unlit`) come in as
+  it refuses only files that require something else, saying which. Meshes compressed with meshopt
+  (`EXT_meshopt_compression` or `KHR_meshopt_compression`, as gltfpack writes) are decompressed; for
+  Draco it says to save the file without it. Unlit materials (`KHR_materials_unlit`) come in as
   glowing surfaces of their color, the older specular-glossiness materials
   (`KHR_materials_pbrSpecularGlossiness`) are turned into metallic and roughness by Khronos' formula,
   pixel by pixel when they have pictures, and meshes placed many times (`EXT_mesh_gpu_instancing`,
@@ -639,7 +659,8 @@ shrunk. While a render runs, the MCP server and its window wait for it.
 light), in renders and the viewer alike. `view_transform` chooses how light becomes screen colors:
 `standard` (default) clips everything brighter than white, and `agx`, Blender's default view, rolls
 bright light off softly and desaturates it toward white like film, so a white product under strong
-light keeps its shading. Renders and camera captures that come out mostly white or black warn, and say
+light keeps its shading. It is fitted to Blender 5.2's own AgX output: on colors left out of the fit it
+is within 1.2/255 on average. Renders and camera captures that come out mostly white or black warn, and say
 which of these to change.
 
 ### Glass, glow and denoising
@@ -757,6 +778,14 @@ Agents place things best when they do not have to compute heights and spacings t
   one group object, so a thousand trees are cheap and move as one. The same `seed` always gives the same layout.
   `source` may be a list (three different trees, two rocks): the count is shared between them, they keep
   apart from each other too, all hang from one group, and the result says how many of each were placed.
+- `place_along_path` places copies at even steps along a path through `points`: smooth by default,
+  cornered with `smooth: false`, `closed` for a loop. With `count` the first copy stands at the start and
+  (on an open path) the last at the end; with `spacing` a closed loop is evened out so it closes. Each
+  copy stands with its lowest point on the path and turns about the vertical so its `forward` axis runs
+  along it (`follow: "tilt"` also leans it with the slope and banking, for rails and sleepers; `"none"`
+  keeps its turn); `offset` moves copies to the left of the direction of travel (negative: right), so
+  lamps follow a road given by its centre line. Like scattered copies they share the source's meshes,
+  bring its children, and hang from one group.
 - `drop_objects` lets things fall under gravity and settle on everything else and on each other:
   fruit into a bowl, a heap of rocks, dice on a table, books tipping over. Each falling object collides
   as a set of convex hulls, one for each of its parts (children) and for each separate piece of a mesh
@@ -992,7 +1021,10 @@ a panel lamp 5 cm from a wall renders with about a quarter of the noise at 16 sa
 smooth keys match Blender's curves to 0.5 mm, bent and displaced shapes show no shading seam (they
 showed 11-33 degree steps), and the smart UV projection stretches the picture 2-5% less than
 Blender's on a ball, a torus, a rock and a bent cylinder. OBJ import is about twice as fast (550k
-triangles in 2.7-3.4 s; Blender 3.1 s).
+triangles in 2.7-3.4 s; Blender 3.1 s). Phase 55 followed with Blender's limit surface for subdivision
+(a cube and a cylinder now match its size to 0.2%), bones that turn along the shortest arc between keys
+as Blender's do (a swing that took a 33 degree detour now matches), AgX within 1.2/255 of Blender's, and
+3D text bevelled before it is extruded, as Blender does it (rounded letters failed before).
 
 ## Source layout
 

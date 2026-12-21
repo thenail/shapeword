@@ -20,11 +20,14 @@ struct TextOptions {
     TextVerticalAlign vertical_align = TextVerticalAlign::Baseline;
     float line_spacing = 1.0f;     // multiple of the font's normal line height
     float letter_spacing = 0.0f;   // extra space between letters, in multiples of the size
+    float bevel = 0.0f;            // rounding of the front and back edges in meters (0: sharp)
+    int bevel_segments = 4;        // steps of that rounding (1: a chamfer)
 };
 
 struct TextResult {
     Mesh mesh;
     std::vector<std::string> missing;  // characters the font has no glyph for (left out)
+    float bevel = 0.0f;                // the rounding used: less than asked where strokes are too thin
 };
 
 // Solid text from a TrueType or OpenType font file (`face` selects one font in a .ttc collection).

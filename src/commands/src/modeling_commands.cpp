@@ -8,6 +8,7 @@
 #include <memory>
 #include <set>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -318,6 +319,18 @@ CommandResult load_rig_animations(Scene& scene, const std::string& rig_name, con
 
 }  // namespace
 
+// Reports the rounding a bevelled extrusion got, and a warning when it is less than asked.
+void note_bevel(CommandResult& result, float asked, float used) {
+    if (!(asked > 0.0f)) return;
+    result.data["bevel"] = used;
+    if (used < asked * 0.999f) {
+        if (!result.data.contains("warnings")) result.data["warnings"] = json::array();
+        std::ostringstream text;
+        text << "the bevel is " << used << " m instead of " << asked << " m: " << (used > 0.0f ? "more would make thin parts cross" : "the shape is too thin for one");
+        result.data["warnings"].push_back(text.str());
+    }
+}
+
 void register_modeling_commands(CommandProcessor& processor) {
     {
         CommandSpec c;
@@ -337,7 +350,9 @@ void register_modeling_commands(CommandProcessor& processor) {
                            "description": "Outline as [[x, y], ...] in meters."},
                 "height": {"type": "number", "description": "Extrusion height along Z in meters."},
                 "holes": {"type": "array", "items": {"type": "array", "minItems": 3, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}},
-                          "description": "Outlines cut all the way through, each a list of [x, y] points inside the outline."},)" +
+                          "description": "Outlines cut all the way through, each a list of [x, y] points inside the outline."},
+                "bevel": {"type": "number", "description": "Rounds the top and bottom edges by this many meters, like Blender's bevel depth (the sides keep the outline; at most half the height; less is used where the outline is too thin). Default 0 (sharp)."},
+                "bevel_segments": {"type": "integer", "description": "Steps of that rounding, 1 (a chamfer) to 16. Default 4."},)" +
                                 creation_properties() + R"(
             },
             "required": ["points", "height"],
@@ -353,7 +368,12 @@ void register_modeling_commands(CommandProcessor& processor) {
                     holes.push_back(required_points(json{{"hole", args.at("holes")[h]}}, "hole", 3));
                 }
             }
-            return add_created(scene, ops::make_extrusion(points, height, holes), "extrusion", args, "Extrusion");
+            const float bevel = optional_number(args, "bevel").value_or(0.0f);
+            float used = 0.0f;
+            Mesh mesh = ops::make_extrusion(points, height, holes, bevel, optional_integer(args, "bevel_segments").value_or(4), &used);
+            CommandResult result = add_created(scene, std::move(mesh), "extrusion", args, "Extrusion");
+            note_bevel(result, bevel, used);
+            return result;
         };
         processor.add(std::move(c));
     }
@@ -476,7 +496,9 @@ void register_modeling_commands(CommandProcessor& processor) {
                 "align": {"type": "string", "enum": ["left", "center", "right"], "description": "Where x = 0 is on each line. Default center."},
                 "vertical_align": {"type": "string", "enum": ["baseline", "bottom", "center", "top"], "description": "Where y = 0 is: the first line's baseline (default) or the text's bottom, center or top."},
                 "line_spacing": {"type": "number", "description": "Line distance as a multiple of the font's normal one. Default 1."},
-                "letter_spacing": {"type": "number", "description": "Extra space between letters, as a fraction of the size. Default 0."},)" +
+                "letter_spacing": {"type": "number", "description": "Extra space between letters, as a fraction of the size. Default 0."},
+                "bevel": {"type": "number", "description": "Rounds the letters' front and back edges by this many meters, like Blender's bevel depth (the sides keep the outline; at most half the depth; less is used where strokes are too thin; about 0.02 times the size looks like cast or moulded letters). Default 0 (sharp)."},
+                "bevel_segments": {"type": "integer", "description": "Steps of that rounding, 1 (a chamfer) to 16. Default 4."},)" +
                                 creation_properties() + R"(
             },
             "required": ["text"],
@@ -489,6 +511,8 @@ void register_modeling_commands(CommandProcessor& processor) {
             options.depth = optional_number(args, "depth").value_or(options.size * 0.1f);
             options.line_spacing = optional_number(args, "line_spacing").value_or(1.0f);
             options.letter_spacing = optional_number(args, "letter_spacing").value_or(0.0f);
+            options.bevel = optional_number(args, "bevel").value_or(0.0f);
+            options.bevel_segments = optional_integer(args, "bevel_segments").value_or(4);
             const std::string align = optional_string(args, "align").value_or("center");
             options.align = align == "left" ? ops::TextAlign::Left : align == "right" ? ops::TextAlign::Right : ops::TextAlign::Center;
             const std::string vertical = optional_string(args, "vertical_align").value_or("baseline");
@@ -508,10 +532,12 @@ void register_modeling_commands(CommandProcessor& processor) {
             ops::TextResult text = ops::make_text(font_file, face->index, options);
             CommandResult result = add_created(scene, std::move(text.mesh), "text", args, "Text");
             result.data["font"] = face->full_name;
+            note_bevel(result, options.bevel, text.bevel);
             if (!text.missing.empty()) {
                 std::string list;
                 for (const std::string& m : text.missing) list += (list.empty() ? "" : " ") + m;
-                result.data["warnings"] = json::array({"the font has no letters for: " + list + "; they were left out"});
+                if (!result.data.contains("warnings")) result.data["warnings"] = json::array();
+                result.data["warnings"].push_back("the font has no letters for: " + list + "; they were left out");
             }
             return result;
         };

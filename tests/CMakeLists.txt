@@ -54,6 +54,7 @@ add_executable(shapeword_tests
     test_phase52.cpp
     test_phase53.cpp
     test_phase54.cpp
+    test_phase55.cpp
     test_fuzz.cpp
     fuzz.cpp
     test_mcp.cpp
@@ -65,7 +66,8 @@ target_link_libraries(shapeword_tests PRIVATE
     shapeword::commands
     shapeword::io
     shapeword::render
-    shapeword::mcp)
+    shapeword::mcp
+    meshoptimizer)  # its encoders make compressed test files
 shapeword_configure_target(shapeword_tests)
 target_include_directories(shapeword_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
 target_include_directories(shapeword_tests PRIVATE ${PROJECT_SOURCE_DIR}/app)

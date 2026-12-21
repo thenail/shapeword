@@ -3,6 +3,7 @@
 // grow_hair: grass, fur or hair strands on an object, as its child.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <optional>
 #include <stdexcept>
@@ -339,7 +340,12 @@ void register_generator_commands(CommandProcessor& processor) {
             // Grow in the world, where down is down, and keep the strands in the target's own space.
             const glm::mat4 world = scene.world_matrix(target);
             const glm::mat3 normal_world = glm::transpose(glm::inverse(glm::mat3(world)));
-            Mesh surface = *target.shown_mesh();
+            // On a character bound to bones, grow on its rest shape and bind each strand to the bones
+            // its root follows, so fur and hair stay on the skin as it bends.
+            const std::shared_ptr<const Mesh>& rest = target.unskinned_mesh();
+            const bool skinned = target.skin.bound() && target.skin.weights && rest && target.skin.weights->base == rest &&
+                                 target.skin.weights->joints.size() == rest->positions.size();
+            Mesh surface = skinned ? *rest : *target.shown_mesh();
             for (glm::vec3& p : surface.positions) p = glm::vec3(world * glm::vec4(p, 1.0f));
             for (glm::vec3& n : surface.normals) n = glm::normalize(normal_world * n);
             ops::HairResult grown = ops::grow_hair(surface, o);
@@ -347,6 +353,55 @@ void register_generator_commands(CommandProcessor& processor) {
             const glm::mat3 normal_local = glm::transpose(glm::mat3(world));
             for (glm::vec3& p : grown.mesh.positions) p = glm::vec3(to_local * glm::vec4(p, 1.0f));
             for (glm::vec3& n : grown.mesh.normals) n = glm::normalize(normal_local * n);
+            auto strands_mesh = std::make_shared<const Mesh>(std::move(grown.mesh));
+            Skin skin;
+            if (skinned) {
+                const SkinWeights& under = *target.skin.weights;
+                SkinWeights weights;
+                weights.base = strands_mesh;
+                weights.key = "grow_hair";
+                for (std::size_t s = 0; s < grown.root_faces.size(); ++s) {
+                    // The root's bones: its triangle's corners' bones, blended by where on it the root is.
+                    const std::size_t f = grown.root_faces[s];
+                    const glm::vec2 at = grown.root_points[s];
+                    const float corner[3] = {1.0f - at.x - at.y, at.x, at.y};
+                    std::array<std::pair<std::uint16_t, float>, 12> pool{};
+                    std::size_t used = 0;
+                    for (int c = 0; c < 3; ++c) {
+                        const std::uint32_t vertex = surface.indices[f + static_cast<std::size_t>(c)];
+                        for (int k = 0; k < 4; ++k) {
+                            const float w = corner[c] * under.weights[vertex][k];
+                            if (!(w > 0.0f)) continue;
+                            const std::uint16_t joint = under.joints[vertex][static_cast<std::size_t>(k)];
+                            std::size_t slot = 0;
+                            while (slot < used && pool[slot].first != joint) ++slot;
+                            if (slot == used) pool[used++] = {joint, 0.0f};
+                            pool[slot].second += w;
+                        }
+                    }
+                    std::sort(pool.begin(), pool.begin() + static_cast<std::ptrdiff_t>(used), [](const auto& a, const auto& b) { return a.second > b.second; });
+                    std::array<std::uint16_t, 4> joints{};
+                    glm::vec4 w(0.0f);
+                    float total = 0.0f;
+                    for (std::size_t k = 0; k < std::min<std::size_t>(used, 4); ++k) {
+                        joints[k] = pool[k].first;
+                        w[static_cast<int>(k)] = pool[k].second;
+                        total += pool[k].second;
+                    }
+                    if (total > 0.0f) w /= total;
+                    for (std::size_t v = 0; v < grown.vertices_per_strand; ++v) {
+                        weights.joints.push_back(joints);
+                        weights.weights.push_back(w);
+                    }
+                }
+                if (weights.joints.size() == strands_mesh->positions.size()) {
+                    skin.bones = target.skin.bones;
+                    skin.bind_bones = target.skin.bind_bones;
+                    skin.bind_mesh = target.skin.bind_mesh;
+                    skin.preserve_volume = target.skin.preserve_volume;
+                    skin.given = std::make_shared<const SkinWeights>(std::move(weights));
+                }
+            }
 
             Material material;
             material.roughness = roughness;
@@ -381,20 +436,25 @@ void register_generator_commands(CommandProcessor& processor) {
             json result;
             Object* existing = scene.find_by_name(name);
             if (existing && existing->kind == "hair" && existing->parent == target_id) {
-                existing->mesh = std::make_shared<const Mesh>(std::move(grown.mesh));
+                existing->mesh = strands_mesh;
                 existing->modifiers.clear();
                 existing->evaluated.reset();
                 existing->material = material;
+                existing->skin = std::move(skin);
+                existing->skinned.reset();
+                existing->skinned_for.clear();
                 result["replaced"] = true;
             } else {
                 Object hair;
                 hair.name = name;
                 hair.kind = "hair";
-                hair.mesh = std::make_shared<const Mesh>(std::move(grown.mesh));
+                hair.mesh = strands_mesh;
                 hair.material = material;
                 hair.parent = target_id;
+                hair.skin = std::move(skin);
                 existing = scene.find(scene.add(std::move(hair)));
             }
+            if (existing->skin.bound()) result["follows_bones"] = true;
             result["created"] = describe(scene, *existing);
             result["strands"] = grown.strands;
             result["triangles"] = existing->mesh->indices.size() / 3;

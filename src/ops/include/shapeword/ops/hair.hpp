@@ -3,7 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
+#include <vector>
 
 #include "shapeword/core/mesh.hpp"
 
@@ -36,6 +38,12 @@ struct HairResult {
     Mesh mesh;
     std::size_t strands = 0;
     std::size_t wanted = 0;  // what the density asked for, before max_strands
+    // Where each strand grows from: the surface triangle (its first corner's place in
+    // surface.indices) and the point on it (weights of its second and third corners). A strand's
+    // vertices follow one another in the mesh, `vertices_per_strand` of them.
+    std::vector<std::size_t> root_faces;
+    std::vector<glm::vec2> root_points;
+    std::size_t vertices_per_strand = 0;
 };
 
 // Grows strands on `surface`, whose positions and normals are in the world (z up, gravity -z).

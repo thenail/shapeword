@@ -12,6 +12,8 @@
 #include <type_traits>
 #include <vector>
 
+#include <meshoptimizer.h>
+
 #include <glm/common.hpp>
 #include <glm/exponential.hpp>
 #include <glm/gtc/constants.hpp>
@@ -234,8 +236,9 @@ public:
                                                          "KHR_materials_volume", "KHR_materials_unlit", "KHR_materials_pbrSpecularGlossiness",
                                                          "KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_specular",
                                                          "KHR_materials_iridescence", "KHR_materials_anisotropy", "KHR_materials_dispersion",
-                                                         "KHR_materials_variants", "EXT_mesh_gpu_instancing"};
-        static const std::set<std::string> compression = {"KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression"};
+                                                         "KHR_materials_variants", "EXT_mesh_gpu_instancing", "EXT_meshopt_compression",
+                                                         "KHR_meshopt_compression"};
+        static const std::set<std::string> compression = {"KHR_draco_mesh_compression"};
         const json required = doc_.value("extensionsRequired", json::array());
         if (required.is_array()) {
             for (const json& name : required) {
@@ -738,11 +741,77 @@ private:
 
     View view(std::size_t index) {
         const json& v = element(doc_, "bufferViews", index);
+        if (const json* meshopt = meshopt_of(v)) return compressed_view(index, *meshopt);
         const Bytes& b = buffer(index_field(v, "buffer"));
         const std::uint64_t offset = size_field(v, "byteOffset", 0);
         const std::uint64_t length = size_field(v, "byteLength", 0);
         if (offset > b.size() || length > b.size() - offset) bad("bufferView " + std::to_string(index) + " runs past its buffer");
         return {b.data() + offset, length, size_field(v, "byteStride", 0)};
+    }
+
+    // A buffer view's EXT_meshopt_compression (or KHR_) part, if it has one.
+    static const json* meshopt_of(const json& v) {
+        const auto extensions = v.find("extensions");
+        if (extensions == v.end() || !extensions->is_object()) return nullptr;
+        for (const char* name : {"KHR_meshopt_compression", "EXT_meshopt_compression"}) {
+            const auto it = extensions->find(name);
+            if (it != extensions->end() && it->is_object()) return &*it;
+        }
+        return nullptr;
+    }
+
+    // A meshopt-compressed buffer view, decoded once: `count` elements of `byteStride` bytes
+    // (vertex attributes, triangle indices or plain index lists), then un-filtered (octahedral
+    // normals, quaternions, exponent-coded floats, colors) as the file says. The decoders check
+    // every read against the compressed data, and the size is capped before anything is allocated.
+    View compressed_view(std::size_t index, const json& c) {
+        const auto found = decoded_views_.find(index);
+        if (found != decoded_views_.end()) return {found->second.data(), found->second.size(), found->second.stride};
+        const std::string where = "bufferView " + std::to_string(index);
+        const Bytes& b = buffer(index_field(c, "buffer"));
+        const std::uint64_t offset = size_field(c, "byteOffset", 0);
+        const std::uint64_t length = size_field(c, "byteLength", 0);
+        if (offset > b.size() || length > b.size() - offset) bad(where + "'s compressed data runs past its buffer");
+        const std::uint64_t stride = size_field(c, "byteStride", 0);
+        const std::uint64_t count = size_field(c, "count", 0);
+        const std::string mode = c.value("mode", "");
+        const std::string filter = c.value("filter", "NONE");
+        if (mode == "ATTRIBUTES") {
+            if (stride == 0 || stride > 256 || stride % 4 != 0) bad(where + " has a compressed byteStride that is not a multiple of 4 up to 256");
+        } else if (mode == "TRIANGLES" || mode == "INDICES") {
+            if (stride != 2 && stride != 4) bad(where + " has compressed indices that are not 2 or 4 bytes");
+            if (mode == "TRIANGLES" && count % 3 != 0) bad(where + " has a compressed triangle count that is not a multiple of 3");
+            if (filter != "NONE") bad(where + " filters indices, which is not allowed");
+        } else {
+            bad(where + " has an unknown compression mode '" + mode + "'");
+        }
+        if (count > max_vertices_ * 6 || count * stride > (std::uint64_t{512} << 20)) bad(where + " decompresses to more than 512 MB");
+        DecodedView out;
+        out.stride = stride;
+        out.bytes.resize(static_cast<std::size_t>(count * stride));
+        const unsigned char* data = b.data() + offset;
+        const auto n = static_cast<std::size_t>(count), size = static_cast<std::size_t>(stride), bytes = static_cast<std::size_t>(length);
+        int failed = 0;
+        if (mode == "ATTRIBUTES") failed = meshopt_decodeVertexBuffer(out.bytes.data(), n, size, data, bytes);
+        else if (mode == "TRIANGLES") failed = meshopt_decodeIndexBuffer(out.bytes.data(), n, size, data, bytes);
+        else failed = meshopt_decodeIndexSequence(out.bytes.data(), n, size, data, bytes);
+        if (failed != 0) bad(where + "'s compressed data is damaged or uses a newer encoding");
+        if (filter == "OCTAHEDRAL") {
+            if (stride != 4 && stride != 8) bad(where + ": an octahedral filter needs 4 or 8 bytes per element");
+            meshopt_decodeFilterOct(out.bytes.data(), n, size);
+        } else if (filter == "QUATERNION") {
+            if (stride != 8) bad(where + ": a quaternion filter needs 8 bytes per element");
+            meshopt_decodeFilterQuat(out.bytes.data(), n, size);
+        } else if (filter == "EXPONENTIAL") {
+            meshopt_decodeFilterExp(out.bytes.data(), n, size);  // any multiple of 4
+        } else if (filter == "COLOR") {
+            if (stride != 4 && stride != 8) bad(where + ": a color filter needs 4 or 8 bytes per element");
+            meshopt_decodeFilterColor(out.bytes.data(), n, size);
+        } else if (filter != "NONE") {
+            bad(where + " has an unknown compression filter '" + filter + "'");
+        }
+        const DecodedView& kept = decoded_views_.emplace(index, std::move(out)).first->second;
+        return {kept.data(), kept.size(), kept.stride};
     }
 
     // Reads an accessor as `components` values per element, converted to float or uint32. Sparse
@@ -2566,6 +2635,13 @@ private:
     json doc_;
     std::optional<Bytes> glb_bin_;
     std::vector<std::optional<Bytes>> buffers_;
+    struct DecodedView {
+        Bytes bytes;
+        std::uint64_t stride = 0;
+        const std::uint8_t* data() const { return bytes.data(); }
+        std::uint64_t size() const { return bytes.size(); }
+    };
+    std::map<std::size_t, DecodedView> decoded_views_;  // meshopt-compressed buffer views, by index
     BufferLoader load_buffer_;
     std::size_t max_vertices_;
     std::size_t total_vertices_ = 0;

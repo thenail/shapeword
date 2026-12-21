@@ -140,6 +140,8 @@ HairResult grow_hair(const Mesh& surface, const HairOptions& o) {
         strand.width = o.thickness * (1.0f - 0.3f * o.randomness * random.next());
         roots[s] = root;
         normals[s] = normal;
+        result.root_faces.push_back(f);
+        result.root_points.emplace_back(u, v);
     }
 
     // Clumps: strands whose roots are close together pull their tips towards the clump's average.
@@ -219,6 +221,7 @@ HairResult grow_hair(const Mesh& surface, const HairOptions& o) {
         }
     }
     result.strands = count;
+    result.vertices_per_strand = per_strand;
     return result;
 }
 

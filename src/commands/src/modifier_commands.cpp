@@ -25,7 +25,7 @@ const std::map<std::string, std::set<std::string>>& modifier_parameters() {
     static const std::map<std::string, std::set<std::string>> parameters = {
         {"array", {"count", "offset", "angle", "axis", "center", "merge"}},
         {"mirror", {"axes", "center", "merge", "bisect"}},
-        {"bevel", {"width", "segments", "angle", "profile"}},
+        {"bevel", {"width", "segments", "angle", "profile", "along", "within"}},
         {"boolean", {"operation", "object", "hide_object"}},
         {"subdivision", {"levels", "simple", "crease", "crease_angle"}},
         {"bend", {"axis", "angle", "toward"}},
@@ -168,6 +168,23 @@ bool read_parameters(Modifier& m, const json& args, Scene& scene, const Object& 
             if (auto profile = optional_number(args, "profile")) {
                 if (*profile < 0.0f || *profile > 1.0f) throw std::invalid_argument("'profile' must be between 0 and 1");
                 m.profile = *profile;
+                changed = true;
+            }
+            if (args.contains("along")) {
+                m.bevel_along = args.at("along").is_string() && args.at("along").get<std::string>() == "any" ? -1 : read_axis(args, "along");
+                changed = true;
+            }
+            if (args.contains("within")) {
+                const json& box = args.at("within");
+                if (box.is_null()) {
+                    m.bevel_within = false;
+                } else {
+                    if (!box.is_array() || box.size() != 2) throw std::invalid_argument("'within' must be two corners [[x, y, z], [x, y, z]], or null for everywhere");
+                    const glm::vec3 a = *optional_vec3(json{{"a", box[0]}}, "a"), b = *optional_vec3(json{{"b", box[1]}}, "b");
+                    m.bevel_within = true;
+                    m.within_low = glm::min(a, b);
+                    m.within_high = glm::max(a, b);
+                }
                 changed = true;
             }
             break;
@@ -406,6 +423,9 @@ std::string modifier_properties() {
         "width": {"type": "number", "description": "bevel: rounding radius in meters. Default 5% of the object's smallest dimension. Reduced automatically if it does not fit."},
         "segments": {"type": "integer", "minimum": 1, "maximum": 32, "description": "bevel: smoothness of the rounding; 1 gives a flat chamfer. Default 3."},
         "profile": {"type": "number", "minimum": 0, "maximum": 1, "description": "bevel: shape of the rounding: 0.5 (default) a round fillet, 0.25 a straight chamfer, 0.7-0.9 a squarer, machined look, below 0.25 hollowed in like a cove molding."},
+        "along": {"type": "string", "enum": ["x", "y", "z", "any"], "description": "bevel: only edges running along this axis of the object, such as \"z\" for a box's upright corners. Default \"any\"."},
+        "within": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2, "maxItems": 2,
+                   "description": "bevel: only edges inside this box, two opposite corners [[x, y, z], [x, y, z]] in the object's own space in meters (scaled), such as only a table top's upper edges; null for everywhere."},
         "angle": {"type": "number", "description": "bevel: only edges whose faces meet at more than this many degrees are beveled (default 30). bend: total bend in degrees, negative bends the other way (default 45; 90 makes an L, 180 a U, 360 a ring). twist: turn of the top end in degrees (default 90). array: turns the copies about 'axis' through 'center' over this many degrees in all, for a ring of chairs, petals or spokes (360 closes the ring; offset then defaults to 0, and with an offset along the axis it makes a spiral stair)."},
         "axis": {"type": "string", "enum": ["x", "y", "z", "normal"], "description": "bend, twist, taper: the object's own axis the shape runs along; its low end stays put. uv_project plane, cylinder, sphere: the axis to look along or wrap around. array with angle: the world axis the copies turn about. Default \"z\". displace: \"normal\" (default) moves the surface in and out; an axis moves it only along that axis of the object (\"z\" for terrain heights)."},
         "toward": {"type": "string", "enum": ["x", "y", "z"], "description": "bend: the axis the shape curves toward (positive side for a positive angle). Default \"x\" (\"z\" when axis is x)."},

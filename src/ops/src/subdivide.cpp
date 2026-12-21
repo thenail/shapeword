@@ -27,6 +27,100 @@ std::uint64_t directed(Index a, Index b) {
     return (static_cast<std::uint64_t>(a) << 32) | b;
 }
 
+// Flat faces cut into triangles that together are one simple polygon (a cylinder's cap, an
+// extrusion's L-shaped end) come back as that polygon, as Blender keeps them: Catmull-Clark then
+// spreads evenly across the cap instead of following the cut. A polygon must have no vertices
+// inside, one outline that passes each vertex once, and no straight-through corner (a vertex on
+// a straight side means the triangles were quads, like a strip of two, which stay quads).
+// Marks the triangles it uses in `used`.
+void recover_ngons(const SharedVertexMesh& m, const std::unordered_map<std::uint64_t, std::size_t>& triangle_of, std::vector<bool>& used,
+                   std::vector<Polygon>& faces, std::vector<std::uint32_t>* slots) {
+    const std::size_t count = m.indices.size() / 3;
+    std::vector<glm::vec3> normal(count, glm::vec3(0.0f));
+    for (std::size_t t = 0; t < count; ++t) {
+        const glm::vec3& a = m.positions[m.indices[3 * t]];
+        const glm::vec3 n = glm::cross(m.positions[m.indices[3 * t + 1]] - a, m.positions[m.indices[3 * t + 2]] - a);
+        const float l = glm::length(n);
+        if (l > 0.0f) normal[t] = n / l;
+    }
+    const float flat = std::cos(glm::radians(0.5f));
+    std::vector<int> region(count, -1);
+    std::vector<std::size_t> members, stack;
+    for (std::size_t seed = 0; seed < count; ++seed) {
+        if (region[seed] >= 0 || used[seed] || normal[seed] == glm::vec3(0.0f)) continue;
+        region[seed] = static_cast<int>(seed);
+        members.assign(1, seed);
+        stack.assign(1, seed);
+        while (!stack.empty()) {
+            const std::size_t t = stack.back();
+            stack.pop_back();
+            for (int k = 0; k < 3; ++k) {
+                const auto twin = triangle_of.find(directed(m.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)], m.indices[3 * t + static_cast<std::size_t>(k)]));
+                if (twin == triangle_of.end()) continue;
+                const std::size_t u = twin->second;
+                if (region[u] >= 0 || used[u] || glm::dot(normal[u], normal[seed]) <= flat) continue;
+                region[u] = static_cast<int>(seed);
+                members.push_back(u);
+                stack.push_back(u);
+            }
+        }
+        if (members.size() < 3) continue;  // single triangles and pairs: the quad pairing decides
+        // The outline: edges whose other side is not in the region, one leaving each vertex.
+        std::unordered_map<Index, Index> next;
+        std::unordered_map<Index, std::uint32_t> slot_of;
+        bool simple = true;
+        for (const std::size_t t : members) {
+            for (int k = 0; k < 3; ++k) {
+                const Index a = m.indices[3 * t + static_cast<std::size_t>(k)], b = m.indices[3 * t + static_cast<std::size_t>((k + 1) % 3)];
+                slot_of.emplace(a, static_cast<std::uint32_t>(3 * t + static_cast<std::size_t>(k)));
+                const auto twin = triangle_of.find(directed(b, a));
+                if (twin != triangle_of.end() && region[twin->second] == static_cast<int>(seed)) continue;
+                if (!next.emplace(a, b).second) simple = false;  // the outline touches itself here
+            }
+        }
+        // A triangulated simple polygon of n corners has n - 2 triangles and every vertex on the
+        // outline. A fan of n triangles around one vertex inside (how a cylinder's or a cone's cap
+        // is made here) is that polygon too, with the centre left out.
+        if (!simple) continue;
+        const bool polygon = next.size() == members.size() + 2 && slot_of.size() == next.size();
+        bool fan = false;
+        if (!polygon && next.size() == members.size() && next.size() >= 5 && slot_of.size() == next.size() + 1) {
+            Index centre = 0;
+            for (const auto& [vertex, slot] : slot_of) {
+                if (next.find(vertex) == next.end()) centre = vertex;
+            }
+            fan = true;
+            for (const std::size_t t : members) {
+                fan = fan && (m.indices[3 * t] == centre || m.indices[3 * t + 1] == centre || m.indices[3 * t + 2] == centre);
+            }
+        }
+        if (!polygon && !fan) continue;
+        Polygon loop;
+        Index v = next.begin()->first;
+        do {
+            loop.push_back(v);
+            const auto it = next.find(v);
+            if (it == next.end() || loop.size() > next.size()) break;
+            v = it->second;
+        } while (v != loop.front());
+        if (v != loop.front() || loop.size() != next.size()) continue;
+        bool straight = false;
+        for (std::size_t k = 0; k < loop.size() && !straight; ++k) {
+            const glm::vec3 p = m.positions[loop[k]];
+            const glm::vec3 e1 = p - m.positions[loop[(k + loop.size() - 1) % loop.size()]];
+            const glm::vec3 e2 = m.positions[loop[(k + 1) % loop.size()]] - p;
+            const float l1 = glm::length(e1), l2 = glm::length(e2);
+            straight = l1 > 0.0f && l2 > 0.0f && glm::dot(e1, e2) > 0.9999f * l1 * l2;
+        }
+        if (straight) continue;
+        for (const std::size_t t : members) used[t] = true;
+        if (slots) {
+            for (const Index corner : loop) slots->push_back(slot_of.at(corner));
+        }
+        faces.push_back(std::move(loop));
+    }
+}
+
 // Merges coplanar triangle pairs back into quads across their longest (diagonal) edge.
 // `slots`, if given, receives for each polygon corner its place in m.indices (3 t + k).
 std::vector<Polygon> recover_quads(const SharedVertexMesh& m, std::vector<std::uint32_t>* slots = nullptr) {
@@ -59,6 +153,7 @@ std::vector<Polygon> recover_quads(const SharedVertexMesh& m, std::vector<std::u
 
     std::vector<bool> used(count, false);
     std::vector<Polygon> faces;
+    recover_ngons(m, triangle_of, used, faces, slots);
     for (std::size_t t = 0; t < count; ++t) {
         if (used[t]) continue;
         used[t] = true;
@@ -306,6 +401,72 @@ PolyMesh catmull_clark(const PolyMesh& in, bool simple) {
     return out;
 }
 
+// Moves every vertex of a subdivided (all-quad) surface onto the limit surface it approaches with
+// endless subdivision, as Blender does by default ("use limit surface"): the shape no longer
+// shrinks with fewer levels. Inside: (n^2 v + 4 sum of neighbours + sum of diagonals) / (n (n + 5));
+// along a border or a sharp crease, the cubic B-spline limit (a + 4 v + b) / 6; corners stay.
+void move_to_limit(PolyMesh& mesh) {
+    const std::size_t vertex_count = mesh.positions.size();
+    std::vector<glm::vec3> neighbours(vertex_count, glm::vec3(0.0f)), diagonals(vertex_count, glm::vec3(0.0f));
+    std::vector<int> valence(vertex_count, 0), quads(vertex_count, 0);
+    std::vector<glm::vec3> border_sum(vertex_count, glm::vec3(0.0f)), crease_sum(vertex_count, glm::vec3(0.0f));
+    std::vector<int> border_count(vertex_count, 0), crease_count(vertex_count, 0);
+    std::vector<float> crease_sharpness(vertex_count, 0.0f);
+    std::unordered_map<std::uint64_t, int> faces_of_edge;
+    faces_of_edge.reserve(mesh.corners.size());
+    for (std::size_t f = 0; f < mesh.face_count(); ++f) {
+        const Index begin = mesh.first[f], end = mesh.first[f + 1];
+        if (end - begin != 4) return;  // only after a level of Catmull-Clark
+        for (Index k = begin; k < end; ++k) {
+            const Index v = mesh.corners[k];
+            diagonals[v] += mesh.positions[mesh.corners[begin + (k - begin + 2) % 4]];
+            quads[v] += 1;
+            ++faces_of_edge[edge_key(v, mesh.corners[begin + (k - begin + 1) % 4])];
+        }
+    }
+    for (const auto& [e, faces] : faces_of_edge) {
+        const Index a = static_cast<Index>(e >> 32), b = static_cast<Index>(e & 0xffffffffu);
+        neighbours[a] += mesh.positions[b];
+        neighbours[b] += mesh.positions[a];
+        valence[a] += 1;
+        valence[b] += 1;
+        if (faces == 1) {
+            border_sum[a] += mesh.positions[b];
+            border_sum[b] += mesh.positions[a];
+            border_count[a] += 1;
+            border_count[b] += 1;
+            continue;
+        }
+        const auto sharp = mesh.sharpness.find(e);
+        if (sharp == mesh.sharpness.end() || !(sharp->second > 0.0f)) continue;
+        crease_sum[a] += mesh.positions[b];
+        crease_sum[b] += mesh.positions[a];
+        crease_count[a] += 1;
+        crease_count[b] += 1;
+        crease_sharpness[a] += sharp->second;
+        crease_sharpness[b] += sharp->second;
+    }
+    std::vector<glm::vec3> limit(mesh.positions);
+    for (std::size_t v = 0; v < vertex_count; ++v) {
+        const glm::vec3 p = mesh.positions[v];
+        if (border_count[v] > 0) {
+            // Along a border: its curve's limit; a border corner (two edges) stays.
+            if (border_count[v] == 2 && valence[v] > 2) limit[v] = (border_sum[v] + 4.0f * p) / 6.0f;
+            continue;
+        }
+        const int n = valence[v];
+        if (n < 3 || quads[v] != n) continue;
+        const auto nf = static_cast<float>(n);
+        limit[v] = (nf * nf * p + 4.0f * neighbours[v] + diagonals[v]) / (nf * (nf + 5.0f));
+        if (crease_count[v] >= 2) {
+            const glm::vec3 sharp_point = crease_count[v] == 2 ? (crease_sum[v] + 4.0f * p) / 6.0f : p;
+            const float weight = std::min(crease_sharpness[v] / static_cast<float>(crease_count[v]), 1.0f);
+            limit[v] = glm::mix(limit[v], sharp_point, weight);
+        }
+    }
+    mesh.positions = std::move(limit);
+}
+
 // Smooth normals for a subdivided surface: area-weighted face normals summed at shared vertices.
 // (The surface has no sharp edges left to keep apart.)
 Mesh with_smooth_normals(SharedVertexMesh&& m) {
@@ -375,6 +536,7 @@ Mesh subdivide(const Mesh& mesh, int levels, const SubdivisionOptions& options) 
                                     " would make more than 8 million triangles; use a lower level");
     }
     for (int i = 0; i < levels; ++i) current = catmull_clark(current, options.simple);
+    if (!options.simple) move_to_limit(current);
 
     SharedVertexMesh out;
     out.positions = std::move(current.positions);
@@ -392,6 +554,21 @@ Mesh subdivide(const Mesh& mesh, int levels, const SubdivisionOptions& options) 
         for (int k = 0; k < 6; ++k) {
             out.indices.push_back(q[o[k]]);
             if (uvs) corner_uv.push_back(current.uv[first + static_cast<std::size_t>(o[k])]);
+        }
+    }
+    // Vertices no face uses any more (the centre of a fan cap that became one polygon) go.
+    {
+        std::vector<Index> remap(out.positions.size(), UINT32_MAX);
+        for (const Index i : out.indices) remap[i] = 0;
+        Index next = 0;
+        for (std::size_t i = 0; i < remap.size(); ++i) {
+            if (remap[i] == UINT32_MAX) continue;
+            remap[i] = next;
+            out.positions[next++] = out.positions[i];
+        }
+        if (next != out.positions.size()) {
+            out.positions.resize(next);
+            for (Index& i : out.indices) i = remap[i];
         }
     }
     const bool sharp = options.simple || (creased && options.crease >= 1.0f);

@@ -47,6 +47,9 @@ struct Modifier {
     int segments = 3;
     float angle = 30.0f;
     float profile = 0.5f;  // 0.5 round, 0.25 chamfer, toward 1 square, toward 0 hollowed in
+    int bevel_along = -1;  // only edges running along this axis of the object (0 x, 1 y, 2 z; -1 any)
+    bool bevel_within = false;  // only edges inside the box from within_low to within_high (object's own space, in meters)
+    glm::vec3 within_low{0.0f}, within_high{0.0f};
 
     // Subdivision: Catmull-Clark smoothing, each level splitting every face into four.
     int levels = 2;

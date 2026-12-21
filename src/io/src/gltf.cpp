@@ -111,7 +111,8 @@ struct ChannelSamples {
     bool step = false;
 };
 
-ChannelSamples sample_channel(const std::vector<Keyframe>& keys, const glm::vec3& rest) {
+// `quaternion`: a bone's rotation, sampled along the shortest arc as the scene plays it.
+ChannelSamples sample_channel(const std::vector<Keyframe>& keys, const glm::vec3& rest, bool quaternion = false) {
     ChannelSamples out;
     out.step = std::all_of(keys.begin(), keys.end() - 1, [](const Keyframe& k) { return k.interpolation == Interpolation::Step; });
     if (out.step || keys.size() == 1) {
@@ -151,7 +152,7 @@ ChannelSamples sample_channel(const std::vector<Keyframe>& keys, const glm::vec3
     for (const float t : times) {
         if (!out.times.empty() && t - out.times.back() < 1e-5f) continue;
         out.times.push_back(t);
-        out.values.push_back(sample(keys, t, rest));
+        out.values.push_back(quaternion ? sample_rotation(keys, t, rest, true) : sample(keys, t, rest));
     }
     return out;
 }
@@ -283,7 +284,7 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
             if (keys->empty()) continue;
             if (baked(*object) && (std::string_view(path) != "scale" || sampled_scale(*object))) continue;  // sampled above
             if (object->type != ObjectType::Mesh && std::string_view(path) == "scale") continue;  // lamps and cameras are not scaled
-            const ChannelSamples s = sample_channel(*keys, rest_value);
+            const ChannelSamples s = sample_channel(*keys, rest_value, object->type == ObjectType::Bone && std::string_view(path) == "rotation");
             const int input = add_floats(s.times.data(), s.times.size(), 1,
                                          {{"min", json::array({s.times.front()})}, {"max", json::array({s.times.back()})}});
             int output = 0;
@@ -310,7 +311,7 @@ json export_animation(GlbBuilder& builder, const Scene& scene, const std::vector
                                                   std::tuple{"scale", &track->scale, object->transform.scale}}) {
                 if (keys->empty()) continue;
                 if ((object->type == ObjectType::Light || object->type == ObjectType::Camera) && std::string_view(path) == "scale") continue;
-                const ChannelSamples s = sample_channel(*keys, rest_value);
+                const ChannelSamples s = sample_channel(*keys, rest_value, object->type == ObjectType::Bone && std::string_view(path) == "rotation");
                 const int input = add_floats(s.times.data(), s.times.size(), 1,
                                              {{"min", json::array({s.times.front()})}, {"max", json::array({s.times.back()})}});
                 const int output = std::string_view(path) == "rotation" ? add_quaternions(s.values)

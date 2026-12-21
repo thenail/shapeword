@@ -27,6 +27,7 @@
 #include "args.hpp"
 #include "scene_commands.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/core/path.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/modifiers.hpp"
 #include "shapeword/ops/physics.hpp"
@@ -1270,6 +1271,195 @@ void register_layout_commands(CommandProcessor& processor) {
             }
             if (!warnings.empty()) total["warnings"] = warnings;
             return CommandResult::success(total);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "place_along_path";
+        c.description =
+            "Place copies of an object at even steps along a path: fence posts and rails, street lamps beside a "
+            "road, trees along an avenue, stepping stones, columns around a curved colonnade, sleepers under a "
+            "track. The path runs through 'points' in world meters, smoothly by default. Give 'count' (copies "
+            "from end to end, the first at the start and on an open path the last at the end) or 'spacing' in "
+            "meters. Each copy stands with its lowest point on the path (its origin's x and y on it) and by "
+            "default turns about the vertical to face along it ('follow'): its 'forward' axis, as the source "
+            "stands now, runs along the path. 'offset' moves copies sideways, to the left of the direction of "
+            "travel (negative: right), for lamps beside a road given by its centre line. Objects attached to "
+            "the source come with it; copies share its meshes and hang from a group object ('group') that "
+            "moves or hides them as one. The original stays where it is (hide it with 'hide_source').";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "The object to copy."},
+                "points": {"type": "array", "minItems": 2, "maxItems": 1000,
+                           "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                           "description": "The path, in world meters: [[x, y, z], ...]. Give ground height in z for things standing on the ground."},
+                "count": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "How many copies. Give this or 'spacing'."},
+                "spacing": {"type": "number", "exclusiveMinimum": 0, "description": "Meters between copies along the path. On a closed path it is adjusted a little so the copies close the loop evenly."},
+                "smooth": {"type": "boolean", "description": "A smooth curve through the points (default true), or straight lines from point to point (false: a fence with corners)."},
+                "closed": {"type": "boolean", "description": "The path returns to its first point (a ring of columns, a fence round a field). Default false."},
+                "follow": {"type": "string", "enum": ["upright", "tilt", "none"], "description": "upright (default): turn about the vertical to face along the path; tilt: also lean with its slope and banking (rails, sleepers on a hill); none: keep the source's turn."},
+                "forward": {"type": "string", "enum": ["x", "y", "-x", "-y"], "description": "The source's axis that runs along the path, as it stands now: the one it is long along (a rail, a bench) or faces. Default \"x\"."},
+                "offset": {"type": "number", "description": "Meters to the left of the path (negative: right). Default 0."},
+                "group": {"type": "string", "description": "Name of the group object the copies hang from. Default '<source> along path'. An existing empty group is reused."},
+                "hide_source": {"type": "boolean", "description": "Hide the original afterwards. Default false."}
+            },
+            "required": ["source", "points"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            ops::evaluate_modifiers(scene);
+            const Object& source_object = require_object(scene, required_string(args, "source"));
+            // Its id and name now: adding the group below can move the scene's objects.
+            const ObjectId source_id = source_object.id;
+            const std::string source_name = source_object.name;
+            const std::vector<ObjectId> source_body = ops::with_descendants(scene, source_id);
+            const glm::mat4 source_inverse = glm::inverse(scene.world_matrix(source_object));
+            std::vector<glm::vec3> local_points;  // some of its vertices in its own frame, to find its bottom once turned
+            for (const ObjectId part_id : source_body) {
+                const Object& part = *scene.find(part_id);
+                if (part.type != ObjectType::Mesh || !part.shown_mesh()) continue;
+                const glm::mat4 to_source = part_id == source_object.id ? glm::mat4(1.0f) : source_inverse * scene.world_matrix(part);
+                const std::vector<glm::vec3>& vertices = part.shown_mesh()->positions;
+                const std::size_t step = std::max<std::size_t>(1, vertices.size() / 512);
+                for (std::size_t v = 0; v < vertices.size(); v += step) local_points.push_back(glm::vec3(to_source * glm::vec4(vertices[v], 1.0f)));
+                const Bounds b = part.shown_mesh()->bounds();
+                if (b.empty) continue;
+                for (int k = 0; k < 8; ++k) {
+                    const glm::vec3 corner((k & 1) ? b.max.x : b.min.x, (k & 2) ? b.max.y : b.min.y, (k & 4) ? b.max.z : b.min.z);
+                    local_points.push_back(glm::vec3(to_source * glm::vec4(corner, 1.0f)));
+                }
+            }
+            if (source_object.type != ObjectType::Mesh || local_points.empty()) {
+                throw std::invalid_argument("'" + source_object.name + "' has no shape to copy (nor do the objects attached to it)");
+            }
+            const std::vector<glm::vec3> points = required_points3(args, "points", 2);
+            if (points.size() > 1000) throw std::invalid_argument("'points' may have at most 1000 points");
+            const bool smooth = boolean(args, "smooth", true);
+            const bool closed = boolean(args, "closed", false);
+            const PathCurve path(points, smooth, closed);
+            const float length = path.length();
+            if (!(length > 0.0f)) throw std::invalid_argument("the path has no length: its points are all in one place");
+
+            const std::optional<int> count_given = optional_integer(args, "count");
+            const std::optional<float> spacing_given = optional_number(args, "spacing");
+            if (count_given.has_value() == spacing_given.has_value()) throw std::invalid_argument("give either 'count' or 'spacing'");
+            int count = 0;
+            float step = 0.0f;
+            if (count_given) {
+                count = *count_given;
+                if (count < 1 || count > kMaxScatter) throw std::invalid_argument("'count' must be between 1 and " + std::to_string(kMaxScatter));
+                step = closed ? length / static_cast<float>(count) : count > 1 ? length / static_cast<float>(count - 1) : 0.0f;
+            } else {
+                if (!(*spacing_given > 0.0f) || !std::isfinite(*spacing_given)) throw std::invalid_argument("'spacing' must be greater than 0");
+                const float fit = length / *spacing_given;
+                if (fit > static_cast<float>(kMaxScatter)) {
+                    throw std::invalid_argument("'spacing' " + meters(*spacing_given) + " m along " + meters(length) +
+                                                " m makes more than " + std::to_string(kMaxScatter) + " copies; use a wider spacing");
+                }
+                if (closed) {
+                    count = std::max(1, static_cast<int>(std::lround(fit)));
+                    step = length / static_cast<float>(count);
+                } else {
+                    count = static_cast<int>(std::floor(fit + 1e-4f)) + 1;
+                    step = *spacing_given;
+                }
+            }
+            if (static_cast<std::size_t>(count) * source_body.size() > kMaxScatterObjects) {
+                throw std::invalid_argument("'" + source_name + "' has " + std::to_string(source_body.size()) + " parts, so at most " +
+                                            std::to_string(kMaxScatterObjects / source_body.size()) + " copies fit along one path");
+            }
+            const std::string follow = optional_string(args, "follow").value_or("upright");
+            if (follow != "upright" && follow != "tilt" && follow != "none") throw std::invalid_argument("'follow' must be upright, tilt or none");
+            const std::string forward = optional_string(args, "forward").value_or("x");
+            float forward_turn = 0.0f;  // degrees from the source's +x to its forward axis, about its up
+            if (forward == "x") forward_turn = 0.0f;
+            else if (forward == "y") forward_turn = 90.0f;
+            else if (forward == "-x") forward_turn = 180.0f;
+            else if (forward == "-y") forward_turn = -90.0f;
+            else throw std::invalid_argument("'forward' must be x, y, -x or -y");
+            const float offset = optional_number(args, "offset").value_or(0.0f);
+            if (!std::isfinite(offset)) throw std::invalid_argument("'offset' must be a number");
+            const bool hide_source = boolean(args, "hide_source", false);
+
+            const std::string group_name = optional_string(args, "group").value_or(source_name + " along path");
+            if (group_name.empty()) throw std::invalid_argument("'group' must not be empty");
+            ObjectId group_id = 0;
+            if (const Object* existing = scene.find_by_name(group_name)) {
+                if (existing->type != ObjectType::Mesh || existing->mesh || existing->parent != 0 ||
+                    glm::length(world_location(scene, *existing)) > 0.0f || existing->transform.rotation != glm::vec3(0.0f) ||
+                    existing->transform.scale != glm::vec3(1.0f)) {
+                    throw std::invalid_argument("'" + group_name + "' already exists and is not an unmoved group; choose another 'group'");
+                }
+                group_id = existing->id;
+            } else {
+                Object group;
+                group.name = group_name;
+                group.kind = "group";
+                group_id = scene.add(std::move(group));
+            }
+
+            std::vector<Object> body;  // copied: adding objects moves them; parents come first
+            for (const ObjectId part_id : source_body) body.push_back(*scene.find(part_id));
+            Transform shape;
+            shape.rotation = body.front().transform.rotation;
+            shape.scale = body.front().transform.scale;
+            const glm::mat4 own = shape.matrix();
+            json created = json::array();
+            float steepest = 0.0f;
+            for (int i = 0; i < count; ++i) {
+                const float at = std::min(static_cast<float>(i) * step, length);
+                const glm::vec3 point = path.point_at(at);
+                const glm::vec3 direction = path.direction_at(at);
+                // The turn the path gives: none, about the vertical, or the whole frame of the path.
+                glm::mat4 turn(1.0f);
+                glm::vec3 up(0.0f, 0.0f, 1.0f);
+                if (follow == "tilt") {
+                    up = path.transported_up_at(at);
+                    const glm::vec3 left = glm::normalize(glm::cross(up, direction));
+                    turn = glm::mat4(glm::vec4(direction, 0.0f), glm::vec4(left, 0.0f), glm::vec4(up, 0.0f), glm::vec4(0, 0, 0, 1));
+                } else if (follow == "upright") {
+                    const glm::vec2 flat(direction.x, direction.y);
+                    if (glm::length(flat) > 1e-6f) turn = glm::rotate(glm::mat4(1.0f), std::atan2(flat.y, flat.x), glm::vec3(0, 0, 1));
+                }
+                if (follow != "none") turn = turn * glm::rotate(glm::mat4(1.0f), glm::radians(-forward_turn), glm::vec3(0, 0, 1));
+                steepest = std::max(steepest, glm::degrees(std::asin(std::clamp(std::abs(direction.z), 0.0f, 1.0f))));
+                const glm::mat4 turned = turn * own;
+                glm::vec3 side = glm::cross(follow == "tilt" ? up : glm::vec3(0, 0, 1), direction);
+                side = glm::length(side) > 1e-6f ? glm::normalize(side) : glm::vec3(0.0f);
+                // Its lowest point along the up in use stands on the path.
+                float bottom = std::numeric_limits<float>::infinity();
+                for (const glm::vec3& p : local_points) bottom = std::min(bottom, glm::dot(glm::vec3(turned * glm::vec4(p, 1.0f)), up));
+                const glm::mat4 world = glm::translate(glm::mat4(1.0f), point + side * offset - up * bottom) * turned;
+                std::unordered_map<ObjectId, ObjectId> copied;  // source part -> its copy
+                ObjectId id = 0;
+                for (const Object& part : body) {
+                    Object copy = part;
+                    copy.visible = true;
+                    if (part.id == source_id) {
+                        copy.parent = group_id;
+                        copy.animation = {};
+                        copy.transform = transform_from_matrix(world);
+                    } else {
+                        copy.parent = copied.at(part.parent);  // keeps its place on the copy
+                    }
+                    const ObjectId new_id = scene.add(std::move(copy));
+                    copied[part.id] = new_id;
+                    if (part.id == source_id) id = new_id;
+                }
+                if (created.size() < 20) created.push_back(scene.find(id)->name);
+            }
+            if (hide_source) {
+                for (const ObjectId part_id : source_body) scene.find(part_id)->visible = false;
+            }
+            json result = {{"group", group_name}, {"placed", count}, {"path_length", rounded(length)}, {"spacing", rounded(step)},
+                           {"first_copies", created}};
+            if (follow == "upright" && steepest > 30.0f) {
+                result["warnings"] = json::array({"the path climbs up to " + meters(steepest) +
+                                                  " degrees; copies stay upright (follow 'tilt' leans them with it)"});
+            }
+            return CommandResult::success(result);
         };
         processor.add(std::move(c));
     }

@@ -37,9 +37,11 @@ uniform vec3 u_object_scale;
 out vec3 v_world;
 out vec3 v_normal;
 out vec3 v_sized;  // object space with the object's scale applied: meters along its own axes
+out vec3 v_sized_normal;  // the smooth normal in that frame
 out vec2 v_uv;
 void main() {
     v_uv = a_uv;
+    v_sized_normal = a_normal / u_object_scale;
     vec4 world = u_model * vec4(a_position, 1.0);
     v_world = world.xyz;
     v_normal = mat3(transpose(inverse(u_model))) * a_normal;
@@ -53,6 +55,7 @@ constexpr const char* kMeshFragmentShader = R"(#version 330 core
 in vec3 v_world;
 in vec3 v_normal;
 in vec3 v_sized;
+in vec3 v_sized_normal;
 in vec2 v_uv;
 uniform vec3 u_color;
 uniform sampler2D u_image;
@@ -136,24 +139,23 @@ vec3 srgb_encode(vec3 c) {
 vec3 dither() {
     return vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0);
 }
-vec3 agx_contrast(vec3 x) {
-    vec3 x2 = x * x;
-    vec3 x4 = x2 * x2;
-    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+const float kAgxCurve[25] = float[25](0, 0.000451442771, 0.00101966101, 0.00205095757, 0.00382309027, 0.00688625462, 0.0120907272, 0.0213420717, 0.0370281361, 0.0646197486, 0.109576798, 0.18239106, 0.277367813, 0.383398711, 0.490630588, 0.594380098, 0.688697096, 0.773843191, 0.847963525, 0.912692091, 0.966906974, 1, 1, 1, 1);
+const float kAgxSlope[25] = float[25](0.0108346265, 0.0120754493, 0.0175853783, 0.0312918647, 0.0538870757, 0.0925564872, 0.159874857, 0.279324326, 0.480029992, 0.820704308, 1.33418477, 1.97836449, 2.40479691, 2.55907214, 2.53108691, 2.37140765, 2.14793331, 1.9020376, 1.65856366, 1.41616945, 0.986376361, 0, 0, 0, 0);
+float agx_curve(float t) {
+    t = clamp(t, 0.0, 1.0);
+    int i = min(int(t * 24.0), 23);
+    float u = t * 24.0 - float(i), h = 1.0 / 24.0, u2 = u * u, u3 = u2 * u;
+    return (2.0 * u3 - 3.0 * u2 + 1.0) * kAgxCurve[i] + (u3 - 2.0 * u2 + u) * h * kAgxSlope[i] + (-2.0 * u3 + 3.0 * u2) * kAgxCurve[i + 1] + (u3 - u2) * h * kAgxSlope[i + 1];
 }
 vec3 display(vec3 linear) {
     vec3 c = linear * u_exposure;
     if (u_agx == 0) return srgb_encode(clamp(c, 0.0, 1.0));
-    const mat3 inset = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
-                            0.0784335999999992, 0.878468636469772, 0.0784336,
-                            0.0792237451477643, 0.0791661274605434, 0.879142973793104);
-    const mat3 outset = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438,
-                             -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
-                             -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+    const mat3 inset = mat3(0.563553776, 0.123769018, 0.0995482763, 0.336513108, 0.745311637, 0.202470397, 0.0999331166, 0.130919345, 0.697981326);
+    const mat3 outset = mat3(1.86561433, -0.238820934, -0.207399091, -0.71420136, 1.31650122, -0.312021572, -0.151412965, -0.0776802905, 1.51942066);
     vec3 v = inset * max(c, vec3(0.0));
-    v = clamp(log2(max(v, vec3(1e-10))), -12.47393, 4.026069);
-    v = (v + 12.47393) / 16.50000;
-    return clamp(outset * agx_contrast(v), 0.0, 1.0);
+    v = clamp(log2(max(v, vec3(1e-10))), -9.91276492, 6.42143743);
+    v = (v - (-9.91276492)) / 16.3342023;
+    return srgb_encode(clamp(outset * vec3(agx_curve(v.x), agx_curve(v.y), agx_curve(v.z)), 0.0, 1.0));
 }
 
 // Same layout as shapeword::panorama_uv: the middle faces +X, the top row looks up.
@@ -231,32 +233,52 @@ float mip_level(vec2 uv) {
     return max(0.0, 0.5 * log2(max(dot(dx, dx), dot(dy, dy))));
 }
 
+// How much each side of the box projection gives, as ops::pattern_projections: by the smooth normal,
+// so curves fade from one side to the next.
+vec3 pattern_weights() {
+    vec3 n = u_swap_xy != 0 ? v_sized_normal.yxz : v_sized_normal;
+    if (dot(n, n) <= 0.0) n = cross(dFdx(v_sized), dFdy(v_sized));
+    vec3 a = abs(normalize(n));
+    vec3 w = a * a * a;
+    w *= w;
+    w /= w.x + w.y + w.z;
+    w = mix(w, vec3(0.0), lessThan(w, vec3(0.01)));
+    return w / (w.x + w.y + w.z);
+}
+
 vec3 base_color() {
     if (u_image_mode != 0 && u_has_image != 0) return texture(u_image, image_uv()).rgb * u_image_tint;  // sRGB texture: sampled as linear
     if (u_has_pattern == 0) return u_color;
     vec3 p = u_swap_xy != 0 ? v_sized.yxz : v_sized;
-    vec3 a = abs(cross(dFdx(p), dFdy(p)));
-    vec2 uv = a.x >= a.y && a.x >= a.z ? p.zy : (a.y >= a.z ? p.xz : p.xy);
-    return texture(u_pattern, uv / u_pattern_scale).rgb;  // sRGB texture: sampled as linear
+    vec3 w = pattern_weights();
+    vec3 sum = vec3(0.0);  // sRGB texture: sampled as linear
+    if (w.x > 0.0) sum += w.x * texture(u_pattern, p.zy / u_pattern_scale).rgb;
+    if (w.y > 0.0) sum += w.y * texture(u_pattern, p.xz / u_pattern_scale).rgb;
+    if (w.z > 0.0) sum += w.z * texture(u_pattern, p.xy / u_pattern_scale).rgb;
+    return sum;
 }
 
 // The normal tilted down the slope of the pattern's relief, as the path tracer does it.
 vec3 bumped(vec3 n) {
     if (u_has_pattern == 0 || u_image_mode != 0 || u_bump <= 0.0) return n;
     vec3 p = u_swap_xy != 0 ? v_sized.yxz : v_sized;
-    vec3 a = abs(cross(dFdx(p), dFdy(p)));
-    vec2 uv;
-    vec3 tu, tv;
-    if (a.x >= a.y && a.x >= a.z) { uv = p.zy; tu = vec3(0, 0, 1); tv = vec3(0, 1, 0); }
-    else if (a.y >= a.z) { uv = p.xz; tu = vec3(1, 0, 0); tv = vec3(0, 0, 1); }
-    else { uv = p.xy; tu = vec3(1, 0, 0); tv = vec3(0, 1, 0); }
-    if (u_swap_xy != 0) { tu = tu.yxz; tv = tv.yxz; }
-    uv /= u_pattern_scale;
-    const float e = 1.5 / 512.0;
-    float du = (texture(u_pattern, uv + vec2(e, 0.0)).a - texture(u_pattern, uv - vec2(e, 0.0)).a) / (2.0 * e);
-    float dv = (texture(u_pattern, uv + vec2(0.0, e)).a - texture(u_pattern, uv - vec2(0.0, e)).a) / (2.0 * e);
-    vec3 wu = mat3(u_model) * (tu / u_object_scale), wv = mat3(u_model) * (tv / u_object_scale);
-    vec3 slope = (u_bump / u_pattern_scale) * (du * wu / dot(wu, wu) + dv * wv / dot(wv, wv));
+    vec3 w = pattern_weights();
+    vec3 slope = vec3(0.0);
+    for (int side = 0; side < 3; ++side) {
+        if (w[side] <= 0.0) continue;
+        vec2 uv;
+        vec3 tu, tv;
+        if (side == 0) { uv = p.zy; tu = vec3(0, 0, 1); tv = vec3(0, 1, 0); }
+        else if (side == 1) { uv = p.xz; tu = vec3(1, 0, 0); tv = vec3(0, 0, 1); }
+        else { uv = p.xy; tu = vec3(1, 0, 0); tv = vec3(0, 1, 0); }
+        if (u_swap_xy != 0) { tu = tu.yxz; tv = tv.yxz; }
+        uv /= u_pattern_scale;
+        const float e = 1.5 / 512.0;
+        float du = (texture(u_pattern, uv + vec2(e, 0.0)).a - texture(u_pattern, uv - vec2(e, 0.0)).a) / (2.0 * e);
+        float dv = (texture(u_pattern, uv + vec2(0.0, e)).a - texture(u_pattern, uv - vec2(0.0, e)).a) / (2.0 * e);
+        vec3 wu = mat3(u_model) * (tu / u_object_scale), wv = mat3(u_model) * (tv / u_object_scale);
+        slope += w[side] * (u_bump / u_pattern_scale) * (du * wu / dot(wu, wu) + dv * wv / dot(wv, wv));
+    }
     return normalize(n - (slope - n * dot(n, slope)));
 }
 
@@ -800,24 +822,23 @@ vec3 srgb_encode(vec3 c) {
 vec3 dither() {
     return vec3((fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0);
 }
-vec3 agx_contrast(vec3 x) {
-    vec3 x2 = x * x;
-    vec3 x4 = x2 * x2;
-    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+const float kAgxCurve[25] = float[25](0, 0.000451442771, 0.00101966101, 0.00205095757, 0.00382309027, 0.00688625462, 0.0120907272, 0.0213420717, 0.0370281361, 0.0646197486, 0.109576798, 0.18239106, 0.277367813, 0.383398711, 0.490630588, 0.594380098, 0.688697096, 0.773843191, 0.847963525, 0.912692091, 0.966906974, 1, 1, 1, 1);
+const float kAgxSlope[25] = float[25](0.0108346265, 0.0120754493, 0.0175853783, 0.0312918647, 0.0538870757, 0.0925564872, 0.159874857, 0.279324326, 0.480029992, 0.820704308, 1.33418477, 1.97836449, 2.40479691, 2.55907214, 2.53108691, 2.37140765, 2.14793331, 1.9020376, 1.65856366, 1.41616945, 0.986376361, 0, 0, 0, 0);
+float agx_curve(float t) {
+    t = clamp(t, 0.0, 1.0);
+    int i = min(int(t * 24.0), 23);
+    float u = t * 24.0 - float(i), h = 1.0 / 24.0, u2 = u * u, u3 = u2 * u;
+    return (2.0 * u3 - 3.0 * u2 + 1.0) * kAgxCurve[i] + (u3 - 2.0 * u2 + u) * h * kAgxSlope[i] + (-2.0 * u3 + 3.0 * u2) * kAgxCurve[i + 1] + (u3 - u2) * h * kAgxSlope[i + 1];
 }
 vec3 display(vec3 linear) {
     vec3 c = linear * u_exposure;
     if (u_agx == 0) return srgb_encode(clamp(c, 0.0, 1.0));
-    const mat3 inset = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
-                            0.0784335999999992, 0.878468636469772, 0.0784336,
-                            0.0792237451477643, 0.0791661274605434, 0.879142973793104);
-    const mat3 outset = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438,
-                             -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
-                             -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+    const mat3 inset = mat3(0.563553776, 0.123769018, 0.0995482763, 0.336513108, 0.745311637, 0.202470397, 0.0999331166, 0.130919345, 0.697981326);
+    const mat3 outset = mat3(1.86561433, -0.238820934, -0.207399091, -0.71420136, 1.31650122, -0.312021572, -0.151412965, -0.0776802905, 1.51942066);
     vec3 v = inset * max(c, vec3(0.0));
-    v = clamp(log2(max(v, vec3(1e-10))), -12.47393, 4.026069);
-    v = (v + 12.47393) / 16.50000;
-    return clamp(outset * agx_contrast(v), 0.0, 1.0);
+    v = clamp(log2(max(v, vec3(1e-10))), -9.91276492, 6.42143743);
+    v = (v - (-9.91276492)) / 16.3342023;
+    return srgb_encode(clamp(outset * vec3(agx_curve(v.x), agx_curve(v.y), agx_curve(v.z)), 0.0, 1.0));
 }
 void main() {
     vec4 near = u_inverse_view_proj * vec4(v_ndc, -1.0, 1.0);

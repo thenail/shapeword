@@ -12,6 +12,7 @@
 #include <manifold/cross_section.h>
 #include <manifold/manifold.h>
 
+#include "rounded_extrude.hpp"
 #include "shapeword/core/path.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
@@ -253,8 +254,9 @@ manifold::SimplePolygon polygon_of(const std::vector<glm::vec2>& points, bool re
     return p;
 }
 
-// An outline with holes, extruded through the cross-section library and centered on z = 0.
-Mesh extrude_with_holes(const std::vector<glm::vec2>& points, float height, const std::vector<std::vector<glm::vec2>>& holes) {
+// An outline with holes (or rounded edges), extruded through the cross-section library and centered on z = 0.
+Mesh extrude_with_holes(const std::vector<glm::vec2>& points, float height, const std::vector<std::vector<glm::vec2>>& holes, float bevel,
+                        int bevel_segments, float* bevel_used) {
     const manifold::CrossSection outer(polygon_of(points, false));
     manifold::Polygons contours = {polygon_of(points, false)};
     for (std::size_t h = 0; h < holes.size(); ++h) {
@@ -268,6 +270,12 @@ Mesh extrude_with_holes(const std::vector<glm::vec2>& points, float height, cons
     // Positive: overlapping holes stay one hole.
     const manifold::CrossSection section(contours, manifold::CrossSection::FillRule::Positive);
     if (section.IsEmpty()) fail("the holes leave nothing of the outline");
+    if (bevel > 0.0f) {
+        detail::RoundedExtrusion rounded = detail::rounded_extrude(section, height, bevel, bevel_segments, 40.0f);
+        for (glm::vec3& p : rounded.mesh.positions) p.z -= 0.5f * height;
+        if (bevel_used != nullptr) *bevel_used = rounded.bevel;
+        return std::move(rounded.mesh);
+    }
     const manifold::MeshGL out = manifold::Manifold::Extrude(section.ToPolygons(), height).GetMeshGL();
     SharedVertexMesh g;
     const std::size_t stride = out.numProp;
@@ -280,13 +288,17 @@ Mesh extrude_with_holes(const std::vector<glm::vec2>& points, float height, cons
 
 }  // namespace
 
-Mesh make_extrusion(const std::vector<glm::vec2>& outline, float height, const std::vector<std::vector<glm::vec2>>& holes) {
+Mesh make_extrusion(const std::vector<glm::vec2>& outline, float height, const std::vector<std::vector<glm::vec2>>& holes, float bevel,
+                    int bevel_segments, float* bevel_used) {
     if (!(height > 0.0f) || !std::isfinite(height)) {
         fail("extrusion height must be a positive number");
     }
     if (holes.size() > 256) fail("at most 256 holes");
+    if (!(bevel >= 0.0f) || !std::isfinite(bevel)) fail("'bevel' must be 0 or more meters");
+    if (bevel_segments < 1 || bevel_segments > 16) fail("'bevel_segments' must be between 1 and 16");
+    if (bevel_used != nullptr) *bevel_used = 0.0f;
     std::vector<glm::vec2> points = simple_outline(outline, "the outline");
-    if (!holes.empty()) return extrude_with_holes(points, height, holes);
+    if (!holes.empty() || bevel > 0.0f) return extrude_with_holes(points, height, holes, bevel, bevel_segments, bevel_used);
     const std::size_t n = points.size();
 
     const std::vector<std::uint32_t> cap = triangulate(points);

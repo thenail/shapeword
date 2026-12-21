@@ -56,6 +56,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [align_objects](#align_objects)
 - [distribute_objects](#distribute_objects)
 - [scatter_objects](#scatter_objects)
+- [place_along_path](#place_along_path)
 - [raycast](#raycast)
 - [measure](#measure)
 - [create_bones](#create_bones)
@@ -278,6 +279,8 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 |---|---|---|---|
 | `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
 | `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
+| `bevel` | number |  | Rounds the top and bottom edges by this many meters, like Blender's bevel depth (the sides keep the outline; at most half the height; less is used where the outline is too thin). Default 0 (sharp). |
+| `bevel_segments` | integer |  | Steps of that rounding, 1 (a chamfer) to 16. Default 4. |
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
@@ -430,6 +433,8 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | `align` | `left`, `center`, `right` |  | Where x = 0 is on each line. Default center. |
 | `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
 | `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
+| `bevel` | number |  | Rounds the letters' front and back edges by this many meters, like Blender's bevel depth (the sides keep the outline; at most half the depth; less is used where strokes are too thin; about 0.02 times the size looks like cast or moulded letters). Default 0 (sharp). |
+| `bevel_segments` | integer |  | Steps of that rounding, 1 (a chamfer) to 16. Default 4. |
 | `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `depth` | number |  | Thickness in meters. Default 0.1 times the size. |
@@ -692,6 +697,7 @@ Add a non-destructive modifier to the end of an object's modifier stack. The obj
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `along` | `x`, `y`, `z`, `any` |  | bevel: only edges running along this axis of the object, such as "z" for a box's upright corners. Default "any". |
 | `angle` | number |  | bevel: only edges whose faces meet at more than this many degrees are beveled (default 30). bend: total bend in degrees, negative bends the other way (default 45; 90 makes an L, 180 a U, 360 a ring). twist: turn of the top end in degrees (default 90). array: turns the copies about 'axis' through 'center' over this many degrees in all, for a ring of chairs, petals or spokes (360 closes the ring; offset then defaults to 0, and with an offset along the axis it makes a spiral stair). |
 | `axes` | `x`, `y`, `z`[] |  | mirror: world axes to mirror across, e.g. ["x", "y"] for four table legs from one. Default ["x"]. |
 | `axis` | `x`, `y`, `z`, `normal` |  | bend, twist, taper: the object's own axis the shape runs along; its low end stays put. uv_project plane, cylinder, sphere: the axis to look along or wrap around. array with angle: the world axis the copies turn about. Default "z". displace: "normal" (default) moves the surface in and out; an axis moves it only along that axis of the object ("z" for terrain heights). |
@@ -730,6 +736,7 @@ Add a non-destructive modifier to the end of an object's modifier stack. The obj
 | `type` | `bevel`, `subdivision`, `array`, `mirror`, `boolean`, `bend`, `twist`, `taper`, `displace`, `solidify`, `uv_project`, `conform`, `weld`, `decimate`, `remesh` | yes |  |
 | `voxel_size` | number |  | remesh: size of the cells the surface is rebuilt from, in meters; detail smaller than this is lost. Default 1% of the object's largest dimension. |
 | `width` | number |  | bevel: rounding radius in meters. Default 5% of the object's smallest dimension. Reduced automatically if it does not fit. |
+| `within` | array or null |  | bevel: only edges inside this box, two opposite corners [[x, y, z], [x, y, z]] in the object's own space in meters (scaled), such as only a table top's upper edges; null for everywhere. |
 
 ## set_modifier
 
@@ -737,6 +744,7 @@ Change settings of an existing modifier: any of its type's arguments, 'enabled' 
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `along` | `x`, `y`, `z`, `any` |  | bevel: only edges running along this axis of the object, such as "z" for a box's upright corners. Default "any". |
 | `angle` | number |  | bevel: only edges whose faces meet at more than this many degrees are beveled (default 30). bend: total bend in degrees, negative bends the other way (default 45; 90 makes an L, 180 a U, 360 a ring). twist: turn of the top end in degrees (default 90). array: turns the copies about 'axis' through 'center' over this many degrees in all, for a ring of chairs, petals or spokes (360 closes the ring; offset then defaults to 0, and with an offset along the axis it makes a spiral stair). |
 | `axes` | `x`, `y`, `z`[] |  | mirror: world axes to mirror across, e.g. ["x", "y"] for four table legs from one. Default ["x"]. |
 | `axis` | `x`, `y`, `z`, `normal` |  | bend, twist, taper: the object's own axis the shape runs along; its low end stays put. uv_project plane, cylinder, sphere: the axis to look along or wrap around. array with angle: the world axis the copies turn about. Default "z". displace: "normal" (default) moves the surface in and out; an axis moves it only along that axis of the object ("z" for terrain heights). |
@@ -775,6 +783,7 @@ Change settings of an existing modifier: any of its type's arguments, 'enabled' 
 | `toward` | `x`, `y`, `z` |  | bend: the axis the shape curves toward (positive side for a positive angle). Default "x" ("z" when axis is x). |
 | `voxel_size` | number |  | remesh: size of the cells the surface is rebuilt from, in meters; detail smaller than this is lost. Default 1% of the object's largest dimension. |
 | `width` | number |  | bevel: rounding radius in meters. Default 5% of the object's smallest dimension. Reduced automatically if it does not fit. |
+| `within` | array or null |  | bevel: only edges inside this box, two opposite corners [[x, y, z], [x, y, z]] in the object's own space in meters (scaled), such as only a table top's upper edges; null for everywhere. |
 
 ## remove_modifier
 
@@ -1108,6 +1117,25 @@ Scatter copies of an object over the surface of another: trees on terrain, rocks
 | `source` | string or string[] | yes | The object to copy, or a list of them to mix (oak, birch and pine; three kinds of rock): the count is shared evenly, all go into one group, and later kinds keep clear of earlier copies. |
 | `target` | string | yes | The object whose surface receives the copies. |
 | `uncovered_only` | boolean |  | Skip spots with another object above them (under a house or a table). Default true. |
+
+## place_along_path
+
+Place copies of an object at even steps along a path: fence posts and rails, street lamps beside a road, trees along an avenue, stepping stones, columns around a curved colonnade, sleepers under a track. The path runs through 'points' in world meters, smoothly by default. Give 'count' (copies from end to end, the first at the start and on an open path the last at the end) or 'spacing' in meters. Each copy stands with its lowest point on the path (its origin's x and y on it) and by default turns about the vertical to face along it ('follow'): its 'forward' axis, as the source stands now, runs along the path. 'offset' moves copies sideways, to the left of the direction of travel (negative: right), for lamps beside a road given by its centre line. Objects attached to the source come with it; copies share its meshes and hang from a group object ('group') that moves or hides them as one. The original stays where it is (hide it with 'hide_source').
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `closed` | boolean |  | The path returns to its first point (a ring of columns, a fence round a field). Default false. |
+| `count` | integer (1 to 5000) |  | How many copies. Give this or 'spacing'. |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `follow` | `upright`, `tilt`, `none` |  | upright (default): turn about the vertical to face along the path; tilt: also lean with its slope and banking (rails, sleepers on a hill); none: keep the source's turn. |
+| `forward` | `x`, `y`, `-x`, `-y` |  | The source's axis that runs along the path, as it stands now: the one it is long along (a rail, a bench) or faces. Default "x". |
+| `group` | string |  | Name of the group object the copies hang from. Default '<source> along path'. An existing empty group is reused. |
+| `hide_source` | boolean |  | Hide the original afterwards. Default false. |
+| `offset` | number |  | Meters to the left of the path (negative: right). Default 0. |
+| `points` | number[3][] | yes | The path, in world meters: [[x, y, z], ...]. Give ground height in z for things standing on the ground. |
+| `smooth` | boolean |  | A smooth curve through the points (default true), or straight lines from point to point (false: a fence with corners). |
+| `source` | string | yes | The object to copy. |
+| `spacing` | number |  | Meters between copies along the path. On a closed path it is adjusted a little so the copies close the loop evenly. |
 
 ## raycast
 

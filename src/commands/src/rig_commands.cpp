@@ -617,7 +617,7 @@ void register_rig_commands(CommandProcessor& processor) {
                 glm::vec3 rotation = work.find(id)->transform.rotation;
                 if (!std::binary_search(posed_directly.begin(), posed_directly.end(), id)) {
                     // A solved turn continues the short way from the bone's rotation then.
-                    const glm::vec3 before = time ? animated_transform(bone.transform, bone.animation, *time).rotation : bone.transform.rotation;
+                    const glm::vec3 before = time ? animated_transform(bone.transform, bone.animation, *time, true).rotation : bone.transform.rotation;
                     rotation = nearest_angles(rotation, before);
                 }
                 const bool clip_turns = std::any_of(bone.animation.plays.begin(), bone.animation.plays.end(),

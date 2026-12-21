@@ -14,6 +14,7 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include <stb_truetype.h>
 
+#include "rounded_extrude.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 
 namespace shapeword::ops {
@@ -153,6 +154,8 @@ TextResult make_text(std::span<const std::uint8_t> font_file, int face, const Te
         throw std::invalid_argument("'depth' must be between 0.0001 and 1000 meters");
     }
     if (!(options.line_spacing > 0.0f) || options.line_spacing > 10.0f) throw std::invalid_argument("'line_spacing' must be between 0 and 10");
+    if (!(options.bevel >= 0.0f) || options.bevel > 1000.0f) throw std::invalid_argument("'bevel' must be between 0 and 1000 meters");
+    if (options.bevel_segments < 1 || options.bevel_segments > 16) throw std::invalid_argument("'bevel_segments' must be between 1 and 16");
     if (!(options.letter_spacing > -1.0f) || options.letter_spacing > 10.0f) {
         throw std::invalid_argument("'letter_spacing' must be between -1 and 10");
     }
@@ -222,6 +225,21 @@ TextResult make_text(std::span<const std::uint8_t> font_file, int face, const Te
     // way round the font winds its outlines.
     const manifold::CrossSection section(contours, manifold::CrossSection::FillRule::NonZero);
     if (section.IsEmpty()) throw std::invalid_argument("the text has no visible letters in this font");
+    if (options.bevel > 0.0f) {
+        detail::RoundedExtrusion rounded = detail::rounded_extrude(section, options.depth, options.bevel, options.bevel_segments, 35.0f);
+        result.mesh = std::move(rounded.mesh);
+        result.bevel = rounded.bevel;
+        const manifold::Rect box = section.Bounds();
+        float shift = 0.0f;
+        switch (options.vertical_align) {
+            case TextVerticalAlign::Baseline: break;
+            case TextVerticalAlign::Bottom: shift = static_cast<float>(-box.min.y); break;
+            case TextVerticalAlign::Center: shift = static_cast<float>(-box.Center().y); break;
+            case TextVerticalAlign::Top: shift = static_cast<float>(-box.max.y); break;
+        }
+        for (glm::vec3& p : result.mesh.positions) p.y += shift;
+        return result;
+    }
     const manifold::MeshGL out = manifold::Manifold::Extrude(section.ToPolygons(), options.depth).GetMeshGL();
     if (out.NumTri() == 0) throw std::invalid_argument("the text has no visible letters in this font");
 

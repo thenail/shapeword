@@ -1516,25 +1516,29 @@ private:
             sized = local * so.scale;
             face = glm::cross((mesh.positions[i1] - mesh.positions[i0]) * so.scale, (mesh.positions[i2] - mesh.positions[i0]) * so.scale);
         }
-        glm::vec2 pattern_at(0.0f);
+        ops::PatternProjection sides[3];
+        int side_count = 0;
         if (so.look == SurfaceObject::Look::Pattern) {
             const float pattern_scale = std::max(m.pattern_scale, 0.001f);
-            pattern_at = ops::pattern_uv(sized, face, pattern_scale, so.swap_xy);
+            // The box projection blended by the smooth normal (in the sized frame), so curves show no seam.
+            glm::vec3 smooth = (mesh.normals[i0] * w + mesh.normals[i1] * hit.u + mesh.normals[i2] * hit.v) / so.scale;
+            if (!(glm::dot(smooth, smooth) > 0.0f) || !std::isfinite(smooth.x + smooth.y + smooth.z)) smooth = face;
+            side_count = ops::pattern_projections(sized, smooth, pattern_scale, so.swap_xy, sides);
             if (m.bump > 0.0f) {
                 // Tilt the normal down the slope of the pattern's relief (bump mapping).
                 constexpr float e = 0.0015f;  // in pattern repeats
-                const float du = (ops::pattern_height(m, pattern_at.x + e, pattern_at.y) - ops::pattern_height(m, pattern_at.x - e, pattern_at.y)) / (2.0f * e);
-                const float dv = (ops::pattern_height(m, pattern_at.x, pattern_at.y + e) - ops::pattern_height(m, pattern_at.x, pattern_at.y - e)) / (2.0f * e);
-                glm::vec3 along_u, along_v;
-                ops::pattern_axes(face, so.swap_xy, along_u, along_v);
-                const glm::vec3 wu = so.linear * (along_u / so.scale), wv = so.linear * (along_v / so.scale);
-                const float lu = glm::dot(wu, wu), lv = glm::dot(wv, wv);
-                if (lu > 0.0f && lv > 0.0f) {
+                glm::vec3 slope(0.0f);
+                for (int k = 0; k < side_count; ++k) {
+                    const glm::vec2 at = sides[k].uv;
+                    const float du = (ops::pattern_height(m, at.x + e, at.y) - ops::pattern_height(m, at.x - e, at.y)) / (2.0f * e);
+                    const float dv = (ops::pattern_height(m, at.x, at.y + e) - ops::pattern_height(m, at.x, at.y - e)) / (2.0f * e);
+                    const glm::vec3 wu = so.linear * (sides[k].along_u / so.scale), wv = so.linear * (sides[k].along_v / so.scale);
+                    const float lu = glm::dot(wu, wu), lv = glm::dot(wv, wv);
                     // Slope per world meter: height per repeat / meters per repeat, along each axis.
-                    const glm::vec3 slope = (m.bump / pattern_scale) * (du * wu / lu + dv * wv / lv);
-                    const glm::vec3 tilted = glm::normalize(ns - (slope - ns * glm::dot(ns, slope)));
-                    if (std::isfinite(tilted.x + tilted.y + tilted.z)) ns = tilted;
+                    if (lu > 0.0f && lv > 0.0f) slope += sides[k].weight * (m.bump / pattern_scale) * (du * wu / lu + dv * wv / lv);
                 }
+                const glm::vec3 tilted = glm::normalize(ns - (slope - ns * glm::dot(ns, slope)));
+                if (std::isfinite(tilted.x + tilted.y + tilted.z)) ns = tilted;
             }
         }
         glm::vec2 uv(0.0f);
@@ -1572,7 +1576,8 @@ private:
         s.albedo = m.base_color;
         if (so.look != SurfaceObject::Look::Plain) {
             if (so.look == SurfaceObject::Look::Pattern) {
-                s.albedo = ops::pattern_color(m, pattern_at.x, pattern_at.y);
+                s.albedo = glm::vec3(0.0f);
+                for (int k = 0; k < side_count; ++k) s.albedo += sides[k].weight * ops::pattern_color(m, sides[k].uv.x, sides[k].uv.y);
             } else {
                 const Image& image = *m.image;
                 if (image.width > 0 && image.height > 0) s.albedo = sample_image(image, uv, clamp) * m.image_tint;

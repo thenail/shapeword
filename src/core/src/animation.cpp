@@ -307,6 +307,58 @@ glm::vec3 sample_keys(const std::vector<Keyframe>& keys, float time, const glm::
     return result;
 }
 
+// XYZ Euler degrees from a quaternion, on the branch nearest `near` ((a, b, c) and
+// (a + 180, 180 - b, c + 180) are one turn, and whole turns can be added to each angle).
+glm::vec3 angles_near(const glm::quat& q, const glm::vec3& near) {
+    const glm::vec3 a = glm::degrees(glm::eulerAngles(q));
+    glm::vec3 best(0.0f);
+    float best_distance = -1.0f;
+    for (glm::vec3 c : {a, glm::vec3(a.x + 180.0f, 180.0f - a.y, a.z + 180.0f)}) {
+        for (int axis = 0; axis < 3; ++axis) c[axis] += 360.0f * std::round((near[axis] - c[axis]) / 360.0f);
+        const float d = glm::length(c - near);
+        if (best_distance < 0.0f || d < best_distance) {
+            best = c;
+            best_distance = d;
+        }
+    }
+    return best;
+}
+
+// Rotation keys sampled as Blender samples a bone's quaternion channels. Smooth keys depend on their
+// neighbours, so the keys around `time` are turned (a cycle needs them all); far ones no longer
+// change the curve.
+glm::vec3 sample_turn(const std::vector<Keyframe>& keys, float time, const glm::vec3& rest, const Cycle* cycle, bool quaternion) {
+    if (!quaternion || keys.size() < 2 || time <= keys.front().time || time >= keys.back().time) return sample_keys(keys, time, rest, cycle);
+    const auto next = std::upper_bound(keys.begin(), keys.end(), time, [](float t, const Keyframe& k) { return t < k.time; });
+    const std::size_t i = static_cast<std::size_t>(next - keys.begin()) - 1;
+    if (keys[i].interpolation == Interpolation::Step) return keys[i].value;
+    constexpr std::size_t kReach = 32;
+    const std::size_t first = cycle ? 0 : (i > kReach ? i - kReach : 0), last = cycle ? keys.size() - 1 : std::min(keys.size() - 1, i + 1 + kReach);
+    std::vector<Keyframe> wxy(last - first + 1), z(last - first + 1);
+    glm::quat previous(1.0f, 0.0f, 0.0f, 0.0f);
+    for (std::size_t k = first; k <= last; ++k) {
+        glm::quat q(glm::radians(keys[k].value));
+        if (k > first && glm::dot(q, previous) < 0.0f) q = -q;  // the short way from the key before
+        previous = q;
+        wxy[k - first] = {keys[k].time, glm::vec3(q.w, q.x, q.y), keys[k].interpolation};
+        z[k - first] = {keys[k].time, glm::vec3(q.z, 0.0f, 0.0f), keys[k].interpolation};
+    }
+    std::optional<Cycle> parts_wxy, parts_z;
+    if (cycle) {  // the quaternion parts come back to where they started (else no cycle)
+        const glm::vec3 a = wxy.back().value - wxy.front().value, b = z.back().value - z.front().value;
+        if (glm::length(a) + std::abs(b.x) < 1e-4f) {
+            parts_wxy = Cycle{cycle->length, a};
+            parts_z = Cycle{cycle->length, b};
+        }
+    }
+    const glm::vec3 p = sample_keys(wxy, time, glm::vec3(0.0f), parts_wxy ? &*parts_wxy : nullptr);
+    const float pz = sample_keys(z, time, glm::vec3(0.0f), parts_z ? &*parts_z : nullptr).x;
+    glm::quat q(p.x, p.y, p.z, pz);
+    const float length = glm::length(q);
+    if (!(length > 1e-6f)) return sample_keys(keys, time, rest, cycle);
+    return angles_near(q / length, sample_keys(keys, time, rest, cycle));
+}
+
 // One play's pose at `time`, falling back to `under` for channels the clip does not move.
 bool travels(const ClipPlay& p) {
     return p.track && p.track->location.size() > 1 && p.track->location.back().value != p.track->location.front().value;
@@ -314,7 +366,8 @@ bool travels(const ClipPlay& p) {
 
 // `offset` moves the play's locations: where a walk before it left off.
 // `overrun`: a looping play goes on past its end (while the next one fades in over it).
-Transform play_pose(const ClipPlay& p, float time, const Transform& under, const glm::vec3& offset = glm::vec3(0.0f), bool overrun = false) {
+Transform play_pose(const ClipPlay& p, float time, const Transform& under, const glm::vec3& offset = glm::vec3(0.0f), bool overrun = false,
+                    bool quaternion = false) {
     const ClipTrack& track = *p.track;
     const float total = p.length * p.repeat;
     float u = std::max((time - p.start) * p.speed, 0.0f);
@@ -336,7 +389,7 @@ Transform play_pose(const ClipPlay& p, float time, const Transform& under, const
         t.translation += passes * (track.location.back().value - track.location.front().value);
     }
     if (!track.location.empty()) t.translation += offset;
-    t.rotation = sample_keys(track.rotation, local, under.rotation, turns ? &*turns : nullptr);
+    t.rotation = sample_turn(track.rotation, local, under.rotation, turns ? &*turns : nullptr, quaternion);
     t.scale = sample_keys(track.scale, local, under.scale, sizes ? &*sizes : nullptr);
     return t;
 }
@@ -354,7 +407,7 @@ Transform mix(const Transform& a, const Transform& b, float w) {
 
 }  // namespace
 
-Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& plays, float time) {
+Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& plays, float time, bool quaternion) {
     Transform result = rest;
     bool first = true;
     const ClipPlay* previous = nullptr;
@@ -363,7 +416,7 @@ Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& p
         const ClipPlay& p = plays[k];
         if (!p.track) continue;
         if (time < p.start) {
-            if (first) result = play_pose(p, p.start, rest);  // hold the first pose
+            if (first) result = play_pose(p, p.start, rest, glm::vec3(0.0f), false, quaternion);  // hold the first pose
             break;
         }
         // A looping play keeps going while the next one fades in over it, instead of freezing on
@@ -378,9 +431,9 @@ Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& p
         // going back to where its own keys start.
         glm::vec3 offset(0.0f);
         if (previous != nullptr && travels(*previous) && !p.track->location.empty()) {
-            offset = play_pose(*previous, p.start, rest, previous_offset).translation - p.track->location.front().value;
+            offset = play_pose(*previous, p.start, rest, previous_offset, false, quaternion).translation - p.track->location.front().value;
         }
-        const Transform pose = play_pose(p, time, result, offset, overrun);
+        const Transform pose = play_pose(p, time, result, offset, overrun, quaternion);
         previous = &p;
         previous_offset = offset;
         const float w = p.blend > 0.0f ? std::clamp((time - p.start) / p.blend, 0.0f, 1.0f) : 1.0f;
@@ -421,11 +474,15 @@ float played_shape(const std::string& name, float rest, const std::vector<ClipPl
     return result;
 }
 
-Transform animated_transform(const Transform& rest_pose, const Animation& animation, float time) {
-    const Transform rest = animation.plays.empty() ? rest_pose : played_transform(rest_pose, animation.plays, time);
+glm::vec3 sample_rotation(const std::vector<Keyframe>& keys, float time, const glm::vec3& rest, bool quaternion) {
+    return sample_turn(keys, time, rest, nullptr, quaternion);
+}
+
+Transform animated_transform(const Transform& rest_pose, const Animation& animation, float time, bool quaternion) {
+    const Transform rest = animation.plays.empty() ? rest_pose : played_transform(rest_pose, animation.plays, time, quaternion);
     Transform t = rest;
     t.translation = sample(animation.location, time, rest.translation);
-    t.rotation = sample(animation.rotation, time, rest.rotation);
+    t.rotation = sample_turn(animation.rotation, time, rest.rotation, nullptr, quaternion);
     t.scale = sample(animation.scale, time, rest.scale);
     return t;
 }

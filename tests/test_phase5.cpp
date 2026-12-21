@@ -47,7 +47,7 @@ void test_subdivide() {
     CHECK(approx(b.min, -b.max, 1e-4f));          // symmetric, like Blender's subdivided cube
     CHECK(b.max.x < 1.0f && b.max.x > 0.5f);
     const double v = ops::signed_volume(three);
-    CHECK(b.max.x > 0.84f && b.max.x < 0.86f);  // Catmull-Clark pulls a cube in to about 0.85 of its half-size
+    CHECK(b.max.x > 0.8394f && b.max.x < 0.8396f);  // on the limit surface, like Blender: 68/81 of its half-size
     CHECK(v > 2.5 && v < 2.8);
 
     const Mesh plane = ops::subdivide(ops::make_plane(2.0f), 2);

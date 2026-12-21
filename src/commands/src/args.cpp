@@ -787,6 +787,8 @@ json modifier_to_json(const Modifier& m, const Scene& scene) {
             result["segments"] = m.segments;
             result["angle"] = round4(m.angle);
             if (m.profile != 0.5f) result["profile"] = round4(m.profile);
+            if (m.bevel_along >= 0) result["along"] = std::string(1, static_cast<char>('x' + m.bevel_along));
+            if (m.bevel_within) result["within"] = json::array({to_json(m.within_low), to_json(m.within_high)});
             if (m.used_width > 0.0f && m.used_width < m.width * 0.999f) {
                 result["used_width"] = round4(m.used_width);
             }

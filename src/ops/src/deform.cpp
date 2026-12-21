@@ -1,6 +1,7 @@
 #include "shapeword/ops/deform.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -95,7 +96,95 @@ std::vector<std::uint32_t> same_place_groups(const Mesh& mesh, std::uint32_t& gr
     return group;
 }
 
-constexpr int kSlices = 32;  // bend, twist and taper refine to about this many slices along their axis
+constexpr int kSlices = 32;  // bend, twist and taper cut the shape into this many slices along their axis
+
+// Cuts every triangle by `slices - 1` evenly spaced planes across the axis, so a bend or twist has
+// rings of vertices to curve through, and nothing more: a box gets one ring per plane instead of
+// edges halved until short. A triangle becomes a strip of convex pieces, one per slab it spans;
+// neighbours cut their shared edge at the same points, so no cracks open.
+Mesh slice_along(const Mesh& mesh, int axis, int slices) {
+    const Span s = span_of(mesh, axis);
+    if (!(s.length > 0.0f) || slices < 2) return mesh;
+    const float step = s.length / static_cast<float>(slices);
+    const auto plane = [&](int k) { return s.low + step * static_cast<float>(k); };  // k = 1 .. slices - 1
+    Mesh out = mesh;
+    const bool has_uvs = out.uvs.size() == out.positions.size();
+    const bool has_normals = out.normals.size() == out.positions.size();
+    std::map<std::tuple<std::uint32_t, std::uint32_t, int>, std::uint32_t> cuts;
+    // Where the edge a-b crosses plane k (computed from the lower index, so both sides agree).
+    const auto cut = [&](std::uint32_t a, std::uint32_t b, int k) {
+        if (a > b) std::swap(a, b);
+        const auto key = std::make_tuple(a, b, k);
+        if (const auto it = cuts.find(key); it != cuts.end()) return it->second;
+        const float pa = out.positions[a][axis], pb = out.positions[b][axis];
+        const float t = std::clamp((plane(k) - pa) / (pb - pa), 0.0f, 1.0f);
+        const auto m = static_cast<std::uint32_t>(out.positions.size());
+        glm::vec3 p = glm::mix(out.positions[a], out.positions[b], t);
+        p[axis] = plane(k);
+        out.positions.push_back(p);
+        if (has_normals) {
+            const glm::vec3 n = glm::mix(out.normals[a], out.normals[b], t);
+            out.normals.push_back(glm::length(n) > 1e-12f ? glm::normalize(n) : out.normals[a]);
+        }
+        if (has_uvs) out.uvs.push_back(glm::mix(out.uvs[a], out.uvs[b], t));
+        cuts.emplace(key, m);
+        return m;
+    };
+    // The first plane above a value, and the slab a value is in (0 .. slices - 1).
+    const auto first_above = [&](float a) {
+        int k = std::max(1, static_cast<int>(std::floor((a - s.low) / step)));
+        while (k < slices && plane(k) <= a) ++k;
+        while (k > 1 && plane(k - 1) > a) --k;
+        return k;
+    };
+    struct Point {
+        std::uint32_t vertex;
+        float value;
+        int plane;  // the plane it lies on, or 0 for a corner of the triangle
+    };
+    std::vector<std::uint32_t> indices;
+    indices.reserve(mesh.indices.size() * 2);
+    std::vector<Point> rim;
+    for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        const std::uint32_t v[3] = {mesh.indices[t], mesh.indices[t + 1], mesh.indices[t + 2]};
+        const float a[3] = {out.positions[v[0]][axis], out.positions[v[1]][axis], out.positions[v[2]][axis]};
+        const float lo = std::min({a[0], a[1], a[2]}), hi = std::max({a[0], a[1], a[2]});
+        const int first = first_above(lo);
+        if (!(hi > lo) || first >= slices || plane(first) >= hi) {  // within one slab
+            indices.insert(indices.end(), {v[0], v[1], v[2]});
+            continue;
+        }
+        // Round the triangle: each corner, then where its edge crosses planes, in order.
+        rim.clear();
+        for (int e = 0; e < 3; ++e) {
+            const int f = (e + 1) % 3;
+            rim.push_back({v[e], a[e], 0});
+            if (a[e] < a[f]) {
+                for (int k = first_above(a[e]); k < slices && plane(k) < a[f]; ++k) rim.push_back({cut(v[e], v[f], k), plane(k), k});
+            } else if (a[e] > a[f]) {
+                std::vector<Point> down;
+                for (int k = first_above(a[f]); k < slices && plane(k) < a[e]; ++k) down.push_back({cut(v[e], v[f], k), plane(k), k});
+                rim.insert(rim.end(), down.rbegin(), down.rend());
+            }
+        }
+        // One convex piece per slab the triangle spans: the rim points in it, fanned.
+        const int last = first_above(hi);  // planes first .. last - 1 cross the triangle
+        for (int slab = first - 1; slab <= last - 1; ++slab) {
+            const float below = slab == 0 ? -std::numeric_limits<float>::infinity() : plane(slab);
+            const float above = slab + 1 >= slices ? std::numeric_limits<float>::infinity() : plane(slab + 1);
+            if (!(std::min(hi, above) > std::max(lo, below))) continue;
+            std::uint32_t piece[8];
+            int count = 0;
+            for (const Point& p : rim) {
+                const bool in = p.plane > 0 ? (p.plane == slab || p.plane == slab + 1) : (p.value >= below && p.value <= above);
+                if (in && count < 8) piece[count++] = p.vertex;
+            }
+            for (int k = 1; k + 1 < count; ++k) indices.insert(indices.end(), {piece[0], piece[k], piece[k + 1]});
+        }
+    }
+    out.indices = std::move(indices);
+    return out;
+}
 
 }  // namespace
 
@@ -215,7 +304,7 @@ Mesh bend(const Mesh& mesh, int axis, int toward, float angle_degrees) {
     if (s.length <= 0.0f) return mesh;
     // Refined even when it does not bend, so the shape has the same vertices at every angle (shape
     // keys made from it fit).
-    Mesh out = refine_along(mesh, axis, s.length / kSlices);
+    Mesh out = slice_along(mesh, axis, kSlices);
     const float radius = std::abs(angle) < 1e-6f ? 0.0f : s.length / angle;  // of the center line; negative bends the other way
     for (glm::vec3& p : out.positions) {
         if (radius == 0.0f) break;
@@ -234,7 +323,7 @@ Mesh twist(const Mesh& mesh, int axis, float angle_degrees) {
     check_axis(axis, "the twist axis");
     const Span s = span_of(mesh, axis);
     if (s.length <= 0.0f) return mesh;
-    Mesh out = refine_along(mesh, axis, s.length / kSlices);  // even at 0 degrees, as bend
+    Mesh out = slice_along(mesh, axis, kSlices);  // even at 0 degrees, as bend
     const int u = (axis + 1) % 3, v = (axis + 2) % 3;
     for (glm::vec3& p : out.positions) {
         const float a = glm::radians(angle_degrees) * (p[axis] - s.low) / s.length;
@@ -251,7 +340,7 @@ Mesh taper(const Mesh& mesh, int axis, float factor) {
     if (factor < 0.0f) throw std::invalid_argument("the taper factor must be 0 or more");
     const Span s = span_of(mesh, axis);
     if (s.length <= 0.0f) return mesh;
-    Mesh out = refine_along(mesh, axis, s.length / kSlices);  // even at factor 1, as bend
+    Mesh out = slice_along(mesh, axis, kSlices);  // even at factor 1, as bend
     for (glm::vec3& p : out.positions) {
         const float k = 1.0f + (factor - 1.0f) * (p[axis] - s.low) / s.length;
         for (int c = 0; c < 3; ++c) {
@@ -289,8 +378,96 @@ Mesh displace(const Mesh& mesh, float strength, float size, std::uint32_t seed, 
     return out;
 }
 
+// Solidify keeping texture coordinates: the outer surface is the mesh's own vertices, seams and all;
+// the inner one copies them with the same coordinates, moved by `shift` (per welded vertex); rim
+// faces along open edges take the coordinates of the edge they close. `kept` maps each welded
+// triangle to the mesh's, corner for corner.
+static Mesh solidify_textured(const Mesh& source, const SharedVertexMesh& surface, const std::vector<std::uint32_t>& kept,
+                       const std::vector<glm::vec3>& shift) {
+    // Normals tell the shells from the rim below; a mesh without them gets its own first.
+    Mesh with_normals;
+    if (source.normals.size() != source.positions.size()) {
+        with_normals = source;
+        recompute_normals(with_normals);
+    }
+    const Mesh& mesh = with_normals.positions.empty() ? source : with_normals;
+    const std::size_t count = mesh.positions.size();
+    // Each of the mesh's vertices, as the welded vertex it became.
+    std::vector<std::uint32_t> welded_of(count, UINT32_MAX);
+    for (std::size_t t = 0; t < kept.size(); ++t) {
+        for (int k = 0; k < 3; ++k) {
+            welded_of[mesh.indices[kept[t] * 3 + static_cast<std::size_t>(k)]] = surface.indices[t * 3 + static_cast<std::size_t>(k)];
+        }
+    }
+    Mesh out;
+    out.positions = mesh.positions;
+    out.uvs = mesh.uvs;
+    out.normals = mesh.normals;
+    out.positions.reserve(2 * count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint32_t w = welded_of[i];
+        out.positions.push_back(mesh.positions[i] + (w == UINT32_MAX ? glm::vec3(0.0f) : shift[w]));
+        out.uvs.push_back(mesh.uvs[i]);
+        out.normals.push_back(-out.normals[i]);
+    }
+    const auto inner = [count](std::uint32_t i) { return static_cast<std::uint32_t>(i + count); };
+    for (const std::uint32_t t : kept) {
+        const std::uint32_t a = mesh.indices[t * 3], b = mesh.indices[t * 3 + 1], c = mesh.indices[t * 3 + 2];
+        out.indices.insert(out.indices.end(), {a, b, c});
+    }
+    for (const std::uint32_t t : kept) {  // the inner surface faces the other way
+        const std::uint32_t a = mesh.indices[t * 3], b = mesh.indices[t * 3 + 1], c = mesh.indices[t * 3 + 2];
+        out.indices.insert(out.indices.end(), {inner(a), inner(c), inner(b)});
+    }
+    // Open edges of the welded surface, with the mesh's corners that run them.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> uses;
+    for (std::size_t t = 0; t + 2 < surface.indices.size(); t += 3) {
+        for (int k = 0; k < 3; ++k) {
+            const std::uint32_t a = surface.indices[t + static_cast<std::size_t>(k)], b = surface.indices[t + static_cast<std::size_t>((k + 1) % 3)];
+            ++uses[{std::min(a, b), std::max(a, b)}];
+        }
+    }
+    struct RimEdge {
+        std::uint32_t a, b;  // the mesh's vertices, in their triangle's order
+        glm::vec3 normal;
+    };
+    std::vector<RimEdge> rim;
+    std::vector<glm::vec3> rim_normal(surface.positions.size(), glm::vec3(0.0f));
+    for (std::size_t t = 0; t < kept.size(); ++t) {
+        for (int k = 0; k < 3; ++k) {
+            const std::uint32_t wa = surface.indices[t * 3 + static_cast<std::size_t>(k)], wb = surface.indices[t * 3 + static_cast<std::size_t>((k + 1) % 3)];
+            if (uses[{std::min(wa, wb), std::max(wa, wb)}] != 1) continue;
+            const std::uint32_t a = mesh.indices[kept[t] * 3 + static_cast<std::size_t>(k)];
+            const std::uint32_t b = mesh.indices[kept[t] * 3 + static_cast<std::size_t>((k + 1) % 3)];
+            // The quad b, a, a', b' faces outward across the edge.
+            const glm::vec3 normal = glm::cross(out.positions[a] - out.positions[b], out.positions[inner(a)] - out.positions[b]);
+            rim.push_back({a, b, normal});
+            rim_normal[wa] += normal;
+            rim_normal[wb] += normal;
+        }
+    }
+    for (const RimEdge& e : rim) {
+        const auto add = [&](std::uint32_t from) {
+            const std::uint32_t w = welded_of[from % count];
+            const glm::vec3 n = rim_normal[w];
+            out.positions.push_back(out.positions[from]);
+            out.uvs.push_back(out.uvs[from]);
+            out.normals.push_back(glm::length(n) > 0.0f ? glm::normalize(n) : glm::vec3(0.0f));
+            return static_cast<std::uint32_t>(out.positions.size() - 1);
+        };
+        const std::uint32_t b = add(e.b), a = add(e.a), ia = add(inner(e.a)), ib = add(inner(e.b));
+        out.indices.insert(out.indices.end(), {b, a, ia, b, ia, ib});
+    }
+    // Rim normals were set to agree along the rim and differ from the shells, so the rim shades
+    // smoothly around and stays a crisp edge where it meets them.
+    recompute_normals(out);
+    return out;
+}
+
 Mesh solidify(const Mesh& mesh, float thickness) {
-    const SharedVertexMesh surface = weld(mesh);
+    const bool has_uvs = !mesh.uvs.empty() && mesh.uvs.size() == mesh.positions.size();
+    std::vector<std::uint32_t> kept;
+    const SharedVertexMesh surface = weld(mesh, has_uvs ? &kept : nullptr);
     const std::size_t n = surface.positions.size();
     if (n == 0 || surface.indices.empty()) throw std::invalid_argument("there is no surface to thicken");
     // Smooth vertex normals of the welded surface.
@@ -334,14 +511,17 @@ Mesh solidify(const Mesh& mesh, float thickness) {
             lean_weight[corners[k]] += angle;
         }
     }
-    SharedVertexMesh result;
-    result.positions = surface.positions;
-    result.positions.reserve(2 * n);
+    std::vector<glm::vec3> shift(n);
     for (std::size_t i = 0; i < n; ++i) {
         const float c = lean_weight[i] > 0.0f ? lean[i] / lean_weight[i] : 1.0f;
         const float even = 1.0f / std::max(c, 1.0f / 3.0f);
-        result.positions.push_back(surface.positions[i] - normals[i] * (thickness * even));
+        shift[i] = -normals[i] * (thickness * even);
     }
+    if (has_uvs) return solidify_textured(mesh, surface, kept, shift);
+    SharedVertexMesh result;
+    result.positions = surface.positions;
+    result.positions.reserve(2 * n);
+    for (std::size_t i = 0; i < n; ++i) result.positions.push_back(surface.positions[i] + shift[i]);
     const auto inner = [n](std::uint32_t i) { return static_cast<std::uint32_t>(i + n); };
     result.indices = surface.indices;
     for (std::size_t t = 0; t + 2 < surface.indices.size(); t += 3) {  // the inner surface faces the other way

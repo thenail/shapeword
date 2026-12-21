@@ -130,6 +130,8 @@ json modifier_json(const Modifier& m, const std::map<ObjectId, std::size_t>& obj
             j["segments"] = m.segments;
             j["angle"] = m.angle;
             j["profile"] = m.profile;
+            if (m.bevel_along >= 0) j["along"] = m.bevel_along;
+            if (m.bevel_within) j["within"] = json::array({json::array({m.within_low.x, m.within_low.y, m.within_low.z}), json::array({m.within_high.x, m.within_high.y, m.within_high.z})});
             break;
         case ModifierType::Subdivision:
             j["levels"] = m.levels;
@@ -886,6 +888,20 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                     mod.segments = integer_field(mj, "segments", 1, 32);
                     mod.angle = number_field(mj, "angle", 1.0f, 179.0f);
                     if (mj.contains("profile")) mod.profile = number_field(mj, "profile", 0.0f, 1.0f);
+                    if (mj.contains("along")) mod.bevel_along = integer_field(mj, "along", 0, 2);
+                    if (mj.contains("within")) {
+                        const json& box = mj.at("within");
+                        if (!box.is_array() || box.size() != 2 || !box[0].is_array() || box[0].size() != 3 || !box[1].is_array() || box[1].size() != 3) {
+                            bad("a bevel's 'within' must be two corners");
+                        }
+                        for (int k = 0; k < 3; ++k) {
+                            if (!box[0][k].is_number() || !box[1][k].is_number()) bad("a bevel's 'within' must be numbers");
+                            mod.within_low[k] = box[0][k].get<float>();
+                            mod.within_high[k] = box[1][k].get<float>();
+                            if (!std::isfinite(mod.within_low[k]) || !std::isfinite(mod.within_high[k])) bad("a bevel's 'within' must be finite");
+                        }
+                        mod.bevel_within = true;
+                    }
                     break;
                 case ModifierType::Subdivision:
                     mod.levels = integer_field(mj, "levels", 1, 5);

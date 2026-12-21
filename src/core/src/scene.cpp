@@ -259,7 +259,7 @@ void aim_tracker(Scene& scene, Object& object) {
 // Keys and path, without tracking.
 Transform own_pose(const Object& o, float time) {
     const Animation& a = o.animation;
-    Transform t = a.keyed() ? animated_transform(o.transform, a, time) : o.transform;
+    Transform t = a.keyed() ? animated_transform(o.transform, a, time, o.type == ObjectType::Bone) : o.transform;
     if (a.has_path()) {
         const PathCurve curve(a.path.points, a.path.smooth, a.path.closed);
         const float distance = path_distance(a.path, curve.length(), time);

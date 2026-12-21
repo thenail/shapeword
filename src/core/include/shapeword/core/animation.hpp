@@ -153,13 +153,19 @@ void set_keyframe(std::vector<Keyframe>& keys, const Keyframe& key);
 // Returns `rest` when there are no keys.
 glm::vec3 sample(const std::vector<Keyframe>& keys, float time, const glm::vec3& rest);
 
-// The transform the clips put the object in at `time` (`rest` where they have no say).
-Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& plays, float time);
+// A rotation channel's value at `time`; with `quaternion` (bones) along the shortest arc between
+// keys, as played_transform describes.
+glm::vec3 sample_rotation(const std::vector<Keyframe>& keys, float time, const glm::vec3& rest, bool quaternion);
+
+// The transform the clips put the object in at `time` (`rest` where they have no say). With
+// `quaternion` (bones), rotations go between keys along the shortest arc, as Blender's bones do: each
+// key turned into a quaternion, its four parts eased like any channel, the result normalized.
+Transform played_transform(const Transform& rest, const std::vector<ClipPlay>& plays, float time, bool quaternion = false);
 
 // The weight the clips give the shape key `name` at `time` (`rest` where they have no say).
 float played_shape(const std::string& name, float rest, const std::vector<ClipPlay>& plays, float time);
 
 // The transform at `time`: the clips played, then the object's own keyed channels on top.
-Transform animated_transform(const Transform& rest, const Animation& animation, float time);
+Transform animated_transform(const Transform& rest, const Animation& animation, float time, bool quaternion = false);
 
 }  // namespace shapeword

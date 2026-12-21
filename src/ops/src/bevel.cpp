@@ -195,7 +195,7 @@ struct Topology {
     float max_sharp_angle = 0.0f;                             // radians
 };
 
-Topology analyse(const Mesh& mesh, float angle_degrees) {
+Topology analyse(const Mesh& mesh, float angle_degrees, const BevelEdges& edges) {
     const SharedVertexMesh welded = weld(mesh);
     Topology t;
     t.positions = welded.positions;
@@ -303,7 +303,7 @@ Topology analyse(const Mesh& mesh, float angle_degrees) {
             t.region_of_edge[key(a, b)] = r;
             t.corners_of_vertex[a].push_back(r);
             const float d = glm::dot(t.region_normal[static_cast<std::size_t>(r)], t.region_normal[static_cast<std::size_t>(other)]);
-            const bool is_sharp = d < sharp_cos;
+            const bool is_sharp = d < sharp_cos && edges.picks(t.positions[a], t.positions[b]);
             t.sharp[undirected(a, b)] = is_sharp;
             if (is_sharp) t.max_sharp_angle = std::max(t.max_sharp_angle, std::acos(std::clamp(d, -1.0f, 1.0f)));
         }
@@ -347,6 +347,9 @@ struct Builder {
     std::unordered_map<std::uint64_t, Index> slide_point;            // key(v, other) -> point index
     std::unordered_map<std::uint64_t, std::vector<Index>> polyline;  // key(region, v) -> points, in-edge side first
     std::unordered_map<std::uint64_t, std::vector<Index>> profile;   // key(v, other) of a sharp edge
+    // End profiles made early, for a face that meets a sharp edge's end without a sharp edge of its
+    // own there (a box's top where only its upright edges are rounded): its corner follows the profile.
+    std::unordered_map<std::uint64_t, std::vector<Index>> end_profile;  // key(v, other) of a sharp edge
 
     bool is_sharp(Index a, Index b) const { return t.sharp.at(undirected(a, b)); }
 
@@ -409,8 +412,25 @@ struct Builder {
                 } else if (out_sharp) {
                     line.push_back(on_edge(v, u));
                 } else {
-                    for (Index p : {on_edge(v, u), v, on_edge(v, w)}) {
-                        if (line.empty() || line.back() != p) line.push_back(p);
+                    const Index from = on_edge(v, u), to = on_edge(v, w);
+                    // Both neighbours slid along this face's edges, away from a sharp edge that ends
+                    // here: the face's corner is the rounding's end, not the old corner.
+                    Index other = v;
+                    int sharp_edges = 0;
+                    for (int r2 : t.corners_of_vertex[v]) {
+                        const Index o = t.out_of.at(key(static_cast<Index>(r2), v));
+                        if (is_sharp(v, o)) {
+                            other = o;
+                            ++sharp_edges;
+                        }
+                    }
+                    if (from != v && to != v && sharp_edges == 1) {
+                        line = make_profile(from, to, v, other);
+                        end_profile[key(v, other)] = line;
+                    } else {
+                        for (Index p : {from, v, to}) {
+                            if (line.empty() || line.back() != p) line.push_back(p);
+                        }
                     }
                 }
                 polyline[key(static_cast<Index>(r), v)] = std::move(line);
@@ -504,6 +524,17 @@ struct Builder {
         return result;
     }
 
+    // The end profile made for a face's corner when it joins the same points, else a new one.
+    std::vector<Index> end_or_new(Index from, Index to, Index v, Index other) {
+        const auto it = end_profile.find(key(v, other));
+        if (it != end_profile.end() && it->second.size() >= 2) {
+            const std::vector<Index>& p = it->second;
+            if (p.front() == from && p.back() == to) return p;
+            if (p.front() == to && p.back() == from) return std::vector<Index>(p.rbegin(), p.rend());
+        }
+        return make_profile(from, to, v, other);
+    }
+
     // Step 4.
     void build_strips() {
         for (const auto& [k, is_sharp_edge] : t.sharp) {
@@ -513,9 +544,9 @@ struct Builder {
             int r = t.region_of_edge.at(key(a, b));  // owns a->b
             int s = t.region_of_edge.at(key(b, a));  // owns b->a
             std::vector<Index>& pa = profile[key(a, b)];
-            pa = make_profile(line(r, a).back(), line(s, a).front(), a, b);
+            pa = end_or_new(line(r, a).back(), line(s, a).front(), a, b);
             std::vector<Index>& pb = profile[key(b, a)];
-            pb = make_profile(line(s, b).back(), line(r, b).front(), b, a);
+            pb = end_or_new(line(s, b).back(), line(r, b).front(), b, a);
             std::vector<Index> pv = pa;
             std::vector<Index> pw(pb.rbegin(), pb.rend());
             for (std::size_t i = 0; i + 1 < pv.size(); ++i) {
@@ -652,6 +683,20 @@ struct Builder {
                 if (loop.empty() || loop.back() != *it) loop.push_back(*it);
             }
             while (loop.size() > 1 && loop.front() == loop.back()) loop.pop_back();
+            // Where a face follows a profile, the loop goes out along it and back: nothing to fill.
+            for (bool folded = true; folded && loop.size() >= 3;) {
+                folded = false;
+                for (std::size_t i = 0; i < loop.size() && loop.size() >= 3; ++i) {
+                    const std::size_t before = (i + loop.size() - 1) % loop.size(), after = (i + 1) % loop.size();
+                    if (loop[before] != loop[after]) continue;
+                    // ... x, y, x ... becomes ... x ...
+                    const std::size_t first = std::min(i, after), second = std::max(i, after);
+                    loop.erase(loop.begin() + static_cast<std::ptrdiff_t>(second));
+                    loop.erase(loop.begin() + static_cast<std::ptrdiff_t>(first));
+                    folded = true;
+                    break;
+                }
+            }
             if (loop.size() < 3) continue;
             if (loop.size() == 3) {
                 add_triangle(loop[0], loop[1], loop[2]);
@@ -745,7 +790,7 @@ struct Surface {
     std::unordered_map<std::uint64_t, std::vector<int>> rims_in_cell;
 };
 
-Surface analyse_surface(const Mesh& mesh, float angle_degrees) {
+Surface analyse_surface(const Mesh& mesh, float angle_degrees, const BevelEdges& edges) {
     const SharedVertexMesh welded = weld(mesh);
     Surface s;
     s.positions = welded.positions;
@@ -804,7 +849,7 @@ Surface analyse_surface(const Mesh& mesh, float angle_degrees) {
             const std::size_t other = across(tri * 3 + static_cast<std::size_t>(k));
             if (normal[tri] == glm::vec3(0.0f) || normal[other] == glm::vec3(0.0f)) continue;
             const float d = glm::dot(normal[tri], normal[other]);
-            if (d >= sharp_cos) continue;
+            if (d >= sharp_cos || !edges.picks(s.positions[a], s.positions[b])) continue;
             rim_of_edge[undirected(a, b)] = -1;
             sharp[tri * 3 + static_cast<std::size_t>(k)] = sharp[opposite[tri * 3 + static_cast<std::size_t>(k)]] = 1;
             ++sharp_count[a];
@@ -1820,9 +1865,10 @@ bool curved_beside_rim(const Surface& s) {
     return false;
 }
 
-std::optional<BevelResult> flat_bevel(const Mesh& mesh, float width, int segments, float angle_degrees, float profile, std::string& trouble) {
+std::optional<BevelResult> flat_bevel(const Mesh& mesh, float width, int segments, float angle_degrees, float profile, const BevelEdges& edges,
+                                      std::string& trouble) {
     try {
-        const Topology t = analyse(mesh, angle_degrees);
+        const Topology t = analyse(mesh, angle_degrees, edges);
         if (t.max_sharp_angle == 0.0f) return BevelResult{mesh, 0.0f};  // nothing is sharp enough to bevel
         // Smooth across the bevel's own steps, keep other hard edges crisp.
         const float step_degrees = glm::degrees(t.max_sharp_angle) / static_cast<float>(segments);
@@ -1889,7 +1935,7 @@ std::optional<BevelResult> curved_bevel(const Surface& s, float width, int segme
 
 }  // namespace
 
-BevelResult bevel(const Mesh& mesh, float width, int segments, float angle_degrees, float profile) {
+BevelResult bevel(const Mesh& mesh, float width, int segments, float angle_degrees, float profile, const BevelEdges& edges) {
     if (!(profile >= 0.0f && profile <= 1.0f)) throw std::invalid_argument("bevel profile must be between 0 and 1");
     if (!(width > 0.0f) || !std::isfinite(width)) throw std::invalid_argument("bevel width must be greater than 0");
     if (segments < 1 || segments > 32) throw std::invalid_argument("bevel segments must be between 1 and 32");
@@ -1900,7 +1946,7 @@ BevelResult bevel(const Mesh& mesh, float width, int segments, float angle_degre
     // drilled in a ball, a cylinder's ends). Each tries smaller widths when the full one does not fit.
     std::optional<Surface> surface;
     try {
-        surface = analyse_surface(mesh, angle_degrees);
+        surface = analyse_surface(mesh, angle_degrees, edges);
     } catch (const std::invalid_argument&) {
         // Corners where three or more sharp edges meet, or an open surface: the flat method decides.
     }
@@ -1909,12 +1955,22 @@ BevelResult bevel(const Mesh& mesh, float width, int segments, float angle_degre
     std::string flat_trouble;
     bool too_many = false;
     std::optional<BevelResult> flat, curved;
-    if (surface && curved_beside_rim(*surface)) {
+    // With a filter, a patch beside a rim can take in hard edges left sharp (a box's sides and bottom
+    // when only its top is rounded): it is curved only if it bends elsewhere too.
+    bool curved_rim = surface && curved_beside_rim(*surface);
+    if (curved_rim && (edges.along >= 0 || edges.boxed)) {
+        try {
+            curved_rim = curved_beside_rim(analyse_surface(mesh, angle_degrees, {}));
+        } catch (const std::invalid_argument&) {
+            curved_rim = false;  // corners where three sharp edges meet: made of flat faces
+        }
+    }
+    if (curved_rim) {
         curved = curved_bevel(*surface, width, segments, profile, too_many);
         if (curved && curved->used_width >= width * 0.999f) return *curved;
-        flat = flat_bevel(mesh, width, segments, angle_degrees, profile, flat_trouble);
+        flat = flat_bevel(mesh, width, segments, angle_degrees, profile, edges, flat_trouble);
     } else {
-        flat = flat_bevel(mesh, width, segments, angle_degrees, profile, flat_trouble);
+        flat = flat_bevel(mesh, width, segments, angle_degrees, profile, edges, flat_trouble);
         if (flat && flat->used_width >= width * 0.999f) return *flat;
         if (surface) curved = curved_bevel(*surface, width, segments, profile, too_many);
     }
