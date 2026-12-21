@@ -10,11 +10,14 @@ modeling, materials, lights, layout, animation and a path-traced final render.
 [![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
 [![version](https://img.shields.io/badge/version-1.32.0-blue)](docs/ROADMAP.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-![platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)
+![platforms: Windows, Linux, macOS](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 [![MCP server](https://img.shields.io/badge/MCP-stdio%20server-8A2BE2)](https://modelcontextprotocol.io)
 
-One small Windows executable written in C++20. No Python, no Blender and no API key.
+One small executable written in C++20, for Windows, Linux and macOS. No Python, no Blender and no API key.
+
+*Releases are Windows x64 for now. Linux and macOS build and pass the full test suite in CI, but I have no
+Mac or Linux machine to try them on by hand: [reports are very welcome](https://github.com/thenail/shapeword/issues).*
 
 ![An AI building a desk scene step by step, ending in the final render](docs/images/build.gif)
 
@@ -95,7 +98,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 |---|---|---|
 | **Made for** | An AI, through 68 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 5 MB executable | About 900 MB installed |
-| **Platforms** | Windows x64 | Windows, macOS, Linux |
+| **Platforms** | Windows x64 released; Linux and macOS build and pass the tests in CI | Windows, macOS, Linux |
 | **License** | MIT | GPL |
 | **Modeling** | Primitives, extrusions, lathes, tubes, text, booleans and face editing, all through tools | Full interactive mesh editing, curves and geometry nodes |
 | **Sculpting** | No | Yes |
