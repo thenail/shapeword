@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -162,6 +163,14 @@ private:
     std::vector<Node> nodes_;
     glm::vec3 min_{1.0f}, max_{-1.0f};
     std::size_t triangle_count_ = 0;
+};
+
+// What moves during a simulation (a walking character, a swinging door, a turning paddle): its
+// world triangles at any moment, `time` seconds into the simulation, three corners each, the same
+// triangles in the same order every time.
+struct MovingSurface {
+    std::size_t triangle_count = 0;
+    std::function<void(float time, std::vector<glm::vec3>& corners)> corners_at;
 };
 
 }  // namespace shapeword::ops

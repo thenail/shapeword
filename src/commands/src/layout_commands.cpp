@@ -394,6 +394,7 @@ struct Random {
 
 constexpr std::size_t kMaxFalling = 500;
 constexpr std::size_t kMaxStaticTriangles = 4'000'000;
+constexpr std::size_t kMaxMovingTriangles = 200'000;
 
 // The Euler angles for `rotation` (the same turn) closest to `previous`, so keys sampled from a
 // tumbling object do not swing the long way round between them.
@@ -457,7 +458,8 @@ void register_layout_commands(CommandProcessor& processor) {
             "throws them. Each one (with everything attached to it) collides as the convex outlines of its parts "
             "and separate pieces, so a chair stands on four legs, but a cup cannot catch anything inside it; "
             "everything else that is visible stays put and collides as its exact shape, so things can land "
-            "inside a bowl or under a table. 'each' sets per object how it grips, bounces and weighs, and "
+            "inside a bowl or under a table. Whatever moves from 'start' on (keyframes, a path, clips, a character bent by its bones: "
+            "a swinging paddle, a moving platform, a kicking foot) pushes and carries them, and is not pushed back. 'each' sets per object how it grips, bounces and weighs, and "
             "how it is thrown. animate: true "
             "also records the fall as keyframes from 'start', to play or render. For neat placement on one "
             "surface place_on is quicker.";
@@ -470,7 +472,7 @@ void register_layout_commands(CommandProcessor& processor) {
                 "time": {"type": "number", "minimum": 0.1, "maximum": 60, "description": "Seconds of falling at most; it stops sooner once everything is still. Default 10."},
                 "ground": {"type": "boolean", "description": "The ground plane z = 0 catches them. Default true."},
                 "animate": {"type": "boolean", "description": "Record the fall as location and rotation keys (replacing those they have), from 'start'. Default false: they just end up settled."},
-                "start": {"type": "number", "minimum": 0, "description": "With animate: when the fall begins, in seconds. Default 0."},
+                "start": {"type": "number", "minimum": 0, "description": "When the fall begins on the scene's timeline, in seconds: animated objects are where they are then and move on from there; with animate, the keys start there. Default 0."},
                 "fps": {"type": "number", "minimum": 1, "maximum": 60, "description": "With animate: keys per second. Default 24."},
                 "compound": {"type": "boolean", "description": "Each part and separate piece of an object collides as its own outline (default true). false: one outline around all of it, as Blender's default convex hull."},
                 "each": {"type": "object", "description": "Per object, by name: {\"friction\", \"bounce\", \"rolling\" (as above, instead of the shared values), \"density\" (relative weight, default 1: 8 for iron among wooden blocks, 0.1 for a balloon), \"velocity\" [x, y, z] m/s and \"spin\" [x, y, z] degrees per second at the start (a throw, a rolled die)}. Where two meet, friction is between theirs and bounce the livelier.",
@@ -495,9 +497,7 @@ void register_layout_commands(CommandProcessor& processor) {
             const bool animate = boolean(args, "animate", false);
             const float start = number_in(args, "start", 0.0f, 0.0f, 3600.0f - 60.0f);
             const float fps = number_in(args, "fps", 24.0f, 1.0f, 60.0f);
-            if (!animate && (args.contains("start") || args.contains("fps"))) {
-                throw std::invalid_argument("'start' and 'fps' go with animate: true");
-            }
+            if (!animate && args.contains("fps")) throw std::invalid_argument("'fps' goes with animate: true");
             if (animate) settings.record_rate = fps;
             const bool compound = boolean(args, "compound", true);
             const json each = args.contains("each") ? args.at("each") : json::object();
@@ -574,8 +574,20 @@ void register_layout_commands(CommandProcessor& processor) {
                 throw std::invalid_argument("at most " + std::to_string(kMaxFalling) + " objects can fall at once");
             }
 
-            // Everything else that is visible holds them up, as its exact triangles.
-            const ops::SceneGeometry rest(scene, [&](const Object& o) { return moving.count(o.id) == 0; });
+            // What moves from 'start' on (keys, a path, clips, bones: a paddle, a conveyor, a character)
+            // pushes and carries them; everything else that is visible holds them up. Both collide as
+            // their exact triangles.
+            const Scene at_start = posed(scene, start);
+            const std::vector<ObjectId> animated =
+                ops::moving_objects(scene, start, settings.max_time, [&](const Object& o) { return moving.count(o.id) == 0; });
+            const std::unordered_set<ObjectId> animated_ids(animated.begin(), animated.end());
+            const ops::SceneGeometry moving_start(at_start, [&](const Object& o) { return animated_ids.count(o.id) != 0; });
+            if (moving_start.triangle_count() > kMaxMovingTriangles) {
+                throw std::invalid_argument("the moving objects have too many triangles (" + std::to_string(moving_start.triangle_count()) +
+                                            ") for things to collide with");
+            }
+            const ops::MovingSurface pushing = ops::moving_surface(scene, start, animated);
+            const ops::SceneGeometry rest(at_start, [&](const Object& o) { return moving.count(o.id) == 0 && animated_ids.count(o.id) == 0; });
             if (rest.triangle_count() > kMaxStaticTriangles) {
                 throw std::invalid_argument("the scene has too many triangles (" + std::to_string(rest.triangle_count()) + ") for objects to fall onto");
             }
@@ -589,7 +601,7 @@ void register_layout_commands(CommandProcessor& processor) {
 
             ops::DropResult result;
             try {
-                result = ops::simulate_drop(shapes, &statics, settings);
+                result = ops::simulate_drop(shapes, &statics, settings, pushing.triangle_count > 0 ? &pushing : nullptr);
             } catch (const std::invalid_argument& e) {
                 // "body N ..." names an object instead.
                 const std::string text = e.what();
@@ -647,6 +659,11 @@ void register_layout_commands(CommandProcessor& processor) {
             }
             ops::evaluate_modifiers(scene);
             json out = {{"dropped", dropped}, {"seconds", rounded(result.time)}};
+            if (!animated.empty()) {
+                json names = json::array();
+                for (const ObjectId id : animated) names.push_back(scene.find(id)->name);
+                out["moving"] = names;
+            }
             if (animate) {
                 out["keys"] = result.frame_times.size();
                 out["animation_end"] = scene.animation_end();

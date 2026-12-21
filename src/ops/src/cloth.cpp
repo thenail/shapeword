@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -222,8 +223,17 @@ Mesh refine(const Mesh& mesh, float max_edge, std::size_t max_vertices) {
     return out;
 }
 
+glm::mat3 anchor_frame(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c) {
+    const glm::vec3 edge = b - a, normal = glm::cross(b - a, c - a);
+    const float el = glm::length(edge), nl = glm::length(normal);
+    if (el <= 1e-20f || nl <= 1e-20f) return glm::mat3(1.0f);
+    const glm::vec3 along = edge / el, up = normal / nl;
+    return glm::mat3(along, glm::cross(up, along), up);
+}
+
 ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::vector<std::uint32_t>& triangles,
-                           const std::vector<bool>& pinned, const Bvh* statics, const ClothSettings& settings) {
+                           const std::vector<bool>& pinned, const Bvh* statics, const ClothSettings& settings,
+                           const MovingSurface* moving, const std::vector<ClothAnchor>& anchors) {
     const std::size_t n = positions.size();
     if (n == 0 || triangles.size() < 3) throw std::invalid_argument("the cloth has no triangles");
     if (n > kMaxParticles) throw std::invalid_argument("the cloth has too many vertices (" + std::to_string(n) + ")");
@@ -260,8 +270,20 @@ ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::v
         }
     }
     mean_mass = massive > 0 ? mean_mass / static_cast<float>(massive) : 1e-3f;
+    // What moves: its corners at the start of each frame and step, and at their ends.
+    const bool has_moving = moving != nullptr && moving->triangle_count > 0 && moving->corners_at;
+    std::vector<glm::vec3> frame_from, frame_to, step_from, step_to;
+    const auto moving_corners = [&](float t, std::vector<glm::vec3>& out) {
+        moving->corners_at(t, out);
+        if (out.size() != 3 * moving->triangle_count) throw std::invalid_argument("the moving surface changed its number of triangles");
+    };
+    std::vector<bool> anchored(n, false);
+    for (const ClothAnchor& a : anchors) {
+        if (!has_moving || a.particle >= n || a.triangle >= moving->triangle_count) throw std::invalid_argument("a cloth anchor refers to a missing particle or triangle");
+        anchored[a.particle] = true;
+    }
     for (std::size_t i = 0; i < n; ++i) {
-        const bool held = i < pinned.size() && pinned[i];
+        const bool held = (i < pinned.size() && pinned[i]) || anchored[i];
         w[i] = held ? 0.0f : 1.0f / std::max(mass[i], 0.05f * mean_mass);  // a loose vertex still weighs something
         any_free = any_free || !held;
     }
@@ -391,6 +413,19 @@ ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::v
             tri_normal[t] = length > 1e-20f ? nrm / length : glm::vec3(0.0f);
         }
     }
+    // Moving triangles near each particle, gathered once a frame (from where they start it, reaching
+    // as far as they travel in it), and what each particle touched this step: the surface's speed.
+    std::optional<Bvh> moving_bvh;
+    std::vector<std::uint32_t> moving_first(n + 1, 0), moving_list;
+    std::vector<glm::vec3> surface_v(n, glm::vec3(0.0f));
+    if (has_moving) {
+        moving_corners(0.0f, frame_from);
+        step_from = step_to = frame_from;
+    }
+    const auto anchor_point = [&](const ClothAnchor& a, const std::vector<glm::vec3>& corners) {
+        const glm::vec3* c = &corners[3 * static_cast<std::size_t>(a.triangle)];
+        return c[0] * (1.0f - a.u - a.v) + c[1] * a.u + c[2] * a.v + anchor_frame(c[0], c[1], c[2]) * a.offset;
+    };
     // Pairs of particles that may meet (self collision), also gathered once a frame.
     const float radius = std::max(0.3f * mean_edge, thickness);  // each particle's reach against the others
     const float fabric_apart = std::max(3.0f * mean_edge, 2.5f * radius);
@@ -435,6 +470,21 @@ ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::v
             // For pairs only how fast they come together counts: their speed apart from the
             // cloth's average.
             shake[i] = (glm::length(v[i] - mean_v) + change) * frame_dt;
+        }
+        if (has_moving) {
+            moving_corners(time + frame_dt, frame_to);
+            float travel = 0.0f;
+            for (std::size_t k = 0; k < frame_from.size(); ++k) travel = std::max(travel, glm::length(frame_to[k] - frame_from[k]));
+            moving_bvh.emplace(frame_from);
+            moving_list.clear();
+            for (std::size_t i = 0; i < n; ++i) {
+                moving_first[i] = static_cast<std::uint32_t>(moving_list.size());
+                if (w[i] == 0.0f) continue;
+                const glm::vec3 reach(reach_of[i] + thickness + travel);
+                moving_bvh->overlapping(x[i] - reach, x[i] + reach, overlap);
+                moving_list.insert(moving_list.end(), overlap.begin(), overlap.end());
+            }
+            moving_first[n] = static_cast<std::uint32_t>(moving_list.size());
         }
         if (statics != nullptr) {
             near_list.clear();
@@ -575,6 +625,16 @@ ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::v
                 v[i] = (v[i] + (gravity + force[i] * w[i]) * dt) * damping;
                 x[i] += v[i] * dt;
             }
+            // What moves goes on to where it is at the end of this step, carrying its anchors.
+            if (has_moving) {
+                const float from = static_cast<float>(step) / static_cast<float>(kSubsteps);
+                const float to = static_cast<float>(step + 1) / static_cast<float>(kSubsteps);
+                for (std::size_t k = 0; k < frame_from.size(); ++k) {
+                    step_from[k] = glm::mix(frame_from[k], frame_to[k], from);
+                    step_to[k] = glm::mix(frame_from[k], frame_to[k], to);
+                }
+                for (const ClothAnchor& a : anchors) x[a.particle] = anchor_point(a, step_to);
+            }
             // The fabric holds together: each constraint moves its two particles by their inverse masses.
             const auto solve = [&](const std::vector<Constraint>& list, bool backward = false) {
                 for (std::size_t k = 0; k < list.size(); ++k) {
@@ -608,11 +668,12 @@ ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::v
                 if (length > tether.rest) x[tether.particle] = x[tether.pin] + d * (tether.rest / length);
             }
             // Friction against the scene: the slide along the surface shrinks by friction times the push.
-            const auto rub = [&](std::uint32_t i, const glm::vec3& push) {
+            // Against a moving surface, the slide is measured against how the surface moved (`carried`).
+            const auto rub = [&](std::uint32_t i, const glm::vec3& push, const glm::vec3& carried = glm::vec3(0.0f)) {
                 const float pushed = glm::length(push);
                 if (pushed <= 0.0f) return;
                 const glm::vec3 normal = push / pushed;
-                const glm::vec3 moved = x[i] - start[i];
+                const glm::vec3 moved = x[i] - start[i] - carried;
                 const glm::vec3 slide = moved - glm::dot(moved, normal) * normal;
                 const float length = glm::length(slide);
                 if (length > 1e-12f) x[i] -= slide * std::min(1.0f, settings.friction * pushed / length);
@@ -666,8 +727,48 @@ ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::v
                         push += correction;
                     }
                 }
+                // Moving surfaces the same way, at where they are at the end of this step; the side
+                // the particle came from is judged against where the surface was at its start.
+                surface_v[i] = glm::vec3(0.0f);
+                glm::vec3 carried(0.0f);
+                if (has_moving) {
+                    int touched = 0;
+                    for (std::uint32_t k = moving_first[i]; k < moving_first[i + 1]; ++k) {
+                        const std::uint32_t tri = moving_list[k];
+                        const glm::vec3* c = &step_to[3 * static_cast<std::size_t>(tri)];
+                        const glm::vec3* b = &step_from[3 * static_cast<std::size_t>(tri)];
+                        glm::vec3 normal = glm::cross(c[1] - c[0], c[2] - c[0]);
+                        const glm::vec3 before = glm::cross(b[1] - b[0], b[2] - b[0]);
+                        const float length = glm::length(normal), before_length = glm::length(before);
+                        if (length <= 1e-20f || before_length <= 1e-20f) continue;
+                        normal /= length;
+                        const float side = glm::dot(start[i] - b[0], before) >= 0.0f ? 1.0f : -1.0f;
+                        bool inside = false;
+                        const glm::vec3 closest = closest_on_triangle(x[i], c[0], c[1], c[2], inside);
+                        glm::vec3 correction(0.0f);
+                        if (inside) {
+                            const float depth = glm::dot(x[i] - closest, normal) * side;
+                            if (depth >= thickness || depth < -(reach_of[i] + thickness)) continue;
+                            correction = (thickness - depth) * side * normal;
+                        } else {
+                            const glm::vec3 away = x[i] - closest;
+                            const float distance = glm::length(away);
+                            if (distance >= thickness) continue;
+                            const glm::vec3 dir = distance > 1e-9f ? away / distance : side * normal;
+                            correction = (thickness - distance) * dir;
+                        }
+                        x[i] += correction;
+                        push += correction;
+                        carried += (c[0] + c[1] + c[2] - b[0] - b[1] - b[2]) / 3.0f;
+                        ++touched;
+                    }
+                    if (touched > 0) {
+                        carried /= static_cast<float>(touched);
+                        surface_v[i] = carried / dt;
+                    }
+                }
                 pushed_along[i] += push;
-                rub(static_cast<std::uint32_t>(i), push);
+                rub(static_cast<std::uint32_t>(i), push, carried);
             }
             // Edges against the scene's edges (a table's rim): pushed out to the side they came from.
             for (const EdgeContact& contact : contacts) {
@@ -731,11 +832,13 @@ ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::v
                 const float pushed = glm::length(pushed_along[i]);
                 if (pushed > 0.0f) {
                     const glm::vec3 normal = pushed_along[i] / pushed;
-                    const float outward = glm::dot(v[i], normal);
+                    // (A moving surface may push it out as fast as it moves itself.)
+                    const float outward = glm::dot(v[i], normal) - std::max(0.0f, glm::dot(surface_v[i], normal));
                     if (outward > 0.0f) v[i] -= std::min(outward, pushed / dt) * normal;
                 }
             }
         }
+        if (has_moving) std::swap(frame_from, frame_to);
         time += frame_dt;
         while (record_every > 0.0f && time + 1e-6f >= next_record) {
             record(next_record);
@@ -753,7 +856,7 @@ ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::v
             still_windows = speeds[quantile] < kSettleMove ? still_windows + 1 : 0;
             snapshot = x;
         }
-        if (time >= 0.5f && still_windows >= 2) {
+        if (!has_moving && time >= 0.5f && still_windows >= 2) {  // what moves keeps it going
             result.settled = true;
             break;
         }

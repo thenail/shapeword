@@ -241,7 +241,7 @@ void test_errors() {
         {{"names", {"Cloth"}}, {"pin", "left"}},
         {{"names", {"Cloth"}}, {"wind", {60, 0, 0}}},
         {{"names", {"Cloth"}}, {"time", 0}},
-        {{"names", {"Cloth"}}, {"start", 1}},
+        {{"names", {"Cloth"}}, {"fps", 30}},
         {{"names", {"Cloth", "Cloth2"}}, {"resolution", 0.005}, {"time", 30}},  // too much work
         {{"names", {"Nothing"}}},
         {{"names", {"Lamp"}}},

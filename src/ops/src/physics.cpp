@@ -5,6 +5,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -33,6 +34,8 @@ constexpr float kRestTime = 0.5f;        // ... for this long, and a body is at 
 constexpr float kGap = 0.0002f;          // left between things once they have settled, so faces do not overlap
 constexpr std::size_t kMaxPairContacts = 8;
 constexpr std::size_t kMaxStaticContacts = 12;
+constexpr float kMovingRate = 60.0f;  // poses a second of what moves
+constexpr long kStepsPerPose = 4;     // steps from one pose to the next (240 / 60)
 
 // Directions spread evenly over the sphere (a Fibonacci spiral), plus the six axes.
 std::vector<glm::vec3> spread_directions(std::size_t count) {
@@ -401,6 +404,24 @@ glm::vec3 nearest_on_triangle(const glm::vec3* v, const glm::vec3& p) {
 
 // Builds a body from the world points of its pieces, appending its shapes. Mass, center of mass
 // and inertia are those of the pieces' hulls together, at the body's density.
+// The velocity of a moving triangle at a point near it: its corners' velocities, weighted by
+// where the point lies over the triangle (clamped to it).
+glm::vec3 surface_velocity(const glm::vec3* v, const glm::vec3* velocities, const glm::vec3& p) {
+    const glm::vec3 e0 = v[1] - v[0], e1 = v[2] - v[0], d = p - v[0];
+    const float d00 = glm::dot(e0, e0), d01 = glm::dot(e0, e1), d11 = glm::dot(e1, e1);
+    const float denom = d00 * d11 - d01 * d01;
+    if (!(std::abs(denom) > 1e-20f)) return (velocities[0] + velocities[1] + velocities[2]) / 3.0f;
+    const float d20 = glm::dot(d, e0), d21 = glm::dot(d, e1);
+    float b1 = std::clamp((d11 * d20 - d01 * d21) / denom, 0.0f, 1.0f);
+    float b2 = std::clamp((d00 * d21 - d01 * d20) / denom, 0.0f, 1.0f);
+    if (b1 + b2 > 1.0f) {
+        const float total = b1 + b2;
+        b1 /= total;
+        b2 /= total;
+    }
+    return velocities[0] * (1.0f - b1 - b2) + velocities[1] * b1 + velocities[2] * b2;
+}
+
 Body make_body(const DropBody& input, std::size_t index, std::vector<Shape>& shapes) {
     std::vector<ConvexHull> hulls;
     for (const std::vector<glm::vec3>& piece : input.pieces) {
@@ -502,6 +523,7 @@ struct Contact {
     float target = 0.0f;  // the normal speed to reach
     float push = 0.0f;    // the separating speed for the split impulse
     float jn = 0.0f, jt1 = 0.0f, jt2 = 0.0f, jp = 0.0f;
+    glm::vec3 surface_v{0.0f};  // with b = -1: how fast what it touches moves there (zero for what stays put)
 };
 
 std::uint64_t contact_key(std::uint64_t a, std::uint64_t b, std::uint64_t kind, std::uint64_t feature) {
@@ -589,10 +611,16 @@ void reduce(std::vector<Contact>& list, std::size_t first, std::size_t cap) {
 
 class World {
 public:
-    World(std::vector<Body> bodies, std::vector<Shape> shapes, const Bvh* statics, const DropSettings& settings)
+    World(std::vector<Body> bodies, std::vector<Shape> shapes, const Bvh* statics, const DropSettings& settings, const MovingSurface* moving)
         : bodies_(std::move(bodies)), shapes_(std::move(shapes)), statics_(statics), settings_(settings) {
         float low = settings.ground ? 0.0f : std::numeric_limits<float>::max();
         if (statics_ != nullptr && statics_->triangle_count() > 0) low = std::min(low, statics_->min().z);
+        if (moving != nullptr && moving->triangle_count > 0 && moving->corners_at) {
+            moving_ = moving;
+            moving_->corners_at(0.0f, frame_to_);
+            if (frame_to_.size() != 3 * moving_->triangle_count) throw std::invalid_argument("the moving surface has the wrong number of corners");
+            for (const glm::vec3& c : frame_to_) low = std::min(low, c.z);
+        }
         for (Body& b : bodies_) {
             place(b, shapes_);
             low = std::min(low, b.lo.z);
@@ -600,8 +628,11 @@ public:
         floor_ = low - 50.0f;
     }
 
+    bool has_moving() const { return moving_ != nullptr; }
+
     // One step; false once everything has stopped.
     bool step() {
+        if (moving_ != nullptr) advance_moving();
         for (Body& b : bodies_) {
             if (!b.moving()) continue;
             b.v.z -= kGravity * kStep;
@@ -703,6 +734,72 @@ public:
 private:
     float margin(const Body& b) const { return 0.002f + glm::length(b.v) * kStep * 1.5f + glm::length(b.w) * b.radius * kStep; }
 
+    // What moves is posed kMovingRate times a second and goes straight from one pose to the next
+    // over the steps between: each step it is where it is at the step's start, moving at that
+    // frame's speed.
+    void advance_moving() {
+        const long sub = steps_ % kStepsPerPose;
+        if (sub == 0) {
+            frame_from_.swap(frame_to_);
+            moving_->corners_at(static_cast<float>(steps_ / kStepsPerPose + 1) / kMovingRate, frame_to_);
+            if (frame_to_.size() != frame_from_.size()) frame_to_ = frame_from_;
+            frame_travel_ = 0.0f;
+            frame_speed_.resize(frame_from_.size() / 3);
+            for (std::size_t t = 0; t < frame_speed_.size(); ++t) {
+                float most = 0.0f;
+                for (std::size_t k = 3 * t; k < 3 * t + 3; ++k) most = std::max(most, glm::length(frame_to_[k] - frame_from_[k]));
+                frame_speed_[t] = most * kMovingRate;
+                frame_travel_ = std::max(frame_travel_, most);
+            }
+            moving_bvh_.emplace(frame_from_);
+        }
+        along_ = static_cast<float>(sub) / static_cast<float>(kStepsPerPose);
+        ++steps_;
+    }
+
+    // Triangle t of what moves, now, and its corners' velocities.
+    void moving_triangle(std::uint32_t t, glm::vec3* corners, glm::vec3* velocities) const {
+        for (std::size_t k = 0; k < 3; ++k) {
+            const glm::vec3& a = frame_from_[3 * static_cast<std::size_t>(t) + k];
+            const glm::vec3& b = frame_to_[3 * static_cast<std::size_t>(t) + k];
+            corners[k] = a + (b - a) * along_;
+            velocities[k] = (b - a) * kMovingRate;
+        }
+    }
+
+    // Every triangle near the box that holds things up: what stays put (velocities null), then what
+    // moves (with the extra reach it may come from this step). fn(corners, key, velocities, extra).
+    template <class F>
+    void each_holding_triangle(const glm::vec3& lo, const glm::vec3& hi, F&& fn) {
+        if (statics_ != nullptr && statics_->triangle_count() > 0) {
+            statics_->overlapping(lo, hi, triangles_);
+            for (const std::uint32_t t : triangles_) fn(statics_->corners(t), static_cast<std::uint64_t>(t), static_cast<const glm::vec3*>(nullptr), 0.0f);
+        }
+        if (moving_ != nullptr && moving_bvh_) {
+            moving_bvh_->overlapping(lo - glm::vec3(frame_travel_), hi + glm::vec3(frame_travel_), triangles_);
+            glm::vec3 corners[3], velocities[3];
+            for (const std::uint32_t t : triangles_) {
+                moving_triangle(t, corners, velocities);
+                fn(static_cast<const glm::vec3*>(corners), (1ull << 32) + t, static_cast<const glm::vec3*>(velocities), frame_speed_[t] * kStep * 1.5f);
+            }
+        }
+    }
+
+    // A sleeping thing that something moving reaches wakes up.
+    void wake_by_moving() {
+        if (moving_ == nullptr || !moving_bvh_) return;
+        for (Body& b : bodies_) {
+            if (!b.asleep) continue;
+            moving_bvh_->overlapping(b.lo - glm::vec3(frame_travel_ + 0.01f), b.hi + glm::vec3(frame_travel_ + 0.01f), triangles_);
+            for (const std::uint32_t t : triangles_) {
+                if (frame_speed_[t] > 1e-4f) {
+                    wake(b);
+                    break;
+                }
+            }
+        }
+    }
+
     void wake(Body& b) {
         if (!b.asleep) return;
         b.asleep = false;
@@ -740,6 +837,7 @@ private:
                 pair_contacts(static_cast<int>(order[i]), static_cast<int>(order[j]), m);
             }
         }
+        wake_by_moving();
         for (std::size_t i = 0; i < shapes_.size(); ++i) {
             if (owner(shapes_[i]).moving()) static_contacts(static_cast<int>(i));
         }
@@ -870,39 +968,30 @@ private:
             c.key = contact_key(static_cast<std::uint64_t>(ia), 0xFFFFFFFFull, 0, 0);
             contacts_.push_back(c);
         }
-        if (statics_ != nullptr && statics_->triangle_count() > 0) {
-            triangles_.clear();
-            statics_->overlapping(a.lo - m, a.hi + m, triangles_);
-            for (const std::uint32_t t : triangles_) {
-                const glm::vec3* v = statics_->corners(t);
-                glm::vec3 face = glm::cross(v[1] - v[0], v[2] - v[0]);
-                const float area2 = glm::length(face);
-                if (!(area2 > 1e-12f)) continue;
-                face /= area2;
-                if (glm::dot(face, a.middle - v[0]) <= 0.0f) continue;  // behind it
-                const glm::vec3 q = nearest_on_triangle(v, a.middle);
-                const glm::vec3 d = a.middle - q;
-                const float distance = glm::length(d);
-                if (distance >= r + m) continue;
-                const glm::vec3 n = distance > 1e-6f ? d / distance : face;
-                // The two triangles of a flat floor meet the ball at the same point: count it once.
-                bool repeated = false;
-                for (std::size_t k = first; k < contacts_.size(); ++k) {
-                    if (glm::length(contacts_[k].p - q) < 0.01f * r && glm::dot(contacts_[k].n, n) > 0.999f) {
-                        repeated = true;
-                        break;
-                    }
-                }
-                if (repeated) continue;
-                Contact c;
-                c.a = a.owner;
-                c.p = q;
-                c.n = n;
-                c.depth = r - distance;
-                c.key = contact_key(static_cast<std::uint64_t>(ia), t, 3, 0);
-                contacts_.push_back(c);
+        each_holding_triangle(a.lo - m, a.hi + m, [&](const glm::vec3* v, std::uint64_t t, const glm::vec3* velocities, float extra) {
+            glm::vec3 face = glm::cross(v[1] - v[0], v[2] - v[0]);
+            const float area2 = glm::length(face);
+            if (!(area2 > 1e-12f)) return;
+            face /= area2;
+            if (glm::dot(face, a.middle - v[0]) <= 0.0f) return;  // behind it
+            const glm::vec3 q = nearest_on_triangle(v, a.middle);
+            const glm::vec3 d = a.middle - q;
+            const float distance = glm::length(d);
+            if (distance >= r + m + extra) return;
+            const glm::vec3 n = distance > 1e-6f ? d / distance : face;
+            // The two triangles of a flat floor meet the ball at the same point: count it once.
+            for (std::size_t k = first; k < contacts_.size(); ++k) {
+                if (glm::length(contacts_[k].p - q) < 0.01f * r && glm::dot(contacts_[k].n, n) > 0.999f) return;
             }
-        }
+            Contact c;
+            c.a = a.owner;
+            c.p = q;
+            c.n = n;
+            c.depth = r - distance;
+            c.key = contact_key(static_cast<std::uint64_t>(ia), t, 3, 0);
+            if (velocities != nullptr) c.surface_v = surface_velocity(v, velocities, q);
+            contacts_.push_back(c);
+        });
         reduce(contacts_, first, kMaxStaticContacts);
         for (std::size_t k = first; k < contacts_.size(); ++k) mix(contacts_[k]);
     }
@@ -930,63 +1019,62 @@ private:
                 contacts_.push_back(c);
             }
         }
-        if (statics_ != nullptr && statics_->triangle_count() > 0) {
-            triangles_.clear();
-            statics_->overlapping(a.lo - m, a.hi + m, triangles_);
-            for (const std::uint32_t t : triangles_) {
-                const glm::vec3* v = statics_->corners(t);
-                glm::vec3 n = glm::cross(v[1] - v[0], v[2] - v[0]);
-                const float area2 = glm::length(n);
-                if (!(area2 > 1e-12f)) continue;
-                n /= area2;
-                if (glm::dot(n, a.middle - v[0]) <= 0.0f) continue;  // a is behind it: that side is not this one's
-                // Corners of a just above or below the triangle.
-                for (std::size_t i = 0; i < a.corners.size(); ++i) {
-                    const glm::vec3& p = a.corners[i];
-                    const float s = glm::dot(n, p - v[0]);
-                    if (s >= m || s < -reach) continue;
-                    // Within the triangle, seen along its normal?
-                    const glm::vec3 q = p - n * s;
-                    const float tolerance = -1e-5f * area2;
-                    if (glm::dot(glm::cross(v[1] - v[0], q - v[0]), n) < tolerance) continue;
-                    if (glm::dot(glm::cross(v[2] - v[1], q - v[1]), n) < tolerance) continue;
-                    if (glm::dot(glm::cross(v[0] - v[2], q - v[2]), n) < tolerance) continue;
-                    Contact c;
-                    c.a = a.owner;
-                    c.p = p;
-                    c.n = n;
-                    c.depth = -s;
-                    c.key = contact_key(static_cast<std::uint64_t>(ia), t, 0, i);
-                    contacts_.push_back(c);
-                }
-                // Triangle corners inside a, and triangle edges through it (a rail across a plank).
-                float out[3];
-                for (int k = 0; k < 3; ++k) {
-                    out[k] = outside(a, v[k], 0.0f).first;
-                    if (out[k] >= 0.0f) continue;
-                    Contact c;
-                    c.a = a.owner;
-                    c.p = v[k];
-                    c.n = n;
-                    c.depth = depth_along(a, v[k], n, reach);
-                    c.key = contact_key(static_cast<std::uint64_t>(ia), t, 1, static_cast<std::uint64_t>(k));
-                    contacts_.push_back(c);
-                }
-                for (int k = 0; k < 3; ++k) {
-                    if (out[k] < 0.0f || out[(k + 1) % 3] < 0.0f) continue;
-                    float t0 = 0.0f, t1 = 0.0f;
-                    if (!clip_inside(a, v[k], v[(k + 1) % 3], t0, t1)) continue;
-                    const glm::vec3 mid = v[k] + (v[(k + 1) % 3] - v[k]) * (0.5f * (t0 + t1));
-                    Contact c;
-                    c.a = a.owner;
-                    c.p = mid;
-                    c.n = n;
-                    c.depth = depth_along(a, mid, n, reach);
-                    c.key = contact_key(static_cast<std::uint64_t>(ia), t, 2, static_cast<std::uint64_t>(k));
-                    contacts_.push_back(c);
-                }
+        each_holding_triangle(a.lo - m, a.hi + m, [&](const glm::vec3* v, std::uint64_t t, const glm::vec3* velocities, float extra) {
+            glm::vec3 n = glm::cross(v[1] - v[0], v[2] - v[0]);
+            const float area2 = glm::length(n);
+            if (!(area2 > 1e-12f)) return;
+            n /= area2;
+            if (glm::dot(n, a.middle - v[0]) <= 0.0f) return;  // a is behind it: that side is not this one's
+            const float deep = reach + extra;  // something moving may have come in farther this step
+            // Corners of a just above or below the triangle.
+            for (std::size_t i = 0; i < a.corners.size(); ++i) {
+                const glm::vec3& p = a.corners[i];
+                const float s = glm::dot(n, p - v[0]);
+                if (s >= m + extra || s < -deep) continue;
+                // Within the triangle, seen along its normal?
+                const glm::vec3 q = p - n * s;
+                const float tolerance = -1e-5f * area2;
+                if (glm::dot(glm::cross(v[1] - v[0], q - v[0]), n) < tolerance) continue;
+                if (glm::dot(glm::cross(v[2] - v[1], q - v[1]), n) < tolerance) continue;
+                if (glm::dot(glm::cross(v[0] - v[2], q - v[2]), n) < tolerance) continue;
+                Contact c;
+                c.a = a.owner;
+                c.p = p;
+                c.n = n;
+                c.depth = -s;
+                if (velocities != nullptr) c.surface_v = surface_velocity(v, velocities, c.p);
+                c.key = contact_key(static_cast<std::uint64_t>(ia), t, 0, i);
+                contacts_.push_back(c);
             }
-        }
+            // Triangle corners inside a, and triangle edges through it (a rail across a plank).
+            float out[3];
+            for (int k = 0; k < 3; ++k) {
+                out[k] = outside(a, v[k], 0.0f).first;
+                if (out[k] >= 0.0f) continue;
+                Contact c;
+                c.a = a.owner;
+                c.p = v[k];
+                c.n = n;
+                c.depth = depth_along(a, v[k], n, deep);
+                if (velocities != nullptr) c.surface_v = surface_velocity(v, velocities, c.p);
+                c.key = contact_key(static_cast<std::uint64_t>(ia), t, 1, static_cast<std::uint64_t>(k));
+                contacts_.push_back(c);
+            }
+            for (int k = 0; k < 3; ++k) {
+                if (out[k] < 0.0f || out[(k + 1) % 3] < 0.0f) continue;
+                float t0 = 0.0f, t1 = 0.0f;
+                if (!clip_inside(a, v[k], v[(k + 1) % 3], t0, t1)) continue;
+                const glm::vec3 mid = v[k] + (v[(k + 1) % 3] - v[k]) * (0.5f * (t0 + t1));
+                Contact c;
+                c.a = a.owner;
+                c.p = mid;
+                c.n = n;
+                c.depth = depth_along(a, mid, n, deep);
+                if (velocities != nullptr) c.surface_v = surface_velocity(v, velocities, c.p);
+                c.key = contact_key(static_cast<std::uint64_t>(ia), t, 2, static_cast<std::uint64_t>(k));
+                contacts_.push_back(c);
+            }
+        });
         reduce(contacts_, first, kMaxStaticContacts);
         for (std::size_t k = first; k < contacts_.size(); ++k) mix(contacts_[k]);
     }
@@ -997,6 +1085,9 @@ private:
         const Body& b = bodies_[static_cast<std::size_t>(i)];
         return b.v + glm::cross(b.w, r);
     }
+
+    // How fast what body a touches moves at the contact: the other body, or the surface.
+    glm::vec3 other_velocity(const Contact& c) const { return c.b >= 0 ? velocity(c.b, c.rb) : c.surface_v; }
 
     glm::vec3 push_velocity(int i, const glm::vec3& r) const {
         if (i < 0) return glm::vec3(0.0f);
@@ -1074,7 +1165,7 @@ private:
             c.mass_n = effective_mass(c, c.n);
             c.mass_t1 = effective_mass(c, c.t1);
             c.mass_t2 = effective_mass(c, c.t2);
-            const float vn = glm::dot(c.n, velocity(c.a, c.ra) - velocity(c.b, c.rb));
+            const float vn = glm::dot(c.n, velocity(c.a, c.ra) - other_velocity(c));
             // A gap may close this step, but no further; bouncing keeps part of a fast approach.
             c.target = c.depth < 0.0f ? c.depth / kStep : 0.0f;
             if (c.bounce > 0.0f && vn < -1.0f) c.target = std::max(c.target, -c.bounce * vn);
@@ -1085,7 +1176,7 @@ private:
         }
         for (int pass = 0; pass < kIterations; ++pass) {
             for (Contact& c : contacts_) {
-                const glm::vec3 dv = velocity(c.a, c.ra) - velocity(c.b, c.rb);
+                const glm::vec3 dv = velocity(c.a, c.ra) - other_velocity(c);
                 // Friction, within the cone the normal impulse allows.
                 const float limit = c.mu * c.jn;
                 float j1 = c.jt1 - glm::dot(c.t1, dv) * c.mass_t1;
@@ -1101,7 +1192,7 @@ private:
                 c.jt1 = j1;
                 c.jt2 = j2;
                 if (c.rolling > 0.0f && c.jn > 0.0f) resist_turning(c);
-                const float vn = glm::dot(c.n, velocity(c.a, c.ra) - velocity(c.b, c.rb));
+                const float vn = glm::dot(c.n, velocity(c.a, c.ra) - other_velocity(c));
                 const float jn = std::max(c.jn + (c.target - vn) * c.mass_n, 0.0f);
                 apply(c, c.n * (jn - c.jn));
                 c.jn = jn;
@@ -1130,6 +1221,15 @@ private:
     std::vector<Contact> contacts_;
     std::unordered_map<std::uint64_t, std::array<float, 3>> previous_;
     std::vector<std::uint32_t> triangles_;
+    // What moves: its poses at the start and end of this frame, how far and fast each triangle goes
+    // in it, and how far along the frame this step is.
+    const MovingSurface* moving_ = nullptr;
+    std::vector<glm::vec3> frame_from_, frame_to_;
+    std::vector<float> frame_speed_;
+    float frame_travel_ = 0.0f;
+    float along_ = 0.0f;
+    long steps_ = 0;
+    std::optional<Bvh> moving_bvh_;
 };
 
 glm::mat4 motion_of(const Body& b) {
@@ -1138,7 +1238,7 @@ glm::mat4 motion_of(const Body& b) {
 
 }  // namespace
 
-DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics, const DropSettings& settings) {
+DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics, const DropSettings& settings, const MovingSurface* moving) {
     std::vector<Body> made;
     std::vector<Shape> shapes;
     made.reserve(bodies.size());
@@ -1147,7 +1247,7 @@ DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics
         made.push_back(make_body(bodies[i], i, shapes));
         for (std::size_t s = first; s < shapes.size(); ++s) shapes[s].owner = static_cast<int>(i);
     }
-    World world(std::move(made), std::move(shapes), statics, settings);
+    World world(std::move(made), std::move(shapes), statics, settings, moving);
 
     DropResult result;
     const bool record = settings.record_rate > 0.0f;
@@ -1160,9 +1260,9 @@ DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics
     const long steps = static_cast<long>(std::ceil(settings.max_time / kStep));
     long frame = 1;
     long done = 0;
-    bool moving = !bodies.empty();
-    while (moving && done < steps) {
-        moving = world.step();
+    bool running = !bodies.empty();
+    while (running && done < steps) {
+        running = world.step() || world.has_moving();  // what moves may yet knock things on
         ++done;
         const float time = static_cast<float>(done) * kStep;
         if (record && time + 1e-6f >= static_cast<float>(frame) / settings.record_rate) {
@@ -1187,7 +1287,7 @@ DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics
     return result;
 }
 
-DropResult simulate_drop(const std::vector<std::vector<glm::vec3>>& bodies, const Bvh* statics, const DropSettings& settings) {
+DropResult simulate_drop(const std::vector<std::vector<glm::vec3>>& bodies, const Bvh* statics, const DropSettings& settings, const MovingSurface* moving) {
     std::vector<DropBody> each(bodies.size());
     for (std::size_t i = 0; i < bodies.size(); ++i) {
         each[i].pieces = {bodies[i]};
@@ -1195,7 +1295,7 @@ DropResult simulate_drop(const std::vector<std::vector<glm::vec3>>& bodies, cons
         each[i].bounce = settings.bounce;
         each[i].rolling = settings.rolling;
     }
-    return simulate_drop(each, statics, settings);
+    return simulate_drop(each, statics, settings, moving);
 }
 
 }  // namespace shapeword::ops

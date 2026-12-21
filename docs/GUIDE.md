@@ -88,8 +88,8 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `set_transform` | Sets location, rotation (XYZ Euler degrees) and/or scale, relative to the parent if there is one |
 | `set_parent` | Attaches objects to a parent (or detaches them) so they move, turn and animate with it |
 | `place_on` | Drops objects onto whatever is below (or onto one object, or against a wall), optionally tilted to the surface; puts cameras and lights a `height` above it; warns when something resting on or fixed to a moved object stays behind |
-| `drop_objects` | Lets things fall and settle on everything else and each other (fruit into a bowl, a heap of rocks), optionally keyed |
-| `simulate_cloth` | Makes meshes cloth that falls, drapes and folds over the scene (a tablecloth, a blanket), hangs from a pinned side (a curtain, a flag) and blows in the wind; silk, cotton, denim, leather or rubber; left draped or recorded as shape keys |
+| `drop_objects` | Lets things fall and settle on everything else and each other (fruit into a bowl, a heap of rocks), pushed and carried by whatever is animated (a paddle, a lift, a walking character), optionally keyed |
+| `simulate_cloth` | Makes meshes cloth that falls, drapes and folds over the scene (a tablecloth, a blanket), hangs from a pinned side (a curtain, a flag), rides on moving and animated objects (a cape on a walking character) and blows in the wind; silk, cotton, denim, leather or rubber; left draped or recorded as shape keys |
 | `align_objects` / `distribute_objects` | Lines objects up by their bounding boxes and spaces them evenly or by an exact gap |
 | `place_along_path` | Places copies at even steps along a smooth or cornered path (`count` or `spacing`): fence posts and rails, street lamps beside a road (`offset`), an avenue of trees, a ring of columns; upright, leaning with the path, or as they are |
 | `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) |
@@ -804,6 +804,13 @@ Agents place things best when they do not have to compute heights and spacings t
   them, so a settled heap costs nothing while the rest still moves. It stops once everything sleeps,
   then nudges touching faces a fraction of a millimeter apart so they do not show through each other. `animate: true` records the
   fall as keys (Euler angles kept continuous, so tumbling plays back smoothly).
+  - Whatever moves from `start` on (keyframes, a path, clips playing, a character bent by its bones)
+    pushes and carries what falls and is not pushed back, as Blender's "animated" rigid bodies are:
+    a paddle sweeps crates along, a lift raises a box, a turntable turns what stands on it, a walking
+    character kicks a ball away. It is posed 60 times a second and moves straight between poses, and
+    things on it are carried by its friction. Something it reaches wakes up, so a settled heap can be
+    knocked over later. While anything moves, the fall runs for the whole `time`. The result lists
+    the `moving` objects. `start` (without `animate` too) picks the moment the fall begins.
 - `raycast` and `measure` answer "what is under this point" and "do these touch or float".
 
 ## Cloth
@@ -824,6 +831,15 @@ then replaces the mesh, smooth-shaded, with any modifiers applied.
   - Rubber is heavy.
 - `pin` holds one side where it is: `top` for a curtain on its rail, or the side at the pole for a
   flag. `wind` [x, y, z] in m/s blows on it with gusts, and a flag streams and ripples at 4-10 m/s.
+- Things that move (keyframes, a path, clips playing, a character bent by its bones) move through the
+  cloth and carry it: a box sliding under a tablecloth drags it along, and a walking character
+  pushes a skirt or a cape aside. `start` picks the moment on the timeline the cloth begins at, with
+  everything where it is then.
+- `pin_to` holds the pinned side on an object and carries it along: a cape (a plane behind a
+  character, its top at the shoulders) with `pin: "top"` and `pin_to` the character, or a flag on a
+  turning pole. Each pinned vertex keeps where it was beside the object's nearest triangle and moves
+  and turns with that triangle, so nothing jumps when it starts. Without `pin`, the vertices
+  touching the object are the ones held.
 - `friction` (0.5) and `thickness` (8 mm, the gap kept to what it lies on) are as in Blender's
   collision settings. `self_collision` (on by default) keeps folds from passing through each other.
 - `animate: true` records the motion from `start` as shape keys, `fps` (24) of them a second, each
@@ -846,6 +862,10 @@ then replaces the mesh, smooth-shaded, with any modifiers applied.
   - the scene's corners against its triangles, so a table's rim and corners cannot cut through it.
 
   All of them have friction.
+- Moving objects: their triangles are posed every frame and swept across its 15 steps, and the
+  cloth is checked against where they are at each step. Friction is measured against the surface's
+  own motion, so cloth lying on a moving top travels with it, and the cloth may leave a surface as
+  fast as the surface pushes it.
 
 **Warnings and limits**
 
@@ -854,6 +874,8 @@ then replaces the mesh, smooth-shaded, with any modifiers applied.
   - stretching of more than 5 %, which usually means it is caught on something sharp;
   - a pinned side with no vertex on it.
 - It refuses meshes that are bound to bones, have shape keys or are animated.
+- It refuses moving objects of more than 200,000 triangles, and a `pin_to` object with no cloth
+  vertex near it when no `pin` side is given.
 - It refuses runs over 500,000 vertex-seconds: make `resolution` larger or `time` shorter.
 
 ## Several agents on one scene
@@ -1024,7 +1046,10 @@ Blender's on a ball, a torus, a rock and a bent cylinder. OBJ import is about tw
 triangles in 2.7-3.4 s; Blender 3.1 s). Phase 55 followed with Blender's limit surface for subdivision
 (a cube and a cylinder now match its size to 0.2%), bones that turn along the shortest arc between keys
 as Blender's do (a swing that took a 33 degree detour now matches), AgX within 1.2/255 of Blender's, and
-3D text bevelled before it is extruded, as Blender does it (rounded letters failed before).
+3D text bevelled before it is extruded, as Blender does it (rounded letters failed before). Phase 56
+brought Blender's animated (kinematic) rigid bodies and cloth colliders: a keyed paddle now sweeps
+dropped crates along (it passed through them before), a turntable turns a crate on it 89 of 90
+degrees, and a cape pinned to a walking character follows the walk without its collar jumping.
 
 ## Source layout
 

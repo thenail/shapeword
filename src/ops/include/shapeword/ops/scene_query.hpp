@@ -57,6 +57,14 @@ private:
     std::vector<std::size_t> first_triangle_;  // per instance, counted over all instances
 };
 
+// Objects passing `include` whose triangles are not where they are at `start` at one of nine
+// moments over the `duration` after it (animated, on a path, playing clips or bent by bones).
+std::vector<ObjectId> moving_objects(const Scene& scene, float start, float duration, const std::function<bool(const Object&)>& include);
+
+// The triangles of `objects`, posed `time` seconds after `start`, for a simulation. `scene` must
+// outlive the result. At a moment some of them are hidden, they stay where they were at `start`.
+MovingSurface moving_surface(const Scene& scene, float start, const std::vector<ObjectId>& objects);
+
 // The object and all its descendants, the object first.
 std::vector<ObjectId> with_descendants(const Scene& scene, ObjectId id);
 

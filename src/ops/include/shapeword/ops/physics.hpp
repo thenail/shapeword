@@ -65,12 +65,16 @@ struct DropBody {
     glm::vec3 spin{0.0f};          // rad/s about its center of mass at the start
 };
 
-// Drops the bodies onto `statics` (world triangles, may be null) and the ground. A flat piece (a
+// Drops the bodies onto `statics` (world triangles, may be null), what moves (may be null: a
+// paddle, a conveyor, a character; it pushes and carries them but is not pushed back) and the
+// ground. A flat piece (a
 // sheet) is given a thin thickness. Things that touch come to rest together. Throws
 // std::invalid_argument for a body with no volume at all (a line or a point), starting the message
 // with "body N" for its index.
-DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics, const DropSettings& settings);
+DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics, const DropSettings& settings,
+                         const MovingSurface* moving = nullptr);
 // The same with one piece per body, of the settings' friction and bounce.
-DropResult simulate_drop(const std::vector<std::vector<glm::vec3>>& bodies, const Bvh* statics, const DropSettings& settings);
+DropResult simulate_drop(const std::vector<std::vector<glm::vec3>>& bodies, const Bvh* statics, const DropSettings& settings,
+                         const MovingSurface* moving = nullptr);
 
 }  // namespace shapeword::ops

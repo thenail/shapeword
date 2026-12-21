@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <set>
 
 #include <glm/geometric.hpp>
 #include <glm/vector_relational.hpp>
@@ -123,6 +125,56 @@ std::vector<ObjectId> with_descendants(const Scene& scene, ObjectId id) {
         for (const ObjectId child : scene.children(result[i])) result.push_back(child);
     }
     return result;
+}
+
+std::vector<ObjectId> moving_objects(const Scene& scene, float start, float duration, const std::function<bool(const Object&)>& include) {
+    std::set<ObjectId> moving;
+    const SceneGeometry first(posed(scene, start), include);
+    for (int k = 1; k <= 8; ++k) {
+        const SceneGeometry then(posed(scene, start + duration * static_cast<float>(k) / 8.0f), include);
+        if (then.triangle_count() != first.triangle_count()) continue;  // something shown or hidden on the way
+        for (std::size_t t = 0; t < first.triangle_count(); ++t) {
+            if (moving.count(first.object_of(t)) != 0) continue;
+            const std::array<glm::vec3, 3> a = first.corners(t), b = then.corners(t);
+            for (std::size_t c = 0; c < 3; ++c) {
+                if (glm::length(a[c] - b[c]) > 1e-5f) {
+                    moving.insert(first.object_of(t));
+                    break;
+                }
+            }
+        }
+    }
+    return {moving.begin(), moving.end()};
+}
+
+MovingSurface moving_surface(const Scene& scene, float start, const std::vector<ObjectId>& objects) {
+    const std::set<ObjectId> ids(objects.begin(), objects.end());
+    const auto include = [ids](const Object& o) { return ids.count(o.id) != 0; };
+    auto at_start = std::make_shared<std::vector<glm::vec3>>();
+    {
+        const SceneGeometry g(posed(scene, start), include);
+        at_start->reserve(3 * g.triangle_count());
+        for (std::size_t t = 0; t < g.triangle_count(); ++t) {
+            const std::array<glm::vec3, 3> c = g.corners(t);
+            at_start->insert(at_start->end(), c.begin(), c.end());
+        }
+    }
+    MovingSurface surface;
+    surface.triangle_count = at_start->size() / 3;
+    surface.corners_at = [&scene, start, include, at_start](float time, std::vector<glm::vec3>& out) {
+        const SceneGeometry g(posed(scene, start + time), include);
+        if (3 * g.triangle_count() != at_start->size()) {
+            out = *at_start;
+            return;
+        }
+        out.clear();
+        out.reserve(at_start->size());
+        for (std::size_t t = 0; t < g.triangle_count(); ++t) {
+            const std::array<glm::vec3, 3> c = g.corners(t);
+            out.insert(out.end(), c.begin(), c.end());
+        }
+    };
+    return surface;
 }
 
 }  // namespace shapeword::ops

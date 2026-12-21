@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -14,6 +16,7 @@
 #include <glm/mat4x4.hpp>
 #include <glm/matrix.hpp>
 #include <glm/vec4.hpp>
+#include <glm/vector_relational.hpp>
 
 #include "args.hpp"
 #include "scene_commands.hpp"
@@ -29,6 +32,7 @@ constexpr std::size_t kMaxClothVertices = 40000;      // over all the cloths tog
 constexpr std::size_t kDefaultClothVertices = 5000;   // the default resolution aims at about this many
 constexpr std::size_t kMaxRecorded = 2'000'000;       // vertices times recorded frames
 constexpr std::size_t kMaxStaticTriangles = 4'000'000;
+constexpr std::size_t kMaxMovingTriangles = 200'000;  // posed again every frame
 constexpr double kMaxWork = 500'000.0;                // vertices times seconds: about a minute and a half
 
 float number_in(const json& args, const char* key, float fallback, float low, float high) {
@@ -68,6 +72,34 @@ std::vector<glm::vec3> smooth_normals(const std::vector<glm::vec3>& particles, c
     return out;
 }
 
+// The point of triangle a, b, c nearest to p, with its weights on b and c.
+glm::vec3 nearest_on(const glm::vec3& p, const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, float& u, float& v) {
+    const glm::vec3 ab = b - a, ac = c - a, ap = p - a;
+    const float d1 = glm::dot(ab, ap), d2 = glm::dot(ac, ap);
+    if (d1 <= 0.0f && d2 <= 0.0f) { u = v = 0.0f; return a; }
+    const glm::vec3 bp = p - b;
+    const float d3 = glm::dot(ab, bp), d4 = glm::dot(ac, bp);
+    if (d3 >= 0.0f && d4 <= d3) { u = 1.0f; v = 0.0f; return b; }
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) { u = d1 / (d1 - d3); v = 0.0f; return a + u * ab; }
+    const glm::vec3 cp = p - c;
+    const float d5 = glm::dot(ab, cp), d6 = glm::dot(ac, cp);
+    if (d6 >= 0.0f && d5 <= d6) { u = 0.0f; v = 1.0f; return c; }
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) { u = 0.0f; v = d2 / (d2 - d6); return a + v * ac; }
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+        const float t = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        u = 1.0f - t;
+        v = t;
+        return b + t * (c - b);
+    }
+    const float denom = 1.0f / (va + vb + vc);
+    u = vb * denom;
+    v = vc * denom;
+    return a + ab * u + ac * v;
+}
+
 struct Cloth {
     Object* object = nullptr;
     Mesh world;                          // refined, in world space
@@ -88,6 +120,11 @@ void register_cloth_commands(CommandProcessor& processor) {
         "'resolution' first, so a plain plane is fine. fabric sets weight and stiffness like Blender's "
         "presets: silk flows, cotton (default) drapes, denim and leather fold in wide stiff curves, rubber "
         "is heavy and springy. Everything else visible holds it up as its exact shape, as does the ground. "
+        "Whatever moves in the scene from 'start' on (animated, on a path, playing clips, or bent by its "
+        "bones: a walking character, a swinging door) moves through the cloth and drags it along. "
+        "'pin_to' holds the pinned vertices on an object and carries them with it: a cape (a plane behind a "
+        "character, its top at the shoulders) with pin 'top' and pin_to the character follows the walk; "
+        "without 'pin', the vertices touching the object are held. "
         "The objects end up draped (their modifiers applied); animate: true instead records the motion "
         "as shape keys from 'start' to play, render or export.";
     c.input_schema = json::parse(std::string(R"({
@@ -96,6 +133,7 @@ void register_cloth_commands(CommandProcessor& processor) {
             "fabric": {"type": "string", "enum": ["cotton", "silk", "denim", "leather", "rubber"], "description": "What the cloth is like. Default cotton."},
             "resolution": {"type": "number", "minimum": 0.005, "maximum": 1, "description": "Spacing of the cloth's vertices in meters: smaller folds finer and takes longer. Default: about 5,000 vertices over all the cloths (a 2 m tablecloth: 3 cm)."},
             "pin": {"type": "string", "enum": ["top", "bottom", "+x", "-x", "+y", "-y"], "description": "Hold one side of each cloth where it is: 'top' for a curtain on its rail or a towel on a hook, the side at the pole for a flag. Default none."},
+            "pin_to": {"type": "string", "description": "An object the pinned vertices hold on to and move with (a character for a cape or a skirt's waist, a moving pole for a flag). With 'pin', that side stays where it is beside the nearest part of it and moves with that part; without, every vertex within 'resolution' of it is held."},
             "wind": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Wind in meters per second, with gusts, e.g. [6, 0, 0]: a flag streams and ripples in 4-10."},
             "friction": {"type": "number", "minimum": 0, "maximum": 2, "description": "How much it grips what it lies on: 0 slides off, 0.5 (default), 1 sticks."},
             "thickness": {"type": "number", "minimum": 0.001, "maximum": 0.1, "description": "How far it stays from what it lies on, in meters. Default 0.008."},
@@ -103,7 +141,7 @@ void register_cloth_commands(CommandProcessor& processor) {
             "time": {"type": "number", "minimum": 0.1, "maximum": 30, "description": "Seconds simulated at most; without wind it stops sooner once the cloth is still. Default 8."},
             "ground": {"type": "boolean", "description": "The ground plane z = 0 catches it. Default true."},
             "animate": {"type": "boolean", "description": "Record the motion as shape keys from 'start' instead of just ending up draped. Default false."},
-            "start": {"type": "number", "minimum": 0, "description": "With animate: when the motion begins, in seconds. Default 0."},
+            "start": {"type": "number", "minimum": 0, "description": "When the simulation begins on the scene's timeline, in seconds: animated objects are where they are then, and move on from there. With animate, the recorded motion starts there. Default 0."},
             "fps": {"type": "number", "minimum": 1, "maximum": 60, "description": "With animate: recorded shapes per second. Default 24."}
         },
         "additionalProperties": false
@@ -128,7 +166,7 @@ void register_cloth_commands(CommandProcessor& processor) {
         const bool animate = flag(args, "animate", false);
         const float start = number_in(args, "start", 0.0f, 0.0f, 3600.0f - 30.0f);
         const float fps = number_in(args, "fps", 24.0f, 1.0f, 60.0f);
-        if (!animate && (args.contains("start") || args.contains("fps"))) throw std::invalid_argument("'start' and 'fps' go with animate: true");
+        if (!animate && args.contains("fps")) throw std::invalid_argument("'fps' goes with animate: true");
         if (animate) settings.record_rate = fps;
 
         ops::evaluate_modifiers(scene);
@@ -208,8 +246,82 @@ void register_cloth_commands(CommandProcessor& processor) {
             }
         }
 
-        // Everything else that is visible holds it up.
-        const ops::SceneGeometry rest(scene, [&](const Object& o) { return cloth_ids.count(o.id) == 0; });
+        // What moves while it falls: objects whose triangles are not where they were at 'start' at
+        // one of nine moments over the time simulated.
+        const Scene at_start = posed(scene, start);
+        const auto not_cloth = [&](const Object& o) { return cloth_ids.count(o.id) == 0; };
+        const std::vector<ObjectId> moving_list = ops::moving_objects(scene, start, settings.max_time, not_cloth);
+        const std::set<ObjectId> moving_ids(moving_list.begin(), moving_list.end());
+        const auto is_moving = [&](const Object& o) { return moving_ids.count(o.id) != 0; };
+        const ops::SceneGeometry moving_start(at_start, is_moving);
+        if (moving_start.triangle_count() > kMaxMovingTriangles) {
+            throw std::invalid_argument("the moving objects have too many triangles (" + std::to_string(moving_start.triangle_count()) +
+                                        ") for cloth to collide with");
+        }
+        const ops::MovingSurface moving = ops::moving_surface(scene, start, moving_list);
+
+        // Pinned to an object: held where they are beside its nearest triangle, riding along as that moves.
+        std::vector<ops::ClothAnchor> anchors;
+        std::size_t anchored_count = 0;
+        const std::optional<std::string> pin_to = optional_string(args, "pin_to");
+        if (pin_to) {
+            const Object& holder = require_object(scene, *pin_to);
+            if (cloth_ids.count(holder.id) != 0) throw std::invalid_argument("'pin_to' must be another object than the cloth");
+            const ObjectId holder_id = holder.id;
+            const bool rides = moving_ids.count(holder_id) != 0;
+            const ops::SceneGeometry holder_shape(at_start, [&](const Object& o) { return o.id == holder_id; });
+            if (holder_shape.triangle_count() == 0) throw std::invalid_argument("'" + *pin_to + "' has no visible surface to hold the cloth");
+            std::vector<std::uint32_t> holder_tris;  // its triangles among the moving ones
+            if (rides) {
+                for (std::size_t t = 0; t < moving_start.triangle_count(); ++t) {
+                    if (moving_start.object_of(t) == holder_id) holder_tris.push_back(static_cast<std::uint32_t>(t));
+                }
+            }
+            const float reach = spacing + settings.thickness;
+            for (std::uint32_t i = 0; i < particles.size(); ++i) {
+                float best = std::numeric_limits<float>::max(), bu = 0.0f, bv = 0.0f;
+                glm::vec3 offset(0.0f);
+                std::uint32_t best_tri = 0;
+                const std::size_t count = rides ? holder_tris.size() : holder_shape.triangle_count();
+                if (pin && !pinned[i]) continue;  // only the pinned side holds on
+                if (!pin) {  // only vertices touching it: skip those far from its box
+                    const Bounds box = holder_shape.bounds();
+                    if (glm::any(glm::lessThan(particles[i], box.min - glm::vec3(reach))) ||
+                        glm::any(glm::greaterThan(particles[i], box.max + glm::vec3(reach)))) {
+                        continue;
+                    }
+                }
+                for (std::size_t k = 0; k < count; ++k) {
+                    const std::array<glm::vec3, 3> c = rides ? moving_start.corners(holder_tris[k]) : holder_shape.corners(k);
+                    float u = 0.0f, v = 0.0f;
+                    const glm::vec3 q = nearest_on(particles[i], c[0], c[1], c[2], u, v);
+                    const float d = glm::length(particles[i] - q);
+                    if (d < best) {
+                        best = d;
+                        bu = u;
+                        bv = v;
+                        best_tri = rides ? holder_tris[k] : static_cast<std::uint32_t>(k);
+                        offset = glm::transpose(ops::anchor_frame(c[0], c[1], c[2])) * (particles[i] - q);
+                    }
+                }
+                if (!pin && best > reach) continue;
+                if (!pinned[i]) {
+                    pinned[i] = true;
+                    ++pinned_count;
+                }
+                if (rides) {
+                    anchors.push_back({i, best_tri, bu, bv, offset});
+                    ++anchored_count;
+                }
+            }
+            if (pinned_count == 0) {
+                throw std::invalid_argument("no cloth vertex is within " + json(rounded(reach)).dump() + " m of '" + *pin_to +
+                                            "': place the cloth touching it, or give 'pin' to pick a side");
+            }
+        }
+
+        // Everything else that is visible and stays put holds it up.
+        const ops::SceneGeometry rest(at_start, [&](const Object& o) { return cloth_ids.count(o.id) == 0 && moving_ids.count(o.id) == 0; });
         if (rest.triangle_count() > kMaxStaticTriangles) {
             throw std::invalid_argument("the scene has too many triangles (" + std::to_string(rest.triangle_count()) + ") for cloth to lie on");
         }
@@ -228,7 +340,8 @@ void register_cloth_commands(CommandProcessor& processor) {
                                             " vertices is too much: use a lower 'fps', a shorter 'time' or a larger 'resolution'");
             }
         }
-        const ops::ClothResult result = ops::simulate_cloth(particles, triangles, pinned, statics.triangle_count() > 0 ? &statics : nullptr, settings);
+        const ops::ClothResult result = ops::simulate_cloth(particles, triangles, pinned, statics.triangle_count() > 0 ? &statics : nullptr, settings,
+                                                            moving.triangle_count > 0 ? &moving : nullptr, anchors);
 
         json draped = json::array();
         for (Cloth& cloth : cloths) {
@@ -286,13 +399,21 @@ void register_cloth_commands(CommandProcessor& processor) {
         }
         ops::evaluate_modifiers(scene);
         json out = {{"cloth", draped}, {"seconds", rounded(result.time)}, {"fabric", fabric}, {"resolution", rounded(spacing)}};
-        if (pin) out["pinned_vertices"] = pinned_count;
+        if (pin || pin_to) out["pinned_vertices"] = pinned_count;
+        if (anchored_count > 0) out["carried_vertices"] = anchored_count;
         if (pin && pinned_count == 0) warnings.push_back("no vertex was on the pinned side");
+        if (!moving_ids.empty()) {
+            json names = json::array();
+            for (const ObjectId id : moving_ids) {
+                if (names.size() < 10) names.push_back(scene.find(id)->name);
+            }
+            out["moving"] = names;
+        }
         if (animate) {
             out["shapes"] = result.frames.size() > 0 ? result.frames.size() - 1 : 0;
             out["animation_end"] = scene.animation_end();
         }
-        if (!result.settled && glm::length(settings.wind) == 0.0f) {
+        if (!result.settled && glm::length(settings.wind) == 0.0f && moving_ids.empty()) {
             warnings.push_back("the cloth was still moving after " + json(rounded(result.time)).dump() + " s; give a longer 'time' to let it settle");
         }
         if (result.stretch > 0.05f) {

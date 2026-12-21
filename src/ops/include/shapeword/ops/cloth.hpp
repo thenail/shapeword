@@ -8,10 +8,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include <glm/vec3.hpp>
+#include <glm/mat3x3.hpp>
 
 #include "shapeword/core/mesh.hpp"
 #include "shapeword/ops/bvh.hpp"
@@ -49,11 +51,30 @@ struct ClothResult {
     std::vector<std::vector<glm::vec3>> frames;  // particle positions at each of them
 };
 
+
+// A particle carried by a moving triangle (a cape's collar on the shoulders): at the point with
+// weights (1 - u - v, u, v) on its corners, plus `offset` in the triangle's own frame
+// (anchor_frame), so it keeps where it was beside the triangle as that moves and turns. It is
+// held, as if pinned.
+struct ClothAnchor {
+    std::uint32_t particle = 0;
+    std::uint32_t triangle = 0;
+    float u = 0.0f, v = 0.0f;
+    glm::vec3 offset{0.0f};
+};
+
+// A triangle's own frame: columns along its first edge, across it in its plane, and its normal
+// (identity for a triangle with no area).
+glm::mat3 anchor_frame(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c);
+
 // Simulates the sheet: world `positions` of its particles, `triangles` three indices each, and
 // which particles are pinned (held where they are; empty: none). `statics` are the world triangles
-// it collides with (may be null). Throws std::invalid_argument when there is nothing to simulate.
+// it collides with (may be null); `moving` (may be null) collides too, and carries what it touches
+// along by friction; `anchors` ride on it. Throws std::invalid_argument when there is nothing to
+// simulate, or when `moving` gives the wrong number of corners.
 ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::vector<std::uint32_t>& triangles,
-                           const std::vector<bool>& pinned, const Bvh* statics, const ClothSettings& settings);
+                           const std::vector<bool>& pinned, const Bvh* statics, const ClothSettings& settings,
+                           const MovingSurface* moving = nullptr, const std::vector<ClothAnchor>& anchors = {});
 
 // Splits every triangle into four (at its edge midpoints) until no edge is longer than `max_edge`,
 // or until one more round would give more than `max_vertices`. Texture coordinates and normals are

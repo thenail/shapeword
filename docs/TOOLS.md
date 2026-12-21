@@ -1039,7 +1039,7 @@ Read-only: it does not change the scene.
 
 ## drop_objects
 
-Let objects fall under gravity and settle where they come to rest, tumbling, sliding and piling onto each other and onto everything else: fruit into a bowl, a heap of rocks or crates, books tipped over on a shelf, pillows on a sofa, dice thrown on a table. Raise or turn them first (set_transform, scatter_objects) so they fall from where you want; they start at rest unless 'each' throws them. Each one (with everything attached to it) collides as the convex outlines of its parts and separate pieces, so a chair stands on four legs, but a cup cannot catch anything inside it; everything else that is visible stays put and collides as its exact shape, so things can land inside a bowl or under a table. 'each' sets per object how it grips, bounces and weighs, and how it is thrown. animate: true also records the fall as keyframes from 'start', to play or render. For neat placement on one surface place_on is quicker.
+Let objects fall under gravity and settle where they come to rest, tumbling, sliding and piling onto each other and onto everything else: fruit into a bowl, a heap of rocks or crates, books tipped over on a shelf, pillows on a sofa, dice thrown on a table. Raise or turn them first (set_transform, scatter_objects) so they fall from where you want; they start at rest unless 'each' throws them. Each one (with everything attached to it) collides as the convex outlines of its parts and separate pieces, so a chair stands on four legs, but a cup cannot catch anything inside it; everything else that is visible stays put and collides as its exact shape, so things can land inside a bowl or under a table. Whatever moves from 'start' on (keyframes, a path, clips, a character bent by its bones: a swinging paddle, a moving platform, a kicking foot) pushes and carries them, and is not pushed back. 'each' sets per object how it grips, bounces and weighs, and how it is thrown. animate: true also records the fall as keyframes from 'start', to play or render. For neat placement on one surface place_on is quicker.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1054,7 +1054,7 @@ Let objects fall under gravity and settle where they come to rest, tumbling, sli
 | `ground` | boolean |  | The ground plane z = 0 catches them. Default true. |
 | `names` | string[] |  | Objects by name. |
 | `rolling` | number (0 to 0.5) |  | Rolling resistance: how soon rolled or spun things stop turning. 0.005 a ball that should roll far (bowling, billiards), 0.05 (default) settles within seconds like a wooden floor, 0.2 carpet, grass or sand. |
-| `start` | number (at least 0) |  | With animate: when the fall begins, in seconds. Default 0. |
+| `start` | number (at least 0) |  | When the fall begins on the scene's timeline, in seconds: animated objects are where they are then and move on from there; with animate, the keys start there. Default 0. |
 | `time` | number (0.1 to 60) |  | Seconds of falling at most; it stops sooner once everything is still. Default 10. |
 
 ## place_on
@@ -1277,7 +1277,7 @@ Set how much of each shape key a mesh shows: 0 none, 1 the whole shape (a full s
 
 ## simulate_cloth
 
-Make objects cloth and let them fall, drape and fold over everything else: a tablecloth over a table, a blanket or sheet on a bed, a towel over a chair, a curtain hanging from its rail (pin 'top'), a flag on a pole (pin the side at the pole, add wind). Start from a plane or a few planes placed above or where they hang (a curtain: a plane stood upright); the mesh is refined to 'resolution' first, so a plain plane is fine. fabric sets weight and stiffness like Blender's presets: silk flows, cotton (default) drapes, denim and leather fold in wide stiff curves, rubber is heavy and springy. Everything else visible holds it up as its exact shape, as does the ground. The objects end up draped (their modifiers applied); animate: true instead records the motion as shape keys from 'start' to play, render or export.
+Make objects cloth and let them fall, drape and fold over everything else: a tablecloth over a table, a blanket or sheet on a bed, a towel over a chair, a curtain hanging from its rail (pin 'top'), a flag on a pole (pin the side at the pole, add wind). Start from a plane or a few planes placed above or where they hang (a curtain: a plane stood upright); the mesh is refined to 'resolution' first, so a plain plane is fine. fabric sets weight and stiffness like Blender's presets: silk flows, cotton (default) drapes, denim and leather fold in wide stiff curves, rubber is heavy and springy. Everything else visible holds it up as its exact shape, as does the ground. Whatever moves in the scene from 'start' on (animated, on a path, playing clips, or bent by its bones: a walking character, a swinging door) moves through the cloth and drags it along. 'pin_to' holds the pinned vertices on an object and carries them with it: a cape (a plane behind a character, its top at the shoulders) with pin 'top' and pin_to the character follows the walk; without 'pin', the vertices touching the object are held. The objects end up draped (their modifiers applied); animate: true instead records the motion as shape keys from 'start' to play, render or export.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1290,9 +1290,10 @@ Make objects cloth and let them fall, drape and fold over everything else: a tab
 | `ground` | boolean |  | The ground plane z = 0 catches it. Default true. |
 | `names` | string[] |  | Objects by name. |
 | `pin` | `top`, `bottom`, `+x`, `-x`, `+y`, `-y` |  | Hold one side of each cloth where it is: 'top' for a curtain on its rail or a towel on a hook, the side at the pole for a flag. Default none. |
+| `pin_to` | string |  | An object the pinned vertices hold on to and move with (a character for a cape or a skirt's waist, a moving pole for a flag). With 'pin', that side stays where it is beside the nearest part of it and moves with that part; without, every vertex within 'resolution' of it is held. |
 | `resolution` | number (0.005 to 1) |  | Spacing of the cloth's vertices in meters: smaller folds finer and takes longer. Default: about 5,000 vertices over all the cloths (a 2 m tablecloth: 3 cm). |
 | `self_collision` | boolean |  | Folds keep apart instead of passing through each other. Default true. |
-| `start` | number (at least 0) |  | With animate: when the motion begins, in seconds. Default 0. |
+| `start` | number (at least 0) |  | When the simulation begins on the scene's timeline, in seconds: animated objects are where they are then, and move on from there. With animate, the recorded motion starts there. Default 0. |
 | `thickness` | number (0.001 to 0.1) |  | How far it stays from what it lies on, in meters. Default 0.008. |
 | `time` | number (0.1 to 30) |  | Seconds simulated at most; without wind it stops sooner once the cloth is still. Default 8. |
 | `wind` | number[3] |  | Wind in meters per second, with gusts, e.g. [6, 0, 0]: a flag streams and ripples in 4-10. |
