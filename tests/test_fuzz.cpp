@@ -14,8 +14,10 @@ void run_fuzz_tests() {
 #ifdef NDEBUG
         const std::size_t count = target == "commands" ? 200 : 300;
 #else
-        // Debug code runs 10-20 times slower; the release tests and shapeword_fuzz go further.
-        const std::size_t count = target == "commands" ? 40 : 60;
+        // Debug code runs 10-20 times slower; the release tests and shapeword_fuzz go further. OBJ
+        // files are read as forgivingly as Blender reads them, so it takes more to see one refused
+        // (60 were all read with the Linux runner's font in the seed's text).
+        const std::size_t count = target == "commands" ? 40 : target == "obj" ? 300 : 60;
 #endif
         const fuzz::Stats stats = fuzz::run(target, 13, 0, count, work);
         CHECK(stats.runs == count);

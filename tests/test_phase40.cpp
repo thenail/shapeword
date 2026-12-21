@@ -112,6 +112,9 @@ void test_tablecloth() {
             center = v.z;
         }
     }
+    const glm::vec3 lo = lowest(cloth), hi = highest(cloth);
+    std::printf("    tablecloth: middle at %.4f, lowest over the top %.4f, hangs to %.4f, spans %.3f x %.3f\n", center, over_top, lo.z,
+                hi.x - lo.x, hi.y - lo.y);
     CHECK(over_top > 0.775f - 0.002f);       // nothing under the top
     CHECK(std::abs(center - 0.783f) < 0.01f);  // the middle lies on it
     CHECK(lowest(cloth).z < 0.5f);             // the sides hang
