@@ -39,7 +39,11 @@ using Bytes = std::vector<std::uint8_t>;
     throw std::invalid_argument("cannot read the FBX file: " + message);
 }
 
-constexpr double kTicksPerSecond = 46186158000.0;
+// Key times count "ticks": 46,186,158,000 a second, or 141,120,000 where the header says so (FBX 2019's
+// new time base, which Blender writes on request).
+constexpr double kTicksPerSecondV7 = 46186158000.0;
+constexpr double kTicksPerSecondV8 = 141120000.0;
+constexpr double kLongestAnimation = 3600.0;  // seconds, as the glTF reader accepts
 constexpr std::size_t kMaxDepth = 64;
 constexpr std::size_t kMaxArrayBytes = 1u << 30;  // all arrays together, after inflating
 
@@ -467,6 +471,7 @@ public:
             if (n.name == "Connections") connections_node_ = &n;
             if (n.name == "GlobalSettings") settings_ = Properties(&n, nullptr);
             if (n.name == "Definitions") definitions_ = &n;
+            if (n.name == "FBXHeaderExtension") ticks_per_second_ = ticks_per_second(n);
         }
         if (!objects_node_) bad("it has no objects");
         for (const Node& o : objects_node_->children) {
@@ -485,6 +490,8 @@ public:
         templates_["Model"] = template_for("Model");
         templates_["Material"] = template_for("Material");
         templates_["AnimationCurveNode"] = template_for("AnimationCurveNode");
+        templates_["Light"] = template_for("NodeAttribute", "FbxLight");
+        templates_["Camera"] = template_for("NodeAttribute", "FbxCamera");
     }
 
     Bytes translate() {
@@ -508,13 +515,16 @@ public:
         }
         for (const std::int64_t id : models_) visit(id);  // cycles: anything left over
         for (const std::int64_t id : ordered) {
+            // A light or camera with nothing below it takes the turn from FBX's axes onto glTF's itself;
+            // one with children gets a child node for it (lights_and_cameras_of).
+            const std::string kind = class_of(objects_.at(id));
+            if ((kind == "Light" || kind == "Camera") && child_models(id).empty()) post_fix_[id] = fbx_to_gltf_axes(kind);
             node_of_[id] = w_.doc["nodes"].size();
             json node = {{"name", plain_name(objects_.at(id)->text_at(1))}};
-            const Decomposed d = decompose(world_fix(id) * local_matrix(model_props_.at(id), rest_channels(model_props_.at(id))));
+            const Decomposed d = decompose(world_fix(id) * local_matrix(model_props_.at(id), rest_channels(model_props_.at(id))) * post_fix(id));
             put_transform(node, d);
             w_.doc["nodes"].push_back(node);
-            const std::string kind = objects_.at(id)->props.size() > 2 ? objects_.at(id)->props[2].text : "";
-            if (kind == "Light" || kind == "Camera") warn("skipped the file's lights and cameras");
+            check_inherit(id);
         }
         json roots = json::array();
         for (const std::int64_t id : ordered) {
@@ -528,7 +538,14 @@ public:
         }
         w_.doc["scenes"] = json::array({{{"nodes", roots}}});
         w_.doc["scene"] = 0;
-        for (const std::int64_t id : ordered) meshes_of(id);
+        for (const std::int64_t id : ordered) {
+            meshes_of(id);
+            lights_and_cameras_of(id);
+        }
+        if (!lights_.empty()) {
+            w_.doc["extensions"]["KHR_lights_punctual"]["lights"] = lights_;
+            w_.doc["extensionsUsed"].push_back("KHR_lights_punctual");
+        }
         animations();
         return w_.glb();
     }
@@ -540,13 +557,28 @@ private:
         if (std::find(warnings_.begin(), warnings_.end(), text) == warnings_.end()) warnings_.push_back(text);
     }
 
-    Properties template_for(const char* type) const {
+    // The file's defaults for objects of a type: the first template, or the one for `class_name` (one
+    // type, NodeAttribute, holds the templates of lights, cameras and skeletons).
+    Properties template_for(const char* type, const char* class_name = nullptr) const {
         if (!definitions_) return {};
         for (const Node& t : definitions_->children) {
             if (t.name != "ObjectType" || t.props.empty() || t.props[0].type != 'S' || t.props[0].text != type) continue;
-            if (const Node* pt = t.child("PropertyTemplate")) return Properties(pt, nullptr);
+            for (const Node& pt : t.children) {
+                if (pt.name != "PropertyTemplate") continue;
+                if (!class_name || (!pt.props.empty() && pt.props[0].type == 'S' && pt.props[0].text == class_name)) return Properties(&pt, nullptr);
+            }
         }
         return {};
+    }
+
+    // FBXHeaderExtension > OtherFlags > TCDefinition: 0 asks for the new time base, 127 the old one.
+    static double ticks_per_second(const Node& header) {
+        const Node* version = header.child("FBXHeaderVersion");
+        if (!version || version->props.empty() || version->props[0].integer < 1004) return kTicksPerSecondV7;
+        const Node* flags = header.child("OtherFlags");
+        const Node* definition = flags ? flags->child("TCDefinition") : nullptr;
+        if (!definition || definition->props.empty()) return kTicksPerSecondV7;
+        return definition->props[0].integer == 127 ? kTicksPerSecondV7 : kTicksPerSecondV8;
     }
 
     const Node* object(std::int64_t id) const {
@@ -620,6 +652,115 @@ private:
     glm::dmat4 world_fix(std::int64_t id) const {
         const std::int64_t parent = parent_model(id);
         return parent == 0 || parent == id ? axes_ : glm::dmat4(1.0);
+    }
+
+    glm::dmat4 post_fix(std::int64_t id) const {
+        const auto it = post_fix_.find(id);
+        return it == post_fix_.end() ? glm::dmat4(1.0) : it->second;
+    }
+
+    // FBX cameras look along their +X with +Y up and lights shine along -Y; glTF's look along -Z.
+    static glm::dmat4 fbx_to_gltf_axes(const std::string& kind) {
+        return kind == "Camera" ? glm::rotate(glm::dmat4(1.0), -glm::half_pi<double>(), glm::dvec3(0, 1, 0))
+                                : glm::rotate(glm::dmat4(1.0), -glm::half_pi<double>(), glm::dvec3(1, 0, 0));
+    }
+
+    // glTF composes every node's transform with its parent's; FBX can also keep a parent's scale off
+    // its children (InheritType 2, Maya's segment scale compensate) or apply it per axis without
+    // shearing them (0, MotionBuilder's default). Where that changes anything, say so.
+    void check_inherit(std::int64_t id) {
+        // Bones are kept as turn, place and size: a bone sheared by a parent that is scaled unevenly
+        // and turned against it cannot be, and what it bends comes in a little off.
+        if (class_of(objects_.at(id)) == "LimbNode" || class_of(objects_.at(id)) == "Limb") {
+            glm::dmat4 world(1.0);
+            std::vector<std::int64_t> chain;
+            for (std::int64_t p = id; p != 0 && chain.size() < 1000; p = parent_model(p)) chain.push_back(p);
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it) world = world * local_matrix(model_props_.at(*it), rest_channels(model_props_.at(*it)));
+            const glm::dvec3 a = glm::normalize(glm::dvec3(world[0])), b = glm::normalize(glm::dvec3(world[1])), c = glm::normalize(glm::dvec3(world[2]));
+            if (std::abs(glm::dot(a, b)) > 1e-3 || std::abs(glm::dot(b, c)) > 1e-3 || std::abs(glm::dot(a, c)) > 1e-3) {
+                warn("a skeleton below a parent that is scaled unevenly and turned is sheared, which bones cannot be: what it bends may come in a little off (scale the parent evenly, or apply its scale, before exporting)");
+            }
+        }
+        const int mode = static_cast<int>(model_props_.at(id).number("InheritType", 1.0));
+        if (mode == 1) return;
+        bool uneven = false, scaled = false;
+        for (std::int64_t p = parent_model(id), guard = 0; p != 0 && guard < 1000; p = parent_model(p), ++guard) {
+            const glm::dvec3 sc = rest_channels(model_props_.at(p)).s;
+            const double lo = std::min({std::abs(sc.x), std::abs(sc.y), std::abs(sc.z)}), hi = std::max({std::abs(sc.x), std::abs(sc.y), std::abs(sc.z)});
+            if (hi - lo > 1e-4 * hi) uneven = true;
+            if (std::abs(lo - 1.0) > 1e-4 || std::abs(hi - 1.0) > 1e-4) scaled = true;
+        }
+        if ((mode == 0 && uneven) || (mode == 2 && scaled)) {
+            warn("parts below scaled parents come in as if they took their parents' scale in full: the file asks for " +
+                 std::string(mode == 0 ? "the scale per axis without shearing (MotionBuilder's RrSs)" : "no parent scale (Maya's segment scale compensate)") +
+                 ", which glTF cannot hold, so they may look stretched");
+        }
+    }
+
+    // A Light or Camera model's attribute as a KHR_lights_punctual light or a glTF camera. Units as
+    // Blender reads them, so files round-trip with it: Intensity 100 is 1 watt (or sun strength 1),
+    // FocalLength is the lens in mm on a film of FilmWidth x FilmHeight inches.
+    void lights_and_cameras_of(std::int64_t model) {
+        const std::string kind = class_of(object(model));
+        if (kind != "Light" && kind != "Camera") return;
+        const std::vector<std::int64_t> attributes = linked_below(model, "NodeAttribute", kind.c_str());
+        if (attributes.empty()) return;
+        const Properties p(object(attributes.front()), &templates_[kind]);
+        std::size_t target = node_of_.at(model);
+        if (!post_fix_.count(model)) {  // has children: the turn goes on a node of its own below it
+            json holder = {{"name", plain_name(object(model)->text_at(1))}};
+            put_transform(holder, decompose(fbx_to_gltf_axes(kind)));
+            w_.doc["nodes"].push_back(holder);
+            target = w_.doc["nodes"].size() - 1;
+            w_.doc["nodes"][node_of_.at(model)]["children"].push_back(target);
+            w_.doc["nodes"][node_of_.at(model)]["name"] = plain_name(object(model)->text_at(1)) + " group";
+        }
+        json& node = w_.doc["nodes"][target];
+        if (kind == "Camera") {
+            // MotionBuilder saves its own view cameras (Producer Perspective, Producer Top, ...) with every scene.
+            if (plain_name(object(model)->text_at(1)).rfind("Producer ", 0) == 0) {
+                warn("skipped MotionBuilder's view cameras ('Producer ...')");
+                return;
+            }
+            if (p.number("CameraProjectionType", 0.0) == 1.0) {
+                warn("skipped orthographic cameras");
+                return;
+            }
+            const double lens = std::clamp(p.number("FocalLength", 35.0), 1.0, 5000.0);
+            const double film_w = std::clamp(p.number("FilmWidth", 32.0 / 25.4), 0.01, 100.0) * 25.4;
+            const double film_h = std::clamp(p.number("FilmHeight", 32.0 / 25.4), 0.01, 100.0) * 25.4;
+            // The angle across the film's wider side, as Blender fits it; glTF wants the vertical one.
+            const double aspect = film_w / film_h;
+            const double half_wide = std::atan(0.5 * std::max(film_w, film_h) / lens);
+            const double yfov = aspect >= 1.0 ? 2.0 * std::atan(std::tan(half_wide) / aspect) : 2.0 * half_wide;
+            const double unit = std::abs(axes_[0][0]) + std::abs(axes_[0][1]) + std::abs(axes_[0][2]);  // meters per file unit
+            json perspective = {{"yfov", yfov}, {"aspectRatio", aspect}};
+            perspective["znear"] = std::max(p.number("NearPlane", 1.0) * unit, 1e-4);
+            perspective["zfar"] = std::max(p.number("FarPlane", 10000.0) * unit, perspective["znear"].get<double>() * 2.0);
+            w_.doc["cameras"].push_back({{"type", "perspective"}, {"perspective", perspective}, {"name", plain_name(object(attributes.front())->text_at(1))}});
+            node["camera"] = w_.doc["cameras"].size() - 1;
+            return;
+        }
+        const int type = static_cast<int>(p.number("LightType", 0.0));
+        glm::dvec3 color = p.vec3("Color", glm::dvec3(1.0));
+        for (int i = 0; i < 3; ++i) color[i] = std::clamp(color[i], 0.0, 1e3);
+        const double watts = std::clamp(p.number("Intensity", 100.0) / 100.0 * std::exp2(std::clamp(p.number("Exposure", 0.0), -30.0, 30.0)), 0.0, 1e7);
+        json light = {{"color", {color.x, color.y, color.z}}};
+        if (type == 1) {
+            light["type"] = "directional";
+            light["intensity"] = watts;  // read back as the sun's strength
+        } else {
+            if (type > 2) warn("area and volume lights came in as point lights");
+            light["type"] = type == 2 ? "spot" : "point";
+            light["intensity"] = watts * 683.0 / (4.0 * glm::pi<double>());  // candela, read back as watts
+            if (type == 2) {
+                const double outer = std::clamp(p.number("OuterAngle", p.number("Cone angle", 45.0)), 0.1, 180.0);
+                const double inner = std::clamp(p.number("InnerAngle", p.number("HotSpot", outer)), 0.0, outer);
+                light["spot"] = {{"outerConeAngle", glm::radians(outer) * 0.5}, {"innerConeAngle", glm::radians(inner) * 0.5}};
+            }
+        }
+        lights_.push_back(light);
+        node["extensions"]["KHR_lights_punctual"]["light"] = lights_.size() - 1;
     }
 
     static void put_transform(json& node, const Decomposed& d) {
@@ -756,6 +897,7 @@ private:
 
         // Blend shapes: per channel, the first shape's offsets per control point.
         struct Target {
+            std::int64_t channel = 0;
             std::string name;
             float weight = 0.0f;
             std::vector<glm::vec3> offset;  // per control point
@@ -769,6 +911,7 @@ private:
                 const std::vector<std::int64_t> index = ints_of(shape->child("Indexes"));
                 const std::vector<double> offset = reals_of(shape->child("Vertices"));
                 Target t;
+                t.channel = channel;
                 t.name = plain_name(object(channel)->text_at(1));
                 t.weight = static_cast<float>(std::clamp(reals_of(object(channel)->child("DeformPercent")).empty()
                                                              ? Properties(object(channel), nullptr).number("DeformPercent", 0.0)
@@ -906,6 +1049,11 @@ private:
             }
             mesh["extras"]["targetNames"] = names;
             mesh["weights"] = weights;
+            Morphs& morphs = morphs_[node_of_.at(model)];
+            for (const Target& t : targets) {
+                morphs.channels.push_back(t.channel);
+                morphs.rest.push_back(t.weight);
+            }
         }
         w_.doc["meshes"].push_back(mesh);
         json& node = w_.doc["nodes"][node_of_.at(model)];
@@ -1047,6 +1195,32 @@ private:
         }
     };
 
+    // The curve below an animation curve node on `property` (d|X, d|DeformPercent, ...), in seconds from
+    // the file's zero; null if there is none or it holds no usable keys.
+    const Curve* read_curve(std::int64_t node_id, const char* property, std::vector<std::unique_ptr<Curve>>& curves) const {
+        const auto it = children_.find(node_id);
+        if (it == children_.end()) return nullptr;
+        for (const Link& l : it->second) {
+            const Node* c = object(l.child);
+            if (!c || c->name != "AnimationCurve" || l.property != property) continue;
+            const std::vector<std::int64_t> times = ints_of(c->child("KeyTime"));
+            std::vector<double> values = reals_of(c->child("KeyValueFloat"));
+            if (values.empty()) values = reals_of(c->child("KeyValueDouble"));
+            if (times.empty() || values.size() != times.size()) continue;
+            auto curve = std::make_unique<Curve>();
+            for (std::size_t k = 0; k < times.size(); ++k) {
+                const double t = static_cast<double>(times[k]) / ticks_per_second_;
+                if (!std::isfinite(values[k]) || (!curve->time.empty() && t < curve->time.back())) continue;
+                curve->time.push_back(t);
+                curve->value.push_back(values[k]);
+            }
+            if (curve->time.empty()) continue;
+            curves.push_back(std::move(curve));
+            return curves.back().get();
+        }
+        return nullptr;
+    }
+
     void animations() {
         std::vector<std::int64_t> stacks;
         for (const auto& [id, o] : objects_) {
@@ -1055,7 +1229,7 @@ private:
         std::sort(stacks.begin(), stacks.end());
         for (const std::int64_t stack : stacks) {
             const Properties sp(object(stack), nullptr);
-            const double start = sp.number("LocalStart", sp.number("ReferenceStart", 0.0)) / kTicksPerSecond;
+            double start = sp.number("LocalStart", sp.number("ReferenceStart", 0.0)) / ticks_per_second_;
             // Per model, its three channels' curves (X, Y, Z each) and the node's defaults.
             struct Animated {
                 std::array<std::array<const Curve*, 3>, 3> curves{};  // [t/r/s][x/y/z]
@@ -1064,6 +1238,7 @@ private:
                 bool any = false;
             };
             std::map<std::int64_t, Animated> moved;
+            std::map<std::int64_t, const Curve*> deform;  // shape key channel -> its weight in percent
             std::vector<std::unique_ptr<Curve>> curves;
             const std::vector<std::int64_t> layers = linked_below(stack, "AnimationLayer");
             if (layers.size() > 1) warn("used only the first layer of animations with several layers");
@@ -1071,12 +1246,12 @@ private:
             for (const std::int64_t node_id : linked_below(layers.front(), "AnimationCurveNode")) {
                 // Which model property it drives.
                 int channel = -1;
-                std::int64_t model = 0;
+                std::int64_t model = 0, shape_channel = 0;
                 if (auto it = parents_.find(node_id); it != parents_.end()) {
                     for (const Link& l : it->second) {
                         const Node* o = object(l.parent);
                         if (!o || o->name != "Model") {
-                            if (o && o->name == "Deformer" && l.property == "DeformPercent") warn("skipped animated shape key weights");
+                            if (o && o->name == "Deformer" && l.property == "DeformPercent") shape_channel = l.parent;
                             continue;
                         }
                         if (l.property == "Lcl Translation") channel = 0;
@@ -1085,6 +1260,10 @@ private:
                         else continue;
                         model = l.parent;
                     }
+                }
+                if (shape_channel != 0) {
+                    if (const Curve* c = read_curve(node_id, "d|DeformPercent", curves)) deform[shape_channel] = c;
+                    continue;
                 }
                 if (channel < 0 || !node_of_.count(model)) continue;
                 Animated& a = moved[model];
@@ -1095,29 +1274,25 @@ private:
                 a.fallback[static_cast<std::size_t>(channel)] =
                     glm::dvec3(np.number("d|X", rest_value.x), np.number("d|Y", rest_value.y), np.number("d|Z", rest_value.z));
                 a.has[static_cast<std::size_t>(channel)] = true;
-                if (auto it = children_.find(node_id); it != children_.end()) {
-                    for (const Link& l : it->second) {
-                        const Node* c = object(l.child);
-                        if (!c || c->name != "AnimationCurve") continue;
-                        const int axis = l.property == "d|X" ? 0 : l.property == "d|Y" ? 1 : l.property == "d|Z" ? 2 : -1;
-                        if (axis < 0) continue;
-                        const std::vector<std::int64_t> times = ints_of(c->child("KeyTime"));
-                        std::vector<double> values = reals_of(c->child("KeyValueFloat"));
-                        if (values.empty()) values = reals_of(c->child("KeyValueDouble"));
-                        if (times.empty() || values.size() != times.size()) continue;
-                        auto curve = std::make_unique<Curve>();
-                        for (std::size_t k = 0; k < times.size(); ++k) {
-                            const double t = static_cast<double>(times[k]) / kTicksPerSecond - start;
-                            if (!std::isfinite(values[k]) || (!curve->time.empty() && t < curve->time.back())) continue;
-                            curve->time.push_back(t);
-                            curve->value.push_back(values[k]);
-                        }
-                        if (curve->time.empty()) continue;
-                        a.curves[static_cast<std::size_t>(channel)][static_cast<std::size_t>(axis)] = curve.get();
+                for (int axis = 0; axis < 3; ++axis) {
+                    if (const Curve* c = read_curve(node_id, axis == 0 ? "d|X" : axis == 1 ? "d|Y" : "d|Z", curves)) {
+                        a.curves[static_cast<std::size_t>(channel)][static_cast<std::size_t>(axis)] = c;
                         a.any = true;
-                        curves.push_back(std::move(curve));
                     }
                 }
+            }
+            // Times run from the take's start. A start after every key (written in the other time base,
+            // as Blender's 'ktime' option does) means none: the take starts at its first key.
+            double first = std::numeric_limits<double>::infinity(), last = -first;
+            for (const auto& c : curves) {
+                first = std::min(first, c->time.front());
+                last = std::max(last, c->time.back());
+            }
+            if (curves.empty()) continue;
+            if (last < start) start = first;
+            if (last - start > kLongestAnimation) {
+                warn("skipped animation '" + plain_name(object(stack)->text_at(1)) + "': it runs longer than an hour");
+                continue;
             }
             json channels = json::array(), samplers = json::array();
             std::size_t keys = 0;
@@ -1137,19 +1312,19 @@ private:
                     }
                 }
                 std::vector<float> input, translation, rotation, scale;
-                glm::dquat last(1.0, 0.0, 0.0, 0.0);
+                glm::dquat previous(1.0, 0.0, 0.0, 0.0);
                 for (const double t : times) {
-                    if (t < 0.0) continue;
+                    if (t < start) continue;
                     Channels c{base[0], base[1], base[2]};
                     for (std::size_t ax = 0; ax < 3; ++ax) {
                         if (a.curves[0][ax]) c.t[static_cast<int>(ax)] = a.curves[0][ax]->at(t);
                         if (a.curves[1][ax]) c.r[static_cast<int>(ax)] = a.curves[1][ax]->at(t);
                         if (a.curves[2][ax]) c.s[static_cast<int>(ax)] = a.curves[2][ax]->at(t);
                     }
-                    Decomposed d = decompose(world_fix(model) * local_matrix(mp, c));
-                    if (glm::dot(d.r, last) < 0.0) d.r = -d.r;
-                    last = d.r;
-                    input.push_back(static_cast<float>(t));
+                    Decomposed d = decompose(world_fix(model) * local_matrix(mp, c) * post_fix(model));
+                    if (glm::dot(d.r, previous) < 0.0) d.r = -d.r;
+                    previous = d.r;
+                    input.push_back(static_cast<float>(t - start));
                     translation.insert(translation.end(), {static_cast<float>(d.t.x), static_cast<float>(d.t.y), static_cast<float>(d.t.z)});
                     rotation.insert(rotation.end(), {static_cast<float>(d.r.x), static_cast<float>(d.r.y), static_cast<float>(d.r.z), static_cast<float>(d.r.w)});
                     scale.insert(scale.end(), {static_cast<float>(d.s.x), static_cast<float>(d.s.y), static_cast<float>(d.s.z)});
@@ -1166,6 +1341,32 @@ private:
                     samplers.push_back({{"input", in}, {"output", out}, {"interpolation", "LINEAR"}});
                     channels.push_back({{"sampler", samplers.size() - 1}, {"target", {{"node", node_of_.at(model)}, {"path", path}}}});
                 }
+            }
+            // Shape key weights: every target of a mesh per key, the unanimated ones at their own weight.
+            for (const auto& [node, morphs] : morphs_) {
+                std::set<double> times;
+                bool any = false;
+                for (const std::int64_t ch : morphs.channels) {
+                    if (const auto it = deform.find(ch); it != deform.end()) {
+                        times.insert(it->second->time.begin(), it->second->time.end());
+                        any = true;
+                    }
+                }
+                if (!any) continue;
+                std::vector<float> input, weights;
+                for (const double t : times) {
+                    if (t < start) continue;
+                    input.push_back(static_cast<float>(t - start));
+                    for (std::size_t k = 0; k < morphs.channels.size(); ++k) {
+                        const auto it = deform.find(morphs.channels[k]);
+                        weights.push_back(it == deform.end() ? morphs.rest[k] : static_cast<float>(std::clamp(it->second->at(t) / 100.0, 0.0, 1.0)));
+                    }
+                }
+                if (input.empty()) continue;
+                keys += input.size();
+                if (keys > 4'000'000) bad("its animations have more than 4 million keys");
+                samplers.push_back({{"input", w_.floats(input, 1, "SCALAR", true)}, {"output", w_.floats(weights, 1, "SCALAR")}, {"interpolation", "LINEAR"}});
+                channels.push_back({{"sampler", samplers.size() - 1}, {"target", {{"node", node}, {"path", "weights"}}}});
             }
             if (channels.empty()) continue;
             w_.doc["animations"].push_back({{"name", plain_name(object(stack)->text_at(1))}, {"channels", channels}, {"samplers", samplers}});
@@ -1187,6 +1388,14 @@ private:
     std::map<std::int64_t, std::size_t> material_of_;
     std::map<std::int64_t, std::optional<std::size_t>> texture_of_;
     glm::dmat4 axes_{1.0};
+    double ticks_per_second_ = kTicksPerSecondV7;
+    std::map<std::int64_t, glm::dmat4> post_fix_;  // turns a light or camera from FBX's axes to glTF's
+    json lights_ = json::array();
+    struct Morphs {
+        std::vector<std::int64_t> channels;  // the mesh's shape key channels, in target order
+        std::vector<float> rest;             // their weights when not animated
+    };
+    std::map<std::size_t, Morphs> morphs_;  // by glTF node
     GltfWriter w_;
     std::vector<std::string> warnings_;
 };

@@ -186,3 +186,8 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     quantization of the plain files; maps on a second set of texture coordinates (`TEXCOORD_1`,
     FBX's second UV layer) laid on by it, kept by modifiers and exported; `uv_project` `uv_set` 2
     *(done)*
+59. **Blender's importer tests**: Blender's own FBX, OBJ and STL test files compared with Blender
+    (`bench/blender_io.py`) and the FBX format's rules (`bench/fbx_spec.py`); FBX lights and cameras,
+    animated shape key weights, FBX 2019's time base, overlong takes left out, warnings for scale glTF
+    cannot hold; OBJ read as forgivingly as Blender, faces with holes; 114 of 135 files right, 10 of
+    them where Blender is not *(done)*

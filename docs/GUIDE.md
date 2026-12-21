@@ -570,8 +570,14 @@ Blender reads).
   any number of corners (concave ones cut by ear clipping), normals, UVs and vertex colors, one part
   per material, materials (diffuse color and factor, opacity, emission, shininess turned into
   roughness as Blender does) with their diffuse, normal and emission pictures (embedded in the file,
-  or files next to it), skins with up to four bones per vertex, shape keys, and every animation stack
-  as a clip. Lights and cameras are skipped with a note. Over the 8,801 FBX files of the KayKit asset
+  or files next to it), skins with up to four bones per vertex, shape keys (their weights animated
+  too), and every animation stack as a clip, in the old or FBX 2019's time base as the header says (an
+  animation longer than an hour is left out with a note, not the file). Point, spot and directional
+  lights and perspective cameras come in with Blender's units: Intensity 100 is 1 W (a sun of strength
+  1), a spot's OuterAngle is its full cone, a camera's FocalLength is its lens on its film size;
+  MotionBuilder's own view cameras ('Producer ...') are left out. Scale glTF cannot hold is reported: a
+  parent's scale that FBX keeps off its children or applies per axis (InheritType 0 or 2, from
+  MotionBuilder and Maya), and a skeleton sheared by an unevenly scaled, turned parent. Over the 8,801 FBX files of the KayKit asset
   packs all but two import (those two hold only an animation, and say so), in 16 ms each at the
   median.
 - **Animation** keys an object's location, rotation and scale at times in seconds. Smooth keys ease in
@@ -636,7 +642,12 @@ Blender reads them, and image textures next to it: the color picture (`map_Kd`),
 OBJ's own folder), the same maps and `map_Bump` when it holds normals (a height bump map is
 reported and left out), and ASCII or binary STL files, taken as millimeters unless `scale` says otherwise.
 Faces with more than three corners are cut into triangles by ear clipping, so concave ones (an L, a
-star) keep their shape; a 550k-triangle OBJ loads in about 3 s. Imported shapes get their origin at their middle, and the file's normals or, without them, smooth or crisp
+star) keep their shape, and a face that comes back to a vertex it passed (`f 1 2 3 4 1 5 6 7 8 5`, as
+some programs write faces with holes) is filled as an outline with holes in it. OBJ files are read as
+forgivingly as Blender reads them: a number that is missing or unreadable is 0 (the vertex still
+counts, so later faces name the right ones), a face that names a vertex that does not exist is
+skipped, and a line ending in a backslash goes on in the next; each kind is reported once, with the
+first line it happened on. A 550k-triangle OBJ loads in about 3 s. Imported shapes get their origin at their middle, and the file's normals or, without them, smooth or crisp
 normals by the angles between faces.
 
 ## Final rendering
@@ -1007,6 +1018,21 @@ Modifier results are kept until something they depend on changes. Most stacks wo
 own space, so moving or turning an object reuses them: moving a subdivided 1M-triangle ball takes
 2 ms. Only mirror planes, boolean cutters and conform targets sit in the world, so a stack with one
 of those is made again when its object moves.
+
+### Blender's own importer tests
+
+Blender keeps the files its importer tests read (87 FBX, 42 OBJ, 4 STL and 31 PLY files from
+Blender, Maya, 3ds Max, MotionBuilder, Unity and ZBrush, many with known problems) in the
+[blender-test-data](https://projects.blender.org/blender/blender-test-data) repository.
+`bench/blender_io.py` imports each in Blender 5.2 and in Shapeword and compares the world-space
+triangles, bounds, surface area and animation length; where they differ on an FBX file,
+`bench/fbx_spec.py` places the meshes by the FBX format's own rules (checked against ufbx's expected
+results) as a third opinion. Of the 135 FBX, OBJ and STL files, 104 come in as in Blender and 10 more
+as the format says where Blender does not (geometric offsets on meshes shared by several models, a
+mesh moved after it was bound to its skin, a degenerate triangle Blender drops). Left over: one
+MotionBuilder file using InheritType 0 (reported), material animation (not read), an OBJ face that
+names all its vertices twice (kept, which Blender drops), five FBX files that hold only a skeleton and
+eleven OBJ files of only curves, lines or points (refused: Shapeword imports shapes). PLY is not read.
 
 ### Against Blender
 

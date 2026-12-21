@@ -109,19 +109,48 @@ std::string token(const std::string& name) {
 }
 
 // ---------------------------------------------------------------- reading text
+// The lines of a text file. A line ending in a backslash (spaces after it allowed) goes on in the
+// next, as OBJ allows; `number` counts the lines of the file read so far.
 struct Lines {
     std::string_view text;
     std::size_t at = 0;
     std::size_t number = 0;
+    std::string joined;
     bool next(std::string_view& line) {
         if (at >= text.size()) return false;
+        line = one();
+        if (continues(line)) {
+            joined.clear();
+            std::string_view part = line;
+            while (continues(part)) {
+                part = trim_end(part);
+                joined.append(part.substr(0, part.size() - 1)).push_back(' ');
+                if (at >= text.size()) break;
+                part = one();
+            }
+            if (!continues(part)) joined.append(part);
+            line = joined;
+        }
+        return true;
+    }
+
+private:
+    std::string_view one() {
         std::size_t end = text.find('\n', at);
         if (end == std::string_view::npos) end = text.size();
-        line = text.substr(at, end - at);
+        std::string_view line = text.substr(at, end - at);
         at = end + 1;
         ++number;
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        return true;
+        return line;
+    }
+    static std::string_view trim_end(std::string_view s) {
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+        return s;
+    }
+    static bool continues(std::string_view s) {
+        s = trim_end(s);
+        return !s.empty() && s.back() == '\\';
     }
 };
 
@@ -161,6 +190,28 @@ glm::vec3 floats3(std::string_view rest, const char* what, std::size_t line, int
         v[k] = parse_float(w, what, line);
     }
     return v;
+}
+
+// As floats3, but forgiving as Blender is: a missing or unreadable number is 0 (the vertex still
+// counts, so the faces after it name the right ones). False if anything was missing or unreadable.
+bool floats3_forgiving(std::string_view rest, int needed, glm::vec3& v) {
+    v = glm::vec3(0.0f);
+    bool fine = true;
+    for (int k = 0; k < 3; ++k) {
+        const std::string_view w = word(rest);
+        if (w.empty()) {
+            fine = fine && k >= needed;
+            break;
+        }
+        float x = 0.0f;
+        const auto r = std::from_chars(w.data(), w.data() + w.size(), x);
+        if (r.ec != std::errc() || r.ptr != w.data() + w.size() || !std::isfinite(x)) {
+            fine = false;
+            continue;
+        }
+        v[k] = x;
+    }
+    return fine;
 }
 
 glm::vec3 y_up_to_z_up(const glm::vec3& v) {
@@ -695,16 +746,26 @@ ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoad
         current.lookup.clear();
     };
 
+    // Lines Blender reads past are skipped, not fatal: one warning of each kind, naming its first line.
+    std::set<std::string> kinds_warned;
+    const auto warn_first = [&](const std::string& kind, std::size_t line) {
+        if (kinds_warned.insert(kind).second) warn(kind + " (first on line " + std::to_string(line) + ")");
+    };
+    const auto unreadable = [&](std::size_t line, const char* what) {
+        warn_first("read " + std::string(what) + " with missing or unreadable numbers as 0", line);
+    };
+    // The index a face corner names, or -1 (the face is skipped) if it is not a number or names nothing.
     const auto resolve = [&](std::string_view w, std::size_t count, std::size_t line, const char* what) -> std::int64_t {
         std::int64_t index = 0;
         const auto r = std::from_chars(w.data(), w.data() + w.size(), index);
         if (r.ec != std::errc() || r.ptr != w.data() + w.size() || index == 0) {
-            bad("line " + std::to_string(line) + ": '" + std::string(w.substr(0, 40)) + "' is not a valid " + what + " index");
+            warn_first("skipped faces with unreadable " + std::string(what) + " indices", line);
+            return -1;
         }
         const std::int64_t i = index > 0 ? index - 1 : static_cast<std::int64_t>(count) + index;
         if (i < 0 || i >= static_cast<std::int64_t>(count)) {
-            bad("line " + std::to_string(line) + ": " + what + " " + std::to_string(index) + " does not exist (there are " +
-                std::to_string(count) + " so far)");
+            warn_first("skipped faces that name " + std::string(what) + "s that do not exist", line);
+            return -1;
         }
         return i;
     };
@@ -713,6 +774,48 @@ ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoad
     std::string_view line;
     bool any_o = false;
     std::vector<std::uint32_t> polygon;
+    std::vector<std::array<std::int64_t, 3>> keys;
+    const auto repeats_a_vertex = [](const std::vector<std::array<std::int64_t, 3>>& k) {
+        std::set<std::int64_t> seen;
+        for (const auto& c : k) {
+            if (!seen.insert(c[0]).second) return true;
+        }
+        return false;
+    };
+    // Splits the corners into loops where a vertex comes again, drops loops that repeat another's
+    // vertices, and fills the rest: holes inside outlines.
+    const auto face_with_loops = [&](const std::vector<std::array<std::int64_t, 3>>& k, const std::vector<std::uint32_t>& corner_of) {
+        std::vector<std::vector<std::size_t>> loops;  // positions in k
+        std::vector<std::size_t> open;
+        for (std::size_t i = 0; i < k.size(); ++i) {
+            std::size_t j = 0;
+            while (j < open.size() && k[open[j]][0] != k[i][0]) ++j;
+            if (j < open.size()) {
+                loops.emplace_back(open.begin() + static_cast<std::ptrdiff_t>(j), open.end());
+                open.resize(j + 1);  // the repeated vertex stays, for whatever follows it
+            } else {
+                open.push_back(i);
+            }
+        }
+        if (open.size() >= 3) loops.push_back(open);
+        std::vector<std::vector<glm::dvec3>> points;
+        std::vector<std::vector<std::size_t>> kept;
+        std::set<std::set<std::int64_t>> seen;
+        for (const auto& loop : loops) {
+            if (loop.size() < 3) continue;
+            std::set<std::int64_t> ids;
+            for (const std::size_t i : loop) ids.insert(k[i][0]);
+            if (!seen.insert(ids).second) continue;
+            kept.push_back(loop);
+            points.emplace_back();
+            for (const std::size_t i : loop) points.back().emplace_back(v[static_cast<std::size_t>(k[i][0])]);
+        }
+        std::vector<std::size_t> flat;
+        for (const auto& loop : kept) flat.insert(flat.end(), loop.begin(), loop.end());
+        for (const auto& t : ops::triangulate_loops(points)) {
+            current.indices.insert(current.indices.end(), {corner_of[flat[t[0]]], corner_of[flat[t[1]]], corner_of[flat[t[2]]]});
+        }
+    };
     std::vector<glm::dvec3> polygon_points;
     std::vector<std::array<std::size_t, 3>> polygon_triangles;
     while (lines.next(line)) {
@@ -721,22 +824,34 @@ ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoad
         if (w.empty() || w[0] == '#') continue;
         if (w == "v") {
             if (v.size() >= max_vertices) bad("the OBJ file has more than " + std::to_string(max_vertices) + " vertices");
-            v.push_back(floats3(rest, "vertex", lines.number));
+            glm::vec3 p;
+            if (!floats3_forgiving(rest, 3, p)) unreadable(lines.number, "vertices");
+            v.push_back(p);
         } else if (w == "vt") {
             if (vt.size() >= max_vertices) bad("the OBJ file has more than " + std::to_string(max_vertices) + " texture coordinates");
-            const glm::vec3 t = floats3(rest, "texture coordinate", lines.number, 1);
+            glm::vec3 t;
+            if (!floats3_forgiving(rest, 1, t)) unreadable(lines.number, "texture coordinates");
             vt.emplace_back(t.x, t.y);
         } else if (w == "vn") {
             if (vn.size() >= max_vertices) bad("the OBJ file has more than " + std::to_string(max_vertices) + " normals");
-            vn.push_back(floats3(rest, "normal", lines.number));
+            glm::vec3 n;
+            if (!floats3_forgiving(rest, 3, n)) unreadable(lines.number, "normals");
+            vn.push_back(n);
         } else if (w == "f") {
             if (current.lookup.empty()) {  // most corners are a vertex's own: room for them up front
                 current.lookup.reserve(v.size() + v.size() / 4);
                 current.corners.reserve(v.size());
             }
             polygon.clear();
-            for (std::string_view corner = word(rest); !corner.empty(); corner = word(rest)) {
+            keys.clear();
+            bool usable = true;
+            for (std::string_view corner = word(rest); !corner.empty() && usable; corner = word(rest)) {
                 std::array<std::int64_t, 3> key{-1, -1, -1};
+                if (std::count(corner.begin(), corner.end(), '/') > 2) {  // v/vt/vn at most
+                    warn_first("skipped faces with corners of more than three numbers", lines.number);
+                    usable = false;
+                    break;
+                }
                 std::size_t part = 0;
                 for (int k = 0; k < 3 && part <= corner.size(); ++k) {
                     std::size_t slash = corner.find('/', part);
@@ -745,12 +860,23 @@ ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoad
                     if (!piece.empty()) {
                         key[static_cast<std::size_t>(k)] = resolve(piece, k == 0 ? v.size() : k == 1 ? vt.size() : vn.size(), lines.number,
                                                                    k == 0 ? "vertex" : k == 1 ? "texture coordinate" : "normal");
+                        usable = usable && key[static_cast<std::size_t>(k)] >= 0;
                     } else if (k == 0) {
-                        bad("line " + std::to_string(lines.number) + ": a face corner without a vertex");
+                        warn_first("skipped faces with a corner that names no vertex", lines.number);
+                        usable = false;
                     }
                     part = slash + 1;
                     if (slash == corner.size()) break;
                 }
+                keys.push_back(key);
+            }
+            if (!usable) continue;
+            // A vertex named twice in a row adds nothing.
+            for (std::size_t k = 0; k < keys.size() && keys.size() > 1;) {
+                if (keys[k][0] == keys[(k + 1) % keys.size()][0]) keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(k));
+                else ++k;
+            }
+            for (const auto& key : keys) {
                 auto [it, added] = current.lookup.emplace(key, static_cast<std::uint32_t>(current.corners.size()));
                 if (added) {
                     current.corners.push_back(key);
@@ -764,6 +890,10 @@ ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoad
             }
             if (polygon.size() == 3) {
                 current.indices.insert(current.indices.end(), {polygon[0], polygon[1], polygon[2]});
+            } else if (repeats_a_vertex(keys)) {
+                // A face that comes back to a vertex it passed (1 2 3 4 1 5 6 7 8 5): loops, the ones
+                // inside others holes in them, as some programs write faces with holes.
+                face_with_loops(keys, polygon);
             } else {
                 // A fan for a convex polygon, ear clipping for one that is not (an L, a letter).
                 polygon_points.clear();

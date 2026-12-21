@@ -40,6 +40,22 @@ median time and the triangle count of the result, so you can check that both sid
 | `morph_import` | A 32k-vertex ball with eight shape keys pulled out of it, their weights keyed over two seconds, exported as `.glb` (morph targets) and imported: `import_gltf` against Blender's glTF importer, on the same file (the Shapeword run writes it) |
 | `scatter_5000`, `check_scene_5000`, `capture_5000`, `command_latency` | Shapeword only: 5,000 stones scattered on a field, the scene check over them, a 1024x768 `capture_view`, and a small edit in that scene |
 
+## Importers against Blender's own test files: `blender_io.py`
+
+Blender's importer tests (FBX, OBJ, STL, PLY) live in the
+[blender-test-data](https://projects.blender.org/blender/blender-test-data) repository, folder
+`io_tests` (about 15 MB; how to fetch only that folder is at the top of the script). Each file is
+imported in Blender 5.2 and in Shapeword with default options, at the first frame of its first
+animation, and compared by world-space triangles, bounds (within 0.1% of the size) and surface area
+(0.5%), plus the length of the longest animation. Bone, camera and light counts and base colors are
+listed as notes: Shapeword skips FBX lights and cameras and drops leaf bones that move nothing.
+
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python bench/blender_io.py -- blender DATA/io_tests --out bl_io.json
+python bench/blender_io.py shapeword build/release/app/shapeword.exe DATA/io_tests --out sw_io.json
+python bench/blender_io.py compare bl_io.json sw_io.json --html io_report.html
+```
+
 ## Rendering: `render.py`
 
 ```powershell

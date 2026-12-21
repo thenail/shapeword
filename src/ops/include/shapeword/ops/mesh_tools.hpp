@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -70,5 +72,11 @@ Mesh keep_above(const Mesh& mesh, const std::vector<float>& distance);
 // within 60 degrees of each other, averaging those normals: the seam of a mirror or an array
 // disappears. Drops vertices left unused. Returns how many were joined.
 std::size_t merge_close(Mesh& mesh, float distance);
+
+// Triangles that fill a flat face given as loops of points: outlines, and holes inside them (a loop
+// inside one other is a hole, inside two an island in it, and so on), whichever way each loop runs.
+// Each triangle holds three indices into all the loops' points one after another. A face that will
+// not fill this way (loops that cross) is filled loop by loop instead.
+std::vector<std::array<std::size_t, 3>> triangulate_loops(const std::vector<std::vector<glm::dvec3>>& loops);
 
 }  // namespace shapeword::ops

@@ -155,7 +155,16 @@ void test_obj_untrusted() {
     };
     CHECK(bad("v 0 0 0\nv 1 0 0\nf 1 2 3\n"));    // a vertex that does not exist
     CHECK(bad("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 0 1 2\n"));  // OBJ counts from 1
-    CHECK(bad("v 0 0 0\nv 1 0 0\nv 0 1 nan\nf 1 2 3\n"));
+    // A number that is not one ("nan") is read as 0, as Blender reads it: nothing that is not finite gets in.
+    {
+        const std::string text = "v 0 0 0\nv 1 0 0\nv 0 1 nan\nf 1 2 3\n";
+        const io::ImportResult read = io::import_obj(std::vector<std::uint8_t>(text.begin(), text.end()),
+                                                     [](const std::string&) -> std::vector<std::uint8_t> { throw std::invalid_argument("no files"); });
+        CHECK(read.objects.size() == 1 && !read.warnings.empty());
+        for (const auto& o : read.objects) {
+            for (const glm::vec3& v : o.mesh->positions) CHECK(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z));
+        }
+    }
     CHECK(bad("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1/5 2 3\n"));  // a texture coordinate that does not exist
     CHECK(bad("# nothing\n"));
     CHECK(!bad("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\nf 1/1/1 2/1/1 3//1\n"));  // mixed corner forms are fine

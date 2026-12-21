@@ -17,6 +17,7 @@
 #include <glm/matrix.hpp>
 #include <glm/trigonometric.hpp>
 #include <glm/vec4.hpp>
+#include <manifold/polygon.h>
 
 namespace shapeword::ops {
 namespace {
@@ -680,6 +681,75 @@ Mesh mirrored(const Mesh& mesh, int axis) {
     Mesh result = mesh;
     append(result, transformed(mesh, flip));
     return result;
+}
+
+std::vector<std::array<std::size_t, 3>> triangulate_loops(const std::vector<std::vector<glm::dvec3>>& loops) {
+    std::vector<std::array<std::size_t, 3>> out;
+    std::vector<std::size_t> first(loops.size());
+    std::size_t total = 0;
+    for (std::size_t l = 0; l < loops.size(); ++l) {
+        first[l] = total;
+        total += loops[l].size();
+    }
+    // The plane: the loop that encloses the most (Newell's normal), as holes run against it.
+    glm::dvec3 normal(0.0);
+    for (const auto& loop : loops) {
+        glm::dvec3 n(0.0);
+        for (std::size_t i = 0; i < loop.size(); ++i) n += glm::cross(loop[i], loop[(i + 1) % loop.size()]);
+        if (glm::length(n) > glm::length(normal)) normal = n;
+    }
+    const auto fan = [&]() {
+        for (std::size_t l = 0; l < loops.size(); ++l) {
+            for (std::size_t i = 1; i + 1 < loops[l].size(); ++i) out.push_back({first[l], first[l] + i, first[l] + i + 1});
+        }
+        return out;
+    };
+    if (!(glm::length(normal) > 0.0)) return fan();
+    normal = glm::normalize(normal);
+    const glm::dvec3 ax = glm::normalize(std::abs(normal.x) < 0.9 ? glm::cross(normal, glm::dvec3(1, 0, 0)) : glm::cross(normal, glm::dvec3(0, 1, 0)));
+    const glm::dvec3 ay = glm::cross(normal, ax);
+    std::vector<std::vector<manifold::vec2>> flat(loops.size());
+    for (std::size_t l = 0; l < loops.size(); ++l) {
+        for (const glm::dvec3& p : loops[l]) flat[l].push_back({glm::dot(p, ax), glm::dot(p, ay)});
+    }
+    const auto area = [](const std::vector<manifold::vec2>& q) {
+        double a = 0.0;
+        for (std::size_t i = 0; i < q.size(); ++i) a += q[i].x * q[(i + 1) % q.size()].y - q[(i + 1) % q.size()].x * q[i].y;
+        return 0.5 * a;
+    };
+    const auto inside = [](const manifold::vec2& p, const std::vector<manifold::vec2>& q) {
+        bool in = false;
+        for (std::size_t i = 0, j = q.size() - 1; i < q.size(); j = i++) {
+            if ((q[i].y > p.y) != (q[j].y > p.y) && p.x < (q[j].x - q[i].x) * (p.y - q[i].y) / (q[j].y - q[i].y) + q[i].x) in = !in;
+        }
+        return in;
+    };
+    manifold::PolygonsIdx polygons;
+    for (std::size_t l = 0; l < loops.size(); ++l) {
+        // Nesting by the middle of the loop's first edge (a corner can lie on another loop).
+        const manifold::vec2 probe = (flat[l][0] + flat[l][1 % flat[l].size()]) * 0.5;
+        int depth = 0;
+        for (std::size_t o = 0; o < loops.size(); ++o) depth += o != l && inside(probe, flat[o]) ? 1 : 0;
+        const bool counter_clockwise = area(flat[l]) > 0.0;
+        manifold::SimplePolygonIdx polygon;
+        for (std::size_t i = 0; i < flat[l].size(); ++i) polygon.push_back({flat[l][i], static_cast<int>(first[l] + i)});
+        if (counter_clockwise != (depth % 2 == 0)) std::reverse(polygon.begin(), polygon.end());
+        polygons.push_back(std::move(polygon));
+    }
+    std::vector<manifold::ivec3> triangles;
+    try {
+        triangles = manifold::TriangulateIdx(polygons);
+    } catch (const std::exception&) {
+        return fan();
+    }
+    if (triangles.empty()) return fan();
+    for (const manifold::ivec3& t : triangles) {
+        // Wound as the face runs (the normal it was given), not as the 2D fill happened to.
+        std::array<std::size_t, 3> tri{static_cast<std::size_t>(t[0]), static_cast<std::size_t>(t[1]), static_cast<std::size_t>(t[2])};
+        out.push_back(tri);
+    }
+    // The 2D fill runs counter-clockwise about `normal`: the face's own direction.
+    return out;
 }
 
 }  // namespace shapeword::ops
