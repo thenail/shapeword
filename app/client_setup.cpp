@@ -11,6 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <appmodel.h>
 #endif
 
 namespace shapeword::app {
@@ -157,6 +158,14 @@ std::string path_text(const std::filesystem::path& path) {
 
 std::filesystem::path executable_path() {
 #ifdef _WIN32
+    // From the Microsoft Store package (packaging/store): the folder it runs from is the package's
+    // own, versioned and not for other programs to start things from, so the AI apps get the
+    // package's execution alias, which Windows keeps pointing at the installed version.
+    UINT32 length = 0;
+    if (GetCurrentPackageFullName(&length, nullptr) == ERROR_INSUFFICIENT_BUFFER) {
+        const std::filesystem::path local = environment_path("LOCALAPPDATA");
+        if (!local.empty()) return local / "Microsoft" / "WindowsApps" / "shapeword.exe";
+    }
     std::wstring buffer(MAX_PATH, L'\0');
     for (;;) {
         const DWORD n = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));

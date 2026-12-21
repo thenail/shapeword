@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Microsoft Store package: the files the ZIP has, packed as an MSIX by
+  build.ps1 -Store, which fills in $Version$ (the CMake project VERSION, plus
+  ".0"). See README.md beside this file.
+
+  Identity Name, Publisher and PublisherDisplayName are exactly the values
+  Partner Center gives the app (Product management > Product identity), or it
+  refuses the upload. Never change them once the app is in the Store.
+-->
+<!--
+  Two applications: Shapeword, the window that watches the AI build
+  (shapeword-viewer.exe, which starts shapeword.exe in watch mode without a
+  console), and the command line and MCP server (shapeword.exe: no Start
+  entry; `shapeword` on the command line through its execution alias, which
+  is what Claude Desktop and Claude Code run as the MCP server).
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 desktop4 desktop6 rescap">
+
+  <Identity
+    Name="10870thenail.Shapeword"
+    Publisher="CN=29C2969E-723A-4E87-9379-787C2F8BA50C"
+    Version="$Version$"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <!-- The name reserved in Partner Center, which must match exactly. -->
+    <DisplayName>Shapeword</DisplayName>
+    <PublisherDisplayName>thenail</PublisherDisplayName>
+    <Logo>Images\StoreLogo.png</Logo>
+    <!-- Shapeword's setup command writes Claude Desktop's settings
+         (%APPDATA%\Claude, or the Store Claude's folder under
+         %LOCALAPPDATA%\Packages) and runs `claude mcp add`, which writes
+         ~/.claude.json. In a package Windows would put those writes in the
+         package's private copy of AppData, where Claude never sees them:
+         turned off, so they land where Claude reads them. Shapeword keeps no
+         settings or files of its own there. -->
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+  </Properties>
+
+  <!-- Windows 10 1809: the oldest that has desktop6 (and so the setting above). -->
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application Id="Shapeword" Executable="shapeword-viewer.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Shapeword"
+        Description="Watch an AI build 3D scenes, live."
+        BackgroundColor="transparent"
+        Square150x150Logo="Images\Square150x150Logo.png"
+        Square44x44Logo="Images\Square44x44Logo.png" />
+    </Application>
+
+    <Application
+      Id="Cli"
+      Executable="shapeword.exe"
+      EntryPoint="Windows.FullTrustApplication"
+      desktop4:Subsystem="console"
+      desktop4:SupportsMultipleInstances="true">
+      <uap:VisualElements
+        AppListEntry="none"
+        DisplayName="Shapeword command line"
+        Description="The Shapeword MCP server and command line."
+        BackgroundColor="transparent"
+        Square150x150Logo="Images\Square150x150Logo.png"
+        Square44x44Logo="Images\Square44x44Logo.png" />
+      <Extensions>
+        <!-- %LOCALAPPDATA%\Microsoft\WindowsApps\shapeword.exe, on PATH:
+             what Shapeword's setup command registers with the AI apps. -->
+        <uap5:Extension Category="windows.appExecutionAlias">
+          <uap5:AppExecutionAlias desktop4:Subsystem="console">
+            <uap5:ExecutionAlias Alias="shapeword.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- A desktop program: an OpenGL window, files the user names, named
+         pipes between its own processes. -->
+    <rescap:Capability Name="runFullTrust" />
+    <!-- For FileSystemWriteVirtualization above. -->
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+</Package>

@@ -1,4 +1,5 @@
-"""Draws the Shapeword icon (a shaded cube with a rounded outline) as packaging/shapeword.ico."""
+"""Draws the Shapeword icon (a shaded cube with a rounded outline) as packaging/shapeword.ico, and
+the Microsoft Store package's logos in packaging/store/Images (see packaging/store/README.md)."""
 import math
 import sys
 from pathlib import Path
@@ -44,3 +45,30 @@ sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256
 img.save(out, sizes=sizes)
 img.resize((256, 256), Image.LANCZOS).save(Path(__file__).resolve().parent / "preview.png")
 print("wrote", out)
+
+# The Store package's logos: the same picture on a transparent background, a little smaller than
+# the tile so that Start leaves a margin round it. Square44x44Logo also comes in the sizes the
+# taskbar, Start and Alt+Tab ask for (targetsize-N), unplated so that they are drawn without a
+# coloured square behind them; build.ps1 -Store indexes them in the package's resources.pri.
+store = Path(__file__).resolve().parent.parent / "store" / "Images"
+store.mkdir(parents=True, exist_ok=True)
+
+
+def logo(size, fill=1.0):
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    inner = max(1, round(size * fill))
+    picture = img.resize((inner, inner), Image.LANCZOS)
+    canvas.alpha_composite(picture, ((size - inner) // 2, (size - inner) // 2))
+    return canvas
+
+
+logo(150, 0.66).save(store / "Square150x150Logo.png")
+logo(300, 0.66).save(store / "Square150x150Logo.scale-200.png")
+logo(44).save(store / "Square44x44Logo.png")
+logo(88).save(store / "Square44x44Logo.scale-200.png")
+logo(50).save(store / "StoreLogo.png")
+logo(100).save(store / "StoreLogo.scale-200.png")
+for n in (16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256):
+    for form in ("", "_altform-unplated", "_altform-lightunplated"):
+        logo(n).save(store / f"Square44x44Logo.targetsize-{n}{form}.png")
+print("wrote", store)

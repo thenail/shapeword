@@ -49,7 +49,7 @@ std::string command_line(const std::vector<std::string>& command);
 // A path as UTF-8 text, for messages (path::string() fails for names outside the code page).
 std::string path_text(const std::filesystem::path& path);
 
-// The path of the running executable.
+// The path of the running executable; in the Microsoft Store package, its execution alias.
 std::filesystem::path executable_path();
 
 }  // namespace shapeword::app
