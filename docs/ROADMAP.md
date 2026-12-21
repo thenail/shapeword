@@ -168,3 +168,21 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 52. **Faster unwrapping**: large patches solved by a multifrontal Cholesky factorization (dense
     fronts, a packed SSE2 kernel, branches and top fronts on all cores) and pieces flattened side by
     side: a 260,000-triangle ball unwraps four to five times faster *(done)*
+53. **Animation retargeting**: animations made for another humanoid skeleton (Mixamo, Unity, KayKit)
+    load onto a character's rig: bones paired by `bone_map`, then by body part read from their names,
+    then by name, with facing, scale and rest pose corrected per bone and the hips' travel scaled
+    *(done)*
+54. **Second comparison with Blender**: rough glass keeps its energy, area lights sampled by solid
+    angle as in Cycles, Blender's smooth key curves, seamless deformer shading, unlit,
+    specular-glossiness and instanced glTF, faster OBJ import; the viewer moves closer to EEVEE
+    (horizon-based ambient occlusion, cleaner sun shadows, exact sRGB, dither) *(done)*
+55. **Rounded text and limit surface**: 3D text and extrusions bevelled before they are extruded,
+    patterns without seams on curves, subdivision on Blender's limit surface (within 0.2%), bones
+    turning along the shortest arc, `place_along_path`, meshopt-compressed glTF *(done)*
+56. **Moving colliders**: cloth and `drop_objects` are pushed and carried by animated objects (keys,
+    paths, clips, bones); `pin_to` holds a cape on a walking character; a keyed paddle sweeps crates
+    along and a turntable turns one 89 of 90 degrees *(done)*
+57. **Draco and a second UV set**: Draco-compressed glTF (`KHR_draco_mesh_compression`) within its
+    quantization of the plain files; maps on a second set of texture coordinates (`TEXCOORD_1`,
+    FBX's second UV layer) laid on by it, kept by modifiers and exported; `uv_project` `uv_set` 2
+    *(done)*

@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.30.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.31.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -1003,7 +1003,7 @@ of those is made again when its object moves.
 (through bpy, timing the evaluated result); see [bench/README.md](../bench/README.md). Medians of three
 to five runs on one desktop CPU:
 
-| Work | Shapeword 1.30 | Blender 5.2 |
+| Work | Shapeword 1.31 | Blender 5.2 |
 |---|---|---|
 | 40 holes through a 64x32 sphere (boolean) | 0.20 s | 2.3 s |
 | Move one of those 40 holes, kept as modifiers | 0.23-0.38 s | 2.2 s |
@@ -1057,6 +1057,9 @@ as Blender's do (a swing that took a 33 degree detour now matches), AgX within 1
 brought Blender's animated (kinematic) rigid bodies and cloth colliders: a keyed paddle now sweeps
 dropped crates along (it passed through them before), a turntable turns a crate on it 89 of 90
 degrees, and a cape pinned to a walking character follows the walk without its collar jumping.
+Phase 57 read Blender's Draco-compressed glTF: a helmet, a truck and a boombox exported by Blender 5.2
+with and without Draco render within 0.11/255 of each other, and Khronos' Draco samples (skinned
+characters included) match their plain versions to 0.4 mm.
 
 ## Source layout
 
