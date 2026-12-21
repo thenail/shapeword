@@ -174,7 +174,6 @@ void test_following_sessions() {
     CHECK(app::follow_session({session("a", now - 10, true), session("b", 0)}, "a", now) == "a");
 }
 
-#ifdef _WIN32
 // Waits up to `seconds` for `done`, polling the watcher.
 template <typename F>
 bool wait_for(app::LiveWatcher& watcher, F done, double seconds = 5.0) {
@@ -310,7 +309,6 @@ void test_two_sessions() {
         return got_one && got_two;
     }));
 }
-#endif
 
 }  // namespace
 
@@ -319,8 +317,6 @@ void run_phase24_tests() {
     test_live_updates_are_checked();
     test_client_labels();
     test_following_sessions();
-#ifdef _WIN32
     test_watching_over_a_pipe();
     test_two_sessions();
-#endif
 }

@@ -195,6 +195,17 @@ Ninja and Git. The other dependencies are fetched on the first configure.
 ./build.ps1 release -Package   # the installable zip
 ```
 
+On Linux (GCC or Clang) and macOS (Apple Clang), with CMake 3.25+, Ninja and Git (Linux also needs
+the X11 and Wayland development headers GLFW builds against; see `.github/workflows/build.yml`):
+
+```sh
+cmake --preset linux-release && cmake --build --preset linux-release && ctest --preset linux-release
+cpack --config build/linux-release/CPackConfig.cmake -B build/linux-release/package   # the .tar.gz
+```
+
+Use the `macos-release` preset on a Mac. There, and on Linux, MP4 video is not available yet (frames
+and GIFs are), and each `shapeword --watch` opens its own window.
+
 [Build](docs/GUIDE.md#build) has the details.
 
 ## License

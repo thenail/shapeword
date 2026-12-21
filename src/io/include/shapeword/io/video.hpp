@@ -13,7 +13,8 @@ namespace shapeword::io {
 // on a side are scaled up by a whole factor (the encoder refuses tiny ones). The file is written next
 // to `path` and moved into place by finish(), so a failed render leaves no half-written file.
 // Throws std::runtime_error when Windows has no H.264 encoder (the N editions without the Media
-// Feature Pack) or it refuses the size.
+// Feature Pack) or it refuses the size. Only on Windows so far: elsewhere the constructor throws
+// std::runtime_error (see video_supported).
 class VideoWriter {
 public:
     VideoWriter(const std::filesystem::path& path, int width, int height, double fps);
@@ -46,5 +47,8 @@ struct DecodedVideo {
 
 // Reads every frame of a video file with Media Foundation. Throws std::runtime_error.
 DecodedVideo read_video(const std::filesystem::path& path);
+
+// Whether this build can write and read .mp4 video at all (Windows only, for now).
+bool video_supported();
 
 }  // namespace shapeword::io

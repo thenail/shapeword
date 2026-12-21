@@ -24,6 +24,20 @@
 #endif
 #include <windows.h>
 #include <sddl.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <set>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <unistd.h>
 #endif
 
 namespace shapeword::app {
@@ -95,6 +109,30 @@ std::uint64_t read_u64(const std::uint8_t* p) {
     std::uint64_t v = 0;
     for (int i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(p[i]) << (8 * i);
     return v;
+}
+
+// Hands each whole message at the front of `buffer` to `on_message` and drops it from the buffer.
+// False when a header is not a Shapeword one (not a Shapeword peer, or a broken one).
+template <typename Handler>
+bool take_messages(std::vector<std::uint8_t>& buffer, const Handler& on_message) {
+    bool good = true;
+    std::size_t at = 0;
+    while (buffer.size() - at >= kHeaderBytes) {
+        std::uint32_t type = 0;
+        for (int i = 0; i < 4; ++i) type |= static_cast<std::uint32_t>(buffer[at + i]) << (8 * i);
+        const std::uint64_t length = read_u64(buffer.data() + at + 4);
+        if (length > max_payload(type)) {
+            good = false;
+            break;
+        }
+        if (buffer.size() - at - kHeaderBytes < length) break;
+        std::vector<std::uint8_t> payload(buffer.begin() + static_cast<std::ptrdiff_t>(at + kHeaderBytes),
+                                          buffer.begin() + static_cast<std::ptrdiff_t>(at + kHeaderBytes + length));
+        at += kHeaderBytes + static_cast<std::size_t>(length);
+        on_message(type, payload);
+    }
+    buffer.erase(buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(at));
+    return good;
 }
 
 }  // namespace
@@ -245,22 +283,7 @@ private:
             }
             if (!finish(ov, got) || got == 0) break;
             buffer.insert(buffer.end(), chunk.begin(), chunk.begin() + got);
-            std::size_t at = 0;
-            while (buffer.size() - at >= kHeaderBytes) {
-                std::uint32_t type = 0;
-                for (int i = 0; i < 4; ++i) type |= static_cast<std::uint32_t>(buffer[at + i]) << (8 * i);
-                const std::uint64_t length = read_u64(buffer.data() + at + 4);
-                if (length > max_payload(type)) {
-                    good = false;  // not a Shapeword peer, or a broken one
-                    break;
-                }
-                if (buffer.size() - at - kHeaderBytes < length) break;
-                std::vector<std::uint8_t> payload(buffer.begin() + static_cast<std::ptrdiff_t>(at + kHeaderBytes),
-                                                  buffer.begin() + static_cast<std::ptrdiff_t>(at + kHeaderBytes + length));
-                at += kHeaderBytes + static_cast<std::size_t>(length);
-                on_message_(type, payload);
-            }
-            buffer.erase(buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(at));
+            good = take_messages(buffer, on_message_);
         }
         close();
     }
@@ -305,6 +328,10 @@ private:
     std::thread writer_;
 };
 
+std::uint64_t process_id() {
+    return static_cast<std::uint64_t>(GetCurrentProcessId());
+}
+
 }  // namespace
 
 bool claim_watch_window() {
@@ -348,6 +375,239 @@ bool claim_watch_window() {
     return false;
 }
 
+#else  // Linux, macOS: Unix domain sockets in a folder only this user may enter
+
+namespace {
+
+#ifdef MSG_NOSIGNAL
+constexpr int kSendFlags = MSG_NOSIGNAL;  // a closed peer is an error, not SIGPIPE
+#else
+constexpr int kSendFlags = 0;  // macOS: SO_NOSIGPIPE on the socket instead
+#endif
+
+// The socket's folder: $XDG_RUNTIME_DIR/shapeword, else /tmp/shapeword-<uid>. Made 0700; refused
+// (empty) unless it is a real folder of this user that nobody else may enter.
+std::string live_directory() {
+    std::string base;
+    if (const char* runtime = std::getenv("XDG_RUNTIME_DIR"); runtime != nullptr && runtime[0] == '/') {
+        base = std::string(runtime) + "/shapeword";
+    } else {
+        base = "/tmp/shapeword-" + std::to_string(static_cast<unsigned long>(geteuid()));
+    }
+    if (::mkdir(base.c_str(), 0700) != 0 && errno != EEXIST) return {};
+    struct stat info {};
+    if (::lstat(base.c_str(), &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != geteuid() || (info.st_mode & 077) != 0) {
+        return {};
+    }
+    return base;
+}
+
+bool socket_address(const std::string& path, sockaddr_un& address) {
+    address = {};
+    address.sun_family = AF_UNIX;
+    if (path.size() >= sizeof(address.sun_path)) return false;
+    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    return true;
+}
+
+// Close-on-exec, no SIGPIPE and, unless `blocking`, non-blocking.
+void prepare_socket(int fd, bool blocking) {
+    ::fcntl(fd, F_SETFD, ::fcntl(fd, F_GETFD) | FD_CLOEXEC);
+    if (!blocking) ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+    const int on = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+}
+
+// Whether the process on the other end of a socket runs as this user.
+bool peer_is_same_user(int fd) {
+#if defined(__APPLE__) || defined(__FreeBSD__)
+    uid_t uid = 0;
+    gid_t gid = 0;
+    if (::getpeereid(fd, &uid, &gid) != 0) return false;
+    return uid == geteuid();
+#else
+    ucred credentials{};
+    socklen_t size = sizeof credentials;
+    if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &size) != 0) return false;
+    return credentials.uid == geteuid();
+#endif
+}
+
+// Whether the process whose id ends a session's name ("shapeword-live-<pid>") still runs.
+bool session_process_alive(const std::string& id) {
+    const std::size_t dash = id.find_last_of('-');
+    if (dash == std::string::npos || dash + 1 >= id.size()) return true;
+    const long pid = std::strtol(id.c_str() + dash + 1, nullptr, 10);
+    if (pid <= 0) return true;
+    return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno != ESRCH;
+}
+
+// Something to wake threads waiting in poll(): once signaled it stays signaled.
+class Wakeup {
+public:
+    Wakeup() {
+        if (::pipe(fds_) != 0) {
+            fds_[0] = fds_[1] = -1;
+            return;
+        }
+        for (const int fd : fds_) {
+            ::fcntl(fd, F_SETFD, ::fcntl(fd, F_GETFD) | FD_CLOEXEC);
+            ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+        }
+    }
+    ~Wakeup() {
+        for (const int fd : fds_) {
+            if (fd >= 0) ::close(fd);
+        }
+    }
+    Wakeup(const Wakeup&) = delete;
+    Wakeup& operator=(const Wakeup&) = delete;
+    void signal() {
+        const char byte = 1;
+        [[maybe_unused]] const ssize_t wrote = ::write(fds_[1], &byte, 1);  // full: already signaled
+    }
+    int fd() const { return fds_[0]; }
+
+private:
+    int fds_[2];
+};
+
+// Waits until `fd` has `events` (or an error to report); false when `stop` is signaled first.
+bool wait_ready(int fd, short events, const Wakeup& stop) {
+    for (;;) {
+        pollfd fds[2] = {{fd, events, 0}, {stop.fd(), POLLIN, 0}};
+        const int n = ::poll(fds, 2, -1);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (fds[1].revents != 0) return false;
+        if (fds[0].revents != 0) return true;
+    }
+}
+
+// A connected socket with a thread that reads whole messages and one that writes them.
+class Channel {
+public:
+    using Handler = std::function<void(std::uint32_t type, std::vector<std::uint8_t>& payload)>;
+
+    Channel(int fd, Handler on_message) : fd_(fd), on_message_(std::move(on_message)) {
+        reader_ = std::thread([this] { read_loop(); });
+        writer_ = std::thread([this] { write_loop(); });
+    }
+
+    ~Channel() {
+        close();
+        reader_.join();
+        writer_.join();
+        ::close(fd_);
+    }
+    Channel(const Channel&) = delete;
+    Channel& operator=(const Channel&) = delete;
+
+    void send(std::uint32_t type, const std::vector<std::uint8_t>& payload) {
+        send_framed(frame(type, payload.data(), payload.size()));
+    }
+    void send(std::uint32_t type, const std::string& payload) {
+        send_framed(frame(type, reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size()));
+    }
+
+    bool open() const { return open_; }
+
+    // Stops both threads soon; the other side sees the socket close.
+    void close() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        open_ = false;
+        wake_.notify_all();
+        stop_.signal();
+    }
+
+private:
+    void send_framed(std::vector<std::uint8_t> message) {
+        {
+            std::lock_guard lock(mutex_);
+            if (stopping_) return;
+            outbox_.push_back(std::move(message));
+        }
+        wake_.notify_all();
+    }
+
+    void read_loop() {
+        std::vector<std::uint8_t> buffer;
+        std::vector<std::uint8_t> chunk(64 * 1024);
+        bool good = true;
+        while (good && wait_ready(fd_, POLLIN, stop_)) {
+            const ssize_t got = ::recv(fd_, chunk.data(), chunk.size(), 0);
+            if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+            if (got <= 0) break;
+            buffer.insert(buffer.end(), chunk.begin(), chunk.begin() + got);
+            good = take_messages(buffer, on_message_);
+        }
+        close();
+    }
+
+    void write_loop() {
+        for (;;) {
+            std::vector<std::uint8_t> message;
+            {
+                std::unique_lock lock(mutex_);
+                wake_.wait(lock, [this] { return stopping_ || !outbox_.empty(); });
+                if (stopping_) return;
+                message = std::move(outbox_.front());
+                outbox_.pop_front();
+            }
+            std::size_t done = 0;
+            while (done < message.size()) {
+                const ssize_t wrote = ::send(fd_, message.data() + done, message.size() - done, kSendFlags);
+                if (wrote < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                    if (!wait_ready(fd_, POLLOUT, stop_)) break;
+                    continue;
+                }
+                if (wrote < 0 && errno == EINTR) continue;
+                if (wrote <= 0) break;
+                done += static_cast<std::size_t>(wrote);
+            }
+            if (done < message.size()) {
+                close();
+                return;
+            }
+        }
+    }
+
+    int fd_;
+    Wakeup stop_;
+    Handler on_message_;
+    std::atomic<bool> open_{true};
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::deque<std::vector<std::uint8_t>> outbox_;
+    bool stopping_ = false;
+    std::thread reader_;
+    std::thread writer_;
+};
+
+std::uint64_t process_id() {
+    return static_cast<std::uint64_t>(::getpid());
+}
+
+// Socket names this process serves: a second share of the same name is refused, as on Windows.
+std::mutex serving_mutex;
+std::set<std::string> serving;
+
+}  // namespace
+
+bool claim_watch_window() {
+    // No single-window check here yet: every shapeword --watch opens its own window.
+    return true;
+}
+
+#endif
+
 // ---- the MCP server side ----
 
 struct LiveShare::State {
@@ -373,9 +633,15 @@ struct LiveShare::State {
     };
 
     std::string name;
+#ifdef _WIN32
     PSECURITY_DESCRIPTOR security = nullptr;
     Handle stop{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
     HANDLE first = INVALID_HANDLE_VALUE;  // the instance made by the constructor, for the acceptor
+#else
+    std::string path;  // the socket file
+    int listener = -1;
+    Wakeup stop;
+#endif
     std::thread acceptor;
     mutable std::mutex mutex;
     std::vector<std::unique_ptr<Viewer>> viewers;
@@ -408,6 +674,7 @@ struct LiveShare::State {
         }
     }
 
+#ifdef _WIN32
     HANDLE create_instance(bool first_instance) {
         SECURITY_ATTRIBUTES sa{sizeof(sa), security, FALSE};
         return CreateNamedPipeW(pipe_path(name).c_str(),
@@ -415,6 +682,7 @@ struct LiveShare::State {
                                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                                 PIPE_UNLIMITED_INSTANCES, 1 << 16, 1 << 16, 0, &sa);
     }
+#endif
 
     void on_message(Viewer* v, std::uint32_t type, const std::vector<std::uint8_t>& payload) {
         std::lock_guard lock(mutex);
@@ -432,6 +700,7 @@ struct LiveShare::State {
         }
     }
 
+#ifdef _WIN32
     void accept_loop() {
         Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         HANDLE pipe = first;
@@ -480,8 +749,33 @@ struct LiveShare::State {
         }
         if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
     }
+#else
+    void accept_loop() {
+        while (wait_ready(listener, POLLIN, stop)) {
+            const int fd = ::accept(listener, nullptr, nullptr);
+            if (fd < 0) {
+                if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK && errno != ECONNABORTED) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // e.g. out of file handles
+                }
+                continue;
+            }
+            prepare_socket(fd, false);
+            std::lock_guard lock(mutex);
+            if (!peer_is_same_user(fd) || viewers.size() >= kMaxViewers) {
+                ::close(fd);
+                continue;
+            }
+            auto v = std::make_unique<Viewer>();
+            Viewer* raw = v.get();
+            v->channel = std::make_unique<Channel>(
+                fd, [this, raw](std::uint32_t type, std::vector<std::uint8_t>& payload) { on_message(raw, type, payload); });
+            viewers.push_back(std::move(v));
+        }
+    }
+#endif
 };
 
+#ifdef _WIN32
 LiveShare::LiveShare(const std::string& prefix) : state_(std::make_shared<State>()) {
     state_->name = prefix + std::to_string(GetCurrentProcessId());
     // Only this user may open the pipe, and only from this computer.
@@ -521,11 +815,71 @@ LiveShare::~LiveShare() {
     viewers.clear();  // outside the lock: their reader threads take it
     LocalFree(state_->security);
 }
+#else
+LiveShare::LiveShare(const std::string& prefix) : state_(std::make_shared<State>()) {
+    State& st = *state_;
+    st.name = prefix + std::to_string(process_id());
+    {
+        std::lock_guard lock(serving_mutex);
+        if (!serving.insert(st.name).second) throw std::runtime_error("could not open the socket " + st.name + ": it is already open");
+    }
+    const auto fail = [&](const std::string& what) {
+        const int error = errno;
+        if (st.listener >= 0) ::close(st.listener);
+        std::lock_guard lock(serving_mutex);
+        serving.erase(st.name);
+        throw std::runtime_error(what + (error != 0 ? " (" + std::string(std::strerror(error)) + ")" : std::string()));
+    };
+    // Only this user may open the socket: it lives in a folder nobody else may enter.
+    errno = 0;
+    const std::string directory = live_directory();
+    if (directory.empty()) fail("could not make a private folder for the live link");
+    st.path = directory + "/" + st.name;
+    sockaddr_un address{};
+    errno = 0;
+    if (!socket_address(st.path, address)) fail("the socket path " + st.path + " is too long");
+    st.listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (st.listener < 0) fail("could not make a socket");
+    prepare_socket(st.listener, false);
+    // A file of this name was left by a process that had this id and ended without cleaning up.
+    struct stat info {};
+    if (::lstat(st.path.c_str(), &info) == 0 && S_ISSOCK(info.st_mode)) ::unlink(st.path.c_str());
+    if (::bind(st.listener, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) fail("could not open the socket " + st.path);
+    ::chmod(st.path.c_str(), 0600);
+    if (::listen(st.listener, 16) != 0) {
+        ::unlink(st.path.c_str());
+        fail("could not listen on the socket " + st.path);
+    }
+    st.acceptor = std::thread([state = state_.get()] { state->accept_loop(); });
+    st.encoder = std::thread([state = state_.get()] { state->encode_loop(); });
+}
+
+LiveShare::~LiveShare() {
+    state_->stop.signal();
+    state_->acceptor.join();
+    ::unlink(state_->path.c_str());  // no new viewers find it
+    ::close(state_->listener);
+    {
+        std::lock_guard lock(state_->mutex);
+        state_->encoder_stopping = true;
+    }
+    state_->encoder_wake.notify_all();
+    state_->encoder.join();
+    std::vector<std::unique_ptr<State::Viewer>> viewers;
+    {
+        std::lock_guard lock(state_->mutex);
+        viewers = std::move(state_->viewers);
+    }
+    viewers.clear();  // outside the lock: their reader threads take it
+    std::lock_guard lock(serving_mutex);
+    serving.erase(state_->name);
+}
+#endif
 
 void LiveShare::publish(const Scene& scene, std::uint64_t revision, const json& status) {
     json full = status;
     full["protocol"] = kLiveProtocol;
-    full["pid"] = static_cast<std::uint64_t>(GetCurrentProcessId());
+    full["pid"] = process_id();
     const std::string status_text = full.dump(-1, ' ', false, json::error_handler_t::replace);
 
     std::vector<std::unique_ptr<State::Viewer>> gone;
@@ -592,6 +946,9 @@ struct LiveWatcher::State {
     std::uint64_t next_generation = 1;
     std::optional<Scene> pending;
     std::vector<std::string> warnings;
+#ifndef _WIN32
+    std::string directory = live_directory();  // where the sessions' sockets are; empty: none can be found
+#endif
 
     std::string name_of(const Session& s) const {
         return s.status.value("client", std::string("an AI session"));
@@ -634,6 +991,7 @@ struct LiveWatcher::State {
         s->channel->send(kAck, u64_bytes(generation));
     }
 
+#ifdef _WIN32
     void connect(const std::string& id) {
         HANDLE pipe = CreateFileW(pipe_path(id).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                                   FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
@@ -657,6 +1015,46 @@ struct LiveWatcher::State {
             pipe, [this, raw](std::uint32_t type, std::vector<std::uint8_t>& payload) { on_message(raw, type, payload); });
         sessions.emplace(id, std::move(s));
     }
+#else
+    void connect(const std::string& id) {
+        const auto now = std::chrono::steady_clock::now();
+        const std::string path = directory + "/" + id;
+        sockaddr_un address{};
+        const int fd = socket_address(path, address) ? ::socket(AF_UNIX, SOCK_STREAM, 0) : -1;
+        if (fd < 0) {
+            retry_after[id] = now + std::chrono::seconds(10);
+            return;
+        }
+        prepare_socket(fd, true);
+        int result = 0;
+        do {
+            result = ::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address);
+        } while (result != 0 && errno == EINTR);
+        if (result != 0) {
+            const int error = errno;
+            ::close(fd);
+            // Nobody listens: left by a server that ended without cleaning up.
+            if (error == ECONNREFUSED && !session_process_alive(id)) ::unlink(path.c_str());
+            // Busy: too many viewers connecting at once; try at the next look. Else wait longer.
+            if (error != EAGAIN) retry_after[id] = now + std::chrono::seconds(10);
+            return;
+        }
+        if (!peer_is_same_user(fd)) {
+            ::close(fd);
+            retry_after[id] = now + std::chrono::minutes(10);
+            return;
+        }
+        prepare_socket(fd, false);
+        auto s = std::make_unique<Session>();
+        Session* raw = s.get();
+        s->id = id;
+        s->order = next_order++;
+        std::lock_guard lock(mutex);
+        s->channel = std::make_unique<Channel>(
+            fd, [this, raw](std::uint32_t type, std::vector<std::uint8_t>& payload) { on_message(raw, type, payload); });
+        sessions.emplace(id, std::move(s));
+    }
+#endif
 };
 
 LiveWatcher::LiveWatcher(const std::string& prefix) : state_(std::make_shared<State>()), prefix_(prefix) {}
@@ -693,6 +1091,7 @@ void LiveWatcher::poll() {
     if (now < st.next_scan) return;
     st.next_scan = now + std::chrono::seconds(1);
     std::vector<std::string> found;
+#ifdef _WIN32
     WIN32_FIND_DATAW data;
     HANDLE find = FindFirstFileW(L"\\\\.\\pipe\\*", &data);
     if (find != INVALID_HANDLE_VALUE) {
@@ -702,6 +1101,17 @@ void LiveWatcher::poll() {
         } while (FindNextFileW(find, &data));
         FindClose(find);
     }
+#else
+    if (DIR* dir = st.directory.empty() ? nullptr : ::opendir(st.directory.c_str())) {
+        while (const dirent* entry = ::readdir(dir)) {
+            const std::string name = entry->d_name;
+            if (name.rfind(prefix_, 0) != 0) continue;
+            struct stat info {};
+            if (::lstat((st.directory + "/" + name).c_str(), &info) == 0 && S_ISSOCK(info.st_mode)) found.push_back(name);
+        }
+        ::closedir(dir);
+    }
+#endif
     for (const std::string& id : found) {
         {
             std::lock_guard lock(st.mutex);
@@ -761,35 +1171,6 @@ std::vector<std::string> LiveWatcher::take_warnings() {
     std::lock_guard lock(state_->mutex);
     return std::exchange(state_->warnings, {});
 }
-
-#else  // no live viewing on this platform yet
-
-bool claim_watch_window() {
-    return true;
-}
-
-struct LiveShare::State {
-    std::string name;
-};
-
-LiveShare::LiveShare(const std::string&) {
-    throw std::runtime_error("watching a session live is only available on Windows");
-}
-LiveShare::~LiveShare() = default;
-void LiveShare::publish(const Scene&, std::uint64_t, const json&) {}
-std::size_t LiveShare::viewers() const { return 0; }
-const std::string& LiveShare::pipe_name() const { return state_->name; }
-
-struct LiveWatcher::State {};
-LiveWatcher::LiveWatcher(const std::string& prefix) : state_(std::make_shared<State>()), prefix_(prefix) {}
-LiveWatcher::~LiveWatcher() = default;
-void LiveWatcher::poll() {}
-std::vector<LiveSession> LiveWatcher::sessions() const { return {}; }
-void LiveWatcher::watch(const std::string& id) { watching_ = id; }
-std::optional<Scene> LiveWatcher::take_scene() { return std::nullopt; }
-std::vector<std::string> LiveWatcher::take_warnings() { return {}; }
-
-#endif
 
 const std::string& LiveWatcher::watching() const {
     return watching_;

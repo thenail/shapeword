@@ -47,6 +47,18 @@ std::vector<std::uint8_t> square_frame(int width, int height, int x, int size) {
 
 void test_video() {
     test::context = "H.264 video";
+    if (!io::video_supported()) {
+        // Not on this platform yet: a clear error instead of a file.
+        bool refused = false;
+        try {
+            io::VideoWriter video(work_folder() / "square.mp4", 64, 64, 10.0);
+        } catch (const std::runtime_error& e) {
+            refused = std::string(e.what()).find("not supported on this platform") != std::string::npos;
+        }
+        CHECK(refused);
+        std::printf("    skipped: no MP4 video on this platform\n");
+        return;
+    }
     const std::filesystem::path file = work_folder() / "square.mp4";
     std::error_code error;
     std::filesystem::remove(file, error);
@@ -203,14 +215,24 @@ void test_frames() {
     json args = base;
     args["frame_start"] = 0;
     args["frame_end"] = 5;
-    args["video"] = true;
     args["motion_blur"] = 0.5;
+    // Without MP4 support (not Windows), asking for a video is refused with a clear message.
+    const bool video = io::video_supported();
+    if (!video) {
+        json refused = args;
+        refused["video"] = true;
+        const CommandResult no = p.execute("render_image", refused);
+        CHECK(!no.ok && no.data.value("error", std::string()).find("not supported on this platform") != std::string::npos);
+        std::printf("    no MP4 video on this platform: frames only\n");
+    }
+    if (video) args["video"] = true;
     CommandResult r = p.execute("render_image", args);
     print_failure(r);
-    CHECK(r.ok && r.data["frames"] == 6 && r.data["video"]["frames"] == 6 && r.data["motion_blur"]["moving_objects"] == 1);
+    CHECK(r.ok && r.data["frames"] == 6 && r.data["motion_blur"]["moving_objects"] == 1);
+    CHECK(!video || r.data["video"]["frames"] == 6);
     CHECK(!r.images.empty());
     const std::filesystem::path movie = p.export_directory() / "shot.mp4";
-    CHECK(std::filesystem::exists(movie) && io::read_video(movie).frames.size() == 6);
+    CHECK(!video || (std::filesystem::exists(movie) && io::read_video(movie).frames.size() == 6));
 
     // Again: refused without overwrite or skip_existing.
     CHECK(!p.execute("render_image", args).ok);
@@ -223,12 +245,12 @@ void test_frames() {
     args = base;
     args["frame_start"] = 0;
     args["frame_end"] = 8;
-    args["video"] = true;
+    if (video) args["video"] = true;
     args["skip_existing"] = true;
     r = p.execute("render_image", args);
     print_failure(r);
-    CHECK(r.ok && r.data["rendered"] == 4 && r.data["kept"] == 5 && r.data["video"]["frames"] == 9);
-    CHECK(io::read_video(movie).frames.size() == 9);
+    CHECK(r.ok && r.data["rendered"] == 4 && r.data["kept"] == 5);
+    CHECK(!video || (r.data["video"]["frames"] == 9 && io::read_video(movie).frames.size() == 9));
 
     // Without frame_end: to the end of the animation (1 s at 12 fps: frames 0 to 12).
     args = base;

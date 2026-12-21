@@ -7,7 +7,7 @@
 #include <thread>
 #include <utility>
 
-#include <emmintrin.h>
+#include "shapeword/core/sse.hpp"
 
 namespace shapeword::ops::detail {
 namespace {

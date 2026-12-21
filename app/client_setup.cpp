@@ -1,5 +1,6 @@
 #include "client_setup.hpp"
 
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -12,6 +13,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <appmodel.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 namespace shapeword::app {
@@ -119,6 +122,20 @@ SetupReport setup_desktop(const std::filesystem::path& config_path, const Server
 }
 
 std::filesystem::path default_desktop_config() {
+#if defined(__APPLE__)
+    const std::filesystem::path home = environment_path("HOME");
+    if (home.empty()) return {};
+    return home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json";
+#elif !defined(_WIN32)
+    // Linux: $XDG_CONFIG_HOME/Claude, by default ~/.config/Claude.
+    std::filesystem::path config = environment_path("XDG_CONFIG_HOME");
+    if (config.empty() || !config.is_absolute()) {
+        const std::filesystem::path home = environment_path("HOME");
+        if (home.empty()) return {};
+        config = home / ".config";
+    }
+    return config / "Claude" / "claude_desktop_config.json";
+#else
     const std::filesystem::path appdata = environment_path("APPDATA");
     if (appdata.empty()) return {};
     const std::filesystem::path classic = appdata / "Claude";
@@ -134,6 +151,7 @@ std::filesystem::path default_desktop_config() {
         }
     }
     return classic / "claude_desktop_config.json";
+#endif
 }
 
 std::vector<std::string> claude_code_command(const ServerEntry& entry, bool remove) {
@@ -176,6 +194,15 @@ std::filesystem::path executable_path() {
         }
         buffer.resize(buffer.size() * 2);
     }
+#elif defined(__APPLE__)
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string buffer(size, '\0');
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) return {};
+    buffer.resize(std::char_traits<char>::length(buffer.c_str()));
+    std::error_code ec;
+    const std::filesystem::path real = std::filesystem::canonical(buffer, ec);
+    return ec ? std::filesystem::path(buffer) : real;
 #else
     std::error_code ec;
     return std::filesystem::read_symlink("/proc/self/exe", ec);

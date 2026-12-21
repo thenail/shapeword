@@ -37,8 +37,10 @@ struct SetupReport {
 // step, so a crash never leaves half a file. A file that is not valid JSON is never overwritten.
 SetupReport setup_desktop(const std::filesystem::path& config, const ServerEntry& entry, bool remove, bool dry_run);
 
-// Where Claude Desktop keeps its config on this computer: %APPDATA%\Claude, or the folder of the
-// Microsoft Store version when only that exists. Empty when there is no %APPDATA%.
+// Where Claude Desktop keeps its config on this computer. Windows: %APPDATA%\Claude, or the folder
+// of the Microsoft Store version when only that exists; empty when there is no %APPDATA%. macOS:
+// ~/Library/Application Support/Claude. Linux: $XDG_CONFIG_HOME/Claude (~/.config/Claude). Empty
+// when there is no home folder.
 std::filesystem::path default_desktop_config();
 
 // The command that registers (or removes) Shapeword with Claude Code for all projects.

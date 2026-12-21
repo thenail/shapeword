@@ -2,9 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <string>
+#include <type_traits>
 #include <limits>
 #include <map>
 #include <set>
@@ -23,6 +27,36 @@
 
 namespace shapeword::io {
 namespace {
+
+// std::from_chars for float and double. The libc++ of Apple's compilers (before LLVM 20) has only
+// the integer ones; there strtof/strtod read the number, held to from_chars' rules: no leading
+// space or '+', and a '.' for the decimal point (Shapeword never changes the C locale).
+template <typename T>
+std::from_chars_result parse_real(const char* first, const char* last, T& value) {
+#if defined(__cpp_lib_to_chars)
+    return std::from_chars(first, last, value);
+#else
+    static_assert(std::is_floating_point_v<T>);
+    if (first == last || *first == '+' || *first == ' ' || (*first >= '\t' && *first <= '\r')) {
+        return {first, std::errc::invalid_argument};
+    }
+    const std::string text(first, last);
+    if (text.find_first_of("xX") != std::string::npos) return {first, std::errc::invalid_argument};  // no hex floats
+    char* end = nullptr;
+    errno = 0;
+    T v;
+    if constexpr (std::is_same_v<T, float>) {
+        v = std::strtof(text.c_str(), &end);
+    } else {
+        v = static_cast<T>(std::strtod(text.c_str(), &end));
+    }
+    if (end == text.c_str()) return {first, std::errc::invalid_argument};
+    const char* ptr = first + (end - text.c_str());
+    if (errno == ERANGE && std::isinf(v)) return {ptr, std::errc::result_out_of_range};
+    value = v;
+    return {ptr, std::errc()};
+#endif
+}
 
 [[noreturn]] void bad(const std::string& what) {
     throw std::invalid_argument(what);
@@ -174,7 +208,7 @@ std::string_view word(std::string_view& s) {
 
 float parse_float(std::string_view w, const char* what, std::size_t line) {
     float v = 0.0f;
-    const auto r = std::from_chars(w.data(), w.data() + w.size(), v);
+    const auto r = parse_real(w.data(), w.data() + w.size(), v);
     if (r.ec != std::errc() || r.ptr != w.data() + w.size() || !std::isfinite(v)) {
         bad("line " + std::to_string(line) + ": '" + std::string(w.substr(0, 40)) + "' is not a valid " + what);
     }
@@ -206,7 +240,7 @@ bool floats3_forgiving(std::string_view rest, int needed, glm::vec3& v) {
             break;
         }
         float x = 0.0f;
-        const auto r = std::from_chars(w.data(), w.data() + w.size(), x);
+        const auto r = parse_real(w.data(), w.data() + w.size(), x);
         if (r.ec != std::errc() || r.ptr != w.data() + w.size() || !std::isfinite(x)) {
             fine = false;
             continue;
@@ -467,7 +501,7 @@ struct PlyBody {
             if (w.empty()) bad("line " + std::to_string(line_number) + " of the PLY data has too few values");
             if (w.size() > 1 && w[0] == '+') w.remove_prefix(1);  // written by some programs; from_chars takes no '+
             double v = 0.0;
-            const auto r = std::from_chars(w.data(), w.data() + w.size(), v);
+            const auto r = parse_real(w.data(), w.data() + w.size(), v);
             if (r.ec != std::errc() || r.ptr != w.data() + w.size()) {
                 if (w == "nan" || w == "-nan" || w == "inf" || w == "-inf") return std::numeric_limits<double>::quiet_NaN();
                 bad("line " + std::to_string(line_number) + " of the PLY data: '" + std::string(w.substr(0, 40)) + "' is not a number");

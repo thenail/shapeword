@@ -86,7 +86,9 @@ set(DRACO_TRANSCODER_SUPPORTED OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(draco)
 # Its target does not carry its include folders: the sources, and the top build folder, where it
 # writes draco/draco_features.h.
-target_include_directories(draco SYSTEM INTERFACE "${draco_SOURCE_DIR}/src" "${CMAKE_BINARY_DIR}")
+# (draco with MSVC, draco_static elsewhere: draco::draco names either.)
+get_target_property(_draco_target draco::draco ALIASED_TARGET)
+target_include_directories(${_draco_target} SYSTEM INTERFACE "${draco_SOURCE_DIR}/src" "${CMAKE_BINARY_DIR}")
 
 # MikkTSpace: the tangent frames normal maps are baked against (zlib), as glTF and Blender use them.
 FetchContent_Declare(mikktspace
