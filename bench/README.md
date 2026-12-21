@@ -48,7 +48,7 @@ Blender's importer tests (FBX, OBJ, STL, PLY) live in the
 imported in Blender 5.2 and in Shapeword with default options, at the first frame of its first
 animation, and compared by world-space triangles, bounds (within 0.1% of the size) and surface area
 (0.5%), plus the length of the longest animation. Bone, camera and light counts and base colors are
-listed as notes: Shapeword skips FBX lights and cameras and drops leaf bones that move nothing.
+listed as notes: Shapeword drops leaf bones that move nothing.
 
 ```powershell
 & "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python bench/blender_io.py -- blender DATA/io_tests --out bl_io.json

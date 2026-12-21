@@ -1152,19 +1152,20 @@ void register_modeling_commands(CommandProcessor& processor) {
         CommandSpec c;
         c.name = "import_mesh";
         c.description =
-            "Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder) or an "
-            "STL file as new objects. OBJ files are taken as Y up (as Blender and most programs write them) and turned "
+            "Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an "
+            "STL or a PLY file as new objects. OBJ files are taken as Y up (as Blender and most programs write them) and turned "
             "Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: "
             "they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give "
-            "'scale'. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working "
+            "'scale'. PLY files (3D scans, point-cloud tools) are taken as Z up and in meters, as Blender reads them; "
+            "their vertex colors and texture coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working "
             "directory. Check the size of what you got with get_scene.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "File ending in .obj or .stl."},
+                "path": {"type": "string", "description": "File ending in .obj, .stl or .ply."},
                 "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
                              "description": "[x, y, z] offset added to every imported object. Default [0, 0, 0]."},
-                "scale": {"type": "number", "description": "Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ, 0.001 for STL."}
+                "scale": {"type": "number", "description": "Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ and PLY, 0.001 for STL."}
             },
             "required": ["path"],
             "additionalProperties": false
@@ -1175,24 +1176,27 @@ void register_modeling_commands(CommandProcessor& processor) {
             if (path.is_relative()) path = processor.export_directory() / path;
             path = path.lexically_normal();
             const std::string extension = lower_extension(path);
-            if (extension != ".obj" && extension != ".stl") throw std::invalid_argument("'path' must end in .obj or .stl");
+            if (extension != ".obj" && extension != ".stl" && extension != ".ply") throw std::invalid_argument("'path' must end in .obj, .stl or .ply");
             const glm::vec3 offset = optional_vec3(args, "location").value_or(glm::vec3(0.0f));
             const float factor = optional_number(args, "scale").value_or(extension == ".stl" ? 0.001f : 1.0f);
             if (!(factor > 0.0f) || !std::isfinite(factor)) throw std::invalid_argument("'scale' must be greater than 0");
 
             io::ImportResult imported;
+            const std::u8string stem = path.stem().u8string();
+            const std::filesystem::path folder = path.parent_path();
+            std::uintmax_t loaded = 0;
+            const auto sibling = [&](const std::string& name) {
+                std::vector<std::uint8_t> bytes = read_file(buffer_path(folder, name, extension == ".ply" ? "PLY file" : "OBJ file"));
+                loaded += bytes.size();
+                if (loaded > kMaxImportBytes) throw std::invalid_argument("the materials and textures are larger than 512 MB");
+                return bytes;
+            };
             if (extension == ".stl") {
-                const std::u8string stem = path.stem().u8string();
                 imported = io::import_stl(read_file(path), std::string(stem.begin(), stem.end()));
+            } else if (extension == ".ply") {
+                imported = io::import_ply(read_file(path), std::string(stem.begin(), stem.end()), sibling);
             } else {
-                const std::filesystem::path folder = path.parent_path();
-                std::uintmax_t loaded = 0;
-                imported = io::import_obj(read_file(path), [&](const std::string& name) {
-                    std::vector<std::uint8_t> bytes = read_file(buffer_path(folder, name, "OBJ file"));
-                    loaded += bytes.size();
-                    if (loaded > kMaxImportBytes) throw std::invalid_argument("the materials and textures are larger than 512 MB");
-                    return bytes;
-                });
+                imported = io::import_obj(read_file(path), sibling);
             }
             json created = json::array();
             Bounds bounds;

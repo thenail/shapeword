@@ -82,7 +82,7 @@ shapeword --run examples/walk.json --out renders
 | **Animation** | Keyframes with bounce, elastic and overshoot easings; paths that bank into turns or loop the loop; tracking; [bones with automatic skinning](docs/GUIDE.md#bones-and-posing), volume-preserving joints, posing and live IK with poles; [animation clips](docs/GUIDE.md#animation-clips) that loop, sequence and blend, also loaded from animation files onto a character, retargeted from other skeletons; [shape keys](docs/GUIDE.md#shape-keys) |
 | **Layout** | [Rest objects on surfaces, drop them to fall and settle, align, distribute and scatter](docs/GUIDE.md#layout); raycast and measure; [ready-made things](docs/GUIDE.md#ready-made-things) |
 | **Cloth** | [Tablecloths, blankets, curtains and flags](docs/GUIDE.md#cloth) that drape over the scene, hang from a pinned side, blow in the wind and ride on moving and walking things; silk, cotton, denim, leather and rubber; recorded as an animation if wanted |
-| **Files** | glTF import (also Draco- and meshopt-compressed) and export, [FBX import](docs/GUIDE.md#fbx-files), including the hierarchy, lights, cameras, texture maps on one or two UV sets, vertex colors, transparency, rigs, clips and morph targets; [STL and OBJ](docs/GUIDE.md#stl-and-obj-3d-printing) for 3D printing; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
+| **Files** | glTF import (also Draco- and meshopt-compressed) and export, [FBX import](docs/GUIDE.md#fbx-files), including the hierarchy, lights, cameras, texture maps on one or two UV sets, vertex colors, transparency, rigs, clips and morph targets; [STL, OBJ and PLY](docs/GUIDE.md#stl-obj-and-ply-3d-printing-scans) for 3D printing and scans; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
 | **Watching** | [A Start-menu window shows the scene as the AI builds it](docs/GUIDE.md#watching-the-ai-build). It follows several AI sessions, and only changes go over the pipe |
 
 ## Shapeword and Blender
@@ -107,7 +107,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 | **Simulation** | Dropping objects to fall, roll and settle, and cloth, both pushed and carried by animated objects | Rigid and soft bodies, cloth, fluids, smoke and particles |
 | **Hair and grass** | Grass, fur and hair strands grown with one tool: length, density, droop, curl, clumps, root-to-tip colors | Hair curves with combing, sculpting and physics, plus particle hair |
 | **Layout help** | Place on surfaces, scatter, align, distribute, and a scene check that names mistakes | Snapping and manual placement |
-| **File formats** | glTF (also Draco- and meshopt-compressed), OBJ, STL and `.shapeword` scene files, plus FBX import | Those, plus FBX export, USD, Alembic, PLY and more |
+| **File formats** | glTF (also Draco- and meshopt-compressed), OBJ, STL and `.shapeword` scene files, plus FBX and PLY import | Those, plus FBX and PLY export, USD, Alembic and more |
 | **Compositing and video** | Renders straight to PNG, GIF and H.264 `.mp4` | A compositor and a video editor |
 
 ## Fast where an AI needs it
@@ -163,7 +163,7 @@ meshoptimizer, Draco and stb.
 | [Tool reference](docs/TOOLS.md) | Every MCP tool and argument, generated from what the AI sees |
 | [Examples](examples/) | Scripts of tool calls: a still life, a forest, a street, a walk cycle, a race and more |
 | [Benchmarks](bench/README.md) | Shapeword against Blender and Cycles, and how to run the comparison |
-| [Roadmap](docs/ROADMAP.md) | The 57 phases so far |
+| [Roadmap](docs/ROADMAP.md) | The 60 phases so far |
 
 ## Recent releases
 

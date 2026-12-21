@@ -576,14 +576,14 @@ Read-only: it does not change the scene.
 
 ## import_mesh
 
-Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder) or an STL file as new objects. OBJ files are taken as Y up (as Blender and most programs write them) and turned Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working directory. Check the size of what you got with get_scene.
+Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an STL or a PLY file as new objects. OBJ files are taken as Y up (as Blender and most programs write them) and turned Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. PLY files (3D scans, point-cloud tools) are taken as Z up and in meters, as Blender reads them; their vertex colors and texture coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working directory. Check the size of what you got with get_scene.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
-| `path` | string | yes | File ending in .obj or .stl. |
-| `scale` | number |  | Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ, 0.001 for STL. |
+| `path` | string | yes | File ending in .obj, .stl or .ply. |
+| `scale` | number |  | Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ and PLY, 0.001 for STL. |
 
 ## edit_faces
 

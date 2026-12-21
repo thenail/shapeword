@@ -157,7 +157,7 @@ std::unique_ptr<shapeword::CommandProcessor> rich_scene(const std::filesystem::p
 }
 
 struct Seeds {
-    Bytes glb, gltf_json, gltf_bin, scene, png, jpeg, hdr, obj, mtl, stl, stl_ascii;
+    Bytes glb, gltf_json, gltf_bin, scene, png, jpeg, hdr, obj, mtl, stl, stl_ascii, ply_ascii, ply_binary;
 };
 
 const Seeds& seeds(const std::filesystem::path& work) {
@@ -186,6 +186,40 @@ const Seeds& seeds(const std::filesystem::path& work) {
         "solid part\n facet normal 0 0 1\n  outer loop\n   vertex 0 0 0\n   vertex 10 0 0\n   vertex 0 10 0\n  endloop\n endfacet\n"
         " facet normal 0 0 1\n  outer loop\n   vertex 10 0 0\n   vertex 10 10 0\n   vertex 0 10 0\n  endloop\n endfacet\nendsolid part\n";
     s.stl_ascii.assign(ascii.begin(), ascii.end());
+    const std::string ply =
+        "ply\nformat ascii 1.0\ncomment TextureFile fuzz.png\nelement vertex 5\nproperty float x\nproperty float y\n"
+        "property float z\nproperty float nx\nproperty float ny\nproperty float nz\nproperty float s\nproperty float t\n"
+        "property uchar red\nproperty uchar green\nproperty uchar blue\nelement face 2\nproperty list uchar int vertex_indices\n"
+        "property uchar red\nproperty uchar green\nproperty uchar blue\nelement tristrips 1\nproperty list int int vertex_indices\n"
+        "element edge 1\nproperty int vertex1\nproperty int vertex2\nend_header\n"
+        "0 0 0 0 0 1 0 0 255 0 0\n1 0 0 0 0 1 1 0 0 255 0\n1 1 0 0 0 1 1 1 0 0 255\n0 1 0 0 0 1 0 1 255 255 0\n2 2 0 0 0 1 1 1 9 9 9\n"
+        "4 0 1 2 3 200 100 50\n3 1 4 2 10 20 30\n5 0 1 2 -1 4\n0 1\n";
+    s.ply_ascii.assign(ply.begin(), ply.end());
+    // The same kind of file in binary: four corners, a quad and a triangle.
+    const std::string binary_header =
+        "ply\r\nformat binary_little_endian 1.0\r\nelement face 2\r\nproperty ushort confidence\r\n"
+        "property list uchar uint vertex_indices\r\nelement vertex 4\r\nproperty double x\r\nproperty short z\r\n"
+        "property float y\r\nend_header\r\n";
+    s.ply_binary.assign(binary_header.begin(), binary_header.end());
+    const auto put = [&](const void* data, std::size_t n) {
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+        s.ply_binary.insert(s.ply_binary.end(), bytes, bytes + n);
+    };
+    for (const std::vector<std::uint32_t>& face : {std::vector<std::uint32_t>{0, 1, 2, 3}, std::vector<std::uint32_t>{0, 2, 1}}) {
+        const std::uint16_t confidence = 7;
+        const auto corners = static_cast<std::uint8_t>(face.size());
+        put(&confidence, 2);
+        put(&corners, 1);
+        put(face.data(), face.size() * 4);
+    }
+    for (int v = 0; v < 4; ++v) {
+        const double x = v % 2;
+        const std::int16_t z = static_cast<std::int16_t>(v);
+        const float y = static_cast<float>(v / 2);
+        put(&x, 8);
+        put(&z, 2);
+        put(&y, 4);
+    }
     return made.emplace(work, std::move(s)).first->second;
 }
 
@@ -597,6 +631,7 @@ Bytes mutate_words(const Bytes& seed, Random& r) {
 Bytes make_input(const std::string& target, Random& r, const Seeds& s) {
     if (target == "obj") return mutate_words(s.obj, r);
     if (target == "stl") return r.chance(0.5) ? mutate_words(s.stl_ascii, r) : [&] { Bytes b = s.stl; mutate_bytes(b, r); return b; }();
+    if (target == "ply") return r.chance(0.5) ? mutate_words(s.ply_ascii, r) : [&] { Bytes b = s.ply_binary; mutate_bytes(b, r); return b; }();
     if (target == "glb") return mutate_glb(s.glb, r);
     if (target == "gltf") return mutate_text_json(s.gltf_json, r);
     if (target == "scene") return mutate_scene(s.scene, r);
@@ -607,7 +642,7 @@ Bytes make_input(const std::string& target, Random& r, const Seeds& s) {
 
 bool is_file_target(const std::string& target) {
     return target == "glb" || target == "gltf" || target == "scene" || target == "png" || target == "jpeg" || target == "hdr" ||
-           target == "obj" || target == "stl";
+           target == "obj" || target == "stl" || target == "ply";
 }
 
 }  // namespace
@@ -632,7 +667,7 @@ std::size_t batch_size(const std::string& target) {
 }
 
 std::vector<std::string> targets() {
-    return {"glb", "gltf", "scene", "png", "jpeg", "hdr", "obj", "stl", "mcp", "commands"};
+    return {"glb", "gltf", "scene", "png", "jpeg", "hdr", "obj", "stl", "ply", "mcp", "commands"};
 }
 
 std::vector<std::uint8_t> input(const std::string& target, std::uint64_t seed, std::size_t iteration, const std::filesystem::path& work) {
@@ -671,6 +706,11 @@ Stats run(const std::string& target, std::uint64_t seed, std::size_t first, std:
                 }, 200'000);
             } else if (target == "stl") {
                 shapeword::io::import_stl(data, "fuzz", 200'000);
+            } else if (target == "ply") {
+                shapeword::io::import_ply(data, "fuzz", [&](const std::string& name) {
+                    if (name == "fuzz.png") return s.png;
+                    throw std::invalid_argument("no such file");
+                }, 200'000);
             } else if (target == "scene") {
                 shapeword::io::load_scene(data);
             } else if (target == "hdr") {

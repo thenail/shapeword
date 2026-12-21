@@ -122,7 +122,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale; with `rig`, only the animations, for a character already in the scene, retargeted onto other skeletons (`bone_map`, `retarget`) |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
 | `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials, textures and maps; reports the size and names parts that are not watertight |
-| `import_mesh` | Loads an OBJ (objects, groups, materials, textures, see-through, normal, roughness, metallic and glow maps, UVs) or an ASCII or binary STL (millimeters by default) |
+| `import_mesh` | Loads an OBJ (objects, groups, materials, textures, see-through, normal, roughness, metallic and glow maps, UVs) an ASCII or binary STL (millimeters by default), or a PLY (scans: vertex colors, UVs, normals; meters) |
 
 `boolean`, `array_object` and `mirror_object` are one-off, destructive versions; the modifiers do the
 same thing but stay editable. Relative import and export paths are resolved against the directory
@@ -626,7 +626,7 @@ children in place. Exported glTF files keep the hierarchy; a hidden parent becom
 Modifiers keep measuring in the object's own scale, but mirror planes and boolean cutters are in the
 world, so moving a cutter's parent moves the cut.
 
-## STL and OBJ (3D printing)
+## STL, OBJ and PLY (3D printing, scans)
 
 `export_mesh` with a `.stl` path writes a binary STL with Z up in millimeters (`units` cm or m if the
 slicer wants them), the posed shapes of the named objects, a collection or everything visible, each
@@ -647,7 +647,18 @@ some programs write faces with holes) is filled as an outline with holes in it. 
 forgivingly as Blender reads them: a number that is missing or unreadable is 0 (the vertex still
 counts, so later faces name the right ones), a face that names a vertex that does not exist is
 skipped, and a line ending in a backslash goes on in the next; each kind is reported once, with the
-first line it happened on. A 550k-triangle OBJ loads in about 3 s. Imported shapes get their origin at their middle, and the file's normals or, without them, smooth or crisp
+first line it happened on. A 550k-triangle OBJ loads in about 3 s.
+
+PLY files (what 3D scanners, photogrammetry and point-cloud tools write) are read in ASCII and in
+binary of either byte order, taken as Z up and in meters as Blender reads them. Faces may come
+before the vertices they name and coordinates in any order and of any number type; triangle strips
+are unrolled; extra elements and properties are passed over. Vertex colors (or colors per face) come
+in as a small palette picture, as glTF vertex colors do, since Shapeword meshes keep no colors of
+their own: each face gets the average of its corners. Texture coordinates (`s t` or `u v`) are kept
+with the picture a `comment TextureFile` line names, read from the PLY's own folder. Files of only
+edges or points are refused, as for OBJ.
+
+Imported shapes get their origin at their middle, and the file's normals or, without them, smooth or crisp
 normals by the angles between faces.
 
 ## Final rendering
@@ -998,7 +1009,7 @@ CMake 3.25+, Ninja and Git. GLM, GLFW, nlohmann/json and Manifold are downloaded
 ## Robustness and performance
 
 Every file Shapeword reads is treated as untrusted: glTF (`.glb`, `.gltf` and its buffers), OBJ and its
-`.mtl`, STL, scene files, PNG, JPEG and HDR images. `shapeword_fuzz` (built with the tests) feeds each reader, every tool and the
+`.mtl`, STL, PLY, scene files, PNG, JPEG and HDR images. `shapeword_fuzz` (built with the tests) feeds each reader, every tool and the
 MCP protocol thousands of mutated inputs made from a rich seed scene, and checks that each is either
 read or refused with a clear error, never a crash; scene states the tools produce must also save and
 open again. A short run of every target is part of the tests; longer campaigns:
@@ -1027,12 +1038,13 @@ Blender, Maya, 3ds Max, MotionBuilder, Unity and ZBrush, many with known problem
 `bench/blender_io.py` imports each in Blender 5.2 and in Shapeword and compares the world-space
 triangles, bounds, surface area and animation length; where they differ on an FBX file,
 `bench/fbx_spec.py` places the meshes by the FBX format's own rules (checked against ufbx's expected
-results) as a third opinion. Of the 135 FBX, OBJ and STL files, 104 come in as in Blender and 10 more
+results) as a third opinion. Of the 166 files, 130 come in as in Blender and 10 more
 as the format says where Blender does not (geometric offsets on meshes shared by several models, a
 mesh moved after it was bound to its skin, a degenerate triangle Blender drops). Left over: one
 MotionBuilder file using InheritType 0 (reported), material animation (not read), an OBJ face that
 names all its vertices twice (kept, which Blender drops), five FBX files that hold only a skeleton and
-eleven OBJ files of only curves, lines or points (refused: Shapeword imports shapes). PLY is not read.
+eleven OBJ and three PLY files of only curves, edges or points (refused: Shapeword imports shapes),
+and two PLY files whose vertices lack a coordinate (refused by Blender too).
 
 ### Against Blender
 

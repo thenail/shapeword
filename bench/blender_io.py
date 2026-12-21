@@ -165,9 +165,6 @@ def run_shapeword(exe, root, out):
     results = {}
     for fmt, path in test_files(root):
         name = f"{fmt}/{os.path.basename(path)}"
-        if fmt == "ply":
-            results[name] = {"error": "Shapeword does not read PLY"}
-            continue
         try:
             s.tool("clear_scene")
             if fmt == "fbx":

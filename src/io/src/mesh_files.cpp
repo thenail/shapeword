@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -16,6 +17,7 @@
 
 #include "shapeword/io/image.hpp"
 #include "shapeword/io/png.hpp"
+#include "palette.hpp"
 #include "polygons.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 
@@ -237,7 +239,10 @@ glm::vec3 center_on_bounds(Mesh& mesh) {
 
 // Normals for a mesh read without them: smooth where faces meet gently, crisp at sharp edges. With
 // texture coordinates the vertices are kept (welding would lose seams) and normals are averaged.
-void add_normals(Mesh& mesh) {
+// `kept`, if given, receives for each triangle of the result the one it came from (empty when the
+// triangles are those of the mesh as it was).
+void add_normals(Mesh& mesh, std::vector<std::uint32_t>* kept = nullptr) {
+    if (kept) kept->clear();
     if (!mesh.uvs.empty()) {
         mesh.normals.assign(mesh.positions.size(), glm::vec3(0.0f));
         for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
@@ -249,7 +254,7 @@ void add_normals(Mesh& mesh) {
         for (glm::vec3& n : mesh.normals) n = glm::length(n) > 0.0f ? glm::normalize(n) : glm::vec3(0, 0, 1);
     } else {
         mesh.normals.assign(mesh.positions.size(), glm::vec3(0, 0, 1));
-        mesh = ops::with_auto_smooth_normals(ops::weld(mesh));
+        mesh = ops::with_auto_smooth_normals(ops::weld(mesh, kept));
     }
 }
 
@@ -358,6 +363,500 @@ ImportResult import_stl(const std::vector<std::uint8_t>& file, const std::string
     object.transform.translation = center_on_bounds(mesh);
     object.mesh = std::make_shared<const Mesh>(std::move(mesh));
     object.material.base_color = glm::vec3(0.6038f);
+    result.objects.push_back(std::move(object));
+    return result;
+}
+
+// ---------------------------------------------------------------- PLY
+namespace {
+
+enum class PlyType { Int8, UInt8, Int16, UInt16, Int32, UInt32, Float32, Float64 };
+
+bool ply_type(std::string_view w, PlyType& t) {
+    static const std::pair<std::string_view, PlyType> names[] = {
+        {"char", PlyType::Int8},     {"int8", PlyType::Int8},       {"uchar", PlyType::UInt8},    {"uint8", PlyType::UInt8},
+        {"short", PlyType::Int16},   {"int16", PlyType::Int16},     {"ushort", PlyType::UInt16},  {"uint16", PlyType::UInt16},
+        {"int", PlyType::Int32},     {"int32", PlyType::Int32},     {"uint", PlyType::UInt32},    {"uint32", PlyType::UInt32},
+        {"float", PlyType::Float32}, {"float32", PlyType::Float32}, {"double", PlyType::Float64}, {"float64", PlyType::Float64}};
+    for (const auto& [name, type] : names) {
+        if (w == name) {
+            t = type;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::size_t ply_size(PlyType t) {
+    switch (t) {
+        case PlyType::Int8:
+        case PlyType::UInt8: return 1;
+        case PlyType::Int16:
+        case PlyType::UInt16: return 2;
+        case PlyType::Int32:
+        case PlyType::UInt32:
+        case PlyType::Float32: return 4;
+        case PlyType::Float64: return 8;
+    }
+    return 1;
+}
+
+// What a color written as this type is at full strength: 255 for bytes, 1 for floats.
+double ply_full(PlyType t) {
+    switch (t) {
+        case PlyType::Int8: return 127.0;
+        case PlyType::UInt8: return 255.0;
+        case PlyType::Int16: return 32767.0;
+        case PlyType::UInt16: return 65535.0;
+        case PlyType::Int32: return 2147483647.0;
+        case PlyType::UInt32: return 4294967295.0;
+        default: return 1.0;
+    }
+}
+
+struct PlyProperty {
+    std::string name;
+    PlyType type = PlyType::Float32;
+    bool list = false;
+    PlyType count_type = PlyType::UInt8;
+};
+
+struct PlyElement {
+    std::string name;
+    std::uint64_t count = 0;
+    std::vector<PlyProperty> properties;
+    std::size_t find(std::string_view property) const {
+        for (std::size_t i = 0; i < properties.size(); ++i) {
+            if (properties[i].name == property) return i;
+        }
+        return SIZE_MAX;
+    }
+};
+
+// The values of a PLY file's body, one element after another, as text or as little- or big-endian bytes.
+struct PlyBody {
+    enum class Format { Ascii, Little, Big } format = Format::Ascii;
+    const std::uint8_t* data = nullptr;
+    std::size_t size = 0;
+    std::size_t at = 0;
+    std::string_view line;  // ASCII: what is left of the current element's line
+    std::size_t line_number = 0;
+
+    std::size_t left() const { return size - at; }
+
+    // ASCII elements each take a line of their own (blank lines are passed over).
+    void begin_element() {
+        if (format != Format::Ascii) return;
+        while (true) {
+            if (at >= size) bad("the PLY file ends before all its elements");
+            const char* text = reinterpret_cast<const char*>(data);
+            std::size_t end = at;
+            while (end < size && text[end] != '\n') ++end;
+            line = std::string_view(text + at, end - at);
+            at = end + 1;
+            ++line_number;
+            line = trim(line);
+            while (!line.empty() && line.back() == '\r') line = trim(line.substr(0, line.size() - 1));
+            if (!line.empty()) return;
+        }
+    }
+
+    double value(PlyType t) {
+        if (format == Format::Ascii) {
+            std::string_view w = word(line);
+            if (w.empty()) bad("line " + std::to_string(line_number) + " of the PLY data has too few values");
+            if (w.size() > 1 && w[0] == '+') w.remove_prefix(1);  // written by some programs; from_chars takes no '+
+            double v = 0.0;
+            const auto r = std::from_chars(w.data(), w.data() + w.size(), v);
+            if (r.ec != std::errc() || r.ptr != w.data() + w.size()) {
+                if (w == "nan" || w == "-nan" || w == "inf" || w == "-inf") return std::numeric_limits<double>::quiet_NaN();
+                bad("line " + std::to_string(line_number) + " of the PLY data: '" + std::string(w.substr(0, 40)) + "' is not a number");
+            }
+            return v;
+        }
+        const std::size_t n = ply_size(t);
+        if (left() < n) bad("the PLY file ends before all its elements");
+        std::uint8_t b[8];
+        for (std::size_t i = 0; i < n; ++i) b[i] = data[at + (format == Format::Big ? n - 1 - i : i)];
+        at += n;
+        switch (t) {
+            case PlyType::Int8: return static_cast<std::int8_t>(b[0]);
+            case PlyType::UInt8: return b[0];
+            case PlyType::Int16: {
+                std::int16_t v;
+                std::memcpy(&v, b, 2);
+                return v;
+            }
+            case PlyType::UInt16: {
+                std::uint16_t v;
+                std::memcpy(&v, b, 2);
+                return v;
+            }
+            case PlyType::Int32: {
+                std::int32_t v;
+                std::memcpy(&v, b, 4);
+                return v;
+            }
+            case PlyType::UInt32: {
+                std::uint32_t v;
+                std::memcpy(&v, b, 4);
+                return v;
+            }
+            case PlyType::Float32: {
+                float v;
+                std::memcpy(&v, b, 4);
+                return v;
+            }
+            case PlyType::Float64: {
+                double v;
+                std::memcpy(&v, b, 8);
+                return v;
+            }
+        }
+        return 0.0;
+    }
+
+    // A list's length, checked against what the file can still hold.
+    std::size_t list_count(const PlyProperty& p) {
+        const double n = value(p.count_type);
+        if (!(n >= 0.0) || n != std::floor(n)) bad("the PLY file has a list with a length of " + std::to_string(n));
+        if (format != Format::Ascii && n * static_cast<double>(ply_size(p.type)) > static_cast<double>(left())) {
+            bad("the PLY file ends before all its elements");
+        }
+        if (format == Format::Ascii && n > static_cast<double>(line.size())) {
+            bad("line " + std::to_string(line_number) + " of the PLY data has too few values");
+        }
+        return static_cast<std::size_t>(n);
+    }
+
+    void skip(const PlyProperty& p) {
+        if (!p.list) {
+            value(p.type);
+            return;
+        }
+        const std::size_t n = list_count(p);
+        if (format == Format::Ascii) {
+            for (std::size_t i = 0; i < n; ++i) value(p.type);
+        } else {
+            at += n * ply_size(p.type);
+        }
+    }
+};
+
+// The smallest number of bytes one element takes in a binary file.
+std::size_t ply_min_bytes(const PlyElement& e) {
+    std::size_t n = 0;
+    for (const PlyProperty& p : e.properties) n += ply_size(p.list ? p.count_type : p.type);
+    return n;
+}
+
+float srgb_to_linear(float c) {
+    if (!(c > 0.0f)) return 0.0f;  // also when it is not a number
+    c = std::min(c, 1.0f);
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+}  // namespace
+
+ImportResult import_ply(const std::vector<std::uint8_t>& file, const std::string& name, const SiblingLoader& load_sibling,
+                        std::size_t max_vertices) {
+    ImportResult result;
+    const auto warn = [&](const std::string& text) {
+        if (std::find(result.warnings.begin(), result.warnings.end(), text) == result.warnings.end()) result.warnings.push_back(text);
+    };
+    // The header: text lines from "ply" to "end_header".
+    const std::string_view all(reinterpret_cast<const char*>(file.data()), file.size());
+    if (all.substr(0, 3) != "ply" || (all.size() > 3 && all[3] != '\n' && all[3] != '\r')) bad("this is not a PLY file: it does not begin with 'ply'");
+    const std::size_t header_end = all.find("end_header");
+    if (header_end == std::string_view::npos || header_end > (1u << 20)) bad("the PLY file has no 'end_header'");
+    std::size_t body = header_end + 10;
+    while (body < all.size() && all[body] != '\n') ++body;  // the rest of the line: spaces, '\r'
+    body = std::min(body + 1, all.size());
+
+    PlyBody reader;
+    bool have_format = false;
+    std::vector<PlyElement> elements;
+    std::string texture;
+    std::size_t line_number = 0;
+    for (std::size_t at = 0; at < header_end;) {
+        std::size_t end = all.find('\n', at);
+        if (end == std::string_view::npos || end > header_end) end = header_end;
+        std::string_view line = all.substr(at, end - at);
+        at = end + 1;
+        ++line_number;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        std::string_view rest = line;
+        const std::string_view w = word(rest);
+        const auto wrong = [&](const std::string& what) {
+            bad("line " + std::to_string(line_number) + " of the PLY header: " + what);
+        };
+        if (w.empty() || line_number == 1) continue;  // the "ply" line
+        if (w == "format") {
+            const std::string_view kind = word(rest);
+            if (kind == "ascii") reader.format = PlyBody::Format::Ascii;
+            else if (kind == "binary_little_endian") reader.format = PlyBody::Format::Little;
+            else if (kind == "binary_big_endian") reader.format = PlyBody::Format::Big;
+            else wrong("unknown format '" + std::string(kind.substr(0, 40)) + "'");
+            have_format = true;
+        } else if (w == "comment" || w == "obj_info") {
+            std::string_view words = rest;
+            const std::string_view first = word(words);
+            if (w == "comment" && (first == "TextureFile" || first == "texturefile" || first == "Texturefile")) texture = std::string(trim(words));
+        } else if (w == "element") {
+            PlyElement e;
+            e.name = std::string(word(rest));
+            const std::string_view count = word(rest);
+            const auto r = std::from_chars(count.data(), count.data() + count.size(), e.count);
+            if (e.name.empty() || count.empty() || r.ec != std::errc() || r.ptr != count.data() + count.size()) wrong("an element needs a name and a count");
+            if (elements.size() >= 64) wrong("more than 64 elements");
+            elements.push_back(std::move(e));
+        } else if (w == "property") {
+            if (elements.empty()) wrong("a property before any element");
+            if (elements.back().properties.size() >= 256) wrong("an element with more than 256 properties");
+            PlyProperty p;
+            std::string_view type = word(rest);
+            if (type == "list") {
+                p.list = true;
+                if (!ply_type(word(rest), p.count_type)) wrong("a list of an unknown count type");
+                type = word(rest);
+            }
+            if (!ply_type(type, p.type)) wrong("unknown type '" + std::string(type.substr(0, 40)) + "'");
+            p.name = std::string(word(rest));
+            if (p.name.empty()) wrong("a property without a name");
+            elements.back().properties.push_back(std::move(p));
+        } else {
+            wrong("unknown keyword '" + std::string(w.substr(0, 40)) + "'");
+        }
+    }
+    if (!have_format) bad("the PLY header has no 'format' line");
+    reader.data = file.data() + body;
+    reader.size = file.size() - body;
+
+    // The values the elements hold. Faces may come before the vertices they name, so their corners
+    // are checked at the end.
+    std::vector<glm::vec3> positions, normals, colors;
+    std::vector<glm::vec2> uvs;
+    bool has_normals = false, has_uvs = false, has_colors = false, has_edges = false;
+    std::vector<std::int64_t> corners;      // every face's corners, one after another
+    std::vector<std::size_t> face_starts;   // where each face's corners begin in `corners`
+    std::vector<glm::vec3> face_color;      // one per face, when the faces have colors
+    std::vector<std::int64_t> strips;       // triangle strips, -1 between them
+    const std::size_t max_corners = 16 * std::max<std::size_t>(max_vertices, 1);
+    bool read_vertices = false;
+    for (const PlyElement& e : elements) {
+        if (e.properties.empty()) continue;  // nothing to read (and a binary file holds no trace of it)
+        // Each element takes some bytes at least: as text, a character and a space for each value.
+        const std::size_t least = reader.format == PlyBody::Format::Ascii ? 2 * e.properties.size() : ply_min_bytes(e);
+        if (e.count > (reader.left() + 1) / least) bad("the PLY file ends before all its elements");
+        const auto found = [&](std::initializer_list<std::string_view> names) {
+            for (const std::string_view n : names) {
+                const std::size_t i = e.find(n);
+                if (i != SIZE_MAX && !e.properties[i].list) return i;
+            }
+            return SIZE_MAX;
+        };
+        if (e.name == "vertex" && !read_vertices) {
+            read_vertices = true;
+            if (e.count > max_vertices) bad("the PLY file has " + std::to_string(e.count) + " vertices, more than the limit of " + std::to_string(max_vertices));
+            const std::size_t x = found({"x"}), y = found({"y"}), z = found({"z"});
+            if (x == SIZE_MAX || y == SIZE_MAX || z == SIZE_MAX) bad("the PLY file's vertices lack an x, y or z");
+            const std::size_t nx = found({"nx"}), ny = found({"ny"}), nz = found({"nz"});
+            const std::size_t s = found({"s", "u", "texture_u", "texture_s"}), t = found({"t", "v", "texture_v", "texture_t"});
+            const std::size_t r = found({"red", "diffuse_red", "r"}), g = found({"green", "diffuse_green", "g"}),
+                              b = found({"blue", "diffuse_blue", "b"});
+            has_normals = nx != SIZE_MAX && ny != SIZE_MAX && nz != SIZE_MAX;
+            has_uvs = s != SIZE_MAX && t != SIZE_MAX;
+            has_colors = r != SIZE_MAX && g != SIZE_MAX && b != SIZE_MAX;
+            if (!has_colors && (r != SIZE_MAX || g != SIZE_MAX || b != SIZE_MAX)) warn("vertex colors without all of red, green and blue were skipped");
+            const auto count = static_cast<std::size_t>(e.count);
+            positions.resize(count);
+            if (has_normals) normals.resize(count);
+            if (has_uvs) uvs.resize(count);
+            if (has_colors) colors.resize(count);
+            std::vector<double> values(e.properties.size());
+            for (std::size_t v = 0; v < count; ++v) {
+                reader.begin_element();
+                for (std::size_t i = 0; i < e.properties.size(); ++i) {
+                    if (e.properties[i].list) reader.skip(e.properties[i]);
+                    else values[i] = reader.value(e.properties[i].type);
+                }
+                positions[v] = glm::vec3(values[x], values[y], values[z]);
+                if (has_normals) normals[v] = glm::vec3(values[nx], values[ny], values[nz]);
+                if (has_uvs) uvs[v] = glm::vec2(values[s], 1.0 - values[t]);  // PLY's v = 0 is the image's bottom row
+                if (has_colors) {
+                    const auto channel = [&](std::size_t i) {
+                        return srgb_to_linear(static_cast<float>(values[i] / ply_full(e.properties[i].type)));
+                    };
+                    colors[v] = glm::vec3(channel(r), channel(g), channel(b));
+                }
+            }
+        } else if (e.name == "face" || e.name == "tristrips") {
+            std::size_t list = e.find("vertex_indices");
+            if (list == SIZE_MAX) list = e.find("vertex_index");
+            if (list != SIZE_MAX && !e.properties[list].list) list = SIZE_MAX;
+            if (list == SIZE_MAX) warn("PLY " + e.name + " without a vertex_indices list were skipped");
+            const bool strip = e.name == "tristrips";
+            const std::size_t r = found({"red", "diffuse_red"}), g = found({"green", "diffuse_green"}), b = found({"blue", "diffuse_blue"});
+            const bool colored = !strip && list != SIZE_MAX && r != SIZE_MAX && g != SIZE_MAX && b != SIZE_MAX;
+            if (!strip && e.find("texcoord") != SIZE_MAX) warn("texture coordinates given per face corner were skipped");
+            std::vector<double> values(e.properties.size());
+            for (std::uint64_t f = 0; f < e.count; ++f) {
+                reader.begin_element();
+                if (!strip && list != SIZE_MAX) face_starts.push_back(corners.size());
+                for (std::size_t i = 0; i < e.properties.size(); ++i) {
+                    const PlyProperty& p = e.properties[i];
+                    if (i != list) {
+                        if (p.list) reader.skip(p);
+                        else values[i] = reader.value(p.type);
+                        continue;
+                    }
+                    std::vector<std::int64_t>& out = strip ? strips : corners;
+                    const std::size_t n = reader.list_count(p);
+                    if (corners.size() + strips.size() + n > max_corners) bad("the PLY file has more than " + std::to_string(max_corners) + " face corners");
+                    for (std::size_t k = 0; k < n; ++k) {
+                        const double index = reader.value(p.type);
+                        out.push_back(index >= -1.0 && index < 9e18 && index == std::floor(index) ? static_cast<std::int64_t>(index) : -2);
+                    }
+                    if (strip) out.push_back(-1);
+                }
+                if (colored) {
+                    const auto channel = [&](std::size_t i) { return srgb_to_linear(static_cast<float>(values[i] / ply_full(e.properties[i].type))); };
+                    face_color.emplace_back(channel(r), channel(g), channel(b));
+                }
+            }
+        } else {
+            has_edges = has_edges || (e.name == "edge" && e.count > 0);
+            for (std::uint64_t k = 0; k < e.count; ++k) {
+                reader.begin_element();
+                for (const PlyProperty& p : e.properties) reader.skip(p);
+            }
+        }
+    }
+    if (!read_vertices) bad("the PLY file has no vertices");
+    const bool colored_faces = !face_color.empty() && face_color.size() == face_starts.size();
+
+    // Triangles: polygons fanned or ear-clipped, strips turned so each faces the same way.
+    Mesh mesh;
+    std::vector<glm::vec3> triangle_color;  // one per triangle, from the face colors
+    std::vector<std::uint32_t> polygon;
+    std::vector<glm::dvec3> points;
+    std::vector<std::array<std::size_t, 3>> triangles;
+    const auto valid = [&](std::int64_t i) { return i >= 0 && static_cast<std::uint64_t>(i) < positions.size(); };
+    const std::size_t max_triangles = 4 * std::max<std::size_t>(max_vertices, 1);
+    for (std::size_t f = 0; f < face_starts.size(); ++f) {
+        const std::size_t begin = face_starts[f], end = f + 1 < face_starts.size() ? face_starts[f + 1] : corners.size();
+        polygon.clear();
+        bool usable = true;
+        for (std::size_t k = begin; k < end && usable; ++k) {
+            usable = valid(corners[k]);
+            const auto c = static_cast<std::uint32_t>(corners[k]);
+            if (usable && (polygon.empty() || polygon.back() != c)) polygon.push_back(c);
+        }
+        if (!usable) {
+            warn("faces that name a vertex the file does not have were skipped");
+            continue;
+        }
+        while (polygon.size() > 1 && polygon.back() == polygon.front()) polygon.pop_back();
+        if (polygon.size() < 3) continue;
+        points.clear();
+        for (const std::uint32_t c : polygon) points.emplace_back(positions[c]);
+        triangles.clear();
+        detail::triangulate_polygon(points, triangles);
+        for (const auto& t : triangles) {
+            mesh.indices.insert(mesh.indices.end(), {polygon[t[0]], polygon[t[1]], polygon[t[2]]});
+            if (colored_faces) triangle_color.push_back(face_color[f]);
+        }
+        if (mesh.indices.size() / 3 > max_triangles) bad("the PLY file has too many faces");
+    }
+    std::size_t in_strip = 0;
+    for (std::size_t k = 0; k < strips.size(); ++k) {
+        if (strips[k] < 0) {
+            if (strips[k] < -1) warn("triangle strips that name a vertex the file does not have were skipped");
+            in_strip = 0;
+            continue;
+        }
+        if (!valid(strips[k])) {
+            warn("triangle strips that name a vertex the file does not have were skipped");
+            in_strip = 0;
+            continue;
+        }
+        if (++in_strip < 3) continue;
+        auto a = static_cast<std::uint32_t>(strips[k - 2]), b = static_cast<std::uint32_t>(strips[k - 1]);
+        const auto c = static_cast<std::uint32_t>(strips[k]);
+        if (in_strip % 2 == 0) std::swap(a, b);  // every second triangle of a strip runs the other way
+        if (a == b || b == c || a == c) continue;
+        mesh.indices.insert(mesh.indices.end(), {a, b, c});
+        if (colored_faces) triangle_color.push_back(glm::vec3(1.0f));
+        if (mesh.indices.size() / 3 > max_triangles) bad("the PLY file has too many faces");
+    }
+    if (mesh.indices.empty()) {
+        bad(has_edges ? "the PLY file has no faces, only edges" : positions.empty() ? "the PLY file has no faces" : "the PLY file has no faces, only points");
+    }
+
+    // Only the vertices the faces use; a corner that is not a number takes the place of 0.
+    std::vector<std::uint32_t> used(positions.size(), UINT32_MAX);
+    std::vector<glm::vec3> vertex_color;
+    bool unreadable = false;
+    for (std::uint32_t& i : mesh.indices) {
+        if (used[i] == UINT32_MAX) {
+            used[i] = static_cast<std::uint32_t>(mesh.positions.size());
+            glm::vec3 p = positions[i];
+            if (!std::isfinite(p.x + p.y + p.z)) {
+                unreadable = true;
+                for (int k = 0; k < 3; ++k) p[k] = std::isfinite(p[k]) ? p[k] : 0.0f;
+            }
+            mesh.positions.push_back(p);
+            if (has_normals) mesh.normals.push_back(normals[i]);
+            if (has_uvs) mesh.uvs.push_back(std::isfinite(uvs[i].x) && std::isfinite(uvs[i].y) ? uvs[i] : glm::vec2(0.0f));
+            if (has_colors) vertex_color.push_back(colors[i]);  // srgb_to_linear clamps, so these are numbers
+        }
+        i = used[i];
+    }
+    if (unreadable) warn("vertex coordinates that are not numbers were read as 0");
+    std::vector<glm::vec3> paint;
+    if (has_colors) {
+        bool blended = false;
+        paint = detail::face_colors(mesh, vertex_color, blended);
+        if (blended) warn("vertex colors that blend across a face were given one color per face");
+    } else if (colored_faces) {
+        paint = std::move(triangle_color);
+    }
+    // The file's normals where all are usable; otherwise made from the faces.
+    bool good_normals = has_normals;
+    for (glm::vec3& n : mesh.normals) {
+        const float length = glm::length(n);
+        good_normals = good_normals && std::isfinite(length) && length > 0.0f;
+        if (good_normals) n /= length;
+    }
+    if (!good_normals) {
+        std::vector<std::uint32_t> kept;
+        add_normals(mesh, &kept);
+        if (!kept.empty() && !paint.empty()) {
+            std::vector<glm::vec3> moved(kept.size());
+            for (std::size_t t = 0; t < kept.size(); ++t) moved[t] = paint[kept[t]];
+            paint = std::move(moved);
+        }
+    }
+
+    ImportedObject object;
+    object.name = name.empty() ? std::string("Imported") : name;
+    object.material.base_color = glm::vec3(0.6038f);
+    if (!texture.empty() && !mesh.uvs.empty() && load_sibling) {
+        try {
+            object.material.image = decode_image(load_sibling(texture), texture);
+            object.material.image_tint = glm::vec3(1.0f);
+            object.material.image_mapping = ImageMapping::UV;
+        } catch (const std::exception& e) {
+            warn("texture '" + texture + "' was not loaded: " + e.what());
+        }
+    }
+    if (!paint.empty()) {
+        if (!object.material.image) object.material.base_color = glm::vec3(1.0f);
+        detail::paint_faces(mesh, object.material, paint, false, warn);
+        if (mesh.positions.size() > max_vertices) bad("the PLY file has more than " + std::to_string(max_vertices) + " vertices once colored");
+    }
+    object.transform.translation = center_on_bounds(mesh);
+    object.mesh = std::make_shared<const Mesh>(std::move(mesh));
     result.objects.push_back(std::move(object));
     return result;
 }

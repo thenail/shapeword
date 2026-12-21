@@ -52,6 +52,15 @@ using SiblingLoader = std::function<std::vector<std::uint8_t>(const std::string&
 ImportResult import_obj(const std::vector<std::uint8_t>& file, const SiblingLoader& load_sibling,
                         std::size_t max_vertices = 4'000'000);
 
+// Reads a PLY (Stanford triangle format: ASCII or binary, either byte order; untrusted). One object,
+// taken as Z up and in meters as Blender reads it, origin in the middle of its bounds. Polygons are
+// fanned or ear-clipped, triangle strips (element tristrips) unrolled; the file's normals are kept
+// when every vertex has a usable one. Texture coordinates (s t, u v) and the picture a "comment
+// TextureFile" names (through `load_sibling`, which may be empty) are kept; vertex or face colors
+// become a palette picture. Edges, points and other elements are skipped. Throws std::invalid_argument.
+ImportResult import_ply(const std::vector<std::uint8_t>& file, const std::string& name, const SiblingLoader& load_sibling,
+                        std::size_t max_vertices = 4'000'000);
+
 // Reads a binary or ASCII STL (untrusted). One object, origin in the middle of its bounds, with
 // smooth normals where faces meet at less than 40 degrees and crisp edges elsewhere.
 ImportResult import_stl(const std::vector<std::uint8_t>& file, const std::string& name,

@@ -29,6 +29,7 @@
 #include "shapeword/io/gltf.hpp"
 #include "shapeword/io/image.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
+#include "palette.hpp"
 
 namespace shapeword::io {
 namespace {
@@ -1825,10 +1826,8 @@ private:
         return skin != SIZE_MAX ? SIZE_MAX : first;
     }
 
-    // Vertex colors (COLOR_0), which low-poly and scanned models carry instead of a texture. Shapeword
-    // meshes have no colors of their own, so each face's color goes into a small palette picture laid
-    // on with texture coordinates: a face whose corners differ gets their average. A mesh with a
-    // texture already, or whose vertices must stay as they are (skins, shape keys), gets one color.
+    // Vertex colors (COLOR_0), which low-poly and scanned models carry instead of a texture: each face
+    // gets the average of its corners, laid on through a palette picture (detail::paint_faces).
     void vertex_colors(const json& attributes, Mesh& mesh, Material& material, bool fixed_vertices) {
         std::vector<float> values;
         int width = 4;
@@ -1845,81 +1844,14 @@ private:
             const glm::vec3 rgb(c[0], c[1], c[2]);
             return std::isfinite(rgb.x) && std::isfinite(rgb.y) && std::isfinite(rgb.z) ? glm::clamp(rgb, 0.0f, 1.0f) : glm::vec3(1.0f);
         };
-        const auto srgb8 = [](float linear) {
-            const float c = linear <= 0.0031308f ? linear * 12.92f : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
-            return static_cast<std::uint32_t>(std::lround(std::clamp(c, 0.0f, 1.0f) * 255.0f));
-        };
-        const std::size_t triangles = mesh.indices.size() / 3;
-        std::vector<glm::vec3> face(triangles);
+        std::vector<glm::vec3> per_vertex(vertices);
+        for (std::size_t v = 0; v < vertices; ++v) per_vertex[v] = color(static_cast<std::uint32_t>(v));
         bool blended = false;
-        glm::vec3 sum(0.0f);
-        for (std::size_t t = 0; t < triangles; ++t) {
-            const glm::vec3 a = color(mesh.indices[3 * t]), b = color(mesh.indices[3 * t + 1]), c = color(mesh.indices[3 * t + 2]);
-            face[t] = (a + b + c) / 3.0f;
-            sum += face[t];
-            blended = blended || glm::length(a - b) > 0.01f || glm::length(b - c) > 0.01f;
-        }
+        const std::vector<glm::vec3> face = detail::face_colors(mesh, per_vertex, blended);
         if (blended) warn_once("vertex colors that blend across a face were given one color per face");
-        if (material.image || material.has_maps() || fixed_vertices || triangles == 0) {
-            if (triangles > 0) material.base_color *= sum / static_cast<float>(triangles);
-            if (triangles > 0 && !material.image) warn_once("vertex colors of skinned or shape-keyed meshes were averaged into one color");
-            return;
-        }
-        // The palette: each color a 4x4 block, read at its middle so no neighbor bleeds in.
-        std::map<std::uint32_t, std::uint32_t> palette;
-        std::vector<std::uint32_t> face_entry(triangles);
-        for (std::size_t t = 0; t < triangles; ++t) {
-            const std::uint32_t key = srgb8(face[t].r) << 16 | srgb8(face[t].g) << 8 | srgb8(face[t].b);
-            face_entry[t] = palette.emplace(key, static_cast<std::uint32_t>(palette.size())).first->second;
-        }
-        if (palette.size() > 16384) {
-            warn_once("vertex colors with more than 16384 different colors were averaged into one color");
-            material.base_color *= sum / static_cast<float>(triangles);
-            return;
-        }
-        const int cells = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(palette.size()))));
-        auto picture = std::make_shared<Image>();
-        picture->width = picture->height = cells * 4;
-        picture->mime_type = "image/png";
-        picture->source = "vertex colors";
-        picture->rgba.assign(static_cast<std::size_t>(picture->width) * static_cast<std::size_t>(picture->height) * 4, 255);
-        for (const auto& [key, entry] : palette) {
-            const int cx = static_cast<int>(entry) % cells, cy = static_cast<int>(entry) / cells;
-            for (int y = 0; y < 4; ++y) {
-                for (int x = 0; x < 4; ++x) {
-                    std::uint8_t* px = &picture->rgba[(static_cast<std::size_t>(cy * 4 + y) * static_cast<std::size_t>(picture->width) +
-                                                       static_cast<std::size_t>(cx * 4 + x)) * 4];
-                    px[0] = static_cast<std::uint8_t>(key >> 16);
-                    px[1] = static_cast<std::uint8_t>(key >> 8);
-                    px[2] = static_cast<std::uint8_t>(key);
-                }
-            }
-        }
-        // A vertex shared by faces of different colors is split, one copy per color.
-        Mesh out;
-        std::map<std::uint64_t, std::uint32_t> copies;
-        const float size = static_cast<float>(picture->width);
-        for (std::size_t t = 0; t < triangles; ++t) {
-            const std::uint32_t entry = face_entry[t];
-            const glm::vec2 uv((static_cast<float>(entry % static_cast<std::uint32_t>(cells)) * 4.0f + 2.0f) / size,
-                               (static_cast<float>(entry / static_cast<std::uint32_t>(cells)) * 4.0f + 2.0f) / size);
-            for (int k = 0; k < 3; ++k) {
-                const std::uint32_t v = mesh.indices[3 * t + static_cast<std::size_t>(k)];
-                const auto [it, added] = copies.emplace(std::uint64_t{v} << 32 | entry, static_cast<std::uint32_t>(out.positions.size()));
-                if (added) {
-                    out.positions.push_back(mesh.positions[v]);
-                    out.normals.push_back(mesh.normals[v]);
-                    out.uvs.push_back(uv);
-                }
-                out.indices.push_back(it->second);
-            }
-        }
-        total_vertices_ += out.positions.size() - vertices;
+        detail::paint_faces(mesh, material, face, fixed_vertices, [&](const std::string& text) { warn_once(text); });
+        total_vertices_ += mesh.positions.size() - std::min(mesh.positions.size(), vertices);
         if (total_vertices_ > max_vertices_) throw std::invalid_argument("the file has more than " + std::to_string(max_vertices_) + " vertices");
-        mesh = std::move(out);
-        material.image_tint = material.base_color;
-        material.image = std::move(picture);
-        material.image_mapping = ImageMapping::UV;
     }
 
     // A primitive's morph targets as shape keys, named after the mesh's extras.targetNames (the

@@ -191,3 +191,8 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     animated shape key weights, FBX 2019's time base, overlong takes left out, warnings for scale glTF
     cannot hold; OBJ read as forgivingly as Blender, faces with holes; 114 of 135 files right, 10 of
     them where Blender is not *(done)*
+60. **PLY**: `import_mesh` reads PLY files (ASCII and binary, either byte order, faces before
+    vertices, triangle strips, any number types), Z up in meters as Blender reads them, with vertex or
+    face colors as a palette picture, texture coordinates and their TextureFile picture, and the
+    file's normals; 26 of Blender's 31 PLY test files as in Blender, the other five refused (edges or
+    points only, or no z) *(done)*
