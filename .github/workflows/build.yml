@@ -58,7 +58,7 @@ jobs:
       # Ninja, and the X11 and Wayland headers GLFW builds against (it loads OpenGL at run time).
       - name: Install build tools
         run: |
-          sudo apt-get update
+          sudo apt-get update || true  # a third-party list of the runner may fail; Ubuntu's own suffice
           sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
             libwayland-dev libxkbcommon-dev wayland-protocols libgl-dev
