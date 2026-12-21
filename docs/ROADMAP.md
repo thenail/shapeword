@@ -186,6 +186,12 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     quantization of the plain files; maps on a second set of texture coordinates (`TEXCOORD_1`,
     FBX's second UV layer) laid on by it, kept by modifiers and exported; `uv_project` `uv_set` 2
     *(done)*
+58. **Test drive 8 fixes**: an imported character moves as one (its skeleton rides on the mesh it
+    bends, or on a group named after the file), so `set_transform`, `follow_path`, `set_keyframe` and
+    `place_on` take it along with the skin bending as before; exporter-named clips (mixamo.com,
+    Take 001) named after the file; `import_gltf` reports size and bounds and warns below the ground;
+    `check_scene` treats a character's parts as one; cloth starts where it is at `start` and comes off
+    a moving parent *(done)*
 59. **Blender's importer tests**: Blender's own FBX, OBJ and STL test files compared with Blender
     (`bench/blender_io.py`) and the FBX format's rules (`bench/fbx_spec.py`); FBX lights and cameras,
     animated shape key weights, FBX 2019's time base, overlong takes left out, warnings for scale glTF
