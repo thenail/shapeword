@@ -202,3 +202,7 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     face colors as a palette picture, texture coordinates and their TextureFile picture, and the
     file's normals; 26 of Blender's 31 PLY test files as in Blender, the other five refused (edges or
     points only, or no z) *(done)*
+61. **Skeletons without a mesh**: FBX rigs exported on their own and animation files' bones come in
+    as bones with their animations, as in Blender (the result names `rig` for putting them on a
+    character), and so does a glTF skin no mesh uses; Blender's four skeleton-only test files match
+    it bone for bone, every head within 0.01% of the skeleton's size *(done)*

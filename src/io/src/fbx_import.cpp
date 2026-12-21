@@ -542,6 +542,7 @@ public:
             meshes_of(id);
             lights_and_cameras_of(id);
         }
+        bare_skeletons(ordered);
         if (!lights_.empty()) {
             w_.doc["extensions"]["KHR_lights_punctual"]["lights"] = lights_;
             w_.doc["extensionsUsed"].push_back("KHR_lights_punctual");
@@ -1069,6 +1070,38 @@ private:
             for (const std::int64_t b : joint_models) joints.push_back(node_of_.at(b));
             w_.doc["skins"].push_back({{"joints", joints}, {"inverseBindMatrices", w_.floats(matrices, 16, "MAT4")}});
             node["skin"] = w_.doc["skins"].size() - 1;
+        }
+    }
+
+    // A skeleton that bends no mesh (a rig exported on its own, an animation file's bones): its bones
+    // go into a skin of their own that no mesh uses, so they come in as bones all the same. Skeletons
+    // with a bound mesh keep the skin their clusters give.
+    void bare_skeletons(const std::vector<std::int64_t>& ordered) {
+        const auto is_bone = [&](std::int64_t id) {
+            const std::string kind = class_of(objects_.at(id));
+            return kind == "LimbNode" || kind == "Limb" || kind == "Root";
+        };
+        std::set<std::size_t> bound;
+        for (const json& skin : w_.doc.value("skins", json::array())) {
+            for (const json& j : skin.value("joints", json::array())) bound.insert(j.get<std::size_t>());
+        }
+        for (const std::int64_t top : ordered) {
+            if (!is_bone(top) || (parent_model(top) != 0 && is_bone(parent_model(top)))) continue;
+            std::vector<std::int64_t> bones;  // the skeleton below `top`, parents first
+            bool any_bound = false;
+            const std::function<void(std::int64_t)> collect = [&](std::int64_t id) {
+                if (bones.size() >= 100000) return;
+                bones.push_back(id);
+                any_bound = any_bound || bound.count(node_of_.at(id));
+                for (const std::int64_t c : child_models(id)) {
+                    if (is_bone(c) && node_of_.count(c) && node_of_.at(c) > node_of_.at(id)) collect(c);
+                }
+            };
+            collect(top);
+            if (any_bound) continue;
+            json joints = json::array();
+            for (const std::int64_t b : bones) joints.push_back(node_of_.at(b));
+            w_.doc["skins"].push_back({{"joints", joints}, {"name", plain_name(objects_.at(top)->text_at(1))}});
         }
     }
 

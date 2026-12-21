@@ -277,13 +277,23 @@ public:
             }
         }
         for (std::size_t root : roots) visit(root, SIZE_MAX, to_z_up_, 0, SIZE_MAX);
+        const bool skeleton = std::any_of(joints_.begin(), joints_.end(), [&](std::size_t j) { return nodes_.count(j) > 0; });
+        const json animations = doc_.value("animations", json::array());
+        const bool animated = animations.is_array() && !animations.empty();
         if (result_.objects.empty()) {
-            const json animations = doc_.value("animations", json::array());
-            if (animations.is_array() && !animations.empty()) {
-                throw std::invalid_argument("the file holds only animations: give 'rig' the name of a bone or skinned mesh of a character "
-                                            "already in the scene (import it first) to load them onto it");
+            if (!skeleton) {
+                if (animated) {
+                    throw std::invalid_argument("the file holds only animations: give 'rig' the name of a bone or skinned mesh of a character "
+                                                "already in the scene (import it first) to load them onto it");
+                }
+                throw std::invalid_argument("the file contains no triangle meshes, lights, cameras or skeletons to import");
             }
-            throw std::invalid_argument("the file contains no triangle meshes, lights or cameras to import");
+            // A skeleton on its own comes in as bones; its animations, as in an animation file, may be
+            // meant for a character instead.
+            warn_once(std::string("the file holds a skeleton without a mesh, brought in as bones") +
+                      (animated ? "; to put its animations onto a character already in the scene instead, import it with 'rig' "
+                                  "naming one of the character's bones"
+                                : ""));
         }
         make_bones();
         bind_skins();
@@ -2206,12 +2216,10 @@ private:
     void make_bones() {
         std::set<std::size_t> joints;
         for (const auto& [node, bone] : rig_match_) joints.insert(node);
-        for (const MeshUse& use : meshes_) {
-            if (use.skin == SIZE_MAX) continue;
-            const json& skin = element(doc_, "skins", use.skin);
-            for (const json& j : skin.value("joints", json::array())) {
-                if (!j.is_number_unsigned()) bad("skin joints must be node indices");
-                if (nodes_.count(j.get<std::size_t>())) joints.insert(j.get<std::size_t>());
+        // The joints of every skin, a mesh's or a skeleton's on its own (none when loading onto a rig).
+        if (!rig_) {
+            for (const std::size_t j : joints_) {
+                if (nodes_.count(j)) joints.insert(j);
             }
         }
         std::map<std::size_t, std::vector<std::size_t>> children;  // child joints, in file order

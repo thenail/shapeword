@@ -155,8 +155,10 @@ void test_refusals() {
     const std::string arm = (folder() / "arm.glb").string();
     const std::string wave = (folder() / "arm@Wave.glb").string();
     CommandProcessor p;
+    // Without a rig the file's own skeleton comes in (phase 61), with a note naming 'rig'.
     CommandResult r = p.execute("import_gltf", {{"path", wave}});
-    CHECK(!r.ok && error_of(r).find("'rig'") != std::string::npos);
+    CHECK(r.ok && r.data.contains("warnings") && r.data["warnings"].dump().find("'rig'") != std::string::npos);
+    run(p, "clear_scene", json::object());
     run(p, "import_gltf", {{"path", arm}, {"animation", "none"}});
     run(p, "create_primitive", {{"shape", "cube"}, {"name", "Box"}});
     r = p.execute("import_gltf", {{"path", wave}, {"rig", "Box"}});

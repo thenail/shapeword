@@ -119,7 +119,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `shading` draws it solid, as a wireframe or as x-ray; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
 | `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file and opens it again |
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
-| `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights, and every animation as a clip (the first one playing); with location and scale; with `rig`, only the animations, for a character already in the scene, retargeted onto other skeletons (`bone_map`, `retarget`) |
+| `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights (a skeleton without a mesh too), and every animation as a clip (the first one playing); with location and scale; with `rig`, only the animations, for a character already in the scene, retargeted onto other skeletons (`bone_map`, `retarget`) |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
 | `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials, textures and maps; reports the size and names parts that are not watertight |
 | `import_mesh` | Loads an OBJ (objects, groups, materials, textures, see-through, normal, roughness, metallic and glow maps, UVs) an ASCII or binary STL (millimeters by default), or a PLY (scans: vertex colors, UVs, normals; meters) |
@@ -330,7 +330,8 @@ Animations often come in files of their own: a `character@Walk.fbx` next to the 
 animations downloaded without skin, or an animation pack for a whole family of characters on one rig.
 Import the character first, then the animation file with `rig` set to one of its bones or its
 skinned mesh: no objects are made, and each of the file's animations becomes a clip for that
-character's bones, matched by name (exactly, else without a `mixamorig:` or `Armature|` prefix, a
+character's bones (imported without `rig`, the file brings in its own skeleton playing them, and
+says so), matched by name (exactly, else without a `mixamorig:` or `Armature|` prefix, a
 `.001` suffix or case, so the second copy of a character works too). The keys are taken relative to
 the file's own rest pose and put onto the character's rest pose, as Blender plays an action on
 another armature with the same bones: a character that has been moved or turned plays them where it
@@ -577,9 +578,12 @@ Blender reads).
   1), a spot's OuterAngle is its full cone, a camera's FocalLength is its lens on its film size;
   MotionBuilder's own view cameras ('Producer ...') are left out. Scale glTF cannot hold is reported: a
   parent's scale that FBX keeps off its children or applies per axis (InheritType 0 or 2, from
-  MotionBuilder and Maya), and a skeleton sheared by an unevenly scaled, turned parent. Over the 8,801 FBX files of the KayKit asset
-  packs all but two import (those two hold only an animation, and say so), in 16 ms each at the
-  median.
+  MotionBuilder and Maya), and a skeleton sheared by an unevenly scaled, turned parent. A skeleton that
+  bends no mesh (a rig exported on its own, an animation file's bones) comes in as bones, as Blender
+  brings it in as an armature, with its animations; the result says so and names `rig`, which puts
+  those animations onto a character in the scene instead. Over the 8,801 FBX files of the KayKit asset
+  packs every one imports, in 16 ms each at the median (two hold only an animation: they come in as
+  their skeleton playing it, with a note that `rig` puts it onto the character).
 - **Animation** keys an object's location, rotation and scale at times in seconds. Smooth keys ease in
   and out without overshoot and follow the same curves as Blender's default (auto-clamped handles with
   continuous acceleration: the speeds at a run of keys are solved together so the motion's acceleration
@@ -1038,11 +1042,11 @@ Blender, Maya, 3ds Max, MotionBuilder, Unity and ZBrush, many with known problem
 `bench/blender_io.py` imports each in Blender 5.2 and in Shapeword and compares the world-space
 triangles, bounds, surface area and animation length; where they differ on an FBX file,
 `bench/fbx_spec.py` places the meshes by the FBX format's own rules (checked against ufbx's expected
-results) as a third opinion. Of the 164 files, 130 come in as in Blender and 10 more
+results) as a third opinion. Of the 164 files, 135 come in as in Blender and 10 more
 as the format says where Blender does not (geometric offsets on meshes shared by several models, a
 mesh moved after it was bound to its skin, a degenerate triangle Blender drops). Left over: one
 MotionBuilder file using InheritType 0 (reported), material animation (not read), an OBJ face that
-names all its vertices twice (kept, which Blender drops), five FBX files that hold only a skeleton and
+names all its vertices twice (kept, which Blender drops), and
 eleven OBJ and three PLY files of only curves, edges or points (refused: Shapeword imports shapes),
 and two PLY files whose vertices lack a coordinate (refused by Blender too).
 
