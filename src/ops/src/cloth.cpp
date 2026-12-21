@@ -199,6 +199,7 @@ Mesh refine(const Mesh& mesh, float max_edge, std::size_t max_vertices) {
         }
         if (longest <= max_edge || out.positions.size() + mid.size() > max_vertices) break;
         const bool normals = out.normals.size() == out.positions.size(), uvs = out.uvs.size() == out.positions.size();
+        const bool uvs2 = out.uvs2.size() == out.positions.size();
         for (auto& [key, index] : mid) {
             const auto a = static_cast<std::uint32_t>(key >> 32), b = static_cast<std::uint32_t>(key & 0xffffffffu);
             index = static_cast<std::uint32_t>(out.positions.size());
@@ -208,6 +209,7 @@ Mesh refine(const Mesh& mesh, float max_edge, std::size_t max_vertices) {
                 out.normals.push_back(glm::length(n) > 1e-12f ? glm::normalize(n) : out.normals[a]);
             }
             if (uvs) out.uvs.push_back(0.5f * (out.uvs[a] + out.uvs[b]));
+            if (uvs2) out.uvs2.push_back(0.5f * (out.uvs2[a] + out.uvs2[b]));
         }
         std::vector<std::uint32_t> indices;
         indices.reserve(out.indices.size() * 4);
@@ -219,6 +221,7 @@ Mesh refine(const Mesh& mesh, float max_edge, std::size_t max_vertices) {
         out.indices = std::move(indices);
         if (!normals) out.normals.clear();
         if (!uvs) out.uvs.clear();
+        if (!uvs2) out.uvs2.clear();
     }
     return out;
 }

@@ -174,7 +174,9 @@ Mesh flat_shaded(const Mesh& mesh) {
     out.normals.reserve(corners);
     out.indices.reserve(corners);
     const bool uvs = mesh.uvs.size() == mesh.positions.size() && !mesh.uvs.empty();
+    const bool uvs2 = mesh.uvs2.size() == mesh.positions.size() && !mesh.uvs2.empty();
     if (uvs) out.uvs.reserve(corners);
+    if (uvs2) out.uvs2.reserve(corners);
     for (std::size_t t = 0; t < corners; t += 3) {
         const glm::vec3 &a = mesh.positions[mesh.indices[t]], &b = mesh.positions[mesh.indices[t + 1]], &c = mesh.positions[mesh.indices[t + 2]];
         glm::vec3 n = glm::cross(b - a, c - a);
@@ -186,6 +188,7 @@ Mesh flat_shaded(const Mesh& mesh) {
             out.positions.push_back(mesh.positions[mesh.indices[t + k]]);
             out.normals.push_back(n);
             if (uvs) out.uvs.push_back(mesh.uvs[mesh.indices[t + k]]);
+            if (uvs2) out.uvs2.push_back(mesh.uvs2[mesh.indices[t + k]]);
         }
     }
     return out;
@@ -215,10 +218,12 @@ Mesh smooth_shaded(const Mesh& mesh, float smooth_angle_degrees) {
     }
     const float limit = std::cos(glm::radians(std::clamp(smooth_angle_degrees, 0.0f, 180.0f)));
     const bool uvs = mesh.uvs.size() == mesh.positions.size() && !mesh.uvs.empty();
+    const bool uvs2 = mesh.uvs2.size() == mesh.positions.size() && !mesh.uvs2.empty();
     Mesh out;
     out.positions.reserve(mesh.positions.size());
     out.normals.reserve(mesh.positions.size());
     if (uvs) out.uvs.reserve(mesh.positions.size());
+    if (uvs2) out.uvs2.reserve(mesh.positions.size());
     out.indices.reserve(corners);
     std::vector<std::vector<std::uint32_t>> copies(mesh.positions.size());  // of each vertex, by normal
     for (std::size_t f = 0; f < faces; ++f) {
@@ -255,6 +260,7 @@ Mesh smooth_shaded(const Mesh& mesh, float smooth_angle_degrees) {
                 out.positions.push_back(mesh.positions[v]);
                 out.normals.push_back(n);
                 if (uvs) out.uvs.push_back(mesh.uvs[v]);
+                if (uvs2) out.uvs2.push_back(mesh.uvs2[v]);
                 copies[v].push_back(index);
             }
             out.indices.push_back(index);
@@ -434,6 +440,7 @@ Mesh transformed(const Mesh& mesh, const glm::mat4& matrix) {
     }
     result.indices = mesh.indices;
     result.uvs = mesh.uvs;
+    result.uvs2 = mesh.uvs2;
     if (glm::determinant(linear) < 0.0f) {
         for (std::size_t t = 0; t + 2 < result.indices.size(); t += 3) {
             std::swap(result.indices[t + 1], result.indices[t + 2]);
@@ -449,6 +456,11 @@ void append(Mesh& mesh, const Mesh& other) {
         mesh.uvs.insert(mesh.uvs.end(), other.uvs.begin(), other.uvs.end());
     } else {
         mesh.uvs.clear();
+    }
+    if (!other.uvs2.empty() && (mesh.positions.empty() || mesh.uvs2.size() == mesh.positions.size())) {
+        mesh.uvs2.insert(mesh.uvs2.end(), other.uvs2.begin(), other.uvs2.end());
+    } else {
+        mesh.uvs2.clear();
     }
     mesh.positions.insert(mesh.positions.end(), other.positions.begin(), other.positions.end());
     mesh.normals.insert(mesh.normals.end(), other.normals.begin(), other.normals.end());
@@ -507,6 +519,7 @@ Mesh array(const Mesh& mesh, int count, const glm::vec3& offset) {
         throw std::invalid_argument("array result has too many vertices");
     }
     const bool keep_uvs = !mesh.uvs.empty() && mesh.uvs.size() == mesh.positions.size();
+    const bool keep_uvs2 = !mesh.uvs2.empty() && mesh.uvs2.size() == mesh.positions.size();
     Mesh result;
     result.positions.resize(mesh.positions.size() * n);
     result.normals.reserve(mesh.normals.size() * n);
@@ -518,6 +531,7 @@ Mesh array(const Mesh& mesh, int count, const glm::vec3& offset) {
         for (std::size_t v = 0; v < mesh.positions.size(); ++v) out[v] = mesh.positions[v] + shift;
         result.normals.insert(result.normals.end(), mesh.normals.begin(), mesh.normals.end());
         if (keep_uvs) result.uvs.insert(result.uvs.end(), mesh.uvs.begin(), mesh.uvs.end());
+        if (keep_uvs2) result.uvs2.insert(result.uvs2.end(), mesh.uvs2.begin(), mesh.uvs2.end());
         const std::uint32_t base = vertices * static_cast<std::uint32_t>(i);
         std::uint32_t* idx = result.indices.data() + i * mesh.indices.size();
         for (std::size_t k = 0; k < mesh.indices.size(); ++k) idx[k] = mesh.indices[k] + base;
@@ -527,6 +541,7 @@ Mesh array(const Mesh& mesh, int count, const glm::vec3& offset) {
 
 Mesh keep_above(const Mesh& mesh, const std::vector<float>& distance) {
     const bool uvs = mesh.uvs.size() == mesh.positions.size() && !mesh.uvs.empty();
+    const bool uvs2 = mesh.uvs2.size() == mesh.positions.size() && !mesh.uvs2.empty();
     const bool normals = mesh.normals.size() == mesh.positions.size();
     Mesh out;
     std::vector<std::uint32_t> kept(mesh.positions.size(), UINT32_MAX);
@@ -536,6 +551,7 @@ Mesh keep_above(const Mesh& mesh, const std::vector<float>& distance) {
             out.positions.push_back(mesh.positions[v]);
             if (normals) out.normals.push_back(mesh.normals[v]);
             if (uvs) out.uvs.push_back(mesh.uvs[v]);
+            if (uvs2) out.uvs2.push_back(mesh.uvs2[v]);
         }
         return kept[v];
     };
@@ -553,6 +569,7 @@ Mesh keep_above(const Mesh& mesh, const std::vector<float>& distance) {
             out.normals.push_back(glm::length(n) > 0.0f ? glm::normalize(n) : mesh.normals[lo]);
         }
         if (uvs) out.uvs.push_back(glm::mix(mesh.uvs[lo], mesh.uvs[hi], t));
+        if (uvs2) out.uvs2.push_back(glm::mix(mesh.uvs2[lo], mesh.uvs2[hi], t));
         cut.emplace(key, at);
         return at;
     };
@@ -586,6 +603,7 @@ std::size_t merge_close(Mesh& mesh, float distance) {
     const std::size_t n = mesh.positions.size();
     if (n == 0 || !(distance > 0.0f)) return 0;
     const bool uvs = mesh.uvs.size() == n;
+    const bool uvs2 = mesh.uvs2.size() == n;
     const bool normals = mesh.normals.size() == n;
     const float cell = distance;
     auto cell_of = [&](const glm::vec3& p) {
@@ -614,6 +632,7 @@ std::size_t merge_close(Mesh& mesh, float distance) {
                         const std::uint32_t w = it->second;
                         if (glm::length(mesh.positions[w] - p) > distance) continue;
                         if (uvs && glm::length(mesh.uvs[w] - mesh.uvs[v]) > 1e-5f) continue;
+                        if (uvs2 && glm::length(mesh.uvs2[w] - mesh.uvs2[v]) > 1e-5f) continue;
                         if (normals && glm::dot(mesh.normals[w], mesh.normals[v]) < 0.5f) continue;
                         best = w;
                         break;
@@ -641,6 +660,7 @@ std::size_t merge_close(Mesh& mesh, float distance) {
             out.normals.push_back(length > 0.0f ? normal_sum[v] / length : mesh.normals[v]);
         }
         if (uvs) out.uvs.push_back(mesh.uvs[v]);
+        if (uvs2) out.uvs2.push_back(mesh.uvs2[v]);
     }
     for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
         const std::uint32_t a = renumber[into[mesh.indices[t]]], b = renumber[into[mesh.indices[t + 1]]], c = renumber[into[mesh.indices[t + 2]]];

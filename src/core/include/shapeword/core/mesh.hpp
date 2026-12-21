@@ -34,6 +34,9 @@ struct Mesh {
     // Optional texture coordinates, one per position, in glTF's convention (v = 0 is the image's top
     // row). Imported models carry them; operations that rebuild the surface drop them.
     std::vector<glm::vec2> uvs;
+    // An optional second set, one per position or empty (glTF's TEXCOORD_1, Blender's second UV map):
+    // a lightmap or occlusion layout beside the first. Kept wherever the first set is kept.
+    std::vector<glm::vec2> uvs2;
 
     std::size_t vertex_count() const { return positions.size(); }
     std::size_t triangle_count() const { return indices.size() / 3; }

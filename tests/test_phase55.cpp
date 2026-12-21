@@ -593,7 +593,7 @@ void test_meshopt_import() {
         for (const glm::vec2& uv : m.uvs) u_high = std::max(u_high, uv.x);
         CHECK(std::abs(u_high - 1.0f) < 1e-6f);
     }
-    // Damaged data is refused with a reason, and so is an unknown mode; Draco still is.
+    // Damaged data is refused with a reason, and so is an unknown mode.
     {
         json doc = gltf;
         std::vector<std::uint8_t> broken = packed;

@@ -242,8 +242,8 @@ void test_import() {
     CHECK(import_fails(std::vector<std::uint8_t>(bad_index.begin(), bad_index.end()), "runs past"));
     std::string no_version = R"({"asset":{"version":"1.0"}})";
     CHECK(import_fails(std::vector<std::uint8_t>(no_version.begin(), no_version.end()), "2.0"));
-    std::string draco = R"({"asset":{"version":"2.0"},"extensionsRequired":["KHR_draco_mesh_compression"]})";
-    CHECK(import_fails(std::vector<std::uint8_t>(draco.begin(), draco.end()), "KHR_draco"));
+    std::string unknown = R"({"asset":{"version":"2.0"},"extensionsRequired":["EXT_not_a_real_extension"]})";
+    CHECK(import_fails(std::vector<std::uint8_t>(unknown.begin(), unknown.end()), "EXT_not_a_real_extension"));
     CHECK(import_fails({'n', 'o', 'p', 'e'}, "neither"));
 
     // Through the command: relative paths, offset, scale, and buffer files that escape the folder.

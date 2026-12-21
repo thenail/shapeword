@@ -170,6 +170,7 @@ json modifier_json(const Modifier& m, const std::map<ObjectId, std::size_t>& obj
             j["projection"] = m.uv_projection;
             j["axis"] = m.deform_axis;
             j["tile_size"] = m.uv_tile;
+            if (m.uv_set != 1) j["uv_set"] = m.uv_set;
             j["seam_angle"] = m.uv_seam_angle;
             if (!m.uv_seams.empty()) {
                 json paths = json::array();
@@ -377,6 +378,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                     mesh["normals"] = binary.add(stored->normals);
                     mesh["indices"] = binary.add(stored->indices);
                     if (!stored->uvs.empty()) mesh["uvs"] = binary.add(stored->uvs);
+                    if (!stored->uvs2.empty()) mesh["uvs2"] = binary.add(stored->uvs2);
                 }
                 meshes.push_back(std::move(mesh));
                 it = mesh_index.emplace(stored.get(), meshes.size() - 1).first;
@@ -442,6 +444,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             material["occlusion_strength"] = m.occlusion_strength;
         }
         if (m.emission_map) material["emission_map"] = picture(m.emission_map);
+        if (m.second_uv_maps != 0) material["second_uv_maps"] = m.second_uv_maps;
         if (m.alpha_mode != AlphaMode::Opaque) {
             material["alpha_mode"] = m.alpha_mode == AlphaMode::Mask ? "mask" : "blend";
             material["alpha_cutoff"] = m.alpha_cutoff;
@@ -695,6 +698,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         mesh->normals = binary.read<glm::vec3>(field(m, "normals"), "mesh normals");
         mesh->indices = binary.read<std::uint32_t>(field(m, "indices"), "mesh indices");
         if (m.contains("uvs")) mesh->uvs = binary.read<glm::vec2>(m.at("uvs"), "mesh uvs");
+        if (m.contains("uvs2")) mesh->uvs2 = binary.read<glm::vec2>(m.at("uvs2"), "mesh second uvs");
         for (const glm::vec3& p : mesh->positions) {
             if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) bad("a mesh has an invalid position");
         }
@@ -813,6 +817,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         map_field("emission_map", o.material.emission_map);
         if (m.contains("normal_strength")) o.material.normal_strength = number_field(m, "normal_strength", 0.0f, 10.0f);
         if (m.contains("occlusion_strength")) o.material.occlusion_strength = number_field(m, "occlusion_strength", 0.0f, 1.0f);
+        if (m.contains("second_uv_maps")) o.material.second_uv_maps = static_cast<std::uint8_t>(integer_field(m, "second_uv_maps", 0, 63));
         if (m.contains("alpha_mode")) {
             const json& mode = m.at("alpha_mode");
             if (mode == "mask") {
@@ -941,6 +946,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                     mod.uv_projection = integer_field(mj, "projection", 0, 5);
                     mod.deform_axis = integer_field(mj, "axis", 0, 2);
                     mod.uv_tile = number_field(mj, "tile_size", 0.0f, 1e6f);
+                    if (mj.contains("uv_set")) mod.uv_set = integer_field(mj, "uv_set", 1, 2);
                     if (mj.contains("seam_angle")) mod.uv_seam_angle = number_field(mj, "seam_angle", 0.0f, 180.0f);
                     if (mj.contains("seams")) {
                         const json& paths = mj.at("seams");

@@ -33,7 +33,7 @@ const std::map<std::string, std::set<std::string>>& modifier_parameters() {
         {"taper", {"axis", "factor"}},
         {"displace", {"strength", "size", "seed", "axis", "midlevel"}},
         {"solidify", {"thickness"}},
-        {"uv_project", {"projection", "axis", "tile_size", "seam_angle", "seams"}},
+        {"uv_project", {"projection", "axis", "tile_size", "seam_angle", "seams", "uv_set"}},
         {"conform", {"object", "direction", "gap"}},
         {"weld", {"distance"}},
         {"decimate", {"ratio"}},
@@ -280,6 +280,12 @@ bool read_parameters(Modifier& m, const json& args, Scene& scene, const Object& 
                 m.uv_tile = *tile;
                 changed = true;
             }
+            if (args.contains("uv_set")) {
+                const json& set = args.at("uv_set");
+                if (!set.is_number_integer() || (set.get<int>() != 1 && set.get<int>() != 2)) throw std::invalid_argument("'uv_set' must be 1 or 2");
+                m.uv_set = set.get<int>();
+                changed = true;
+            }
             if (auto seam_angle = optional_number(args, "seam_angle")) {
                 if (!(*seam_angle >= 0.0f && *seam_angle <= 180.0f)) throw std::invalid_argument("'seam_angle' must be between 0 and 180");
                 m.uv_seam_angle = *seam_angle;
@@ -438,6 +444,7 @@ std::string modifier_properties() {
         "seam_angle": {"type": "number", "minimum": 0, "maximum": 180, "description": "uv_project unwrap: edges whose faces meet at more than this many degrees become seams. Default 60; 180 cuts only where needed to lie flat."},
         "seams": {"type": "array", "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2}, "description": "uv_project unwrap: extra seams, each a path of world points [x, y, z] on the surface where the object is now; the cut runs along the edges between the vertices nearest them and moves with the object. Put them where they will not be seen: under the arms, down the back, round the base. [] removes them."},
         "tile_size": {"type": "number", "minimum": 0, "description": "uv_project box and plane: repeat the image every this many meters. Default 0: stretched once over the object."},
+        "uv_set": {"type": "integer", "enum": [1, 2], "description": "uv_project: which set of texture coordinates it makes, keeping the other: 1 (default) the one pictures use, 2 a second layout for maps that ask for it (a lightmap or occlusion map: set_material 'second_uv'), as Blender's second UV map."},
         "thickness": {"type": "number", "description": "solidify: wall thickness in meters, growing inward from the surface. Default 2% of the object's largest dimension."},
         "levels": {"type": "integer", "minimum": 1, "maximum": 5, "description": "subdivision: smoothing steps; each multiplies the face count by 4. Default 2."},
         "simple": {"type": "boolean", "description": "subdivision: only split the faces, keeping the shape and its flat sides (for displace or bend to work on). Default false."},

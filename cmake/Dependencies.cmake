@@ -70,6 +70,24 @@ if(MSVC)
     target_compile_options(meshoptimizer PRIVATE /W0)
 endif()
 
+# Draco (Apache 2.0): for glTF files compressed with KHR_draco_mesh_compression. Only the library
+# is built (not its tools), limited to what the glTF extension allows.
+FetchContent_Declare(draco
+    GIT_REPOSITORY https://github.com/google/draco.git
+    GIT_TAG 1.5.7
+    GIT_SHALLOW TRUE
+    SYSTEM
+    EXCLUDE_FROM_ALL)
+set(DRACO_GLTF_BITSTREAM ON CACHE BOOL "" FORCE)
+set(DRACO_JS_GLUE OFF CACHE BOOL "" FORCE)
+set(DRACO_TESTS OFF CACHE BOOL "" FORCE)
+set(DRACO_INSTALL OFF CACHE BOOL "" FORCE)
+set(DRACO_TRANSCODER_SUPPORTED OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(draco)
+# Its target does not carry its include folders: the sources, and the top build folder, where it
+# writes draco/draco_features.h.
+target_include_directories(draco SYSTEM INTERFACE "${draco_SOURCE_DIR}/src" "${CMAKE_BINARY_DIR}")
+
 # MikkTSpace: the tangent frames normal maps are baked against (zlib), as glTF and Blender use them.
 FetchContent_Declare(mikktspace
     GIT_REPOSITORY https://github.com/mmikk/MikkTSpace.git

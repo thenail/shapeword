@@ -154,11 +154,13 @@ void test_required_extensions() {
         std::printf("    quantized triangle %.2f x %.2f x %.2f\n", b.size().x, b.size().y, b.size().z);
         CHECK(test::approx(b.size(), {2, 3, 0}, 1e-4f));  // whole numbers as stored (the node turns Y up to Z)
     }
+    // Draco is read since phase 57: a file that requires it but carries this mesh uncompressed imports.
+    CHECK(io::import_gltf(file({"KHR_draco_mesh_compression"}), none).objects.size() == 1);
     bool refused = false;
     try {
-        io::import_gltf(file({"KHR_draco_mesh_compression"}), none);
+        io::import_gltf(file({"EXT_not_a_real_extension"}), none);
     } catch (const std::invalid_argument& e) {
-        refused = std::string(e.what()).find("KHR_draco_mesh_compression") != std::string::npos;
+        refused = std::string(e.what()).find("EXT_not_a_real_extension") != std::string::npos;
     }
     CHECK(refused);
 }

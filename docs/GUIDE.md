@@ -215,7 +215,8 @@ default: the surface split into nearly flat patches, laid out without stretching
 square, like Blender's Smart UV Project: as there, a few directions are chosen that cover the surface
 (each new one aimed at the face the others suit worst, then at the mean of the faces it took), and each
 patch is the connected faces facing one of them, which stretches the picture a little less than Blender; a slanted patch is turned to fill its box when that saves space). Images always read upright and unmirrored from outside.
-Exported glTF files carry the coordinates.
+Exported glTF files carry the coordinates. `uv_set: 2` writes the second set instead and keeps the
+first (a lightmap layout beside the painted one); `set_material` `second_uv` says which maps use it.
 
 `unwrap` lays the surface out like a sewing pattern, as Blender's Unwrap does: in as few, large pieces
 as lie flat with little stretch, so a painted or baked texture, or one made in another program from the
@@ -506,8 +507,10 @@ Blender reads).
   `import_gltf` also loads files that require the extensions it reads (texture transforms, emissive
   strength, transmission, IOR) and quantized meshes (`KHR_mesh_quantization`, as optimizers write);
   it refuses only files that require something else, saying which. Meshes compressed with meshopt
-  (`EXT_meshopt_compression` or `KHR_meshopt_compression`, as gltfpack writes) are decompressed; for
-  Draco it says to save the file without it. Unlit materials (`KHR_materials_unlit`) come in as
+  (`EXT_meshopt_compression` or `KHR_meshopt_compression`, as gltfpack writes) and with Draco
+  (`KHR_draco_mesh_compression`, as Blender, Sketchfab and Cesium write) are decompressed: Draco
+  files match their uncompressed versions to within its quantization (a fraction of a millimeter),
+  skinned and animated characters included. Unlit materials (`KHR_materials_unlit`) come in as
   glowing surfaces of their color, the older specular-glossiness materials
   (`KHR_materials_pbrSpecularGlossiness`) are turned into metallic and roughness by Khronos' formula,
   pixel by pixel when they have pictures, and meshes placed many times (`EXT_mesh_gpu_instancing`,
@@ -515,8 +518,12 @@ Blender reads).
   layers are left out with a warning that names them.
   `import_gltf` reads all five maps with their texture transforms (`KHR_texture_transform`) and
   their samplers' repeat, clamp or mirror wrapping, and `export_gltf` writes them back, packing
-  separate roughness and metallic pictures into one. Scene files keep them. A map on a second set of
-  texture coordinates (`TEXCOORD_1`, where baked occlusion often lives) is skipped with a warning.
+  separate roughness and metallic pictures into one. Scene files keep them. Maps on a second set of
+  texture coordinates (`TEXCOORD_1`, where lightmaps and baked occlusion often live, or an FBX
+  file's second UV layer) are laid on by that set in renders and the viewer; booleans,
+  subdivision, solidify, cuts, mirrors and arrays keep both sets, and `export_gltf` writes both.
+  `set_material` `second_uv` lists the maps that use it (`["occlusion"]`; `[]` for none). A file
+  that points a map at a set it does not carry gets a warning and the map uses the first.
   `image_wrap` (`repeat`, `clamp`, `mirror`) sets the wrapping of pictures on the mesh's own UVs.
 - **See-through parts** come from the image's alpha channel times `opacity`, as `alpha_mode` says:
   - `mask` cuts the surface out where alpha is below `alpha_cutoff` (default 0.5): a leaf, a fence,

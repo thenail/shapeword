@@ -97,6 +97,7 @@ struct Modifier {
     // `uv_seams`, paths of points in the object's own coordinates (before its scale).
     int uv_projection = 4;
     float uv_tile = 0.0f;
+    int uv_set = 1;  // the set written: 1 the first (Mesh::uvs), 2 the second (Mesh::uvs2), the other kept
     float uv_seam_angle = 60.0f;
     std::vector<std::vector<glm::vec3>> uv_seams;
 

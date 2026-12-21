@@ -82,6 +82,7 @@ Mesh skinned(const Mesh& base, const SkinWeights& weights, const std::vector<glm
     Mesh result;
     result.indices = base.indices;
     result.uvs = base.uvs;
+    result.uvs2 = base.uvs2;
     const std::size_t n = base.positions.size();
     result.positions.resize(n);
     result.normals.resize(base.normals.size());

@@ -88,6 +88,10 @@ struct Material {
     std::shared_ptr<const Image> occlusion_map;  // red channel: crevices kept from the fill light, in the viewer
     float occlusion_strength = 1.0f;
     std::shared_ptr<const Image> emission_map;   // color, times `emission` and its strength
+    // Which pictures, laid out by the mesh's uvs, read its second set (Mesh::uvs2) instead: bits of
+    // MapBit (glTF's texCoord 1). Without a second set on the mesh they read the first.
+    enum MapBit : std::uint8_t { kImageMap = 1, kNormalMap = 2, kRoughnessMap = 4, kMetallicMap = 8, kOcclusionMap = 16, kEmissionMap = 32 };
+    std::uint8_t second_uv_maps = 0;
 
     // See-through parts: the image's alpha channel times `opacity`, used as alpha_mode says.
     AlphaMode alpha_mode = AlphaMode::Opaque;

@@ -168,7 +168,7 @@ private:
                     key << m.voxel_size;
                     break;
                 case ModifierType::UvProject:
-                    key << m.uv_projection << ';' << m.deform_axis << ';' << m.uv_tile << ';' << m.uv_seam_angle << ';';
+                    key << m.uv_projection << ';' << m.deform_axis << ';' << m.uv_tile << ';' << m.uv_seam_angle << ';' << m.uv_set << ';';
                     for (const std::vector<glm::vec3>& path : m.uv_seams) {
                         for (const glm::vec3& p : path) write(key, p);
                         key << '|';
@@ -355,7 +355,7 @@ private:
                             unwrap.seams.emplace_back();
                             for (const glm::vec3& p : path) unwrap.seams.back().push_back(p * scale);
                         }
-                        sized = project_uvs(sized, static_cast<UvProjection>(m.uv_projection), m.deform_axis, m.uv_tile, unwrap);
+                        sized = project_uvs(sized, static_cast<UvProjection>(m.uv_projection), m.deform_axis, m.uv_tile, unwrap, m.uv_set);
                     }
                         check_size(sized);
                         break;

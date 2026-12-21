@@ -554,6 +554,30 @@ bool apply_material_args(Material& material, const json& args) {
         if (key == "metallic_map" && !args.contains("metallic")) material.metallic = 1.0f;
         if (key == "emission_map" && !args.contains("emission") && material.emission == glm::vec3(0.0f)) material.emission = glm::vec3(1.0f);
     }
+    // Which pictures read the model's second texture coordinates (glTF TEXCOORD_1: lightmaps and baked
+    // occlusion often have their own layout). [] puts them all back on the first.
+    if (args.contains("second_uv")) {
+        const json& list = args["second_uv"];
+        if (!list.is_array()) fail("'second_uv' must be a list of map names, e.g. [\"occlusion\"]");
+        static const std::pair<const char*, std::uint8_t> names[] = {
+            {"image", Material::kImageMap},         {"normal", Material::kNormalMap},
+            {"roughness", Material::kRoughnessMap}, {"metallic", Material::kMetallicMap},
+            {"occlusion", Material::kOcclusionMap}, {"emission", Material::kEmissionMap}};
+        std::uint8_t bits = 0;
+        for (const json& item : list) {
+            const std::string name = item.is_string() ? item.get<std::string>() : std::string();
+            bool found = false;
+            for (const auto& [n, bit] : names) {
+                if (name == n) {
+                    bits |= bit;
+                    found = true;
+                }
+            }
+            if (!found) fail("'second_uv' takes image, normal, roughness, metallic, occlusion and emission");
+        }
+        material.second_uv_maps = bits;
+        changed = true;
+    }
     if (material.pattern != Pattern::None && args.contains("pattern")) {
         // A pattern replaces the maps, as it replaces a picture.
         material.normal_map.reset();
@@ -718,6 +742,7 @@ const char* const kMaterialProperties = R"(
     "roughness_map": {"type": "string", "description": "PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. \"none\" removes it."},
     "metallic_map": {"type": "string", "description": "PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. \"none\" removes it."},
     "occlusion_map": {"type": "string", "description": "PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. \"none\" removes it."},
+    "second_uv": {"type": "array", "items": {"type": "string", "enum": ["image", "normal", "roughness", "metallic", "occlusion", "emission"]}, "description": "The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves."},
     "occlusion_strength": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much the occlusion map darkens: 0 not at all, 1 (default) fully."},
     "emission_map": {"type": "string", "description": "PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. \"none\" removes it."},
     "emission": {"type": "string", "description": "sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings."},
@@ -842,6 +867,7 @@ json modifier_to_json(const Modifier& m, const Scene& scene) {
             }
             if (m.uv_projection == 1 || m.uv_projection == 2 || m.uv_projection == 3) result["axis"] = std::string(1, "xyz"[m.deform_axis]);
             if (m.uv_tile > 0.0f) result["tile_size"] = round4(m.uv_tile);
+            if (m.uv_set != 1) result["uv_set"] = m.uv_set;
             break;
         }
         case ModifierType::Boolean: {
@@ -1035,6 +1061,15 @@ json object_to_json(const Object& object, const Scene& scene_of_object, const Sc
         add("emission", m.emission_map);
         if (m.normal_map && m.normal_strength != 1.0f) maps["normal"]["strength"] = round4(m.normal_strength);
         if (m.occlusion_map && m.occlusion_strength != 1.0f) maps["occlusion"]["strength"] = round4(m.occlusion_strength);
+        if (m.second_uv_maps != 0) {
+            json second = json::array();
+            for (const auto& [bit, name] : {std::pair{Material::kImageMap, "image"}, std::pair{Material::kNormalMap, "normal"},
+                                            std::pair{Material::kRoughnessMap, "roughness"}, std::pair{Material::kMetallicMap, "metallic"},
+                                            std::pair{Material::kOcclusionMap, "occlusion"}, std::pair{Material::kEmissionMap, "emission"}}) {
+                if (m.second_uv_maps & bit) second.push_back(name);
+            }
+            maps["second_uv"] = std::move(second);
+        }
         if (!m.image) {
             maps["mapping"] = to_string(m.image_mapping);
             if (m.image_mapping == ImageMapping::Tile) maps["scale"] = round4(m.image_scale);

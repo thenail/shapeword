@@ -10,6 +10,7 @@
 
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
+#include <glm/vec4.hpp>
 
 #include "shapeword/ops/mesh_tools.hpp"
 
@@ -203,8 +204,9 @@ struct PolyMesh {
     // Creased edges by edge_key, with their sharpness: whole levels they stay sharp for (a part
     // level blends sharp and smooth), as in OpenSubdiv's semi-sharp creases.
     std::unordered_map<std::uint64_t, float> sharpness;
-    // Texture coordinates per corner (parallel to `corners`), or empty.
-    std::vector<glm::vec2> uv;
+    // Texture coordinates per corner (parallel to `corners`), or empty: the first set in x, y and
+    // the second (or zeros) in z, w.
+    std::vector<glm::vec4> uv;
 
     std::size_t face_count() const { return first.size() - 1; }
 };
@@ -385,7 +387,7 @@ PolyMesh catmull_clark(const PolyMesh& in, bool simple) {
         std::size_t to = 0;
         for (std::size_t f = 0; f < faces; ++f) {
             const Index begin = in.first[f], end = in.first[f + 1];
-            glm::vec2 centre(0.0f);
+            glm::vec4 centre(0.0f);
             for (Index k = begin; k < end; ++k) centre += in.uv[k];
             centre /= static_cast<float>(end - begin);
             for (Index k = begin; k < end; ++k) {
@@ -497,6 +499,7 @@ Mesh subdivide(const Mesh& mesh, int levels, const SubdivisionOptions& options) 
     PolyMesh current;
     current.positions = welded.positions;
     const bool uvs = !mesh.uvs.empty() && mesh.uvs.size() == mesh.positions.size();
+    const bool uvs2 = uvs && mesh.uvs2.size() == mesh.positions.size();
     std::vector<std::uint32_t> slots;
     const std::vector<Polygon> polygons = recover_quads(welded, uvs ? &slots : nullptr);
     for (const Polygon& p : polygons) {
@@ -505,7 +508,10 @@ Mesh subdivide(const Mesh& mesh, int levels, const SubdivisionOptions& options) 
     }
     if (uvs) {
         current.uv.reserve(slots.size());
-        for (std::uint32_t s : slots) current.uv.push_back(mesh.uvs[mesh.indices[3 * kept[s / 3] + s % 3]]);
+        for (std::uint32_t s : slots) {
+            const std::uint32_t corner = mesh.indices[3 * kept[s / 3] + s % 3];
+            current.uv.emplace_back(mesh.uvs[corner], uvs2 ? mesh.uvs2[corner] : glm::vec2(0.0f));
+        }
     }
     // Creases: edges whose faces meet at more than crease_angle, sharp for crease x levels levels.
     const bool creased = !options.simple && options.crease > 0.0f;
@@ -541,7 +547,7 @@ Mesh subdivide(const Mesh& mesh, int levels, const SubdivisionOptions& options) 
     SharedVertexMesh out;
     out.positions = std::move(current.positions);
     out.indices.reserve(current.face_count() * 6);
-    std::vector<glm::vec2> corner_uv;  // per triangle corner, when there are texture coordinates
+    std::vector<glm::vec4> corner_uv;  // per triangle corner, when there are texture coordinates
     if (uvs) corner_uv.reserve(current.face_count() * 6);
     for (std::size_t f = 0; f < current.face_count(); ++f) {
         const std::size_t first = current.first[f];
@@ -576,7 +582,7 @@ Mesh subdivide(const Mesh& mesh, int levels, const SubdivisionOptions& options) 
         // Vertices split where texture coordinates differ; normals ignore the split.
         Mesh normals_from = with_smooth_normals(SharedVertexMesh{out});
         Mesh textured;
-        std::vector<std::vector<std::pair<glm::vec2, Index>>> copies(out.positions.size());
+        std::vector<std::vector<std::pair<glm::vec4, Index>>> copies(out.positions.size());
         for (std::size_t c = 0; c < out.indices.size(); ++c) {
             const Index v = out.indices[c];
             Index index = UINT32_MAX;
@@ -587,7 +593,8 @@ Mesh subdivide(const Mesh& mesh, int levels, const SubdivisionOptions& options) 
                 index = static_cast<Index>(textured.positions.size());
                 textured.positions.push_back(out.positions[v]);
                 textured.normals.push_back(normals_from.normals[v]);
-                textured.uvs.push_back(corner_uv[c]);
+                textured.uvs.emplace_back(corner_uv[c].x, corner_uv[c].y);
+                if (uvs2) textured.uvs2.emplace_back(corner_uv[c].z, corner_uv[c].w);
                 copies[v].push_back({corner_uv[c], index});
             }
             textured.indices.push_back(index);

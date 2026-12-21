@@ -51,6 +51,7 @@ private:
         gl::GLuint normal_buffer = 0;
         gl::GLuint index_buffer = 0;
         gl::GLuint uv_buffer = 0;
+        gl::GLuint uv2_buffer = 0;
         gl::GLsizei index_count = 0;
         gl::GLuint edge_vao = 0;     // the edges as lines, made when first drawn as a wireframe
         gl::GLuint edge_buffer = 0;
@@ -151,6 +152,7 @@ private:
     gl::GLint mesh_normal_offset_ = -1;
     gl::GLint mesh_image_ = -1;
     gl::GLint mesh_image_mode_ = -1;
+    gl::GLint mesh_second_uv_ = -1;
     gl::GLint mesh_image_scale_ = -1;
     gl::GLint mesh_image_aspect_ = -1;
     gl::GLint mesh_has_image_ = -1;
@@ -209,6 +211,7 @@ private:
     gl::GLint shadow_image_ = -1;
     gl::GLint shadow_has_image_ = -1;
     gl::GLint shadow_image_mode_ = -1;
+    gl::GLint shadow_second_uv_ = -1;
     gl::GLint shadow_image_scale_ = -1;
     gl::GLint shadow_image_aspect_ = -1;
     gl::GLint shadow_bounds_min_ = -1;

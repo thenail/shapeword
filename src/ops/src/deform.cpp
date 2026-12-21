@@ -109,6 +109,7 @@ Mesh slice_along(const Mesh& mesh, int axis, int slices) {
     const auto plane = [&](int k) { return s.low + step * static_cast<float>(k); };  // k = 1 .. slices - 1
     Mesh out = mesh;
     const bool has_uvs = out.uvs.size() == out.positions.size();
+    const bool has_uvs2 = !out.uvs2.empty() && out.uvs2.size() == out.positions.size();
     const bool has_normals = out.normals.size() == out.positions.size();
     std::map<std::tuple<std::uint32_t, std::uint32_t, int>, std::uint32_t> cuts;
     // Where the edge a-b crosses plane k (computed from the lower index, so both sides agree).
@@ -127,6 +128,7 @@ Mesh slice_along(const Mesh& mesh, int axis, int slices) {
             out.normals.push_back(glm::length(n) > 1e-12f ? glm::normalize(n) : out.normals[a]);
         }
         if (has_uvs) out.uvs.push_back(glm::mix(out.uvs[a], out.uvs[b], t));
+        if (has_uvs2) out.uvs2.push_back(glm::mix(out.uvs2[a], out.uvs2[b], t));
         cuts.emplace(key, m);
         return m;
     };
@@ -193,6 +195,7 @@ Mesh refine_along(const Mesh& mesh, int axis, float max_extent, std::size_t max_
     Mesh out = mesh;
     if (!(max_extent > 0.0f)) return out;
     const bool has_uvs = out.uvs.size() == out.positions.size();
+    const bool has_uvs2 = !out.uvs2.empty() && out.uvs2.size() == out.positions.size();
     const bool has_normals = out.normals.size() == out.positions.size();
     for (int round = 0; round < 12; ++round) {
         std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> middle;
@@ -207,6 +210,7 @@ Mesh refine_along(const Mesh& mesh, int axis, float max_extent, std::size_t max_
                 out.normals.push_back(glm::length(n) > 1e-12f ? glm::normalize(n) : out.normals[a]);
             }
             if (has_uvs) out.uvs.push_back(0.5f * (out.uvs[a] + out.uvs[b]));
+            if (has_uvs2) out.uvs2.push_back(0.5f * (out.uvs2[a] + out.uvs2[b]));
             middle.emplace(key, m);
             return m;
         };
@@ -402,12 +406,15 @@ static Mesh solidify_textured(const Mesh& source, const SharedVertexMesh& surfac
     Mesh out;
     out.positions = mesh.positions;
     out.uvs = mesh.uvs;
+    const bool uvs2 = mesh.uvs2.size() == count && count > 0;
+    if (uvs2) out.uvs2 = mesh.uvs2;
     out.normals = mesh.normals;
     out.positions.reserve(2 * count);
     for (std::size_t i = 0; i < count; ++i) {
         const std::uint32_t w = welded_of[i];
         out.positions.push_back(mesh.positions[i] + (w == UINT32_MAX ? glm::vec3(0.0f) : shift[w]));
         out.uvs.push_back(mesh.uvs[i]);
+        if (uvs2) out.uvs2.push_back(mesh.uvs2[i]);
         out.normals.push_back(-out.normals[i]);
     }
     const auto inner = [count](std::uint32_t i) { return static_cast<std::uint32_t>(i + count); };
@@ -452,6 +459,7 @@ static Mesh solidify_textured(const Mesh& source, const SharedVertexMesh& surfac
             const glm::vec3 n = rim_normal[w];
             out.positions.push_back(out.positions[from]);
             out.uvs.push_back(out.uvs[from]);
+            if (uvs2) out.uvs2.push_back(out.uvs2[from]);
             out.normals.push_back(glm::length(n) > 0.0f ? glm::normalize(n) : glm::vec3(0.0f));
             return static_cast<std::uint32_t>(out.positions.size() - 1);
         };

@@ -51,6 +51,10 @@ std::string Mesh::validate() const {
         return "uv count (" + std::to_string(uvs.size()) + ") does not match position count (" +
                std::to_string(positions.size()) + ")";
     }
+    if (!uvs2.empty() && uvs2.size() != positions.size()) {
+        return "second uv count (" + std::to_string(uvs2.size()) + ") does not match position count (" +
+               std::to_string(positions.size()) + ")";
+    }
     if (indices.size() % 3 != 0) {
         return "index count (" + std::to_string(indices.size()) + ") is not a multiple of 3";
     }

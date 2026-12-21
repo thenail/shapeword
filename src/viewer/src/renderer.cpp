@@ -31,6 +31,7 @@ constexpr const char* kMeshVertexShader = R"(#version 330 core
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
+layout(location = 3) in vec2 a_uv2;
 uniform mat4 u_model;
 uniform mat4 u_view_proj;
 uniform vec3 u_object_scale;
@@ -39,8 +40,10 @@ out vec3 v_normal;
 out vec3 v_sized;  // object space with the object's scale applied: meters along its own axes
 out vec3 v_sized_normal;  // the smooth normal in that frame
 out vec2 v_uv;
+out vec2 v_uv2;
 void main() {
     v_uv = a_uv;
+    v_uv2 = a_uv2;
     v_sized_normal = a_normal / u_object_scale;
     vec4 world = u_model * vec4(a_position, 1.0);
     v_world = world.xyz;
@@ -57,6 +60,8 @@ in vec3 v_normal;
 in vec3 v_sized;
 in vec3 v_sized_normal;
 in vec2 v_uv;
+in vec2 v_uv2;
+uniform int u_second_uv;   // maps that read the mesh's second set of uvs (Material::MapBit), with mode 3
 uniform vec3 u_color;
 uniform sampler2D u_image;
 uniform int u_has_image;
@@ -246,8 +251,11 @@ vec3 pattern_weights() {
     return w / (w.x + w.y + w.z);
 }
 
+// Where a map reads: the layout given, or the second set of uvs for the maps that ask for it.
+vec2 uv_for(vec2 uv, int bit) { return u_image_mode == 3 && (u_second_uv & bit) != 0 ? v_uv2 : uv; }
+
 vec3 base_color() {
-    if (u_image_mode != 0 && u_has_image != 0) return texture(u_image, image_uv()).rgb * u_image_tint;  // sRGB texture: sampled as linear
+    if (u_image_mode != 0 && u_has_image != 0) return texture(u_image, uv_for(image_uv(), 1)).rgb * u_image_tint;  // sRGB texture: sampled as linear
     if (u_has_pattern == 0) return u_color;
     vec3 p = u_swap_xy != 0 ? v_sized.yxz : v_sized;
     vec3 w = pattern_weights();
@@ -383,27 +391,28 @@ void main() {
         // Farther away the picture is averaged (mipmaps), which thins cut-out details such as
         // fences, twigs and lettering until they vanish: their alpha is read from a sharper level.
         // Smooth alpha reads the same at every level, so where a gradient is cut does not move.
-        alpha *= u_alpha_mode == 1 ? textureLod(u_image, uv, 0.5 * mip_level(uv)).a : texture(u_image, uv).a;
+        vec2 at = uv_for(uv, 1);
+        alpha *= u_alpha_mode == 1 ? textureLod(u_image, at, 0.5 * mip_level(at)).a : texture(u_image, at).a;
     }
     if (u_alpha_mode == 1 && alpha < u_alpha_cutoff) discard;  // cut out
-    n = mapped(n, uv);
+    n = mapped(n, uv_for(uv, 2));
     if (!gl_FrontFacing) n = -n;  // light the back of open surfaces too
     vec3 albedo = base_color();
     float metallic = u_metallic;
-    if (u_has_metallic_map != 0) metallic *= texture(u_metallic_map, uv).b;
-    float occlusion = u_has_occlusion_map != 0 ? mix(1.0, texture(u_occlusion_map, uv).r, u_occlusion_strength) : 1.0;
+    if (u_has_metallic_map != 0) metallic *= texture(u_metallic_map, uv_for(uv, 8)).b;
+    float occlusion = u_has_occlusion_map != 0 ? mix(1.0, texture(u_occlusion_map, uv_for(uv, 16)).r, u_occlusion_strength) : 1.0;
     // Creases and contacts the screen shows (glass, see-through surfaces and volumes are not in it).
     if (u_use_ao != 0 && u_transmission < 0.5 && u_alpha_mode != 2 && u_volume <= 0.0) {
         occlusion *= texture(u_ao, gl_FragCoord.xy * u_screen_texel).r;
     }
     vec3 emission = u_emission;
-    if (u_has_emission_map != 0) emission *= texture(u_emission_map, uv).rgb;
+    if (u_has_emission_map != 0) emission *= texture(u_emission_map, uv_for(uv, 32)).rgb;
     vec3 to_eye = normalize(u_eye - v_world);
     float head_light = max(dot(n, to_eye), 0.0);
     vec3 ambient = mix(vec3(0.10, 0.09, 0.08), vec3(0.22, 0.24, 0.28), 0.5 + 0.5 * n.z);
 
     float roughness = u_roughness;
-    if (u_has_roughness_map != 0) roughness *= texture(u_roughness_map, uv).g;
+    if (u_has_roughness_map != 0) roughness *= texture(u_roughness_map, uv_for(uv, 4)).g;
     roughness = clamp(roughness, 0.03, 1.0);
     vec3 f0 = mix(vec3(0.04), albedo, metallic);  // reflectance at normal incidence
     vec3 fresnel = reflectance(f0, roughness, max(head_light, 1e-3));
@@ -449,14 +458,17 @@ constexpr const char* kShadowVertexShader = R"(#version 330 core
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
+layout(location = 3) in vec2 a_uv2;
 uniform mat4 u_model;
 uniform mat4 u_light_view_proj;
 uniform vec3 u_object_scale;
 out vec3 v_sized;
 out vec3 v_sized_normal;
 out vec2 v_uv;
+out vec2 v_uv2;
 void main() {
     v_uv = a_uv;
+    v_uv2 = a_uv2;
     v_sized = a_position * u_object_scale;
     v_sized_normal = a_normal / u_object_scale;
     gl_Position = u_light_view_proj * u_model * vec4(a_position, 1.0);
@@ -470,6 +482,8 @@ constexpr const char* kShadowFragmentShader = R"(#version 330 core
 in vec3 v_sized;
 in vec3 v_sized_normal;
 in vec2 v_uv;
+in vec2 v_uv2;
+uniform int u_second_uv;     // the picture reads the second set of uvs (bit 1), with mode 3
 uniform int u_cut;           // 0: solid
 uniform float u_alpha_cutoff;
 uniform float u_opacity;
@@ -507,7 +521,7 @@ void main() {
     if (u_cut == 0) return;
     float alpha = u_opacity;
     if (u_has_image != 0 && u_image_mode != 0) {
-        vec2 uv = image_uv();
+        vec2 uv = u_image_mode == 3 && (u_second_uv & 1) != 0 ? v_uv2 : image_uv();
         vec2 texels = uv * vec2(textureSize(u_image, 0));
         vec2 dx = dFdx(texels), dy = dFdy(texels);
         alpha *= textureLod(u_image, uv, 0.25 * max(0.0, log2(max(dot(dx, dx), dot(dy, dy))))).a;  // a sharper level, as in the mesh shader
@@ -967,6 +981,7 @@ Renderer::Renderer() {
         mesh_normal_offset_ = gl::GetUniformLocation(mesh_program_, "u_normal_offset");
         mesh_image_ = gl::GetUniformLocation(mesh_program_, "u_image");
         mesh_image_mode_ = gl::GetUniformLocation(mesh_program_, "u_image_mode");
+        mesh_second_uv_ = gl::GetUniformLocation(mesh_program_, "u_second_uv");
         mesh_image_scale_ = gl::GetUniformLocation(mesh_program_, "u_image_scale");
         mesh_image_aspect_ = gl::GetUniformLocation(mesh_program_, "u_image_aspect");
         mesh_has_image_ = gl::GetUniformLocation(mesh_program_, "u_has_image");
@@ -1045,6 +1060,7 @@ Renderer::Renderer() {
         shadow_image_ = gl::GetUniformLocation(shadow_program_, "u_image");
         shadow_has_image_ = gl::GetUniformLocation(shadow_program_, "u_has_image");
         shadow_image_mode_ = gl::GetUniformLocation(shadow_program_, "u_image_mode");
+        shadow_second_uv_ = gl::GetUniformLocation(shadow_program_, "u_second_uv");
         shadow_image_scale_ = gl::GetUniformLocation(shadow_program_, "u_image_scale");
         shadow_image_aspect_ = gl::GetUniformLocation(shadow_program_, "u_image_aspect");
         shadow_bounds_min_ = gl::GetUniformLocation(shadow_program_, "u_bounds_min");
@@ -1248,6 +1264,13 @@ Renderer::GpuMesh Renderer::upload(const Mesh& mesh) {
         gl::EnableVertexAttribArray(2);
         gl::VertexAttribPointer(2, 2, gl::FLOAT, 0, static_cast<gl::GLsizei>(sizeof(glm::vec2)), nullptr);
     }
+    if (!mesh.uvs2.empty() && mesh.uvs2.size() == mesh.positions.size()) {
+        gl::GenBuffers(1, &gpu.uv2_buffer);
+        gl::BindBuffer(gl::ARRAY_BUFFER, gpu.uv2_buffer);
+        gl::BufferData(gl::ARRAY_BUFFER, byte_size(mesh.uvs2), mesh.uvs2.data(), gl::STATIC_DRAW);
+        gl::EnableVertexAttribArray(3);
+        gl::VertexAttribPointer(3, 2, gl::FLOAT, 0, static_cast<gl::GLsizei>(sizeof(glm::vec2)), nullptr);
+    }
 
     gl::GenBuffers(1, &gpu.index_buffer);
     gl::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, gpu.index_buffer);
@@ -1259,8 +1282,8 @@ Renderer::GpuMesh Renderer::upload(const Mesh& mesh) {
 }
 
 void Renderer::destroy(GpuMesh& gpu) {
-    const gl::GLuint buffers[] = {gpu.position_buffer, gpu.normal_buffer, gpu.index_buffer, gpu.uv_buffer, gpu.edge_buffer};
-    gl::DeleteBuffers(5, buffers);
+    const gl::GLuint buffers[] = {gpu.position_buffer, gpu.normal_buffer, gpu.index_buffer, gpu.uv_buffer, gpu.edge_buffer, gpu.uv2_buffer};
+    gl::DeleteBuffers(6, buffers);
     gl::DeleteVertexArrays(1, &gpu.vao);
     if (gpu.edge_vao != 0) gl::DeleteVertexArrays(1, &gpu.edge_vao);
     gpu = {};
@@ -1760,6 +1783,7 @@ void Renderer::draw_casters(const Scene& scene, const glm::mat4& view_proj, bool
                 gl::Uniform3fv(shadow_bounds_size_, 1, glm::value_ptr(size));
             }
             gl::Uniform1i(shadow_image_mode_, mode);
+            gl::Uniform1i(shadow_second_uv_, mode == 3 && mesh->uvs2.size() == mesh->positions.size() ? m.second_uv_maps : 0);
             gl::Uniform1i(shadow_has_image_, mode != 0 ? 1 : 0);
         }
         gl::BindVertexArray(gpu.vao);
@@ -2192,6 +2216,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
             gl::Uniform3fv(mesh_bounds_size_, 1, glm::value_ptr(size));
         }
         gl::Uniform1i(mesh_image_mode_, image_mode);
+        gl::Uniform1i(mesh_second_uv_, image_mode == 3 && mesh->uvs2.size() == mesh->positions.size() ? material.second_uv_maps : 0);
         gl::Uniform1i(mesh_has_image_, material.image ? 1 : 0);
         // A volume shows as a soft see-through shape: both its sides are drawn, so each hides the
         // share that makes its whole opacity when the two are stacked.

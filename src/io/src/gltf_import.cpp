@@ -13,6 +13,8 @@
 #include <vector>
 
 #include <meshoptimizer.h>
+#include <draco/compression/decode.h>
+#include <draco/mesh/mesh.h>
 
 #include <glm/common.hpp>
 #include <glm/exponential.hpp>
@@ -237,16 +239,11 @@ public:
                                                          "KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_specular",
                                                          "KHR_materials_iridescence", "KHR_materials_anisotropy", "KHR_materials_dispersion",
                                                          "KHR_materials_variants", "EXT_mesh_gpu_instancing", "EXT_meshopt_compression",
-                                                         "KHR_meshopt_compression"};
-        static const std::set<std::string> compression = {"KHR_draco_mesh_compression"};
+                                                         "KHR_meshopt_compression", "KHR_draco_mesh_compression"};
         const json required = doc_.value("extensionsRequired", json::array());
         if (required.is_array()) {
             for (const json& name : required) {
                 if (name.is_string() && understood.count(name.get<std::string>()) != 0) continue;
-                if (name.is_string() && compression.count(name.get<std::string>()) != 0) {
-                    throw std::invalid_argument("the file requires the extension " + name.dump() +
-                                                ", mesh compression, which is not supported; re-export it without compression");
-                }
                 throw std::invalid_argument("the file requires the extension " + name.dump() + ", which is not supported");
             }
         }
@@ -861,6 +858,21 @@ private:
         };
         std::vector<Out> out;
         if (count == 0) return out;
+        if (const auto d = draco_accessors_.find(index); d != draco_accessors_.end() && !a.contains("bufferView")) {
+            if (d->second.components != components || d->second.values.size() != count * static_cast<std::uint64_t>(components)) {
+                bad("accessor " + std::to_string(index) + " does not match its Draco-compressed data");
+            }
+            out.reserve(d->second.values.size());
+            for (const double value : d->second.values) {
+                if constexpr (std::is_floating_point_v<Out>) {
+                    out.push_back(static_cast<Out>(value));
+                } else {
+                    if (!(value >= 0.0 && value <= 4294967295.0) || value != std::floor(value)) bad("accessor " + std::to_string(index) + " has Draco values that are not whole numbers");
+                    out.push_back(static_cast<Out>(value));
+                }
+            }
+            return out;
+        }
         if (a.contains("bufferView")) {
             const View v = view(index_field(a, "bufferView"));
             const std::uint64_t offset = size_field(a, "byteOffset", 0);
@@ -1224,21 +1236,35 @@ private:
 
     // A texture reference (baseColorTexture, normalTexture, ...): its picture, with its texture transform
     // gathered so the coordinates can carry it. Null for references this importer cannot follow.
-    std::shared_ptr<const Image> map(const json& owner, const char* key, std::optional<glm::mat3>& transform, bool& mixed) {
+    // The texture transform of each set of texture coordinates (TEXCOORD_0 and TEXCOORD_1).
+    using UvTransforms = std::array<std::optional<glm::mat3>, 2>;
+
+    // Which set of texture coordinates a texture reference reads: its texCoord, or its texture
+    // transform's, which overrides it. -1 for a set beyond the second.
+    static int texture_set(const json& info) {
+        int set = info.value("texCoord", json(0)).is_number_integer() ? info.value("texCoord", 0) : -1;
+        if (const json ext = info.value("extensions", json::object()); ext.is_object() && ext.contains("KHR_texture_transform")) {
+            const json& x = ext.at("KHR_texture_transform");
+            if (x.is_object() && x.contains("texCoord")) set = x.at("texCoord").is_number_integer() ? x.at("texCoord").get<int>() : -1;
+        }
+        return set == 0 || set == 1 ? set : -1;
+    }
+
+    // A texture reference (see above); `set` receives the set of texture coordinates it reads.
+    std::shared_ptr<const Image> map(const json& owner, const char* key, UvTransforms& transforms, bool& mixed, int* set_out = nullptr) {
         if (!owner.is_object() || !owner.contains(key)) return nullptr;
         const json& info = owner.at(key);
         if (!info.is_object()) bad(std::string("'") + key + "' must be an object");
-        if (info.value("texCoord", 0) != 0) {
-            warn_once("skipped textures that use a second set of texture coordinates");
+        const int set = texture_set(info);
+        if (set < 0) {
+            warn_once("skipped textures that use a third or later set of texture coordinates");
             return nullptr;
         }
+        std::optional<glm::mat3>& transform = transforms[static_cast<std::size_t>(set)];
         glm::mat3 t(1.0f);
         if (const json ext = info.value("extensions", json::object()); ext.is_object() && ext.contains("KHR_texture_transform")) {
             const json& x = ext.at("KHR_texture_transform");
-            if (!x.is_object() || x.value("texCoord", 0) != 0) {
-                warn_once("skipped textures that use a second set of texture coordinates");
-                return nullptr;
-            }
+            if (!x.is_object()) bad("a texture transform must be an object");
             const json offset = x.value("offset", json::array()), scale = x.value("scale", json::array());
             const glm::vec2 o = offset.is_array() && offset.size() == 2 ? glm::vec2(number(offset[0], 0), number(offset[1], 0)) : glm::vec2(0.0f);
             const glm::vec2 k = scale.is_array() && scale.size() == 2 ? glm::vec2(number(scale[0], 1), number(scale[1], 1)) : glm::vec2(1.0f);
@@ -1256,6 +1282,7 @@ private:
         }
         std::shared_ptr<const Image> image = texture_image(index_field(info, "index"));
         if (!image) return nullptr;
+        if (set_out != nullptr) *set_out = set;
         if (!transform) {
             transform = t;
         } else if (*transform != t) {
@@ -1269,7 +1296,7 @@ private:
         return number(owner.at(key).value(field, json(fallback)), fallback);
     }
 
-    Material material(const json& primitive, std::optional<glm::mat3>& uv_transform) {
+    Material material(const json& primitive, UvTransforms& uv_transform) {
         Material m;
         m.base_color = glm::vec3(0.6038f);  // Shapeword's default #cccccc
         if (!primitive.contains("material")) return m;
@@ -1288,19 +1315,29 @@ private:
             m.roughness = std::clamp(number(pbr.value("roughnessFactor", json(1.0)), 1.0f), 0.0f, 1.0f);
         }
         bool mixed = false;
+        int set = 0;
+        const auto on_set = [&](std::uint8_t bits) {
+            if (set == 1) m.second_uv_maps |= bits;
+            set = 0;
+        };
         if (pbr.is_object()) {
-            if ((m.image = map(pbr, "baseColorTexture", uv_transform, mixed))) {
+            if ((m.image = map(pbr, "baseColorTexture", uv_transform, mixed, &set))) {
                 m.image_tint = m.base_color;  // the factor multiplies the picture
                 m.image_wrap = wrap_of(pbr.at("baseColorTexture"));
             }
-            m.roughness_map = map(pbr, "metallicRoughnessTexture", uv_transform, mixed);
+            on_set(Material::kImageMap);
+            m.roughness_map = map(pbr, "metallicRoughnessTexture", uv_transform, mixed, &set);
             m.metallic_map = m.roughness_map;  // one picture: green roughness, blue metallic
+            on_set(Material::kRoughnessMap | Material::kMetallicMap);
         }
-        m.normal_map = map(mat, "normalTexture", uv_transform, mixed);
+        m.normal_map = map(mat, "normalTexture", uv_transform, mixed, &set);
+        on_set(Material::kNormalMap);
         m.normal_strength = std::clamp(map_number(mat, "normalTexture", "scale", 1.0f), 0.0f, 10.0f);
-        m.occlusion_map = map(mat, "occlusionTexture", uv_transform, mixed);
+        m.occlusion_map = map(mat, "occlusionTexture", uv_transform, mixed, &set);
+        on_set(Material::kOcclusionMap);
         m.occlusion_strength = std::clamp(map_number(mat, "occlusionTexture", "strength", 1.0f), 0.0f, 1.0f);
-        m.emission_map = map(mat, "emissiveTexture", uv_transform, mixed);
+        m.emission_map = map(mat, "emissiveTexture", uv_transform, mixed, &set);
+        on_set(Material::kEmissionMap);
         if (mixed) {
             warn_once("textures of one material with different texture transforms all use the first one");
         }
@@ -1391,7 +1428,7 @@ private:
     // color, elsewhere the diffuse color is the base color; roughness is 1 - glossiness. With
     // pictures the conversion is made per pixel, into a base color picture and a packed
     // roughness (green) / metallic (blue) picture.
-    void spec_gloss_material(const json& sg, Material& m, std::optional<glm::mat3>& uv_transform, bool& mixed) {
+    void spec_gloss_material(const json& sg, Material& m, UvTransforms& uv_transform, bool& mixed) {
         const auto factor = [&](const char* key, int size, float fallback) {
             std::vector<float> f(static_cast<std::size_t>(size), fallback);
             const json a = sg.value(key, json::array());
@@ -1423,8 +1460,11 @@ private:
             return Converted{base, metallic, std::clamp(1.0f - g, 0.0f, 1.0f)};
         };
         m.opacity = diffuse[3];
-        std::shared_ptr<const Image> diffuse_map = map(sg, "diffuseTexture", uv_transform, mixed);
-        std::shared_ptr<const Image> sg_map = map(sg, "specularGlossinessTexture", uv_transform, mixed);
+        int diffuse_set = 0, sg_set = 0;
+        std::shared_ptr<const Image> diffuse_map = map(sg, "diffuseTexture", uv_transform, mixed, &diffuse_set);
+        std::shared_ptr<const Image> sg_map = map(sg, "specularGlossinessTexture", uv_transform, mixed, &sg_set);
+        // The two pictures are joined pixel by pixel, so they share one layout.
+        if (diffuse_set == 1 || sg_set == 1) m.second_uv_maps |= Material::kImageMap | Material::kRoughnessMap | Material::kMetallicMap;
         const glm::vec3 kd(diffuse[0], diffuse[1], diffuse[2]), ks(specular[0], specular[1], specular[2]);
         if (!diffuse_map && !sg_map) {
             const Converted c = convert(kd, ks, gloss);
@@ -1567,6 +1607,58 @@ private:
         std::shared_ptr<const ShapeKeys> shapes;     // its morph targets, if any
     };
 
+    // A primitive compressed with KHR_draco_mesh_compression: its triangles and attributes decoded and
+    // kept for the accessors that name them (which have no data of their own). A file that also
+    // carries the data uncompressed is read from that instead.
+    void decode_draco(const json& primitive, const json& attributes) {
+        const json extensions = primitive.value("extensions", json::object());
+        if (!extensions.is_object() || !extensions.contains("KHR_draco_mesh_compression")) return;
+        if (element(doc_, "accessors", index_field(attributes, "POSITION")).contains("bufferView")) return;
+        const json& draco_info = extensions.at("KHR_draco_mesh_compression");
+        if (!draco_info.is_object() || !draco_info.contains("attributes") || !draco_info.at("attributes").is_object()) {
+            bad("a Draco-compressed primitive needs a bufferView and attributes");
+        }
+        if (!primitive.contains("indices")) bad("a Draco-compressed primitive needs indices");
+        const View v = view(index_field(draco_info, "bufferView"));
+        if (v.length > std::numeric_limits<std::uint32_t>::max() / 2) bad("a Draco-compressed primitive is too large");
+        draco::DecoderBuffer buffer;
+        buffer.Init(reinterpret_cast<const char*>(v.data), static_cast<std::size_t>(v.length));
+        draco::Decoder decoder;
+        auto decoded = decoder.DecodeMeshFromBuffer(&buffer);
+        if (!decoded.ok() || decoded.value() == nullptr) {
+            bad("a Draco-compressed primitive could not be decoded: its data is damaged or uses a newer encoding");
+        }
+        const std::unique_ptr<draco::Mesh> mesh = std::move(decoded).value();
+        const std::uint64_t points = mesh->num_points(), faces = mesh->num_faces();
+        if (points > max_vertices_ || faces > 2 * static_cast<std::uint64_t>(max_vertices_) + 16) bad("a Draco-compressed primitive is too large");
+        DracoValues indices;
+        indices.components = 1;
+        indices.values.reserve(static_cast<std::size_t>(faces * 3));
+        for (draco::FaceIndex f(0); f < mesh->num_faces(); ++f) {
+            for (int k = 0; k < 3; ++k) indices.values.push_back(static_cast<double>(mesh->face(f)[k].value()));
+        }
+        draco_accessors_[index_field(primitive, "indices")] = std::move(indices);
+        for (const auto& [name, id] : draco_info.at("attributes").items()) {
+            if (!attributes.contains(name)) continue;  // compressed but not used by the primitive
+            if (!id.is_number_unsigned()) bad("Draco attribute ids must be whole numbers");
+            const draco::PointAttribute* attribute = mesh->GetAttributeByUniqueId(id.get<std::uint32_t>());
+            if (attribute == nullptr) bad("a Draco-compressed primitive has no attribute " + id.dump() + " for " + name);
+            const int components = attribute->num_components();
+            if (components < 1 || components > 4) bad("a Draco attribute has " + std::to_string(components) + " components");
+            DracoValues values;
+            values.components = components;
+            values.values.reserve(static_cast<std::size_t>(points) * static_cast<std::size_t>(components));
+            float one[4] = {0, 0, 0, 0};
+            for (draco::PointIndex p(0); p < mesh->num_points(); ++p) {
+                if (!attribute->ConvertValue<float>(attribute->mapped_index(p), static_cast<std::int8_t>(components), one)) {
+                    bad("a Draco attribute's values could not be read");
+                }
+                for (int c = 0; c < components; ++c) values.values.push_back(static_cast<double>(one[c]));
+            }
+            draco_accessors_[index_field(attributes, name.c_str())] = std::move(values);
+        }
+    }
+
     // The triangle lists of a glTF mesh, read once however many nodes use it: copies share them.
     const std::vector<Primitive>& primitives(std::size_t mesh_index) {
         const auto cached = primitives_.find(mesh_index);
@@ -1581,6 +1673,7 @@ private:
             }
             const json attributes = primitive.value("attributes", json::object());
             if (!attributes.is_object() || !attributes.contains("POSITION")) bad("a primitive has no POSITION attribute");
+            decode_draco(primitive, attributes);
             Mesh out;
             // Floats, or whole or normalized integers (KHR_mesh_quantization; the node's scale sizes them).
             const std::vector<float> p = read_accessor<float>(index_field(attributes, "POSITION"), 3, {5126, 5120, 5121, 5122, 5123});
@@ -1633,6 +1726,19 @@ private:
                     out.uvs.clear();
                 }
             }
+            if (attributes.contains("TEXCOORD_1") && !out.uvs.empty()) {
+                try {
+                    const std::vector<float> t = read_accessor<float>(index_field(attributes, "TEXCOORD_1"), 2, {5126, 5120, 5121, 5122, 5123});
+                    if (t.size() == vertices * 2) {
+                        for (std::size_t i = 0; i < vertices; ++i) {
+                            const glm::vec2 uv(t[2 * i], t[2 * i + 1]);
+                            out.uvs2.push_back(std::isfinite(uv.x) && std::isfinite(uv.y) ? uv : glm::vec2(0.0f));
+                        }
+                    }
+                } catch (const std::invalid_argument&) {
+                    out.uvs2.clear();
+                }
+            }
             const bool skinnable = attributes.contains("JOINTS_0") && attributes.contains("WEIGHTS_0");
             const bool morphs = primitive.contains("targets");  // its vertices must stay as they are
             if (!have_normals && (!out.uvs.empty() || skinnable || morphs)) {
@@ -1651,8 +1757,13 @@ private:
             }
 
             Primitive item;
-            std::optional<glm::mat3> uv_transform;
+            UvTransforms uv_transform;
             item.material = material(primitive, uv_transform);
+            if (item.material.second_uv_maps != 0 && out.uvs2.empty()) {
+                warn_once("textures that use a second set of texture coordinates the mesh does not have use the first");
+                item.material.second_uv_maps = 0;
+                if (!uv_transform[0]) uv_transform[0] = uv_transform[1];
+            }
             if ((item.material.image || item.material.has_maps()) && out.uvs.empty()) {
                 warn_once("skipped textures on meshes without texture coordinates");
                 Material& m = item.material;
@@ -1663,8 +1774,11 @@ private:
                 m.occlusion_map.reset();
                 m.emission_map.reset();
             }
-            if (uv_transform && *uv_transform != glm::mat3(1.0f)) {
-                for (glm::vec2& uv : out.uvs) uv = glm::vec2(*uv_transform * glm::vec3(uv, 1.0f));
+            if (uv_transform[0] && *uv_transform[0] != glm::mat3(1.0f)) {
+                for (glm::vec2& uv : out.uvs) uv = glm::vec2(*uv_transform[0] * glm::vec3(uv, 1.0f));
+            }
+            if (uv_transform[1] && *uv_transform[1] != glm::mat3(1.0f)) {
+                for (glm::vec2& uv : out.uvs2) uv = glm::vec2(*uv_transform[1] * glm::vec3(uv, 1.0f));
             }
             if (attributes.contains("COLOR_0")) vertex_colors(attributes, out, item.material, skinnable || morphs);
             item.mesh = std::make_shared<const Mesh>(std::move(out));
@@ -2642,6 +2756,11 @@ private:
         std::uint64_t size() const { return bytes.size(); }
     };
     std::map<std::size_t, DecodedView> decoded_views_;  // meshopt-compressed buffer views, by index
+    struct DracoValues {
+        std::vector<double> values;
+        int components = 0;
+    };
+    std::map<std::size_t, DracoValues> draco_accessors_;  // decoded by KHR_draco_mesh_compression, by accessor index
     BufferLoader load_buffer_;
     std::size_t max_vertices_;
     std::size_t total_vertices_ = 0;

@@ -656,11 +656,16 @@ private:
         }
     };
 
-    Layer layer(const Node* geometry, const char* element, const char* data, const char* index, std::size_t width) const {
+    // The geometry's `nth` layer element of a kind (0 the first: a second UV map is the second).
+    Layer layer(const Node* geometry, const char* element, const char* data, const char* index, std::size_t width, std::size_t nth = 0) const {
         Layer l;
         l.width = width;
         for (const Node& c : geometry->children) {
             if (c.name != element) continue;
+            if (nth > 0) {
+                --nth;
+                continue;
+            }
             l.node = &c;
             l.values = reals_of(c.child(data));
             l.index = ints_of(c.child(index));
@@ -679,8 +684,10 @@ private:
         std::uint32_t point;
         glm::vec3 normal;
         glm::vec2 uv;
+        glm::vec2 uv2{0.0f};
         bool operator==(const Corner& o) const {
-            return point == o.point && std::memcmp(&normal, &o.normal, sizeof normal) == 0 && std::memcmp(&uv, &o.uv, sizeof uv) == 0;
+            return point == o.point && std::memcmp(&normal, &o.normal, sizeof normal) == 0 && std::memcmp(&uv, &o.uv, sizeof uv) == 0 &&
+                   std::memcmp(&uv2, &o.uv2, sizeof uv2) == 0;
         }
     };
     struct CornerHash {
@@ -714,6 +721,7 @@ private:
 
         const Layer normals = layer(g, "LayerElementNormal", "Normals", "NormalsIndex", 3);
         const Layer uvs = layer(g, "LayerElementUV", "UV", "UVIndex", 2);
+        const Layer uvs2 = layer(g, "LayerElementUV", "UV", "UVIndex", 2, 1);
         const Layer materials = layer(g, "LayerElementMaterial", "Materials", "", 1);
         std::vector<std::int64_t> material_of_polygon;
         if (materials.node) material_of_polygon = ints_of(materials.node->child("Materials"));
@@ -820,6 +828,9 @@ private:
                     if (uvs.usable() && uvs.at(poly, k, pt, e)) {
                         corner.uv = glm::vec2(static_cast<float>(uvs.values[2 * e]), static_cast<float>(1.0 - uvs.values[2 * e + 1]));
                     }
+                    if (uvs2.usable() && uvs2.at(poly, k, pt, e)) {
+                        corner.uv2 = glm::vec2(static_cast<float>(uvs2.values[2 * e]), static_cast<float>(1.0 - uvs2.values[2 * e + 1]));
+                    }
                     const auto [it, inserted] = part.lookup.emplace(corner, static_cast<std::uint32_t>(part.vertices.size()));
                     if (inserted) {
                         part.vertices.push_back(corner);
@@ -841,18 +852,20 @@ private:
         json primitives = json::array();
         for (auto& [material, part] : parts) {
             if (part.indices.empty()) continue;
-            std::vector<float> position, normal, uv;
-            bool has_normals = normals.usable(), has_uvs = uvs.usable();
+            std::vector<float> position, normal, uv, uv2;
+            bool has_normals = normals.usable(), has_uvs = uvs.usable(), has_uvs2 = has_uvs && uvs2.usable();
             for (const Corner& c : part.vertices) {
                 const glm::dvec3 p = glm::dvec3(geometric * glm::dvec4(points[3 * c.point], points[3 * c.point + 1], points[3 * c.point + 2], 1.0));
                 position.insert(position.end(), {static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)});
                 normal.insert(normal.end(), {c.normal.x, c.normal.y, c.normal.z});
                 uv.insert(uv.end(), {c.uv.x, c.uv.y});
+                uv2.insert(uv2.end(), {c.uv2.x, c.uv2.y});
                 if (glm::length(c.normal) == 0.0f) has_normals = false;
             }
             json attributes = {{"POSITION", w_.floats(position, 3, "VEC3", true)}};
             if (has_normals) attributes["NORMAL"] = w_.floats(normal, 3, "VEC3");
             if (has_uvs) attributes["TEXCOORD_0"] = w_.floats(uv, 2, "VEC2");
+            if (has_uvs2) attributes["TEXCOORD_1"] = w_.floats(uv2, 2, "VEC2");
             if (skinned) {
                 std::vector<std::uint16_t> joint;
                 std::vector<float> weight;

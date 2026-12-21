@@ -450,6 +450,7 @@ struct SurfaceObject {
     bool textured = false;   // an image or a map is laid on it: texture coordinates are needed
     float aspect = 1.0f;     // height / width of the first picture, for tile and fit
     const std::vector<glm::vec4>* tangents = nullptr;  // MikkTSpace frames per corner, for a normal map on UVs
+    std::uint8_t second = 0;  // the material's maps that read the mesh's second set of uvs (Material::MapBit)
     glm::vec3 emission{0.0f};  // radiance, already times its strength
     float emission_mean = 1.0f;  // the emission map's average, for weighing it as a light
     bool see_through = false;    // has cut-out or see-through parts: rays test its alpha
@@ -705,7 +706,8 @@ private:
                 s.wrap = s.mapping == ImageMapping::Fit ? 1 : s.mapping == ImageMapping::UV ? static_cast<int>(m.image_wrap) : 0;
                 const Image* first = m.first_picture();
                 s.aspect = static_cast<float>(first->height) / static_cast<float>(std::max(first->width, 1));
-                if (m.normal_map && s.mapping == ImageMapping::UV) {
+                if (s.mapping == ImageMapping::UV && mesh->uvs2.size() == mesh->positions.size()) s.second = m.second_uv_maps;
+                if (m.normal_map && s.mapping == ImageMapping::UV && (s.second & Material::kNormalMap) == 0) {
                     auto it = tangents_.find(mesh.get());
                     if (it == tangents_.end()) it = tangents_.emplace(mesh.get(), ops::shared_mikk_tangents(*mesh)).first;
                     if (it->second->size() == mesh->indices.size()) s.tangents = it->second.get();
@@ -1541,12 +1543,15 @@ private:
                 if (std::isfinite(tilted.x + tilted.y + tilted.z)) ns = tilted;
             }
         }
-        glm::vec2 uv(0.0f);
+        glm::vec2 uv(0.0f), uv2(0.0f);
         const int clamp = so.wrap;
+        // Where each map reads: the first set, or the second for the maps that ask for it.
+        const auto at = [&](std::uint8_t bit) -> const glm::vec2& { return (so.second & bit) != 0 ? uv2 : uv; };
         if (so.textured) {
             uv = so.mapping == ImageMapping::UV ? mesh.uvs[i0] * w + mesh.uvs[i1] * hit.u + mesh.uvs[i2] * hit.v
                                                 : ops::image_uv(sized, face, so.mapping, std::max(m.image_scale, 0.001f), so.aspect, so.sized_bounds);
-            if (m.normal_map && m.normal_map->width > 0 && m.normal_strength > 0.0f) ns = mapped_normal(so, mesh, first, hit, uv, ns);
+            if (so.second != 0) uv2 = mesh.uvs2[i0] * w + mesh.uvs2[i1] * hit.u + mesh.uvs2[i2] * hit.v;
+            if (m.normal_map && m.normal_map->width > 0 && m.normal_strength > 0.0f) ns = mapped_normal(so, mesh, first, hit, at(Material::kNormalMap), ns);
         }
         s.front = glm::dot(ng, wo) >= 0.0f;
         if (!s.front) {  // seen from behind (or from inside glass): light the back too, as the viewer does
@@ -1580,19 +1585,19 @@ private:
                 for (int k = 0; k < side_count; ++k) s.albedo += sides[k].weight * ops::pattern_color(m, sides[k].uv.x, sides[k].uv.y);
             } else {
                 const Image& image = *m.image;
-                if (image.width > 0 && image.height > 0) s.albedo = sample_image(image, uv, clamp) * m.image_tint;
+                if (image.width > 0 && image.height > 0) s.albedo = sample_image(image, at(Material::kImageMap), clamp) * m.image_tint;
             }
         }
         float roughness = std::clamp(m.roughness, 0.0f, 1.0f);
-        if (m.roughness_map && m.roughness_map->width > 0) roughness *= sample_picture(*m.roughness_map, uv, clamp, true).g;
+        if (m.roughness_map && m.roughness_map->width > 0) roughness *= sample_picture(*m.roughness_map, at(Material::kRoughnessMap), clamp, true).g;
         s.alpha = std::max(roughness * roughness, kMinAlpha);
         s.metallic = std::clamp(m.metallic, 0.0f, 1.0f);
-        if (m.metallic_map && m.metallic_map->width > 0) s.metallic *= sample_picture(*m.metallic_map, uv, clamp, true).b;
+        if (m.metallic_map && m.metallic_map->width > 0) s.metallic *= sample_picture(*m.metallic_map, at(Material::kMetallicMap), clamp, true).b;
         s.transmission = std::clamp(m.transmission, 0.0f, 1.0f);
         s.ior = std::clamp(m.ior, 1.0f, 3.0f);
         s.emission = so.emission;
         if (m.emission_map && m.emission_map->width > 0 && so.emission != glm::vec3(0.0f)) {
-            s.emission *= glm::vec3(sample_picture(*m.emission_map, uv, clamp, false));
+            s.emission *= glm::vec3(sample_picture(*m.emission_map, at(Material::kEmissionMap), clamp, false));
         }
         if (s.transmission <= 0.0f && m.subsurface > 0.0f) {
             s.subsurface = std::clamp(m.subsurface, 0.0f, 1.0f);
@@ -1625,7 +1630,7 @@ private:
             for (int k = 0; k < 3; ++k) {
                 const std::uint32_t i = mesh.indices[first + static_cast<std::size_t>(k)];
                 p[static_cast<std::size_t>(k)] = mesh.positions[i] * so.scale;
-                t[static_cast<std::size_t>(k)] = so.mapping == ImageMapping::UV ? mesh.uvs[i]
+                t[static_cast<std::size_t>(k)] = so.mapping == ImageMapping::UV ? ((so.second & Material::kNormalMap) != 0 ? mesh.uvs2[i] : mesh.uvs[i])
                     : ops::image_uv(p[static_cast<std::size_t>(k)], face, so.mapping, std::max(m.image_scale, 0.001f), so.aspect, so.sized_bounds);
             }
             const glm::vec3 e1 = p[1] - p[0], e2 = p[2] - p[0];
@@ -1653,12 +1658,15 @@ private:
     }
 
     // Where a point of a triangle lies on the material's pictures (u, v as in hits).
-    glm::vec2 texture_uv(const SurfaceObject& so, std::uint32_t triangle, float u, float v) const {
+    glm::vec2 texture_uv(const SurfaceObject& so, std::uint32_t triangle, float u, float v, std::uint8_t map) const {
         const Mesh& mesh = *so.mesh;
         const std::size_t first = 3 * static_cast<std::size_t>(triangle);
         const std::uint32_t i0 = mesh.indices[first], i1 = mesh.indices[first + 1], i2 = mesh.indices[first + 2];
         const float w = 1.0f - u - v;
-        if (so.mapping == ImageMapping::UV) return mesh.uvs[i0] * w + mesh.uvs[i1] * u + mesh.uvs[i2] * v;
+        if (so.mapping == ImageMapping::UV) {
+            const std::vector<glm::vec2>& set = (so.second & map) != 0 ? mesh.uvs2 : mesh.uvs;
+            return set[i0] * w + set[i1] * u + set[i2] * v;
+        }
         const glm::vec3 sized = (mesh.positions[i0] * w + mesh.positions[i1] * u + mesh.positions[i2] * v) * so.scale;
         const glm::vec3 face = glm::cross((mesh.positions[i1] - mesh.positions[i0]) * so.scale, (mesh.positions[i2] - mesh.positions[i0]) * so.scale);
         return ops::image_uv(sized, face, so.mapping, std::max(so.object->material.image_scale, 0.001f), so.aspect, so.sized_bounds);
@@ -1669,7 +1677,7 @@ private:
         const SurfaceObject& so = objects_[instance];
         const Material& m = so.object->material;
         if (!m.emission_map || m.emission_map->width <= 0) return so.emission;
-        return so.emission * glm::vec3(sample_picture(*m.emission_map, texture_uv(so, triangle, u, v), so.wrap, false));
+        return so.emission * glm::vec3(sample_picture(*m.emission_map, texture_uv(so, triangle, u, v, Material::kEmissionMap), so.wrap, false));
     }
 
     // How much of a see-through surface is there at a point: its image's alpha times its opacity.
@@ -1677,7 +1685,7 @@ private:
         const Material& m = so.object->material;
         float alpha = std::clamp(m.opacity, 0.0f, 1.0f);
         if (m.image && m.image->width > 0 && so.textured) {
-            alpha *= sample_picture(*m.image, texture_uv(so, triangle, u, v), so.wrap, true).a;
+            alpha *= sample_picture(*m.image, texture_uv(so, triangle, u, v, Material::kImageMap), so.wrap, true).a;
         }
         return alpha;
     }

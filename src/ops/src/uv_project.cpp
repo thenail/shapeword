@@ -1033,8 +1033,9 @@ std::vector<std::array<glm::vec2, 3>> unwrap_uvs(const Mesh& mesh, const UnwrapO
 }
 }  // namespace
 
-Mesh project_uvs(const Mesh& mesh, UvProjection projection, int axis, float tile_size, const UnwrapOptions& unwrap) {
+Mesh project_uvs(const Mesh& mesh, UvProjection projection, int axis, float tile_size, const UnwrapOptions& unwrap, int set) {
     if (axis < 0 || axis > 2) throw std::invalid_argument("the projection axis must be x, y or z");
+    if (set != 1 && set != 2) throw std::invalid_argument("the uv set must be 1 or 2");
     const std::size_t triangles = mesh.indices.size() / 3;
     const Bounds bounds = mesh.bounds();
     const glm::vec3 center = bounds.center(), size = bounds.size();
@@ -1119,6 +1120,11 @@ Mesh project_uvs(const Mesh& mesh, UvProjection projection, int axis, float tile
     out.indices.reserve(mesh.indices.size());
     std::map<std::tuple<std::uint32_t, std::int64_t, std::int64_t>, std::uint32_t> made;
     const bool has_normals = mesh.normals.size() == mesh.positions.size();
+    // The other set, kept per original vertex (a vertex already split for it stays split).
+    const std::vector<glm::vec2>& other = set == 1 ? mesh.uvs2 : mesh.uvs;
+    const bool keep_other = !other.empty() && other.size() == mesh.positions.size();
+    std::vector<glm::vec2>& made_set = set == 1 ? out.uvs : out.uvs2;
+    std::vector<glm::vec2>& kept_set = set == 1 ? out.uvs2 : out.uvs;
     for (std::size_t t = 0; t < triangles; ++t) {
         for (int k = 0; k < 3; ++k) {
             const std::uint32_t original = mesh.indices[3 * t + static_cast<std::size_t>(k)];
@@ -1129,11 +1135,14 @@ Mesh project_uvs(const Mesh& mesh, UvProjection projection, int axis, float tile
             if (inserted) {
                 out.positions.push_back(mesh.positions[original]);
                 if (has_normals) out.normals.push_back(mesh.normals[original]);
-                out.uvs.push_back(c);
+                made_set.push_back(c);
+                if (keep_other) kept_set.push_back(other[original]);
             }
             out.indices.push_back(it->second);
         }
     }
+    // A second set needs a first: a shape without one gets the same coordinates on both.
+    if (set == 2 && !keep_other) out.uvs = out.uvs2;
     if (!has_normals) out.normals.assign(out.positions.size(), glm::vec3(0, 0, 1));
     return out;
 }

@@ -140,6 +140,7 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
 | `segments` | integer |  | uv_sphere, cylinder, cone: divisions around Z. Default 32. |
 | `shape` | `box`, `cube`, `plane`, `uv_sphere`, `cylinder`, `cone`, `torus` | yes |  |
 | `size` | number |  | cube, plane: edge length in meters. Default 2. |
@@ -199,6 +200,7 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 | `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
+| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
@@ -313,6 +315,7 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
@@ -360,6 +363,7 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
 | `segments` | integer |  | Divisions around Z. Default 48. |
 | `smooth` | boolean |  | A curve through the profile points instead of straight runs between them. Default false. |
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
@@ -413,6 +417,7 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
 | `sides` | integer |  | Divisions around a round tube. Default 16. |
 | `smooth` | boolean |  | Curve through the points. Default true. |
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
@@ -468,6 +473,7 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
 | `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
 | `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
 | `size` | number |  | Font size (em height) in meters; capital letters are about 0.7 of it. Default 1. |
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
@@ -734,6 +740,7 @@ Add a non-destructive modifier to the end of an object's modifier stack. The obj
 | `tile_size` | number (at least 0) |  | uv_project box and plane: repeat the image every this many meters. Default 0: stretched once over the object. |
 | `toward` | `x`, `y`, `z` |  | bend: the axis the shape curves toward (positive side for a positive angle). Default "x" ("z" when axis is x). |
 | `type` | `bevel`, `subdivision`, `array`, `mirror`, `boolean`, `bend`, `twist`, `taper`, `displace`, `solidify`, `uv_project`, `conform`, `weld`, `decimate`, `remesh` | yes |  |
+| `uv_set` | `1`, `2` |  | uv_project: which set of texture coordinates it makes, keeping the other: 1 (default) the one pictures use, 2 a second layout for maps that ask for it (a lightmap or occlusion map: set_material 'second_uv'), as Blender's second UV map. |
 | `voxel_size` | number |  | remesh: size of the cells the surface is rebuilt from, in meters; detail smaller than this is lost. Default 1% of the object's largest dimension. |
 | `width` | number |  | bevel: rounding radius in meters. Default 5% of the object's smallest dimension. Reduced automatically if it does not fit. |
 | `within` | array or null |  | bevel: only edges inside this box, two opposite corners [[x, y, z], [x, y, z]] in the object's own space in meters (scaled), such as only a table top's upper edges; null for everywhere. |
@@ -781,6 +788,7 @@ Change settings of an existing modifier: any of its type's arguments, 'enabled' 
 | `thickness` | number |  | solidify: wall thickness in meters, growing inward from the surface. Default 2% of the object's largest dimension. |
 | `tile_size` | number (at least 0) |  | uv_project box and plane: repeat the image every this many meters. Default 0: stretched once over the object. |
 | `toward` | `x`, `y`, `z` |  | bend: the axis the shape curves toward (positive side for a positive angle). Default "x" ("z" when axis is x). |
+| `uv_set` | `1`, `2` |  | uv_project: which set of texture coordinates it makes, keeping the other: 1 (default) the one pictures use, 2 a second layout for maps that ask for it (a lightmap or occlusion map: set_material 'second_uv'), as Blender's second UV map. |
 | `voxel_size` | number |  | remesh: size of the cells the surface is rebuilt from, in meters; detail smaller than this is lost. Default 1% of the object's largest dimension. |
 | `width` | number |  | bevel: rounding radius in meters. Default 5% of the object's smallest dimension. Reduced automatically if it does not fit. |
 | `within` | array or null |  | bevel: only edges inside this box, two opposite corners [[x, y, z], [x, y, z]] in the object's own space in meters (scaled), such as only a table top's upper edges; null for everywhere. |

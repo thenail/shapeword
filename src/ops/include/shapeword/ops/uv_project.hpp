@@ -34,6 +34,9 @@ struct UnwrapOptions {
 // otherwise it is stretched once over the object. Smart packs all patches into one square at the same
 // scale everywhere, with a small margin between them; so does Unwrap, whose patches are flattened as
 // least squares conformal maps: every small piece keeps its shape, only its size changes a little.
-Mesh project_uvs(const Mesh& mesh, UvProjection projection, int axis = 2, float tile_size = 0.0f, const UnwrapOptions& unwrap = {});
+// `set` 1 writes the first set of texture coordinates (Mesh::uvs), 2 the second (Mesh::uvs2: a
+// lightmap or occlusion layout); the other set is kept.
+Mesh project_uvs(const Mesh& mesh, UvProjection projection, int axis = 2, float tile_size = 0.0f, const UnwrapOptions& unwrap = {},
+                 int set = 1);
 
 }  // namespace shapeword::ops

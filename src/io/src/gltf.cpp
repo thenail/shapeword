@@ -358,6 +358,7 @@ struct GeometryAccessors {
     int position;
     int normal;
     int texcoord;  // -1 when the geometry has no UVs
+    int texcoord2 = -1;  // the second set, or -1
     int indices;
     bool closed;
 };
@@ -458,7 +459,8 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
     int widest_sampler = 0;  // samplers 0 repeat, 1 clamp, 2 mirror: written up to the last one used
 
     const auto add_geometry = [&builder](const std::vector<glm::vec3>& positions, const std::vector<glm::vec3>& normals,
-                                         const std::vector<glm::vec2>* uvs, const std::vector<std::uint32_t>& indices) {
+                                         const std::vector<glm::vec2>* uvs, const std::vector<std::uint32_t>& indices,
+                                         const std::vector<glm::vec2>* uvs2 = nullptr) {
         Bounds bounds;
         for (const glm::vec3& p : positions) bounds.expand(p);
         GeometryAccessors a{};
@@ -482,6 +484,15 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                 {"bufferView", builder.add_buffer_view(uvs->data(), uvs->size() * sizeof(glm::vec2), kArrayBuffer)},
                 {"componentType", kFloat},
                 {"count", uvs->size()},
+                {"type", "VEC2"},
+            });
+        }
+        a.texcoord2 = -1;
+        if (uvs2 != nullptr) {
+            a.texcoord2 = builder.add_accessor({
+                {"bufferView", builder.add_buffer_view(uvs2->data(), uvs2->size() * sizeof(glm::vec2), kArrayBuffer)},
+                {"componentType", kFloat},
+                {"count", uvs2->size()},
                 {"type", "VEC2"},
             });
         }
@@ -748,7 +759,8 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                     a = add_geometry(mesh.positions, mesh.normals, nullptr, mesh.indices);
                     break;
                 case Surface::ImageUV:
-                    a = add_geometry(mesh.positions, mesh.normals, &mesh.uvs, mesh.indices);
+                    a = add_geometry(mesh.positions, mesh.normals, &mesh.uvs, mesh.indices,
+                                     mesh.uvs2.size() == mesh.positions.size() && !mesh.uvs2.empty() ? &mesh.uvs2 : nullptr);
                     break;
                 case Surface::Pattern:
                     textured = with_projected_uvs(mesh, scale, [&](const glm::vec3& p, const glm::vec3& n) {
@@ -781,6 +793,13 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         const int occlusion_texture = pictured && m.occlusion_map ? image_texture_for(m.occlusion_map, clamp) : -1;
         const int emissive_texture = pictured && m.emission_map && m.emits() ? image_texture_for(m.emission_map, clamp) : -1;
         const glm::vec3 tint = pictured && m.image ? m.image_tint : glm::vec3(1.0f);
+        // Maps laid out by the mesh's second set of uvs say so (texCoord 1).
+        const int second = surface == Surface::ImageUV && geo->second.texcoord2 >= 0 ? m.second_uv_maps : 0;
+        const auto reference = [&](int index, int bit) {
+            json r = {{"index", index}};
+            if ((second & bit) != 0) r["texCoord"] = 1;
+            return r;
+        };
         // glTF has no volumes: one shows as a see-through stand-in, as in the viewer, and its settings
         // go in the material's extras for Shapeword (and Blender's custom properties).
         float volume_alpha = 1.0f;
@@ -793,13 +812,13 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         char material_key[720];
         std::snprintf(material_key, sizeof material_key,
                       "%.9g %.9g %.9g %.9g %.9g %d %d %.9g %.9g %.9g %.9g %.9g %.9g %d %d %d %d %.9g %.9g %.9g %.9g %.9g %d %.9g %.9g "
-                      "%.9g %.9g %.9g %.9g %.9g",
+                      "%.9g %.9g %.9g %.9g %.9g %d",
                       m.base_color.r, m.base_color.g, m.base_color.b, m.roughness, m.metallic, geo->second.closed ? 0 : 1,
                       texture, m.emits() ? m.emission.r : 0.0f, m.emits() ? m.emission.g : 0.0f, m.emits() ? m.emission.b : 0.0f,
                       m.emits() ? m.emission_strength : 0.0f, m.transmission, m.ior, normal_texture, metal_rough_texture,
                       occlusion_texture, emissive_texture, m.normal_strength, m.occlusion_strength, tint.r, tint.g, tint.b,
                       static_cast<int>(m.alpha_mode), m.alpha_cutoff, m.alpha_mode == AlphaMode::Opaque ? 1.0f : m.opacity,
-                      m.volume_density, m.volume_anisotropy, m.volume_noise, m.volume_noise_size, volume_alpha);
+                      m.volume_density, m.volume_anisotropy, m.volume_noise, m.volume_noise_size, volume_alpha, second);
         auto mat = material_index.find(material_key);
         if (mat == material_index.end()) {
             const float opacity = m.volume_only() ? volume_alpha : m.alpha_mode == AlphaMode::Opaque ? 1.0f : std::clamp(m.opacity, 0.0f, 1.0f);
@@ -809,9 +828,9 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
             if (texture >= 0) {
                 // The colors are in the texture (a pattern's are baked into it); a picture keeps its tint.
                 pbr["baseColorFactor"] = json::array({tint.r, tint.g, tint.b, opacity});
-                pbr["baseColorTexture"] = {{"index", texture}};
+                pbr["baseColorTexture"] = reference(texture, Material::kImageMap);
             }
-            if (metal_rough_texture >= 0) pbr["metallicRoughnessTexture"] = {{"index", metal_rough_texture}};
+            if (metal_rough_texture >= 0) pbr["metallicRoughnessTexture"] = reference(metal_rough_texture, Material::kRoughnessMap | Material::kMetallicMap);
             json material = {
                 {"name", object->name},
                 {"pbrMetallicRoughness", pbr},
@@ -829,14 +848,14 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                                                              {"noise", m.volume_noise}, {"noise_size", m.volume_noise_size}}}};
             }
             if (normal_texture >= 0) {
-                material["normalTexture"] = {{"index", normal_texture}};
+                material["normalTexture"] = reference(normal_texture, pictured ? Material::kNormalMap : 0);
                 if (pictured && m.normal_map && m.normal_strength != 1.0f) material["normalTexture"]["scale"] = m.normal_strength;
             }
             if (occlusion_texture >= 0) {
-                material["occlusionTexture"] = {{"index", occlusion_texture}};
+                material["occlusionTexture"] = reference(occlusion_texture, Material::kOcclusionMap);
                 if (m.occlusion_strength != 1.0f) material["occlusionTexture"]["strength"] = m.occlusion_strength;
             }
-            if (emissive_texture >= 0) material["emissiveTexture"] = {{"index", emissive_texture}};
+            if (emissive_texture >= 0) material["emissiveTexture"] = reference(emissive_texture, Material::kEmissionMap);
             if (m.emits()) {
                 material["emissiveFactor"] = vec3(glm::clamp(m.emission, 0.0f, 1.0f));
                 if (m.emission_strength != 1.0f) {
@@ -861,6 +880,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
             const auto from = [&](std::size_t v) { return skin_source.empty() ? v : static_cast<std::size_t>(skin_source[v]); };
             json attributes = {{"POSITION", geo->second.position}, {"NORMAL", geo->second.normal}};
             if (geo->second.texcoord >= 0) attributes["TEXCOORD_0"] = geo->second.texcoord;
+            if (geo->second.texcoord2 >= 0) attributes["TEXCOORD_1"] = geo->second.texcoord2;
             if (skin != nullptr) {
                 std::vector<std::array<std::uint16_t, 4>> joints;
                 std::vector<glm::vec4> weights;
@@ -943,6 +963,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         if (mesh_it == mesh_index.end()) {
             json attributes = {{"POSITION", geo->second.position}, {"NORMAL", geo->second.normal}};
             if (geo->second.texcoord >= 0) attributes["TEXCOORD_0"] = geo->second.texcoord;
+            if (geo->second.texcoord2 >= 0) attributes["TEXCOORD_1"] = geo->second.texcoord2;
             meshes.push_back({
                 {"name", object->name},
                 {"primitives", json::array({{

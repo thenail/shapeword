@@ -239,12 +239,8 @@ void test_gltf_extensions() {
     const Object* gold = scene.find_by_name("Gold");
     CHECK(gold != nullptr && gold->material.metallic > 0.95f && std::abs(gold->material.roughness - 0.3f) < 1e-3f &&
           glm::length(gold->material.base_color - glm::vec3(1, 0.8f, 0.2f)) < 0.02f);
-    // A file that needs compression is refused with that reason; another unknown one without it.
+    // Draco is read since phase 57; an unknown required extension is refused, without blaming compression.
     json draco = gltf;
-    draco["extensionsRequired"] = {"KHR_draco_mesh_compression"};
-    write_file(folder() / "draco.gltf", draco.dump());
-    const CommandResult refused = p.execute("import_gltf", {{"path", (folder() / "draco.gltf").string()}});
-    CHECK(!refused.ok && refused.data.dump().find("compression") != std::string::npos);
     draco["extensionsRequired"] = {"EXT_something_new"};
     write_file(folder() / "new.gltf", draco.dump());
     const CommandResult unknown = p.execute("import_gltf", {{"path", (folder() / "new.gltf").string()}});
