@@ -8,7 +8,7 @@ Describe a scene to Claude, or any MCP client, and it builds it in Shapeword whi
 modeling, materials, lights, layout, animation and a path-traced final render.
 
 [![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
-[![version](https://img.shields.io/badge/version-1.31.0-blue)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-1.32.0-blue)](docs/ROADMAP.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -167,6 +167,9 @@ meshoptimizer, Draco and stb.
 
 ## Recent releases
 
+- **1.32**: PLY import (scans and point-cloud tools, with vertex colors); FBX lights, cameras and
+  animated shape keys; OBJ read as forgivingly as Blender, faces with holes; 140 of Blender's 166
+  importer test files right; imported characters that move as one
 - **1.31**: animations made for other skeletons (Mixamo, Unity, KayKit) retargeted onto a character;
   cloth and dropped objects pushed and carried by animated ones, so a cape rides on a walking
   character; Draco- and meshopt-compressed glTF; a second set of texture coordinates; subdivision on
@@ -178,9 +181,6 @@ meshoptimizer, Draco and stb.
 - **1.28**: FBX import (binary FBX from Blender, Maya, 3ds Max, Unity and Mixamo, with materials,
   pictures, rigs, shape keys and animations); UV unwrapping into a few large pieces with little
   stretch, with seams where you choose
-- **1.27**: grass, fur and hair (`grow_hair`); balls that truly roll and rolling resistance that
-  brings things to rest; booleans that give the same result every time (Manifold 3.5.5); faster
-  bevels, skinning and glTF export
 
 The [roadmap](docs/ROADMAP.md) lists every phase.
 
