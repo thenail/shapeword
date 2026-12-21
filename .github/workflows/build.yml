@@ -43,3 +43,74 @@ jobs:
           name: shapeword-windows-x64
           path: build/release/package/*.zip
           if-no-files-found: error
+
+  linux:
+    name: Linux (${{ matrix.preset }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [linux-release, linux-debug]
+    steps:
+      - uses: actions/checkout@v7
+
+      # Ninja, and the X11 and Wayland headers GLFW builds against (it loads OpenGL at run time).
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
+            libwayland-dev libxkbcommon-dev wayland-protocols libgl-dev
+
+      # The tests are headless (no window or OpenGL context), so no virtual display is needed.
+      - name: Build and test
+        run: |
+          cmake --preset ${{ matrix.preset }}
+          cmake --build --preset ${{ matrix.preset }}
+          ctest --preset ${{ matrix.preset }}
+
+      - name: Package
+        if: matrix.preset == 'linux-release'
+        run: cpack --config build/${{ matrix.preset }}/CPackConfig.cmake -B build/${{ matrix.preset }}/package
+
+      - name: Upload the package
+        if: matrix.preset == 'linux-release'
+        uses: actions/upload-artifact@v7
+        with:
+          name: shapeword-linux-x64
+          path: build/linux-release/package/*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    name: macOS (${{ matrix.preset }})
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [macos-release, macos-debug]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: brew install ninja || true
+
+      # The tests are headless (no window or OpenGL context).
+      - name: Build and test
+        run: |
+          cmake --preset ${{ matrix.preset }}
+          cmake --build --preset ${{ matrix.preset }}
+          ctest --preset ${{ matrix.preset }}
+
+      - name: Package
+        if: matrix.preset == 'macos-release'
+        run: cpack --config build/${{ matrix.preset }}/CPackConfig.cmake -B build/${{ matrix.preset }}/package
+
+      - name: Upload the package
+        if: matrix.preset == 'macos-release'
+        uses: actions/upload-artifact@v7
+        with:
+          name: shapeword-macos-arm64
+          path: build/macos-release/package/*.tar.gz
+          if-no-files-found: error

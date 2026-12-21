@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include <utility>
 
-#include <emmintrin.h>  // SSE2, part of every x64 processor
+#include "shapeword/core/sse.hpp"  // SSE2, part of every x64 processor (NEON on ARM)
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
 #include <glm/mat3x3.hpp>

@@ -6,7 +6,7 @@
 #include <cstring>
 #include <thread>
 
-#include <xmmintrin.h>
+#include "shapeword/core/sse.hpp"
 #include <unordered_map>
 
 #include <glm/geometric.hpp>

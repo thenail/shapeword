@@ -198,6 +198,10 @@ int VideoWriter::height() const { return state_->out_height; }
 int VideoWriter::frames() const { return state_->frames; }
 double VideoWriter::megabits_per_second() const { return state_->bitrate / 1e6; }
 
+bool video_supported() {
+    return true;
+}
+
 DecodedVideo read_video(const std::filesystem::path& path) {
     MediaSession session;
     ComPtr<IMFAttributes> attributes;
@@ -296,9 +300,13 @@ DecodedVideo read_video(const std::filesystem::path& path) {
 
 #else
 
+bool video_supported() {
+    return false;
+}
+
 struct VideoWriter::State {};
 VideoWriter::VideoWriter(const std::filesystem::path&, int, int, double) {
-    throw std::runtime_error("writing video needs Windows; GIF and PNG frames still work");
+    throw std::runtime_error("MP4 video is not supported on this platform yet; use PNG frames or a GIF (gif: true, or a .gif path)");
 }
 VideoWriter::~VideoWriter() = default;
 void VideoWriter::add_frame(const std::uint8_t*) {}
@@ -307,7 +315,9 @@ int VideoWriter::width() const { return 0; }
 int VideoWriter::height() const { return 0; }
 int VideoWriter::frames() const { return 0; }
 double VideoWriter::megabits_per_second() const { return 0.0; }
-DecodedVideo read_video(const std::filesystem::path&) { throw std::runtime_error("reading video needs Windows"); }
+DecodedVideo read_video(const std::filesystem::path&) {
+    throw std::runtime_error("MP4 video is not supported on this platform yet");
+}
 
 #endif
 

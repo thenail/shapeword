@@ -13,5 +13,5 @@ add_library(shapeword_core
 add_library(shapeword::core ALIAS shapeword_core)
 
 target_include_directories(shapeword_core PUBLIC include)
-target_link_libraries(shapeword_core PUBLIC glm::glm)
+target_link_libraries(shapeword_core PUBLIC glm::glm Threads::Threads)
 shapeword_configure_target(shapeword_core)
