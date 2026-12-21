@@ -23,7 +23,7 @@ jobs:
       matrix:
         preset: [release, debug]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # build.ps1 enters the Visual Studio developer shell (MSVC, Ninja, CMake), configures with the
       # preset, builds, and runs the tests with ctest.
@@ -38,7 +38,7 @@ jobs:
 
       - name: Upload the package
         if: matrix.preset == 'release'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: shapeword-windows-x64
           path: build/release/package/*.zip
