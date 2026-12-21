@@ -19,6 +19,9 @@ target_link_libraries(shapeword PRIVATE
     shapeword::io)
 if(WIN32)
     target_link_libraries(shapeword PRIVATE advapi32)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # As on Windows, the C++ runtime is linked in, so the binary runs on systems with an older GCC.
+    target_link_options(shapeword PRIVATE -static-libstdc++ -static-libgcc)
 endif()
 shapeword_configure_target(shapeword)
 
