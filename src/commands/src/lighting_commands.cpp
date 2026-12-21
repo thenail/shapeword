@@ -245,7 +245,14 @@ void register_lighting_commands(CommandProcessor& processor) {
             const bool first = scene.active_camera() == nullptr;
             const ObjectId id = scene.add(std::move(object));
             if (flag(args, "active", first)) scene.set_active_camera(id);
-            return CommandResult::success({{"created", describe(scene, *scene.find(id))}});
+            CommandResult result = CommandResult::success({{"created", describe(scene, *scene.find(id))}});
+            if (!args.contains("active") && !first) {
+                if (const Object* active = scene.active_camera()) {
+                    result.data["note"] = "'" + active->name + "' stays the active camera that render_image and capture_view use; " +
+                                          "give 'camera' there, or set_camera active: true, to look through this one";
+                }
+            }
+            return result;
         };
         processor.add(std::move(c));
     }

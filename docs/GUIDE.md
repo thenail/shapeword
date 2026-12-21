@@ -315,6 +315,13 @@ the file's animations becomes a [clip](#animation-clips) for the bones and any o
 sampled at the file's keys, at least 30 times a second and every 2 degrees of turning where it
 interpolates, then thinned where straight lines between keys give the same motion. The first one
 plays from time 0; `animation` picks another (a walk, a run), or `"none"`.
+The character moves as one: its skeleton rides on the mesh it bends, or, for a character made of
+parts (a body, arms, a helmet), on a group named after the file that holds the parts and the
+skeleton (`Knight.glb` makes `Knight`). So `set_transform`, `set_keyframe`, `follow_path` and
+`place_on` on the character take its bones, and with them its skin, along; the skin bends exactly
+as before. Where a skeleton sits elsewhere, moving the mesh warns and names what carries it. The
+result gives the import's `dimensions` and `bounds`, and warns when it reaches below the ground, as
+models made around their middle (most glTF samples) do.
 On the Khronos sample characters (Fox, CesiumMan, BrainStem, RiggedFigure) every posed vertex is
 within 0.01% of the model's size of where the glTF specification puts it (BrainStem, the fastest
 mover, 0.18 mm on a 2.4 m figure), at every time tried; Blender's import is within 0.03%.
@@ -329,7 +336,8 @@ the file's own rest pose and put onto the character's rest pose, as Blender play
 another armature with the same bones: a character that has been moved or turned plays them where it
 stands, and one with slightly longer or shorter bones keeps its own proportions. A file named with
 an `@` gives its one animation the name after it (`nurse@Hold_Clipboard.fbx` makes the clip
-`Hold_Clipboard`). The first one starts playing unless the character already plays a clip (then
+`Hold_Clipboard`), and so does a file whose one animation has only an exporter's name (Mixamo's
+`mixamo.com`, `Take 001`): `Walking.fbx` makes `Walking`. The first one starts playing unless the character already plays a clip (then
 `animation` chooses one to start, or `play_clip` plays them later). Over the KayKit characters, all
 538 loads of their animation packs (8 per rig, in FBX and glTF) match every bone, and a walk put
 on the nurse moves every bone to within 0.1 mm of where the pack's own mannequin puts it.
@@ -846,7 +854,10 @@ then replaces the mesh, smooth-shaded, with any modifiers applied.
   character, its top at the shoulders) with `pin: "top"` and `pin_to` the character, or a flag on a
   turning pole. Each pinned vertex keeps where it was beside the object's nearest triangle and moves
   and turns with that triangle, so nothing jumps when it starts. Without `pin`, the vertices
-  touching the object are the ones held.
+  touching the object are the ones held. The cloth starts where it is at `start`: parent the cape to
+  the character first (`set_parent`) and it starts on its back even when the character walks a path,
+  and is then taken off it, as its own motion carries it. A pinned side that starts more than half a
+  meter from the object gets a warning.
 - `friction` (0.5) and `thickness` (8 mm, the gap kept to what it lies on) are as in Blender's
   collision settings. `self_collision` (on by default) keeps folds from passing through each other.
 - `animate: true` records the motion from `start` as shape keys, `fps` (24) of them a second, each

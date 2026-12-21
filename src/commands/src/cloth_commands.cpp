@@ -105,6 +105,7 @@ struct Cloth {
     Mesh world;                          // refined, in world space
     std::vector<std::uint32_t> particle;  // each vertex's particle in the whole system
     glm::mat4 to_local{1.0f};
+    bool lifted = false;  // it hangs from something that moves: taken off it, its motion is in the cloth
 };
 
 }  // namespace
@@ -123,7 +124,8 @@ void register_cloth_commands(CommandProcessor& processor) {
         "Whatever moves in the scene from 'start' on (animated, on a path, playing clips, or bent by its "
         "bones: a walking character, a swinging door) moves through the cloth and drags it along. "
         "'pin_to' holds the pinned vertices on an object and carries them with it: a cape (a plane behind a "
-        "character, its top at the shoulders) with pin 'top' and pin_to the character follows the walk; "
+        "character, its top at the shoulders) with pin 'top' and pin_to the character follows the walk (parent the "
+        "cape to the character first, so it starts on its back wherever the walk has taken it at 'start'); "
         "without 'pin', the vertices touching the object are held. "
         "The objects end up draped (their modifiers applied); animate: true instead records the motion "
         "as shape keys from 'start' to play, render or export.";
@@ -175,6 +177,9 @@ void register_cloth_commands(CommandProcessor& processor) {
         std::vector<Cloth> cloths;
         std::unordered_set<ObjectId> cloth_ids;
         double area = 0.0;
+        // Everything as it is at 'start': a cloth hung on something that moves (a cape parented to
+        // a walking character) starts where that has taken it.
+        const Scene at_start = posed(scene, start);
         for (const ObjectId id : ids) {
             Object& o = *scene.find(id);
             if (o.type != ObjectType::Mesh || !o.unskinned_mesh() || o.unskinned_mesh()->indices.empty()) {
@@ -188,7 +193,10 @@ void register_cloth_commands(CommandProcessor& processor) {
             }
             Cloth cloth;
             cloth.object = &o;
-            const glm::mat4 world = scene.world_matrix(o);
+            const glm::mat4 world = at_start.world_matrix(*at_start.find(o.id));
+            for (const Object* up = scene.find(o.parent); up != nullptr && !cloth.lifted; up = scene.find(up->parent)) {
+                cloth.lifted = !up->animation.empty();
+            }
             if (std::abs(glm::determinant(glm::mat3(world))) < 1e-12f) throw std::invalid_argument("'" + o.name + "' is scaled to nothing");
             cloth.to_local = glm::inverse(world);
             cloth.world = *o.unskinned_mesh();
@@ -248,7 +256,6 @@ void register_cloth_commands(CommandProcessor& processor) {
 
         // What moves while it falls: objects whose triangles are not where they were at 'start' at
         // one of nine moments over the time simulated.
-        const Scene at_start = posed(scene, start);
         const auto not_cloth = [&](const Object& o) { return cloth_ids.count(o.id) == 0; };
         const std::vector<ObjectId> moving_list = ops::moving_objects(scene, start, settings.max_time, not_cloth);
         const std::set<ObjectId> moving_ids(moving_list.begin(), moving_list.end());
@@ -278,6 +285,7 @@ void register_cloth_commands(CommandProcessor& processor) {
                 }
             }
             const float reach = spacing + settings.thickness;
+            float closest = std::numeric_limits<float>::max();  // of the held vertices to it
             for (std::uint32_t i = 0; i < particles.size(); ++i) {
                 float best = std::numeric_limits<float>::max(), bu = 0.0f, bv = 0.0f;
                 glm::vec3 offset(0.0f);
@@ -305,6 +313,7 @@ void register_cloth_commands(CommandProcessor& processor) {
                     }
                 }
                 if (!pin && best > reach) continue;
+                closest = std::min(closest, best);
                 if (!pinned[i]) {
                     pinned[i] = true;
                     ++pinned_count;
@@ -317,6 +326,10 @@ void register_cloth_commands(CommandProcessor& processor) {
             if (pinned_count == 0) {
                 throw std::invalid_argument("no cloth vertex is within " + json(rounded(reach)).dump() + " m of '" + *pin_to +
                                             "': place the cloth touching it, or give 'pin' to pick a side");
+            }
+            if (pin && closest > 0.5f && closest != std::numeric_limits<float>::max()) {
+                warnings.push_back("the pinned side is " + json(rounded(closest)).dump() + " m from '" + *pin_to +
+                                   "' and is carried that far from it: move the cloth beside it first, to where it is at 'start'");
             }
         }
 
@@ -357,6 +370,13 @@ void register_cloth_commands(CommandProcessor& processor) {
                 if (m.normals.size() != m.positions.size()) m.normals.resize(m.positions.size(), glm::vec3(0, 0, 1));
                 return m;
             };
+            if (cloth.lifted) {
+                const Object* holder = scene.find(o.parent);
+                warnings.push_back("'" + o.name + "' was taken off '" + (holder ? holder->name : std::string("its parent")) +
+                                   "', which moves: the cloth's own motion carries it along now");
+                o.parent = 0;
+                o.transform = transform_from_matrix(glm::inverse(cloth.to_local));
+            }
             if (!o.modifiers.empty()) {
                 warnings.push_back("'" + o.name + "' had modifiers; they were applied to make the cloth");
                 o.modifiers.clear();

@@ -82,6 +82,10 @@ extern const char* const kTargetProperties;  // schema of 'names' and 'collectio
 // Finds an object by name, or throws listing the names that do exist.
 Object& require_object(Scene& scene, const std::string& name);
 
+// For a mesh bent by bones it does not carry (a skeleton that is not under it), moving it moves
+// nothing that shows: the warning names what to move instead. Empty otherwise.
+std::string skeleton_elsewhere(const Scene& scene, const Object& object);
+
 // Reads a panorama (.hdr, PNG or JPEG) for the environment; relative paths are in the file directory.
 std::shared_ptr<const SkyImage> load_sky_image(const std::string& path);
 

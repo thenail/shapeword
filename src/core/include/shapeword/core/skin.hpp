@@ -37,7 +37,8 @@ struct SkinWeights {
 // and Blender's armature modifier do, or with `preserve_volume` dual quaternion skinning, Blender's
 // "Preserve Volume", which keeps a twisted or sharply bent joint from collapsing). Everything is remembered as it was when it was bound, so the
 // bones' poses since then decide the shape. The skin follows the bones alone: to move a skinned
-// character, move its root bone.
+// character, move its root bone or what carries it (an imported character's mesh carries its
+// skeleton).
 struct Skin {
     std::vector<ObjectId> bones;
     std::vector<glm::mat4> bind_bones;  // each bone's world matrix when bound

@@ -1193,6 +1193,21 @@ json object_to_json(const Object& object, const Scene& scene_of_object, const Sc
     return result;
 }
 
+std::string skeleton_elsewhere(const Scene& scene, const Object& object) {
+    if (object.skin.bones.empty()) return {};
+    const Object* top = scene.find(object.skin.bones.front());
+    if (top == nullptr) return {};
+    while (top->parent != 0) {
+        if (top->parent == object.id) return {};  // it carries its skeleton
+        const Object* up = scene.find(top->parent);
+        if (up == nullptr) break;
+        top = up;
+    }
+    if (top->id == object.id) return {};
+    return "'" + object.name + "' is bent by its bones, which it does not carry, so this moves nothing you can see: move '" +
+           top->name + "' (which carries its skeleton) instead";
+}
+
 Object& require_object(Scene& scene, const std::string& name) {
     if (Object* object = scene.find_by_name(name)) {
         return *object;

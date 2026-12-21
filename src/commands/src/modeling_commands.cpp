@@ -205,6 +205,24 @@ std::filesystem::path export_path(const std::filesystem::path& directory, const 
 
 // import_gltf with 'rig': the file's animations as clips for the skeleton that `rig_name` (a bone or a
 // skinned mesh) belongs to.
+
+// What to call an animation from `path`. A file named character@Walk.fbx (Unity's and Mixamo's
+// habit) names its one animation, and so does a file whose one animation has only an exporter's
+// name (Mixamo's "mixamo.com", "Take 001"): Walking.fbx gives "Walking".
+std::string clip_name(const std::filesystem::path& path, const std::string& name, std::size_t count) {
+    if (count != 1) return name;
+    const std::u8string stem8 = path.stem().u8string();
+    const std::string stem(stem8.begin(), stem8.end());
+    const std::size_t at = stem.find('@');
+    if (at != std::string::npos && at + 1 < stem.size()) return stem.substr(at + 1);
+    std::string lower;
+    for (const char ch : name) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    std::string last = lower.substr(lower.find_last_of('|') == std::string::npos ? 0 : lower.find_last_of('|') + 1);
+    const bool take = last.rfind("take", 0) == 0 && last.find_first_not_of("0123456789 _", 4) == std::string::npos;
+    const bool generic = lower.empty() || lower.find("mixamo.com") != std::string::npos || take || last == "default take";
+    return generic && !stem.empty() ? stem : name;
+}
+
 CommandResult load_rig_animations(Scene& scene, const std::string& rig_name, const std::filesystem::path& path, const std::string& extension,
                                   const io::BufferLoader& loader, const std::string& animation, bool animation_given, io::RigOptions options) {
     const Object* named = scene.find_by_name(rig_name);
@@ -263,10 +281,6 @@ CommandResult load_rig_animations(Scene& scene, const std::string& rig_name, con
                                                            : io::import_gltf(read_file(path), loader, 4'000'000, animation, &rig, &options);
     bool playing = false;
     for (const ObjectId id : order) playing = playing || !scene.find(id)->animation.plays.empty();
-    // A file named character@Walk.fbx (Unity's and Mixamo's habit) names its one animation.
-    const std::u8string stem = path.stem().u8string();
-    const std::size_t at = stem.find(u8'@');
-    const std::string after_at = at == std::u8string::npos ? std::string() : std::string(stem.begin() + static_cast<std::ptrdiff_t>(at) + 1, stem.end());
     std::set<std::size_t> matched;
     for (const io::ImportedObject& o : imported.objects) {
         if (o.rig_bone != SIZE_MAX) matched.insert(o.rig_bone);
@@ -276,7 +290,7 @@ CommandResult load_rig_animations(Scene& scene, const std::string& rig_name, con
     for (std::size_t c = 0; c < imported.clips.size(); ++c) {
         const io::ImportedClip& source = imported.clips[c];
         Clip clip;
-        clip.name = imported.clips.size() == 1 && !after_at.empty() ? after_at : source.name;
+        clip.name = clip_name(path, source.name, imported.clips.size());
         clip.length = source.length;
         for (const auto& [object, track] : source.tracks) {
             const std::size_t bone = imported.objects[object].rig_bone;
@@ -732,11 +746,12 @@ void register_modeling_commands(CommandProcessor& processor) {
             "from the file (wheels hang from a car's body; a node that only holds parts together becomes a group). "
             "Point and spot lights and perspective cameras come too, and a directional light becomes the sun. Rigged characters come with their skeleton: each joint becomes a bone "
             "(parented as in the file, with no rotation of its own at rest, so pose_bones angles are from the file's "
-            "rest pose) and skinned meshes bend with them using the file's own weights. Each of the file's animations "
-            "(a walk, a run, an idle) becomes a clip in the scene's clip library, and the first (or the one named by "
+            "rest pose) and skinned meshes bend with them using the file's own weights; the skeleton rides on the mesh it bends, so moving, keying or "
+            "sending the character along a path takes its bones along. Each of the file's animations "
+            "(a walk, a run, an idle) becomes a clip in the scene's clip library (one with only an exporter's name, as Mixamo's \"mixamo.com\", is named after the file), and the first (or the one named by "
             "'animation'; \"none\" for none) is played from time 0: loop, sequence and blend them with play_clip. A relative path is read from Shapeword's working directory. Use "
-            "'scale' for glTF files made in other units (0.01 for centimeters); FBX files carry their unit. Returns the created objects; check their "
-            "dimensions with get_scene.";
+            "'scale' for glTF files made in other units (0.01 for centimeters); FBX files carry their unit. Returns the created objects with their dimensions and bounds, and warns when "
+            "the model reaches below the ground, as models made around their middle do.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
@@ -805,6 +820,10 @@ void register_modeling_commands(CommandProcessor& processor) {
             for (const io::ImportedObject& source : imported.objects) {
                 Object object;
                 object.name = source.name;
+                if (source.character) {  // the parts of a character and its skeleton, named after the file
+                    const std::u8string stem = path.stem().u8string();
+                    if (!stem.empty()) object.name = std::string(stem.begin(), stem.end());
+                }
                 object.type = source.type;
                 object.kind = source.type == ObjectType::Bone     ? "bone"
                               : source.type == ObjectType::Camera ? "camera"
@@ -849,7 +868,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             for (std::size_t c = 0; c < imported.clips.size(); ++c) {
                 const io::ImportedClip& source = imported.clips[c];
                 Clip clip;
-                clip.name = source.name;
+                clip.name = clip_name(path, source.name, imported.clips.size());
                 clip.length = source.length;
                 for (const auto& [index, track] : source.tracks) {
                     auto copy = std::make_shared<ClipTrack>(track);
@@ -892,7 +911,40 @@ void register_modeling_commands(CommandProcessor& processor) {
                 if (!played.empty()) result["playing"] = played;
                 result["animation_end"] = scene.animation_end();
             }
-            if (!imported.warnings.empty()) result["warnings"] = imported.warnings;
+            // Its size and where it is, so it can be placed without a look; many models are centred
+            // on their origin and so reach below the ground.
+            json warnings = imported.warnings;
+            Bounds bounds;
+            std::vector<std::string> tops;
+            for (std::size_t i = 0; i < ids.size(); ++i) {
+                const Object& o = *scene.find(ids[i]);
+                if (o.type == ObjectType::Mesh) bounds.expand(scene.world_bounds(o));
+                if (imported.objects[i].parent == SIZE_MAX && o.type != ObjectType::Bone && o.type != ObjectType::Light &&
+                    o.type != ObjectType::Camera) {
+                    tops.push_back(o.name);
+                }
+            }
+            if (!bounds.empty) {
+                const auto round3 = [](const glm::vec3& v) {
+                    return json::array({std::round(v.x * 1000.0f) / 1000.0f, std::round(v.y * 1000.0f) / 1000.0f, std::round(v.z * 1000.0f) / 1000.0f});
+                };
+                result["dimensions"] = round3(bounds.size());
+                result["bounds"] = {{"min", round3(bounds.min)}, {"max", round3(bounds.max)}};
+                if (bounds.min.z < -0.01f && !args.contains("location")) {
+                    char depth[32];
+                    std::snprintf(depth, sizeof depth, "%.2f", -bounds.min.z);
+                    const std::string what = tops.size() == 1 ? "'" + tops.front() + "'" : "the model";
+                    warnings.push_back(what + " reaches " + depth + " m below the ground (z = 0), as models made around their middle do: "
+                                       "stand it on the floor or a table with place_on" +
+                                       (tops.size() == 1 ? std::string() : std::string(" (its top objects: ") + [&] {
+                                           std::string list;
+                                           for (std::size_t i = 0; i < tops.size() && i < 5; ++i) list += (i ? ", '" : "'") + tops[i] + "'";
+                                           return list + (tops.size() > 5 ? ", ..." : "");
+                                       }() + ")") +
+                                       ", or import it with 'location'");
+                }
+            }
+            if (!warnings.empty()) result["warnings"] = warnings;
             return CommandResult::success(result);
         };
         processor.add(std::move(c));

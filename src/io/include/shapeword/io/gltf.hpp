@@ -38,7 +38,8 @@ struct ImportedObject {
     Light light;
     Camera camera;
     Transform transform;          // relative to the parent, or to the world when there is none
-    std::size_t parent = SIZE_MAX;  // index into ImportResult::objects (always an earlier one), or none
+    std::size_t parent = SIZE_MAX;  // index into ImportResult::objects, or none
+    bool character = false;         // a group made to hold a character's parts and skeleton: named after the file
     Material material;
     ImportedSkin skin;
     std::shared_ptr<const ShapeKeys> shapes;  // the morph targets, if it has any

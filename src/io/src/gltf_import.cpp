@@ -287,6 +287,7 @@ public:
         make_bones();
         bind_skins();
         read_animations();
+        carry_skeletons();
         return std::move(result_);
     }
 
@@ -2395,6 +2396,111 @@ private:
         std::map<std::size_t, glm::vec3> centers;
         for (const auto& [joint, s] : sums) centers[joint] = glm::vec3(s.first / static_cast<double>(s.second));
         return centers;
+    }
+
+    // A character moves as one. Its skeleton's root bone goes under the mesh it bends (or under the
+    // group that holds all the meshes it bends), so moving, keying or sending along a path what the
+    // file calls the character takes its bones, and so its skin, along. Only where nothing moves by
+    // it: the holder sits unturned and unscaled at the origin, as characters are exported.
+    void carry_skeletons() {
+        auto& objects = result_.objects;
+        const auto world = [&](std::size_t i) {
+            glm::mat4 m(1.0f);
+            for (; i != SIZE_MAX; i = objects[i].parent) m = objects[i].transform.matrix() * m;
+            return m;
+        };
+        std::map<std::size_t, std::vector<std::size_t>> users;  // root bone -> the meshes it bends
+        for (std::size_t i = 0; i < objects.size(); ++i) {
+            std::set<std::size_t> roots;
+            for (std::size_t b : objects[i].skin.bones) {
+                while (objects[b].parent != SIZE_MAX && objects[objects[b].parent].type == ObjectType::Bone) b = objects[b].parent;
+                if (objects[b].parent == SIZE_MAX) roots.insert(b);
+            }
+            for (const std::size_t r : roots) users[r].push_back(i);
+        }
+        for (const auto& [root, meshes] : users) {
+            // The nearest object holding every mesh (itself, when there is one).
+            std::size_t holder = meshes.front();
+            const auto holds = [&](std::size_t h, std::size_t i) {
+                for (; i != SIZE_MAX; i = objects[i].parent) {
+                    if (i == h) return true;
+                }
+                return false;
+            };
+            while (holder != SIZE_MAX && !std::all_of(meshes.begin(), meshes.end(), [&](std::size_t m) { return holds(holder, m); })) {
+                holder = objects[holder].parent;
+            }
+            if (holder == SIZE_MAX) {
+                // A character in parts (body, arms, helmet...) side by side at the top: a group at the
+                // origin holds them and the skeleton, named after the file.
+                if (meshes.size() < 2 || std::any_of(meshes.begin(), meshes.end(), [&](std::size_t m) { return objects[m].parent != SIZE_MAX; })) {
+                    continue;
+                }
+                ImportedObject group;
+                group.name = "Character";
+                group.group = true;
+                group.character = true;
+                const std::size_t index = objects.size();
+                objects.push_back(std::move(group));
+                for (const std::size_t m : meshes) objects[m].parent = index;
+                objects[root].parent = index;
+                continue;
+            }
+            if (objects[holder].type == ObjectType::Bone) continue;
+            const glm::mat4 m = world(holder);
+            float off = 0.0f;
+            for (int c = 0; c < 4; ++c) {
+                for (int r = 0; r < 4; ++r) off = std::max(off, std::abs(m[c][r] - (c == r ? 1.0f : 0.0f)));
+            }
+            if (off > 1e-5f && !settle_skinned(holder)) continue;
+            objects[root].parent = holder;
+        }
+    }
+
+    // A skinned mesh at the top whose node is turned (glTF's Y-up), moved or evenly scaled: its
+    // placement does nothing to the skin, which follows the bones alone, so it goes into the
+    // vertices and the object is left at the origin, unturned. The skin comes out the same:
+    // bones * inverse(bind) * placement * vertex either way.
+    bool settle_skinned(std::size_t index) {
+        ImportedObject& o = result_.objects[index];
+        if (o.parent != SIZE_MAX || !o.mesh || !o.skin.weights || o.skin.weights->base != o.mesh) return false;
+        for (std::size_t i = 0; i < result_.objects.size(); ++i) {
+            if (i != index && result_.objects[i].mesh == o.mesh) return false;  // shared with another object
+        }
+        for (const ImportedClip& clip : result_.clips) {
+            for (const auto& [object, track] : clip.tracks) {
+                if (object == index) return false;  // the file moves it
+            }
+        }
+        const glm::mat4 m = o.transform.matrix();
+        const glm::mat3 linear(m);
+        if (glm::determinant(linear) <= 0.0f) return false;  // a mirror would turn the triangles inside out
+        const float scale = glm::length(linear[0]);
+        const glm::mat3 turn = linear / scale;
+        const glm::mat3 check = glm::transpose(turn) * turn;
+        for (int c = 0; c < 3; ++c) {
+            for (int r = 0; r < 3; ++r) {
+                if (std::abs(check[c][r] - (c == r ? 1.0f : 0.0f)) > 1e-4f) return false;  // sheared or unevenly scaled
+            }
+        }
+        auto mesh = std::make_shared<Mesh>(*o.mesh);
+        for (glm::vec3& p : mesh->positions) p = glm::vec3(m * glm::vec4(p, 1.0f));
+        for (glm::vec3& n : mesh->normals) n = turn * n;
+        if (o.shapes) {
+            auto shapes = std::make_shared<ShapeKeys>(*o.shapes);
+            for (ShapeKey& key : shapes->keys) {
+                for (glm::vec3& d : key.offsets) d = linear * d;
+                for (glm::vec3& d : key.normal_offsets) d = turn * d;
+            }
+            o.shapes = std::move(shapes);
+        }
+        auto weights = std::make_shared<SkinWeights>(*o.skin.weights);
+        weights->base = mesh;
+        o.skin.weights = std::move(weights);
+        o.mesh = std::move(mesh);
+        o.skin.bind_mesh = glm::mat4(1.0f);
+        o.transform = Transform{};
+        return true;
     }
 
     void bind_skins() {

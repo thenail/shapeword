@@ -320,6 +320,7 @@ void register_scene_commands(CommandProcessor& processor) {
             }
             CommandResult result = CommandResult::success({{"updated", describe(scene, object)}});
             json warnings = json::array();
+            if (const std::string advice = skeleton_elsewhere(scene, object); !advice.empty()) warnings.push_back(advice);
             for (auto [name, keys] : {std::pair{"location", &object.animation.location},
                                       std::pair{"rotation", &object.animation.rotation},
                                       std::pair{"scale", &object.animation.scale}}) {

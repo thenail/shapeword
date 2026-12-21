@@ -149,6 +149,7 @@ void register_animation_commands(CommandProcessor& processor) {
             }
             json result = {{"keyed", keyed}, {"time", time}, {"animation", animation_summary(target)},
                            {"animation_end", scene.animation_end()}};
+            if (const std::string advice = skeleton_elsewhere(scene, target); !advice.empty()) result["warnings"] = json::array({advice});
             return CommandResult::success(result);
         };
         processor.add(std::move(c));
@@ -278,6 +279,7 @@ void register_animation_commands(CommandProcessor& processor) {
                 notes.push_back("its rotation keys are ignored while it faces along the path (orient: false keeps them)");
             }
             if (animation.track != 0) notes.push_back("it tracks an object, so it faces that object rather than along the path");
+            if (const std::string advice = skeleton_elsewhere(scene, object); !advice.empty()) result["warnings"] = json::array({advice});
             if (!notes.empty()) result["notes"] = notes;
             return CommandResult::success(result);
         };
