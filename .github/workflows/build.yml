@@ -67,7 +67,7 @@ jobs:
       - name: Build and test
         run: |
           cmake --preset ${{ matrix.preset }}
-          cmake --build --preset ${{ matrix.preset }}
+          cmake --build --preset ${{ matrix.preset }} -- -k 0
           ctest --preset ${{ matrix.preset }}
 
       - name: Package
@@ -100,7 +100,7 @@ jobs:
       - name: Build and test
         run: |
           cmake --preset ${{ matrix.preset }}
-          cmake --build --preset ${{ matrix.preset }}
+          cmake --build --preset ${{ matrix.preset }} -- -k 0
           ctest --preset ${{ matrix.preset }}
 
       - name: Package

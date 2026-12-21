@@ -114,6 +114,7 @@ void test_bevelled_text() {
     if (!r.ok) return;
     const Mesh& mesh = *p.scene().find_by_name("Sign")->mesh;
     CHECK(closed(mesh));
+    std::printf("  %s: bevel %.4f\n", r.data.value("font", std::string("?")).c_str(), r.data["bevel"].get<float>());
     CHECK(std::abs(r.data["bevel"].get<float>() - 0.02f) < 1e-6f);  // regular strokes take it whole
     const CommandResult flat = run(p, "create_text", {{"text", "Bevel 80%"}, {"size", 1}, {"depth", 0.2}, {"name", "Flat"}});
     const double v_bevel = volume_of(mesh), v_flat = volume_of(*p.scene().find_by_name("Flat")->mesh);

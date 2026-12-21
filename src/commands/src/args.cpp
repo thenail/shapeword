@@ -234,10 +234,10 @@ std::shared_ptr<const Image> load_image(const std::string& text) {
     const std::uintmax_t size = std::filesystem::file_size(path, error);
     if (error) fail("cannot read image '" + text + "': " + error.message());
     if (size > io::kMaxImageFileBytes) fail("image '" + text + "' is larger than 64 MB");
-    const auto stamp = std::filesystem::last_write_time(path, error);
+    const auto stamp = std::filesystem::last_write_time(path, error);  // ticks: __int128 in libc++
     const std::u8string key8 = path.u8string() + u8"|" +
                                std::u8string(reinterpret_cast<const char8_t*>(std::to_string(size).c_str())) + u8"|" +
-                               std::u8string(reinterpret_cast<const char8_t*>(std::to_string(stamp.time_since_epoch().count()).c_str()));
+                               std::u8string(reinterpret_cast<const char8_t*>(std::to_string(static_cast<long long>(stamp.time_since_epoch().count())).c_str()));
     const std::string key(key8.begin(), key8.end());
     static std::map<std::string, std::weak_ptr<const Image>> cache;
     if (auto it = cache.find(key); it != cache.end()) {
