@@ -168,7 +168,7 @@ meshoptimizer, Draco and stb.
 ## Recent releases
 
 - **1.32**: PLY import (scans and point-cloud tools, with vertex colors); FBX lights, cameras and
-  animated shape keys; OBJ read as forgivingly as Blender, faces with holes; 140 of Blender's 166
+  animated shape keys; OBJ read as forgivingly as Blender, faces with holes; 140 of Blender's 164
   importer test files right; imported characters that move as one
 - **1.31**: animations made for other skeletons (Mixamo, Unity, KayKit) retargeted onto a character;
   cloth and dropped objects pushed and carried by animated ones, so a cape rides on a walking

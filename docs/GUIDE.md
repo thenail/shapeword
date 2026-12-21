@@ -1038,7 +1038,7 @@ Blender, Maya, 3ds Max, MotionBuilder, Unity and ZBrush, many with known problem
 `bench/blender_io.py` imports each in Blender 5.2 and in Shapeword and compares the world-space
 triangles, bounds, surface area and animation length; where they differ on an FBX file,
 `bench/fbx_spec.py` places the meshes by the FBX format's own rules (checked against ufbx's expected
-results) as a third opinion. Of the 166 files, 130 come in as in Blender and 10 more
+results) as a third opinion. Of the 164 files, 130 come in as in Blender and 10 more
 as the format says where Blender does not (geometric offsets on meshes shared by several models, a
 mesh moved after it was bound to its skin, a degenerate triangle Blender drops). Left over: one
 MotionBuilder file using InheritType 0 (reported), material animation (not read), an OBJ face that
