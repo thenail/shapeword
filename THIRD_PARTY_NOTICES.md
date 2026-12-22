@@ -440,3 +440,9 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ```
+
+## In the WebAssembly demo page only
+
+- three.js 0.188.0, https://threejs.org, under the MIT License: its text is in the page's `three/LICENSE`.
+- DejaVu Sans 2.37, https://dejavu-fonts.github.io, under the Bitstream Vera and Arev font licenses: their
+  text is in the page's `fonts/LICENSE`.

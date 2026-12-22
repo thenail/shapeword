@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shapeword in the browser</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="demo.css">
+<script type="importmap">{ "imports": { "three": "./three/three.module.js", "three/addons/": "./three/addons/" } }</script>
+<script type="module" src="demo.js"></script>
+</head>
+<body>
+<header>
+  <h1>Shapeword</h1>
+  <form id="example-form">
+    <label for="example">Example</label>
+    <select id="example"></select>
+    <button class="primary">Build it</button>
+  </form>
+  <div class="group">
+    <button id="undo" type="button">Undo</button>
+    <button id="redo" type="button">Redo</button>
+    <button id="clear" type="button">Clear</button>
+  </div>
+  <div class="group">
+    <button id="open" type="button">Open file…</button>
+    <button id="save-scene" type="button">Save scene</button>
+    <button id="save-glb" type="button">Save GLB</button>
+    <input id="file" type="file" hidden accept=".shapeword,.glb,.gltf,.fbx,.obj,.stl,.ply">
+  </div>
+</header>
+
+<main>
+  <section id="stage" aria-label="Scene">
+    <canvas id="view"></canvas>
+    <p id="status" role="status">Loading Shapeword…</p>
+    <button id="frame" type="button">Frame all</button>
+    <figure id="picture" hidden>
+      <img id="picture-image" alt="The rendered picture">
+      <figcaption>
+        <span id="picture-text"></span>
+        <a id="picture-save" download="shapeword.png">Save PNG</a>
+        <button id="picture-close" type="button">Back to the scene</button>
+      </figcaption>
+    </figure>
+  </section>
+
+  <aside>
+    <section>
+      <h2>Render</h2>
+      <form id="render-form">
+        <label>Through <select id="render-camera"></select></label>
+        <label>Width <select id="render-width"><option>320<option selected>640<option>960</select></label>
+        <label>Samples <select id="render-samples"><option>16<option selected>32<option>64<option>128</select></label>
+        <button class="primary">Render</button>
+      </form>
+      <p class="note">Path traced on one processor core, for at most a minute. The scene view uses its own simple lighting; the render uses the scene's.</p>
+    </section>
+
+    <section>
+      <h2>Run a command</h2>
+      <form id="command-form">
+        <label for="command">Command</label>
+        <select id="command"></select>
+        <p id="command-text" class="note"></p>
+        <label for="arguments">Arguments (JSON)</label>
+        <textarea id="arguments" rows="7" spellcheck="false"></textarea>
+        <button class="primary">Run</button>
+        <details><summary>All arguments</summary><dl id="command-arguments"></dl></details>
+      </form>
+    </section>
+
+    <section>
+      <h2>Log</h2>
+      <ol id="log"></ol>
+    </section>
+
+    <section>
+      <h2>AI agents</h2>
+      <p id="agents" class="note"></p>
+    </section>
+  </aside>
+</main>
+</body>
+</html>

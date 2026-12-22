@@ -6,7 +6,7 @@ target_link_libraries(shapeword_wasm PRIVATE shapeword::commands shapeword::io)
 shapeword_configure_target(shapeword_wasm)
 set_target_properties(shapeword_wasm PROPERTIES
     OUTPUT_NAME shapeword-core
-    SUFFIX .mjs
+    SUFFIX .js
     RUNTIME_OUTPUT_DIRECTORY "${_dist}")
 target_link_options(shapeword_wasm PRIVATE
     -lembind
@@ -23,6 +23,40 @@ add_custom_target(shapeword_wasm_js ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/shapeword.js" "${CMAKE_CURRENT_SOURCE_DIR}/shapeword-worker.js" "${_dist}"
     DEPENDS shapeword_wasm)
+
+option(SHAPEWORD_BUILD_DEMO "Put together the demo page in build/wasm/demo" ON)
+if(SHAPEWORD_BUILD_DEMO)
+    # Everything the page needs is copied next to it, so it runs from any static host. three.js (MIT)
+    # draws the scene; DejaVu Sans is the font create_text starts with.
+    FetchContent_Declare(three
+        URL https://registry.npmjs.org/three/-/three-0.188.0.tgz
+        URL_HASH SHA512=19a8af9aa8006a772177925cc37a95d8163a1f05a3909b180c8b86ecc1c534089516aac9263814b5947ec1f08d3487e859bee9146708e67cb0cdf7b2bc26a662)
+    FetchContent_Declare(dejavu
+        URL https://registry.npmjs.org/dejavu-fonts-ttf/-/dejavu-fonts-ttf-2.37.3.tgz
+        URL_HASH SHA512=7f585dee325b7906b5556730f8ad8aad35d2e74cd331a1e9542e1720a26935c0de611e5a8ccb63fe22e540360dbcb38a6a6501dc04555427fbf65370355ced49)
+    FetchContent_MakeAvailable(three dejavu)
+    set(_demo "${CMAKE_BINARY_DIR}/demo")
+    set(_page "${CMAKE_CURRENT_SOURCE_DIR}/demo")
+    set(_addons "${three_SOURCE_DIR}/examples/jsm")
+    add_custom_target(shapeword_wasm_demo ALL
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_demo}/three/addons/controls" "${_demo}/three/addons/environments"
+            "${_demo}/three/addons/loaders" "${_demo}/three/addons/utils" "${_demo}/fonts"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_page}/index.html" "${_page}/demo.css" "${_page}/demo.js"
+            "${_page}/view.js" "${_page}/webmcp.js" "${_demo}"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_dist}" "${_demo}/shapeword"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${PROJECT_SOURCE_DIR}/examples" "${_demo}/examples"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${three_SOURCE_DIR}/build/three.module.js"
+            "${three_SOURCE_DIR}/build/three.core.js" "${three_SOURCE_DIR}/LICENSE" "${_demo}/three"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_addons}/controls/OrbitControls.js" "${_demo}/three/addons/controls"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_addons}/environments/RoomEnvironment.js" "${_demo}/three/addons/environments"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_addons}/loaders/GLTFLoader.js" "${_demo}/three/addons/loaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_addons}/utils/BufferGeometryUtils.js" "${_addons}/utils/SkeletonUtils.js"
+            "${_demo}/three/addons/utils"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dejavu_SOURCE_DIR}/ttf/DejaVuSans.ttf" "${dejavu_SOURCE_DIR}/LICENSE" "${_demo}/fonts"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "${_demo}"
+        VERBATIM)
+    add_dependencies(shapeword_wasm_demo shapeword_wasm_js)
+endif()
 
 if(SHAPEWORD_BUILD_TESTS)
     add_test(NAME shapeword_wasm_module

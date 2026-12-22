@@ -16,7 +16,7 @@ const FONTS = "/usr/share/fonts";
 // Runs in the calling thread, so long commands block it: for Node and for use inside a worker.
 // `moduleOptions` goes to Emscripten, e.g. { locateFile } when the .wasm file is served elsewhere.
 export async function createShapeword(moduleOptions = {}) {
-    const { default: createCore } = await import("./shapeword-core.mjs");
+    const { default: createCore } = await import("./shapeword-core.js");
     const core = await createCore(moduleOptions);
     core.FS.mkdirTree(FOLDER);
     core.FS.mkdirTree(FONTS);

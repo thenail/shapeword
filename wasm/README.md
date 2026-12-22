@@ -40,6 +40,23 @@ ctest --preset wasm
 Serve the four files in `build/wasm/dist` from one folder, the .wasm file as `application/wasm`. No
 special headers are needed.
 
+## Demo page
+
+The build also puts a page in `build/wasm/demo`, with everything it needs, for any static host. To try it:
+
+```
+python -m http.server 8080 --bind 127.0.0.1 --directory build/wasm/demo
+```
+
+and open http://127.0.0.1:8080. It builds the scenes in `examples/`, runs any command, renders, and opens
+and saves files; nothing leaves the browser. three.js draws the scene from a .glb export.
+
+Where the browser has [WebMCP](https://developer.chrome.com/docs/ai/webmcp), an experimental API, the
+page registers four tools for AI agents in the browser: `find_commands`, `describe_command`,
+`run_commands` and `render_scene` (see `demo/webmcp.js`). The tools return text, so an agent sees a
+render only if it can take a screenshot of the page. Tested in Chrome 159 started with
+`--enable-features=WebMCP`; on a public site it needs Chrome's origin trial.
+
 ## Differences from the desktop app
 
 - No `capture_view`, which needs the viewer: use `render_image`.
