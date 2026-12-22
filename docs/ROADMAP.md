@@ -206,3 +206,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     as bones with their animations, as in Blender (the result names `rig` for putting them on a
     character), and so does a glTF skin no mesh uses; Blender's four skeleton-only test files match
     it bone for bone, every head within 0.01% of the skeleton's size *(done)*
+66. **Fewer turns, a shorter tool list**: `run_tools` runs many tool calls in one call and one undo step;
+    the create tools take every `set_material` setting as one `material` object instead of listing
+    each, and arguments that many tools share are explained once *(done)*

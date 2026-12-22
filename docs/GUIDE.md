@@ -65,6 +65,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 
 | Tool | What it does |
 |---|---|
+| `run_tools` | Runs a list of tool calls in one call and one undo step, stopping at the first failure; the steps before it stay |
 | `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names, collection or parent, or `summary` counts |
 | `create_primitive` | Adds a box (with optional rounded edges), cube, plane, uv_sphere, cylinder, cone or torus |
 | `create_extrusion` | Extrudes a flat `[x, y]` outline along Z, with optional `holes` through it (L-shapes, brackets, floor plans, washers, frames) and a rounded `bevel` on its top and bottom edges |
@@ -127,6 +128,35 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 `boolean`, `array_object` and `mirror_object` are one-off, destructive versions; the modifiers do the
 same thing but stay editable. Relative import and export paths are resolved against the directory
 Shapeword was started in.
+
+### Many calls in one
+
+`run_tools` takes a list of steps, each a tool and its arguments, and runs them in order. An AI that
+already knows its next ten steps then needs one turn instead of ten:
+
+```json
+{"steps": [
+  {"tool": "create_furniture", "arguments": {"kind": "table", "name": "Desk", "material": "walnut"}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Book", "dimensions": [0.15, 0.22, 0.03],
+                                             "location": [0, 0, 2], "material": {"preset": "leather", "color": "#7a2e2e"}}},
+  {"tool": "place_on", "arguments": {"names": ["Book"], "onto": "Desk"}},
+  {"tool": "capture_view"}
+]}
+```
+
+- Tool and argument names of every step are checked first; a slip there runs nothing.
+- A step that fails while running stops the call. The steps before it stay, and the result names the failed one.
+- The whole call is one undo step.
+- The result gives each step's object names and notes, the full answer of steps that only look
+  (`measure`, `raycast`, `get_scene`), every warning once, and the last picture.
+- `run_tools`, `undo` and `redo` cannot be steps.
+
+### Materials on the create tools
+
+`create_primitive`, `create_extrusion`, `create_lathe`, `create_tube` and `create_text` list only `material`,
+`color`, `roughness` and `metallic`, which keeps the tool list short. `material` is a
+[preset](#material-presets) or an object of any `set_material` arguments, with the preset under `preset`:
+`{"preset": "oak", "pattern_scale": 2}`. The other arguments also still work beside it, as in older scripts.
 
 ## Modifiers
 

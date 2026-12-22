@@ -55,10 +55,10 @@ int hex_digit(char c) {
 
 }  // namespace
 
-std::string check_arguments(const json& schema, const json& args) {
+std::string check_arguments(const json& schema, const json& args, const json& quiet) {
     const json properties = schema.value("properties", json::object());
     for (const auto& [key, value] : args.items()) {
-        if (!properties.contains(key)) {
+        if (!properties.contains(key) && !(quiet.is_object() && quiet.contains(key))) {
             std::string allowed;
             for (const auto& [name, unused] : properties.items()) {
                 allowed += (allowed.empty() ? "" : ", ") + name;
@@ -374,7 +374,48 @@ std::string material_preset_names_json() {
     return names.dump();
 }
 
+namespace {
+
+// set_material's fields, property name -> schema.
+const json& material_properties() {
+    static const json properties = json::parse(std::string("{") + kMaterialProperties + "}");
+    return properties;
+}
+
+// 'material' given as an object of set_material's fields: the same arguments laid out flat, its
+// 'preset' as 'material'.
+json flatten_material(const json& args) {
+    const json& fields = args.at("material");
+    json flat = args;
+    flat.erase("material");
+    for (const auto& [key, value] : fields.items()) {
+        const std::string name = key == "preset" ? "material" : key;
+        if (name == "material" ? !value.is_string() : !material_properties().contains(name)) {
+            fail(key == "preset" ? std::string("'material' 'preset' must be a preset name")
+                                 : "unknown material field '" + key + "' (set_material lists them; a preset goes in 'preset')");
+        }
+        if (flat.contains(name)) fail("'" + name + "' is given both inside 'material' and beside it: give it once");
+        flat[name] = value;
+    }
+    return flat;
+}
+
+}  // namespace
+
+const json& material_quiet_properties() {
+    static const json quiet = [] {
+        json q = material_properties();
+        const json shown = json::parse(std::string("{") + kCreationMaterialProperties + "}");
+        for (const auto& [key, unused] : shown.items()) q.erase(key);
+        return q;
+    }();
+    return quiet;
+}
+
 bool apply_material_args(Material& material, const json& args) {
+    if (args.contains("material") && args.at("material").is_object()) {
+        return apply_material_args(material, flatten_material(args));
+    }
     bool changed = false;
     if (auto preset = optional_string(args, "material")) {
         apply_preset(material, *preset);
@@ -715,11 +756,11 @@ const char* const kLookAtProperty = R"(
 
 const char* const kTransformProperties = R"(
     "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
-                 "description": "[x, y, z] position of the object's origin in meters (relative to its parent, if it has one)."},
+                 "description": "[x, y, z] of the origin in meters, relative to the parent if there is one."},
     "rotation": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
-                 "description": "[x, y, z] Euler angles in degrees, applied X then Y then Z."},
+                 "description": "[x, y, z] Euler degrees."},
     "scale": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
-              "description": "[x, y, z] scale factors. [1, 1, 1] is unscaled."})";
+              "description": "[x, y, z] factors."})";
 
 const char* const kMaterialProperties = R"(
     "material": {"type": "string", "enum": ["grass", "soil", "sand", "snow", "stone", "concrete", "asphalt", "brick", "marble", "plaster", "tiles", "oak", "walnut", "pine", "fabric", "leather", "rubber", "plastic", "ceramic", "paper", "wax", "brushed_steel", "chrome", "aluminum", "gold", "brass", "copper", "iron", "glass", "frosted_glass", "water"],
@@ -761,6 +802,13 @@ const char* const kMaterialProperties = R"(
     "volume_anisotropy": {"type": "number", "minimum": -0.95, "maximum": 0.95, "description": "With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back."},
     "volume_noise": {"type": "number", "minimum": 0, "maximum": 1, "description": "With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up."},
     "volume_noise_size": {"type": "number", "description": "With volume_noise: the size of a puff in meters. Default 1."})";
+
+const char* const kCreationMaterialProperties = R"(
+    "material": {"anyOf": [{"type": "string", "enum": ["grass", "soil", "sand", "snow", "stone", "concrete", "asphalt", "brick", "marble", "plaster", "tiles", "oak", "walnut", "pine", "fabric", "leather", "rubber", "plastic", "ceramic", "paper", "wax", "brushed_steel", "chrome", "aluminum", "gold", "brass", "copper", "iron", "glass", "frosted_glass", "water"]}, {"type": "object"}],
+                 "description": "A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {\"preset\": \"oak\", \"pattern_scale\": 2}, {\"color\": \"#d0e8ff\", \"transmission\": 1, \"roughness\": 0.02}, {\"emission\": \"#fff4e0\", \"emission_strength\": 10}."},
+    "color": {"type": "string", "description": "sRGB hex base color such as \"#ff8800\"."},
+    "roughness": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 mirror-smooth, 1 fully matte. Default 0.5."},
+    "metallic": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 non-metal, 1 metal. Default 0."})";
 
 float srgb_to_linear(float c) {
     return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);

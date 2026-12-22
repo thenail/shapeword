@@ -32,9 +32,14 @@ struct CommandSpec {
     std::string name;
     std::string description;      // shown to the AI: say what it does and when to use it
     nlohmann::json input_schema;  // JSON Schema for the arguments object
+    // Arguments accepted but not listed in input_schema, so the AI does not read them on every turn:
+    // fields documented once elsewhere (the create tools take set_material's fields this way) and
+    // older spellings that scripts still use. Property name -> schema, as in input_schema.
+    nlohmann::json quiet_properties = nlohmann::json::object();
     bool read_only = false;       // never changes the scene
     bool destructive = false;     // removes things (still undoable)
     bool undoable = true;         // false for commands that manage history themselves
+    bool composite = false;       // runs other commands, which count the revision themselves
     // Throwing std::exception (for example std::invalid_argument) counts as a failure.
     std::function<CommandResult(Scene& scene, const nlohmann::json& args)> run;
 };
@@ -79,10 +84,13 @@ public:
     }
 
     static constexpr std::size_t kMaxUndo = 200;
+    static constexpr std::size_t kMaxSteps = 500;  // of one run_tools call
 
 private:
     void add_modifier_warnings(CommandResult& result) const;
     void add_scene_warnings(CommandResult& result) const;
+    // run_tools: runs a list of commands in order as one undo step, stopping at the first failure.
+    CommandResult run_steps(const nlohmann::json& steps);
     CommandResult step_history(std::vector<Scene>& from, std::vector<Scene>& to, int steps, const char* verb);
 
     Scene scene_;

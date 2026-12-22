@@ -52,7 +52,7 @@ std::optional<bool> optional_bool(const json& args, const char* key) {
 
 // Object properties shared by commands that create an object.
 std::string creation_properties() {
-    return std::string(R"("name": {"type": "string", "description": "Object name."},)") + kMaterialProperties + "," +
+    return std::string(R"("name": {"type": "string", "description": "Object name."},)") + kCreationMaterialProperties + "," +
            kTransformProperties;
 }
 
@@ -372,6 +372,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             "required": ["points", "height"],
             "additionalProperties": false
         })");
+        c.quiet_properties = material_quiet_properties();
         c.run = [](Scene& scene, const json& args) {
             const std::vector<glm::vec2> points = required_points(args, "points", 3);
             const float height = *optional_number(args, "height");
@@ -414,6 +415,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             "required": ["profile"],
             "additionalProperties": false
         })");
+        c.quiet_properties = material_quiet_properties();
         c.run = [](Scene& scene, const json& args) {
             const std::vector<glm::vec2> profile = required_points(args, "profile", 2);
             const int segments = optional_integer(args, "segments").value_or(48);
@@ -457,6 +459,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             "required": ["points"],
             "additionalProperties": false
         })");
+        c.quiet_properties = material_quiet_properties();
         c.run = [](Scene& scene, const json& args) {
             const std::vector<glm::vec3> points = required_points3(args, "points", 2);
             std::vector<float> radii;
@@ -518,6 +521,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             "required": ["text"],
             "additionalProperties": false
         })");
+        c.quiet_properties = material_quiet_properties();
         c.run = [](Scene& scene, const json& args) {
             ops::TextOptions options;
             options.text = required_string(args, "text");

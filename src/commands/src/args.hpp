@@ -18,9 +18,9 @@ namespace shapeword::detail {
 
 using nlohmann::json;
 
-// Checks required arguments and rejects names the schema does not list.
-// Returns an empty string when the arguments are acceptable.
-std::string check_arguments(const json& schema, const json& args);
+// Checks required arguments and rejects names that neither the schema nor `quiet` (property name ->
+// schema, accepted but not listed) has. Returns an empty string when the arguments are acceptable.
+std::string check_arguments(const json& schema, const json& args, const json& quiet = json::object());
 
 std::optional<float> optional_number(const json& args, const char* key);
 std::optional<int> optional_integer(const json& args, const char* key);
@@ -37,8 +37,12 @@ std::vector<glm::vec2> required_points(const json& args, const char* key, std::s
 // Reads a list of [x, y, z] triples with at least `min_count` entries.
 std::vector<glm::vec3> required_points3(const json& args, const char* key, std::size_t min_count);
 
-// Applies any of color / roughness / metallic present in args. Returns true if something was set.
+// Applies the material arguments present in args (set_material's fields). 'material' is a preset
+// name, or an object of those fields with the preset under 'preset'. Returns true if something was set.
 bool apply_material_args(Material& material, const json& args);
+// set_material's fields as property name -> schema, less those kCreationMaterialProperties lists: the
+// create tools accept them quietly (CommandSpec::quiet_properties).
+const json& material_quiet_properties();
 // The names of the material presets as a JSON array, for tool schemas.
 std::string material_preset_names_json();
 // Folder that relative image paths are read from; the command processor sets it before each command.
@@ -55,6 +59,9 @@ extern const char* const kLookAtProperty;  // schema of 'look_at', no trailing c
 // JSON Schema property text, for splicing into command schemas (each starts with a property name).
 extern const char* const kTransformProperties;
 extern const char* const kMaterialProperties;
+// The short form for tools that create objects: 'material' as a preset or an object of
+// set_material's fields, plus color, roughness and metallic.
+extern const char* const kCreationMaterialProperties;
 
 float srgb_to_linear(float c);
 float linear_to_srgb(float c);

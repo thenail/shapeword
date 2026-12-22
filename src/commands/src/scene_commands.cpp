@@ -272,13 +272,14 @@ void register_scene_commands(CommandProcessor& processor) {
                 "minor_radius": {"type": "number", "description": "torus: tube radius. Default 0.25."},
                 "major_segments": {"type": "integer", "description": "torus: divisions around the ring. Default 48."},
                 "minor_segments": {"type": "integer", "description": "torus: divisions around the tube. Default 12."},
-                )") + kMaterialProperties + "," +
+                )") + kCreationMaterialProperties + "," +
                                  kTransformProperties + R"(
             },
             "required": ["shape"],
             "additionalProperties": false
         })")
                                     .c_str());
+        c.quiet_properties = material_quiet_properties();
         c.run = [](Scene& scene, const json& args) {
             const std::string shape = required_string(args, "shape");
             Object object;

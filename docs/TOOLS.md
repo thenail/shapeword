@@ -70,6 +70,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [simulate_cloth](#simulate_cloth)
 - [undo](#undo)
 - [redo](#redo)
+- [run_tools](#run_tools)
 - [capture_view](#capture_view)
 
 ## check_scene
@@ -99,59 +100,28 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
-| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
 | `bevel` | number |  | box: radius of the rounded edges in meters, at most half the smallest dimension. Default 0 (sharp). |
 | `bevel_segments` | integer |  | box: smoothness of the rounding, 1 gives a chamfer. Default 4. |
-| `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `depth` | number |  | cylinder, cone: height along Z in meters. Default 2. |
 | `dimensions` | number[3] |  | box: [x, y, z] size in meters. Default [2, 2, 2]. |
-| `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
-| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
-| `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
-| `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
-| `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
-| `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
-| `image_wrap` | `repeat`, `clamp`, `mirror` |  | uv: what shows where the model's texture coordinates run past the picture's edge: repeat (default), clamp (the edge pixels stretch on) or mirror (every other copy flipped), as glTF's wrap modes. |
-| `ior` | number (1 to 3) |  | Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
+| `expected_revision` | integer (at least 0) |  |  |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `major_radius` | number |  | torus: distance from center to tube center. Default 1. |
 | `major_segments` | integer |  | torus: divisions around the ring. Default 48. |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
-| `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
-| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `minor_radius` | number |  | torus: tube radius. Default 0.25. |
 | `minor_segments` | integer |  | torus: divisions around the tube. Default 12. |
 | `name` | string |  | Object name. Defaults to the shape name, e.g. "Cube". |
-| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
-| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
-| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
-| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
-| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
-| `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
-| `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
-| `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `radius` | number |  | uv_sphere, cylinder, cone: radius in meters. Default 1. |
 | `rings` | integer |  | uv_sphere: divisions from pole to pole. Default 16. |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
-| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
-| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `roughness` | number (0 to 1) |  | 0 mirror-smooth, 1 fully matte. Default 0.5. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 | `segments` | integer |  | uv_sphere, cylinder, cone: divisions around Z. Default 32. |
 | `shape` | `box`, `cube`, `plane`, `uv_sphere`, `cylinder`, `cone`, `torus` | yes |  |
 | `size` | number |  | cube, plane: edge length in meters. Default 2. |
-| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
-| `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
-| `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
-| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
-| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
-| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
-| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
 
 ## set_transform
 
@@ -159,12 +129,12 @@ Set an object's location, rotation and/or scale. Values are absolute, not relati
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
+| `expected_revision` | integer (at least 0) |  |  |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `look_at` | number[3] or string |  | Lights and cameras: aim at this [x, y, z] point or at the center of the named object (sets the rotation). |
 | `name` | string | yes | Name of the object to change. |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 
 ## set_material
 
@@ -179,7 +149,7 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 | `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
 | `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
 | `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
 | `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
@@ -216,7 +186,7 @@ Give an object a new name. Fails if another object already uses that name.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `name` | string | yes | Current name. |
 | `new_name` | string | yes | New name. |
 
@@ -226,12 +196,12 @@ Copy an object, including its shape, transform and color. Optionally place the c
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
+| `expected_revision` | integer (at least 0) |  |  |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `name` | string | yes | Name of the object to copy. |
 | `new_name` | string |  | Name for the copy. Defaults to the original name plus a suffix like .001. |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 
 ## set_collection
 
@@ -240,7 +210,7 @@ Put objects into a named collection to organize the scene ("Furniture", "Trees",
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `collection` | string | yes | The collection's name; empty to take them out of any. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `names` | string[] | yes | Objects to move into the collection. |
 | `with_children` | boolean |  | Also put their children (and theirs) in it. Default true. |
 
@@ -250,7 +220,7 @@ Attach objects to a parent so they move, turn, scale and animate with it: a shad
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `keep_transform` | boolean |  | true (default): keep the children's place in the world. false: keep their location, rotation and scale values, now taken relative to the parent. |
 | `names` | string[] | yes | The objects to attach (or detach). |
 | `parent` | string or null | yes | The new parent's name, or null for none. |
@@ -262,7 +232,7 @@ Delete objects by name, or a whole collection. Nothing is deleted if any name is
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `collection` | string |  | Every object in this collection (with or instead of 'names'). |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `names` | string[] |  | Objects by name. |
 
 ## clear_scene
@@ -271,7 +241,7 @@ Delete every object to start over. Can be undone.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 
 ## create_extrusion
 
@@ -279,51 +249,20 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
-| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
 | `bevel` | number |  | Rounds the top and bottom edges by this many meters, like Blender's bevel depth (the sides keep the outline; at most half the height; less is used where the outline is too thin). Default 0 (sharp). |
 | `bevel_segments` | integer |  | Steps of that rounding, 1 (a chamfer) to 16. Default 4. |
-| `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
-| `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
-| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
-| `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `height` | number | yes | Extrusion height along Z in meters. |
 | `holes` | number[2][][] |  | Outlines cut all the way through, each a list of [x, y] points inside the outline. |
-| `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
-| `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
-| `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
-| `image_wrap` | `repeat`, `clamp`, `mirror` |  | uv: what shows where the model's texture coordinates run past the picture's edge: repeat (default), clamp (the edge pixels stretch on) or mirror (every other copy flipped), as glTF's wrap modes. |
-| `ior` | number (1 to 3) |  | Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
-| `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
-| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `name` | string |  | Object name. |
-| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
-| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
-| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
-| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
-| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
-| `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
-| `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
-| `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `points` | number[2][] | yes | Outline as [[x, y], ...] in meters. |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
-| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
-| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
-| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
-| `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
-| `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
-| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
-| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
-| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
-| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `roughness` | number (0 to 1) |  | 0 mirror-smooth, 1 fully matte. Default 0.5. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 
 ## create_lathe
 
@@ -331,49 +270,18 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
-| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
-| `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
-| `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
-| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
-| `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
-| `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
-| `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
-| `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
-| `image_wrap` | `repeat`, `clamp`, `mirror` |  | uv: what shows where the model's texture coordinates run past the picture's edge: repeat (default), clamp (the edge pixels stretch on) or mirror (every other copy flipped), as glTF's wrap modes. |
-| `ior` | number (1 to 3) |  | Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
-| `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
-| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `name` | string |  | Object name. |
-| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
-| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
-| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
-| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
-| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
-| `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
-| `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
-| `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `profile` | number[2][] | yes | Profile as [[radius, z], ...] in meters, radius >= 0. |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
-| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
-| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `roughness` | number (0 to 1) |  | 0 mirror-smooth, 1 fully matte. Default 0.5. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 | `segments` | integer |  | Divisions around Z. Default 48. |
 | `smooth` | boolean |  | A curve through the profile points instead of straight runs between them. Default false. |
-| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
-| `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
-| `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
-| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
-| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
-| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
-| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
 
 ## create_tube
 
@@ -381,53 +289,22 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
-| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
-| `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `closed` | boolean |  | Join the end back to the start (a ring). Default false. |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
-| `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
-| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
-| `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
-| `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
-| `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
-| `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
-| `image_wrap` | `repeat`, `clamp`, `mirror` |  | uv: what shows where the model's texture coordinates run past the picture's edge: repeat (default), clamp (the edge pixels stretch on) or mirror (every other copy flipped), as glTF's wrap modes. |
-| `ior` | number (1 to 3) |  | Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
-| `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
-| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `name` | string |  | Object name. |
-| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
-| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
-| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
-| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
-| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
-| `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
-| `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
-| `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
 | `points` | number[3][] | yes | Path as [[x, y, z], ...] in meters. |
 | `profile` | number[2][] |  | Custom cross-section as [[x, y], ...] in meters around the path: x sideways, y up. |
 | `radii` | number[] |  | Instead of 'radius': a radius in meters at each point (as many as the points), eased smoothly between them. With 'profile': the profile's size at each point (1 as drawn). |
 | `radius` | number |  | Round tube radius in meters. Default 0.05. |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
-| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
-| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `roughness` | number (0 to 1) |  | 0 mirror-smooth, 1 fully matte. Default 0.5. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 | `sides` | integer |  | Divisions around a round tube. Default 16. |
 | `smooth` | boolean |  | Curve through the points. Default true. |
-| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
-| `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
-| `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
-| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
-| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
-| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
-| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
 
 ## create_text
 
@@ -436,55 +313,24 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `align` | `left`, `center`, `right` |  | Where x = 0 is on each line. Default center. |
-| `alpha_cutoff` | number (0 to 1) |  | mask: alpha below this is cut away. Default 0.5. |
-| `alpha_mode` | `opaque`, `mask`, `blend` |  | See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole. |
 | `bevel` | number |  | Rounds the letters' front and back edges by this many meters, like Blender's bevel depth (the sides keep the outline; at most half the depth; less is used where strokes are too thin; about 0.02 times the size looks like cast or moulded letters). Default 0 (sharp). |
 | `bevel_segments` | integer |  | Steps of that rounding, 1 (a chamfer) to 16. Default 4. |
-| `bump` | number (0 to 0.1) |  | Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat). |
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `depth` | number |  | Thickness in meters. Default 0.1 times the size. |
-| `emission` | string |  | sRGB hex color the surface glows with (lamp shades, screens, neon, light panels, embers); 'none' turns it off. In render_image glowing surfaces light their surroundings. |
-| `emission_map` | string |  | PNG or JPEG picture of where and in what color the surface glows (screens, lit windows, signs), laid on like the image; it multiplies 'emission' (white if not set) and emission_strength. "none" removes it. |
-| `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `font` | string |  | Installed font by name, e.g. "Arial", "Arial Bold", "Georgia Italic". Default: a common sans-serif font. |
-| `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
-| `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
-| `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
-| `image_wrap` | `repeat`, `clamp`, `mirror` |  | uv: what shows where the model's texture coordinates run past the picture's edge: repeat (default), clamp (the edge pixels stretch on) or mirror (every other copy flipped), as glTF's wrap modes. |
-| `ior` | number (1 to 3) |  | Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond. |
 | `letter_spacing` | number |  | Extra space between letters, as a fraction of the size. Default 0. |
 | `line_spacing` | number |  | Line distance as a multiple of the font's normal one. Default 1. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
-| `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
-| `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `name` | string |  | Object name. |
-| `normal_map` | string |  | PNG or JPEG normal map (the purple-blue picture that comes with photo-scanned and game textures, OpenGL / glTF style with green up) laid on like the image: small dents, grooves, weave and pores catch the light without changing the shape. "none" removes it. |
-| `normal_strength` | number (0 to 10) |  | How strongly the normal map tilts the surface: 0 flat, 1 (default) as painted, 2 twice as deep. |
-| `occlusion_map` | string |  | PNG or JPEG ambient occlusion map (dark in crevices), laid on like the image: the viewer keeps fill light out of the crevices; renders find them by themselves. "none" removes it. |
-| `occlusion_strength` | number (0 to 1) |  | How much the occlusion map darkens: 0 not at all, 1 (default) fully. |
-| `opacity` | number (0 to 1) |  | How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead. |
-| `pattern` | `none`, `checker`, `stripes`, `bricks`, `tiles`, `wood`, `marble`, `noise` |  | Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default "none". |
-| `pattern_color` | string |  | sRGB hex second color of the pattern, e.g. dark grain or veins. |
-| `pattern_scale` | number |  | Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5. |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `roughness` | number (0 to 1) |  | 0 = mirror-smooth, 1 = fully matte. Default 0.5. |
-| `roughness_map` | string |  | PNG or JPEG roughness map (grey: white matte, black glossy; or glTF's packed metallic-roughness picture, read from its green channel), laid on like the image. It multiplies 'roughness', which is set to 1 when the map is given without it. "none" removes it. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
-| `second_uv` | `image`, `normal`, `roughness`, `metallic`, `occlusion`, `emission`[] |  | The pictures that are laid on by the model's second texture coordinates (glTF TEXCOORD_1, FBX's second UV layer, or a uv_project modifier with uv_set 2), as lightmaps and baked occlusion often are; [] lays them all on by the first. Imported models set it themselves. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `roughness` | number (0 to 1) |  | 0 mirror-smooth, 1 fully matte. Default 0.5. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 | `size` | number |  | Font size (em height) in meters; capital letters are about 0.7 of it. Default 1. |
-| `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
-| `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
-| `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `text` | string | yes | The text; \n starts a new line. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
 | `vertical_align` | `baseline`, `bottom`, `center`, `top` |  | Where y = 0 is: the first line's baseline (default) or the text's bottom, center or top. |
-| `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
-| `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
-| `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
-| `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
 
 ## list_fonts
 
@@ -502,7 +348,7 @@ Combine solids, using their current positions in the scene. 'difference' cuts th
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `keep_tools` | boolean |  | Keep the tool objects. Default false. |
 | `operation` | `difference`, `union`, `intersect` | yes |  |
 | `target` | string | yes | Object that receives the result. |
@@ -515,7 +361,7 @@ Turn an object into a row of evenly spaced copies that stay one object: fence po
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `count` | integer (2 to 1000) | yes | Total number of copies, including the original. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `name` | string | yes | Object to repeat. |
 | `offset` | number[3] | yes | [x, y, z] world-space distance between neighbouring copies in meters. |
 
@@ -527,7 +373,7 @@ Add a mirror image to an object, so the object becomes both halves: model one si
 |---|---|---|---|
 | `axis` | `x`, `y`, `z` | yes | World axis to mirror along. |
 | `center` | number[3] |  | [x, y, z] point the mirror plane passes through. Default [0, 0, 0]. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `name` | string | yes | Object to mirror. |
 
 ## import_gltf
@@ -538,7 +384,7 @@ Load the meshes of a glTF file (.glb or .gltf) or a binary FBX file (.fbx, as as
 |---|---|---|---|
 | `animation` | string |  | Which of the file's animations to play from time 0, by name or number from 0, or "none". Default: the first. All of them become clips. |
 | `bone_map` | object |  | With 'rig': pairs the file's bones with the character's, as {"file bone": "character bone"}, before any guess, and retargets. For skeletons whose names do not say the body part. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
 | `path` | string | yes | File ending in .glb, .gltf or .fbx. |
 | `retarget` | boolean |  | With 'rig': true retargets even when the bones are named alike (a skeleton of other proportions or rest pose with the same names); false only matches names. Default: retarget when fewer than half the character's bones are named as in the file, or when they sit otherwise at rest (another size or pose). |
@@ -580,7 +426,7 @@ Load a Wavefront OBJ (with its .mtl materials and image textures, read only from
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
 | `path` | string | yes | File ending in .obj, .stl or .ply. |
 | `scale` | number |  | Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ and PLY, 0.001 for STL. |
@@ -594,7 +440,7 @@ Pick flat faces of a mesh object and extrude, inset, scale or move them, as in B
 | `all` | boolean |  | Every face (with individual: true, inset or extrude each face on its own). |
 | `angle` | number (0 to 180) |  | With facing: how far in degrees a face may turn away from it. Default 20. |
 | `at` | number[3] |  | Only the one face nearest to this world point. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `extrude` | number |  | Pull the picked faces out along their normals by this many meters, building walls to the rest; negative pushes them in. |
 | `facing` | `up`, `down`, `+x`, `-x`, `+y`, `-y`, `front`, `back`, `left`, `right` or number[3] |  | Faces whose outside points this way in the world: up (+z), down (-z), front (-y, toward Blender's front view), back (+y), left (-x), right (+x), or a direction [x, y, z]. |
 | `grid` | integer[2] |  | [columns, rows]: split each picked face (four corners) into cells first, columns across its width (along its bottom edge on a wall) and rows up its height; each cell is then inset and extruded on its own: a wall of windows, drawers, tiles, keys. Touching faces must split their shared edge alike. |
@@ -612,13 +458,13 @@ Add a finished tree or bush: a trunk with a leafy crown (the crown is a child ob
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `height` | number |  | Meters from the ground to the top. Default 4 (bush 1). |
 | `leaf_color` | string |  | sRGB hex leaf color. Default a green that suits the style. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `name` | string |  | Object name. Default "Tree". |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 | `seed` | integer (at least 0) |  | Picks the shape. Default 1. |
 | `style` | `round`, `pine`, `low_poly`, `bush` |  | Default round. |
 | `trunk_color` | string |  | sRGB hex bark color. Default a brown "#5b4331". |
@@ -630,12 +476,12 @@ Add a natural rock or boulder with a flat base, lumpy and mottled grey. Differen
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `color` | string |  | sRGB hex color. Default grey "#8c8780". |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `faceted` | boolean |  | Low-poly faces instead of a smooth lumpy surface. Default false. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `name` | string |  | Object name. Default "Rock". |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 | `seed` | integer (at least 0) |  | Picks the shape. Default 1. |
 | `size` | number |  | Meters across the longest side. Default 1; a pebble 0.05, a boulder 2. |
 
@@ -648,14 +494,14 @@ Add a finished piece of furniture with realistic proportions and rounded edges: 
 | `accent_color` | string |  | sRGB hex color of sofa or armchair cushions, or a lamp shade. |
 | `color` | string |  | sRGB hex main color: the wood, the sofa's fabric, a lamp's base. |
 | `dimensions` | number[3] |  | [width x, depth y, height z] in meters. Defaults: table [1.6, 0.9, 0.75], chair [0.45, 0.5, 0.9], stool [0.36, 0.36, 0.65], bench [1.4, 0.38, 0.45], bookcase [0.9, 0.32, 1.8], sofa [2, 0.9, 0.82], armchair [0.9, 0.85, 0.8], crate [0.5, 0.35, 0.25], table_lamp [0.3, 0.3, 0.5], floor_lamp [0.4, 0.4, 1.6]. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `kind` | `table`, `chair`, `stool`, `bench`, `bookcase`, `sofa`, `armchair`, `crate`, `table_lamp`, `floor_lamp` | yes |  |
 | `light` | boolean |  | Lamps: a glowing shade with a light inside. Default true. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made surface for the main part (the wood, a sofa's frame and cushions, a lamp's base): walnut or pine instead of the default oak-like wood, leather or fabric for a sofa, brass or chrome for a lamp. 'color' given with it tints it. |
 | `name` | string |  | Object name. Default the kind, e.g. "Table". |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 
 ## create_backdrop
 
@@ -665,13 +511,13 @@ Add a seamless photo-studio backdrop: a floor that curves up into a wall at the 
 |---|---|---|---|
 | `color` | string |  | sRGB hex color. Default light grey "#dcdcdc"; a darker or colored backdrop keeps a product from looking washed out. |
 | `depth` | number |  | Footprint along Y in meters, floor and curve. Default 3. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `height` | number |  | Height of the wall at the back in meters. Default 2.5. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `name` | string |  | Object name. Default "Backdrop". |
 | `radius` | number |  | Radius of the curve from floor to wall in meters. Default 0.8. |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 | `width` | number |  | Along X in meters. Default 4. |
 
 ## grow_hair
@@ -685,7 +531,7 @@ Grow grass, fur or hair on an object's surface: thousands of thin strands as one
 | `curl` | number (0 to 1) |  | 0 straight, 1 tight curls. Default 0. |
 | `density` | number |  | Strands per square meter. Default grass 2000, fur 20000, hair 30000. |
 | `droop` | number (0 to 1) |  | 0 stands straight out, 1 hangs down. Default grass 0.15, fur 0.2, hair 0.6. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `length` | number |  | Strand length in meters. Default grass 0.15, fur 0.03, hair 0.3. |
 | `max_slope` | number (0 to 180) |  | Steepest surface in degrees from facing up that grows strands. Default grass 60, fur and hair 180 (everywhere). |
 | `max_strands` | integer (1 to 300000) |  | Upper limit on the strand count. Default 100000. |
@@ -714,7 +560,7 @@ Add a non-destructive modifier to the end of an object's modifier stack. The obj
 | `crease_angle` | number (1 to 179) |  | subdivision: edges whose faces meet at more than this many degrees are creased. Default 30. |
 | `direction` | number[3] |  | conform: world direction from this object toward the surface. Default [0, 0, -1] (down onto what is below). |
 | `distance` | number (at least 0) |  | weld: vertices closer than this many meters become one. Default 0.0001. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `factor` | number (0 to 100) |  | taper: width at the high end compared with the low end: 0.5 halves it, 0 comes to a point, 2 flares out. Default 0.5. |
 | `gap` | number |  | conform: meters to stay off the surface (a few millimeters keeps a label from flickering into it). Default 0. |
 | `hide_object` | boolean |  | boolean: hide the tool object. Default true. |
@@ -747,51 +593,51 @@ Add a non-destructive modifier to the end of an object's modifier stack. The obj
 
 ## set_modifier
 
-Change settings of an existing modifier: any of its type's arguments, 'enabled' to switch it off and on, or 'new_name'. Arguments you leave out keep their value.
+Change settings of an existing modifier: any of its type's arguments, 'enabled' to switch it off and on, or 'new_name'. Arguments you leave out keep their value; add_modifier explains each.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `along` | `x`, `y`, `z`, `any` |  | bevel: only edges running along this axis of the object, such as "z" for a box's upright corners. Default "any". |
-| `angle` | number |  | bevel: only edges whose faces meet at more than this many degrees are beveled (default 30). bend: total bend in degrees, negative bends the other way (default 45; 90 makes an L, 180 a U, 360 a ring). twist: turn of the top end in degrees (default 90). array: turns the copies about 'axis' through 'center' over this many degrees in all, for a ring of chairs, petals or spokes (360 closes the ring; offset then defaults to 0, and with an offset along the axis it makes a spiral stair). |
-| `axes` | `x`, `y`, `z`[] |  | mirror: world axes to mirror across, e.g. ["x", "y"] for four table legs from one. Default ["x"]. |
-| `axis` | `x`, `y`, `z`, `normal` |  | bend, twist, taper: the object's own axis the shape runs along; its low end stays put. uv_project plane, cylinder, sphere: the axis to look along or wrap around. array with angle: the world axis the copies turn about. Default "z". displace: "normal" (default) moves the surface in and out; an axis moves it only along that axis of the object ("z" for terrain heights). |
-| `bisect` | boolean |  | mirror: first cut away the smaller part of the shape that lies across the mirror plane, so a model built a bit past the middle mirrors cleanly. Default false. |
-| `center` | number[3] |  | mirror: world point the mirror planes pass through. array with angle: world point the copies turn around. Default [0, 0, 0]. |
-| `count` | integer (2 to 1000) |  | array: total number of copies. Default 2. |
-| `crease` | number (0 to 1) |  | subdivision: keeps edges sharper than crease_angle from rounding off: 1 keeps them sharp (a smooth body with crisp seams), 0.5 rounds them a little, 0 (default) rounds everything. |
-| `crease_angle` | number (1 to 179) |  | subdivision: edges whose faces meet at more than this many degrees are creased. Default 30. |
-| `direction` | number[3] |  | conform: world direction from this object toward the surface. Default [0, 0, -1] (down onto what is below). |
-| `distance` | number (at least 0) |  | weld: vertices closer than this many meters become one. Default 0.0001. |
+| `along` | `x`, `y`, `z`, `any` |  |  |
+| `angle` | number |  |  |
+| `axes` | `x`, `y`, `z`[] |  |  |
+| `axis` | `x`, `y`, `z`, `normal` |  |  |
+| `bisect` | boolean |  |  |
+| `center` | number[3] |  |  |
+| `count` | integer (2 to 1000) |  |  |
+| `crease` | number (0 to 1) |  |  |
+| `crease_angle` | number (1 to 179) |  |  |
+| `direction` | number[3] |  |  |
+| `distance` | number (at least 0) |  |  |
 | `enabled` | boolean |  |  |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `factor` | number (0 to 100) |  | taper: width at the high end compared with the low end: 0.5 halves it, 0 comes to a point, 2 flares out. Default 0.5. |
-| `gap` | number |  | conform: meters to stay off the surface (a few millimeters keeps a label from flickering into it). Default 0. |
-| `levels` | integer (1 to 5) |  | subdivision: smoothing steps; each multiplies the face count by 4. Default 2. |
-| `merge` | boolean |  | mirror: join the two halves where they meet the plane, so the seam shades smoothly (default true). array: join copies where they touch (default false). |
-| `midlevel` | number (0 to 1) |  | displace: the noise level that stays put: 0.5 (default) moves the surface both in and out, 0 only out (bumps on a flat floor), 1 only in (dents). |
+| `expected_revision` | integer (at least 0) |  |  |
+| `factor` | number (0 to 100) |  |  |
+| `gap` | number |  |  |
+| `levels` | integer (1 to 5) |  |  |
+| `merge` | boolean |  |  |
+| `midlevel` | number (0 to 1) |  |  |
 | `modifier` | string | yes | Name of the modifier, as get_scene lists it. |
 | `name` | string | yes | Object that has the modifier. |
 | `new_name` | string |  |  |
-| `object` | string |  | boolean: name of the tool object (a closed solid). conform: the object to lay this one onto (terrain, a table, a bottle). It stays a normal object you can move, resize or edit; the result follows. |
-| `offset` | number[3] |  | array: step between copies in meters along the object's own axes (it turns with the object; its scale does not change it). Default: the object's width along X, so copies touch. |
-| `operation` | `difference`, `union`, `intersect` |  | boolean: default "difference". |
-| `profile` | number (0 to 1) |  | bevel: shape of the rounding: 0.5 (default) a round fillet, 0.25 a straight chamfer, 0.7-0.9 a squarer, machined look, below 0.25 hollowed in like a cove molding. |
-| `projection` | `smart`, `box`, `plane`, `cylinder`, `sphere`, `unwrap` |  | uv_project: smart (default) lays the surface flat in patches facing about the same way, for any shape; unwrap cuts the surface along seams and flattens it in as few, large pieces as lie flat with little stretch, like a sewing pattern (characters, animals, organic and curved shapes; textures painted or baked onto it); box projects each face from its side; plane one image along 'axis'; cylinder wraps around 'axis' (labels on bottles and cans); sphere wraps like a globe. |
-| `ratio` | number (0.0001 to 1) |  | decimate: share of the triangles to keep, e.g. 0.1 for a tenth. Default 0.5. |
-| `seam_angle` | number (0 to 180) |  | uv_project unwrap: edges whose faces meet at more than this many degrees become seams. Default 60; 180 cuts only where needed to lie flat. |
-| `seams` | number[3][][] |  | uv_project unwrap: extra seams, each a path of world points [x, y, z] on the surface where the object is now; the cut runs along the edges between the vertices nearest them and moves with the object. Put them where they will not be seen: under the arms, down the back, round the base. [] removes them. |
-| `seed` | integer (at least 0) |  | displace: picks another bump pattern. Default 0. |
-| `segments` | integer (1 to 32) |  | bevel: smoothness of the rounding; 1 gives a flat chamfer. Default 3. |
-| `simple` | boolean |  | subdivision: only split the faces, keeping the shape and its flat sides (for displace or bend to work on). Default false. |
-| `size` | number |  | displace: size of the bumps in meters. Default 30% of the object's largest dimension. |
-| `strength` | number |  | displace: how far the surface moves in and out, in meters. Default 5% of the object's largest dimension. |
-| `thickness` | number |  | solidify: wall thickness in meters, growing inward from the surface. Default 2% of the object's largest dimension. |
-| `tile_size` | number (at least 0) |  | uv_project box and plane: repeat the image every this many meters. Default 0: stretched once over the object. |
-| `toward` | `x`, `y`, `z` |  | bend: the axis the shape curves toward (positive side for a positive angle). Default "x" ("z" when axis is x). |
-| `uv_set` | `1`, `2` |  | uv_project: which set of texture coordinates it makes, keeping the other: 1 (default) the one pictures use, 2 a second layout for maps that ask for it (a lightmap or occlusion map: set_material 'second_uv'), as Blender's second UV map. |
-| `voxel_size` | number |  | remesh: size of the cells the surface is rebuilt from, in meters; detail smaller than this is lost. Default 1% of the object's largest dimension. |
-| `width` | number |  | bevel: rounding radius in meters. Default 5% of the object's smallest dimension. Reduced automatically if it does not fit. |
-| `within` | array or null |  | bevel: only edges inside this box, two opposite corners [[x, y, z], [x, y, z]] in the object's own space in meters (scaled), such as only a table top's upper edges; null for everywhere. |
+| `object` | string |  |  |
+| `offset` | number[3] |  |  |
+| `operation` | `difference`, `union`, `intersect` |  |  |
+| `profile` | number (0 to 1) |  |  |
+| `projection` | `smart`, `box`, `plane`, `cylinder`, `sphere`, `unwrap` |  |  |
+| `ratio` | number (0.0001 to 1) |  |  |
+| `seam_angle` | number (0 to 180) |  |  |
+| `seams` | number[3][][] |  |  |
+| `seed` | integer (at least 0) |  |  |
+| `segments` | integer (1 to 32) |  |  |
+| `simple` | boolean |  |  |
+| `size` | number |  |  |
+| `strength` | number |  |  |
+| `thickness` | number |  |  |
+| `tile_size` | number (at least 0) |  |  |
+| `toward` | `x`, `y`, `z` |  |  |
+| `uv_set` | `1`, `2` |  |  |
+| `voxel_size` | number |  |  |
+| `width` | number |  |  |
+| `within` | array or null |  |  |
 
 ## remove_modifier
 
@@ -799,7 +645,7 @@ Remove a modifier from an object's stack. Removing a boolean modifier shows its 
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `modifier` | string | yes | Name of the modifier to remove. |
 | `name` | string | yes | Object that has the modifier. |
 
@@ -809,7 +655,7 @@ Move a modifier to another position in the stack (0 = applied first). Order matt
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `index` | integer (at least 0) | yes | New position, 0-based. |
 | `modifier` | string | yes | Name of the modifier to move. |
 | `name` | string | yes | Object that has the modifier. |
@@ -820,7 +666,7 @@ Make the object's current modified shape its own shape and clear its modifier st
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `name` | string | yes | Object whose modifiers to apply. |
 
 ## set_visibility
@@ -830,7 +676,7 @@ Show or hide objects, by name or a whole collection. Hidden objects are not draw
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `collection` | string |  | Every object in this collection (with or instead of 'names'). |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `names` | string[] |  | Objects by name. |
 | `visible` | boolean | yes |  |
 
@@ -841,13 +687,13 @@ Add a point, spot or area light to light part of the scene: desk and ceiling lam
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `color` | string |  | sRGB hex light color, e.g. "#ffd8a8" for warm bulb light. Default white. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
+| `expected_revision` | integer (at least 0) |  |  |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `look_at` | number[3] or string |  | Lights and cameras: aim at this [x, y, z] point or at the center of the named object (sets the rotation). |
 | `name` | string |  | Object name. Default "Light". |
 | `power` | number |  | Watts, as in Blender: 100 is a dim lamp, 1000 lights a room from 3-4 m away. Default 1000. |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 | `size` | number |  | area: width of the rectangle in meters (and its height unless size_y is given). Larger is softer. Default 1. |
 | `size_y` | number |  | area: height of the rectangle in meters. Default: the same as size. |
 | `spot_blend` | number |  | spot: softness of the cone's edge, 0 (hard) to 1. Default 0.15. |
@@ -861,7 +707,7 @@ Change a light's type, color, power, spot cone or area size. Move or aim it with
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `color` | string |  | sRGB hex light color, e.g. "#ffd8a8" for warm bulb light. Default white. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `name` | string | yes | The light to change. |
 | `power` | number |  | Watts, as in Blender: 100 is a dim lamp, 1000 lights a room from 3-4 m away. Default 1000. |
 | `size` | number |  | area: width of the rectangle in meters (and its height unless size_y is given). Larger is softer. Default 1. |
@@ -879,16 +725,16 @@ Add a camera: a saved viewpoint for final images. capture_view with view "camera
 | `active` | boolean |  | Make this the scene's camera, used by capture_view with view "camera" and exported as the main view. |
 | `clip_end` | number |  | Farthest visible distance in meters. Default 1000. |
 | `clip_start` | number |  | Nearest visible distance in meters. Default 0.1. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `focus_distance` | number |  | With fstop: keep sharp what is this many meters in front of the camera. 0 (default): focus on whatever is in the middle of the picture. |
 | `focus_on` | string |  | With fstop: the object to keep sharp (its center). "" stops following an object. |
 | `fstop` | number |  | Depth of field in render_image, as a lens f-number: 1.4 to 2.8 blurs strongly (close-ups with a long lens, e.g. 85 mm, show it best), 5.6 a little, 16 keeps nearly all sharp. 0 (default) keeps everything sharp. Blur needs more samples (128+) to look smooth. The viewer always shows everything sharp. |
 | `lens` | number |  | Focal length in mm on a 36 mm sensor, as in Blender: 24 wide, 50 normal (default), 85+ telephoto. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `look_at` | number[3] or string |  | Lights and cameras: aim at this [x, y, z] point or at the center of the named object (sets the rotation). |
 | `name` | string |  | Object name. Default "Camera". |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 
 ## set_camera
 
@@ -899,7 +745,7 @@ Change a camera's lens, clipping or depth of field, or make it the active camera
 | `active` | boolean |  | Make this the scene's camera, used by capture_view with view "camera" and exported as the main view. |
 | `clip_end` | number |  | Farthest visible distance in meters. Default 1000. |
 | `clip_start` | number |  | Nearest visible distance in meters. Default 0.1. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `focus_distance` | number |  | With fstop: keep sharp what is this many meters in front of the camera. 0 (default): focus on whatever is in the middle of the picture. |
 | `focus_on` | string |  | With fstop: the object to keep sharp (its center). "" stops following an object. |
 | `fstop` | number |  | Depth of field in render_image, as a lens f-number: 1.4 to 2.8 blurs strongly (close-ups with a long lens, e.g. 85 mm, show it best), 5.6 a little, 16 keeps nearly all sharp. 0 (default) keeps everything sharp. Blur needs more samples (128+) to look smooth. The viewer always shows everything sharp. |
@@ -914,7 +760,7 @@ Set the scene-wide lighting: what surrounds the scene (sky), the sun (direction,
 |---|---|---|---|
 | `ambient` | number |  | How strongly the surroundings (studio, sky or picture) light the scene and show in reflections, 0 (none) to 10. Default 1. |
 | `background` | string |  | sRGB hex color behind the scene when the sky is not shown. Default "#292929". |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `exposure` | number |  | Brightness of the picture in stops, like a camera's exposure, for renders and the viewer: -1 halves it, +1 doubles it, -10 to 10. Default 0. The quickest fix when a picture comes out too bright or too dark. |
 | `fog` | number |  | Haze filling the space around the scene (the box around all objects and lamps), in render_image: light from lamps, spots and the sun through windows shows as beams, and far things fade. How much it scatters per meter: 0 (default) none, 0.02-0.1 light haze, 0.2-0.5 thick fog, up to 10. Needs more samples (256+) to look smooth. The viewer shows a simple haze. |
 | `fog_anisotropy` | number |  | Which way the fog scatters light, -0.95 to 0.95. 0 (default) evenly; 0.3-0.8 mostly forward, so beams and the air around the sun and lamps glow bright when looking toward them, as in real haze. |
@@ -936,13 +782,13 @@ Animate an object: record its location, rotation and/or scale at a time in secon
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out`, `ease_in_out`, `back`, `bounce`, `elastic` |  | How values move from this key to the next. Default smooth (slow at both keys). ease_in starts slow and speeds up into the next key (falling, a car pulling away); ease_out starts fast and slows into it (thrown up, braking); ease_in_out stops at both keys even mid-motion; back overshoots the next key a little and settles (a pop, a snap into place); bounce lands on the next key and bounces three times, ever lower (a dropped ball, a falling crate); elastic springs past it and wobbles in (a spring, jelly, a boing); linear keeps one speed; step holds, then jumps. |
-| `location` | number[3] |  | [x, y, z] position of the object's origin in meters (relative to its parent, if it has one). |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `look_at` | number[3] or string |  | Lights and cameras: aim at this [x, y, z] point or at the center of the named object (sets the rotation). |
 | `name` | string | yes | The object to animate. |
-| `rotation` | number[3] |  | [x, y, z] Euler angles in degrees, applied X then Y then Z. |
-| `scale` | number[3] |  | [x, y, z] scale factors. [1, 1, 1] is unscaled. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `scale` | number[3] |  | [x, y, z] factors. |
 | `time` | number (at least 0) | yes | Seconds from the start, e.g. 0, 1.5, 4. |
 
 ## delete_keyframes
@@ -952,7 +798,7 @@ Remove keyframes from an object: all of them, one channel's, or only those at on
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `channel` | `location`, `rotation`, `scale` |  | Only this channel. Default all. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `name` | string | yes | The animated object. |
 | `time` | number (at least 0) |  | Only keys at this time (within a millisecond). Default all times. |
 
@@ -965,7 +811,7 @@ Animate an object along a path: from 'start' to 'end' seconds it travels once al
 | `bank` | number (-80 to 80) |  | Lean into the turns: the most it leans, in degrees, at the path's sharpest turn, less on gentler ones (a bike 20-40, a plane 30-60, a car 2-5 for body roll; negative leans outward). Default 0: upright. |
 | `closed` | boolean |  | Come back to the first point at the end: a lap. Default false. |
 | `end` | number (at least 0) |  | When it arrives, in seconds. Default 'start' + 5. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `facing` | `x`, `-x`, `y`, `-y`, `z`, `-z` |  | Which of the object's own axes is its front. Default -z for cameras and lights (the way they look) and -y for anything else (the side the front view sees, as in Blender): a car or a character modeled facing -y needs nothing. A model built facing +x takes "x". |
 | `follow_up` | boolean |  | Let its up turn with the path (carried along without twisting), so it goes upside down through a loop or a corkscrew. Default false: it stays upright and only turns about the vertical. |
 | `name` | string | yes | The object that moves. |
@@ -983,7 +829,7 @@ Keep objects facing another object all the time, wherever either of them moves: 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `collection` | string |  | Every object in this collection (with or instead of 'names'). |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `facing` | `x`, `-x`, `y`, `-y`, `z`, `-z` |  | Which of the object's own axes is its front. Default -z for cameras and lights (the way they look) and -y for anything else (the side the front view sees, as in Blender): a car or a character modeled facing -y needs nothing. A model built facing +x takes "x". |
 | `names` | string[] |  | Objects by name. |
 | `stop` | boolean |  | Stop tracking instead; they keep their own rotation (or rotation keys) again. |
@@ -995,7 +841,7 @@ Move the scene to a moment of its animation, in seconds: the viewer and capture_
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `time` | number (at least 0) | yes | Seconds from the start. |
 
 ## save_scene
@@ -1015,7 +861,7 @@ Replace the current scene with one saved in a .shapeword file. The current scene
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `path` | string | yes | File path ending in .shapeword. |
 
 ## render_image
@@ -1056,7 +902,7 @@ Let objects fall under gravity and settle where they come to rest, tumbling, sli
 | `collection` | string |  | Every object in this collection (with or instead of 'names'). |
 | `compound` | boolean |  | Each part and separate piece of an object collides as its own outline (default true). false: one outline around all of it, as Blender's default convex hull. |
 | `each` | object |  | Per object, by name: {"friction", "bounce", "rolling" (as above, instead of the shared values), "density" (relative weight, default 1: 8 for iron among wooden blocks, 0.1 for a balloon), "velocity" [x, y, z] m/s and "spin" [x, y, z] degrees per second at the start (a throw, a rolled die)}. Where two meet, friction is between theirs and bounce the livelier. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `fps` | number (1 to 60) |  | With animate: keys per second. Default 24. |
 | `friction` | number (0 to 2) |  | How much they grip what they touch: 0 ice, 0.5 (default) wood or plastic, 1 rubber. |
 | `ground` | boolean |  | The ground plane z = 0 catches them. Default true. |
@@ -1073,7 +919,7 @@ Move objects straight down until they rest on whatever is below them: another ob
 |---|---|---|---|
 | `align` | boolean |  | Tilt each object so its up axis follows the surface under its middle. Default false. |
 | `direction` | number[3] |  | Direction to move in, world space. Default [0, 0, -1] (down). |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `gap` | number |  | Stop this many meters short of the surface. Default 0. |
 | `ground` | boolean |  | The ground plane z = 0 holds up what has nothing else below it. Default true, or false when 'onto' is given. |
 | `height` | number |  | Cameras and lights: meters above the surface to put them. Default 1.6 (eye height). |
@@ -1087,7 +933,7 @@ Line objects up along world axes by their bounding boxes: same bottom (side 'min
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `axes` | `x`, `y`, `z`[] | yes | World axes to align along, e.g. ["x", "y"] to center in plan. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `names` | string[] | yes | Objects to move. |
 | `side` | `min`, `center`, `max` | yes | Which part of each box lines up: min (left/front/bottom), center, or max (right/back/top). |
 | `to` | string |  | Line up with this object's box (it does not move). |
@@ -1100,7 +946,7 @@ Space objects evenly along a world axis by their bounding boxes, in their curren
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `axis` | `x`, `y`, `z` | yes | World axis to space them along. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `gap` | number |  | Meters between neighboring boxes. Default: equal gaps between the first and last. |
 | `names` | string[] | yes | Objects to space out. |
 
@@ -1113,7 +959,7 @@ Scatter copies of an object over the surface of another: trees on terrain, rocks
 | `align_to_normal` | boolean |  | Tilt copies to the surface (rocks, grass on a slope). Default false: they stand upright (trees, people). |
 | `avoid_objects` | boolean or string[] |  | Skip spots where a copy's bounding box would run into another object's (a tree through a table or a wall): true for every object, a list of names (a path, a house) for only those, false for none. Default true. |
 | `count` | integer (1 to 5000) | yes | How many copies to place. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `group` | string |  | Name of the group object the copies are attached to. Default: '<source> scatter'. An existing empty group is reused. |
 | `hide_source` | boolean |  | Hide the original afterwards. Default false. |
 | `keep_apart` | boolean |  | Copies do not run into each other: each keeps its footprint clear of the others (trees, rocks, crates). Default true; false lets them overlap freely (grass tufts, leaves, pebbles). |
@@ -1134,7 +980,7 @@ Place copies of an object at even steps along a path: fence posts and rails, str
 |---|---|---|---|
 | `closed` | boolean |  | The path returns to its first point (a ring of columns, a fence round a field). Default false. |
 | `count` | integer (1 to 5000) |  | How many copies. Give this or 'spacing'. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `follow` | `upright`, `tilt`, `none` |  | upright (default): turn about the vertical to face along the path; tilt: also lean with its slope and banking (rails, sleepers on a hill); none: keep the source's turn. |
 | `forward` | `x`, `y`, `-x`, `-y` |  | The source's axis that runs along the path, as it stands now: the one it is long along (a rail, a bench) or faces. Default "x". |
 | `group` | string |  | Name of the group object the copies hang from. Default '<source> along path'. An existing empty group is reused. |
@@ -1177,7 +1023,7 @@ Make a skeleton for posing and animating: bones from a head point to a tail poin
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `bones` | object[] | yes | Parents before their children. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `mirror` | boolean |  | Also make the mirror image across x = 0 of every bone off the middle, named with Left/Right, .L/.R or _L/_R swapped. Its parts are the objects with the swapped names, if they exist. |
 
 ## bind_skin
@@ -1188,7 +1034,7 @@ Bind meshes to bones so they bend with them, with automatic weights as Blender's
 |---|---|---|---|
 | `bones` | string[] |  | The bones to follow. Default every bone under 'root', or every bone in the scene. |
 | `collection` | string |  | Every object in this collection (with or instead of 'names'). |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `names` | string[] |  | Objects by name. |
 | `preserve_volume` | boolean |  | Dual quaternion skinning: joints keep their volume when bent or twisted. Default false (linear, as glTF players bend). |
 | `root` | string |  | A bone: it and every bone below it. |
@@ -1201,7 +1047,7 @@ Pose a skeleton: turn bones by XYZ Euler degrees from their rest pose (about the
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out`, `ease_in_out`, `back`, `bounce`, `elastic` |  | With 'time': how the keys move to the next one. Default smooth. |
 | `pose` | object |  | Bone name -> rotation [x, y, z] in degrees from rest, e.g. {"Forearm.L": [-90, 0, 0], "Head": [0, 0, 30]}. |
 | `reach` | any |  | A goal or a list of up to 8: {"bone": the last bone of the chain (a hand, a foot), "target": [x, y, z] or an object name, "chain": bones that turn (default 2: an arm or leg; 1 aims just this bone), "bend": [x, y, z] a direction for the middle joint (default: the way it bends now; a straight limb bends toward +y, backward for a figure facing -y: give [0, -1, 0] for knees), or "pole": an object the middle joint points toward}. For a reach that holds while things move (a foot planted on a moving marker) use set_ik. |
@@ -1217,7 +1063,7 @@ Give a bone a live reach (inverse kinematics, Blender's IK constraint): at every
 | `bend` | number[3] |  | Without 'pole': the world direction the middle joints point now, e.g. [0, -1, 0] for knees of a figure facing -y. Kept relative to the body. Default: the way the limb bends in its keyed pose. |
 | `bone` | string | yes | The last bone of the chain: a hand, a foot, the tip of a tail. |
 | `chain` | integer (1 to 10) |  | How many bones turn, from this one up: 2 for an arm or leg (default), 1 aims just this bone, more for a spine or tail. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `influence` | number (0 to 1) |  | 1 (default) reaches fully, 0 keeps the keyed pose, between mixes them. |
 | `keep_rotation` | boolean |  | true: the bones hanging from this one (a foot below the shin, a hand below the forearm) keep the way they face in the world in the keyed pose, instead of tilting as the chain bends. Default false. |
 | `pole` | string |  | An object the middle joints point toward (knee or elbow direction); it may move too. |
@@ -1233,7 +1079,7 @@ Make a named animation clip from keyframes, to play any number of times with pla
 | `collection` | string |  | Take the keys of this collection's objects. |
 | `delete` | boolean |  | Delete the clip 'name' and every play of it instead. |
 | `end` | number (at least 0) |  | Seconds: the clip's end. Default: the last key. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `keep_keys` | boolean |  | Leave the keys on the objects too. Default false (they move into the clip). |
 | `name` | string | yes | The clip's name, e.g. "Walk". A name in use gets a suffix ("Walk.001"). |
 | `names` | string[] |  | Objects whose keys go into the clip (bones of a skeleton, parts of a machine). Default: every object with keys. |
@@ -1248,7 +1094,7 @@ Play an animation clip (from create_clip or an imported glTF file) on the timeli
 | `blend` | number (at least 0) |  | Seconds to fade in from the pose before. Default 0.3 after another play, else 0. |
 | `clear` | boolean |  | Remove the plays of 'clip' (or of every clip) instead. |
 | `clip` | string |  | The clip's name. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `pace_path` | boolean |  | Fit a walk or run to the path its character follows: speed from ground_speed, looping over the path's time. |
 | `repeat` | number |  | Times through the clip; 2.5 stops halfway through the third. Default 1. |
 | `speed` | number |  | Playback speed: 2 plays it twice as fast. Default 1. |
@@ -1262,7 +1108,7 @@ Give a mesh another shape it can blend into: a smile, a blink, a breath, a bulge
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `delete` | boolean |  | Remove the key 'key' instead, with its keyframes. |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `from_modifiers` | string[] |  | Deformer modifiers (bend, twist, taper, displace; by name, as get_scene lists them) whose change becomes the key; they stay, set to do nothing. |
 | `from_object` | string |  | Another mesh with the same number of vertices: its shape (in its own space, as Blender's Join as Shapes) is the key. |
 | `key` | string | yes | The shape key's name, e.g. "Smile". An existing key of that name is replaced. |
@@ -1276,7 +1122,7 @@ Set how much of each shape key a mesh shows: 0 none, 1 the whole shape (a full s
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `interpolation` | `smooth`, `linear`, `step`, `ease_in`, `ease_out`, `ease_in_out`, `back`, `bounce`, `elastic` |  | With 'time': how the weights move to the next key. Default smooth. |
 | `name` | string | yes | The mesh. |
 | `remove_keys` | string[] |  | Delete the keyframes of these shape keys. |
@@ -1291,7 +1137,7 @@ Make objects cloth and let them fall, drape and fold over everything else: a tab
 |---|---|---|---|
 | `animate` | boolean |  | Record the motion as shape keys from 'start' instead of just ending up draped. Default false. |
 | `collection` | string |  | Every object in this collection (with or instead of 'names'). |
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `fabric` | `cotton`, `silk`, `denim`, `leather`, `rubber` |  | What the cloth is like. Default cotton. |
 | `fps` | number (1 to 60) |  | With animate: recorded shapes per second. Default 24. |
 | `friction` | number (0 to 2) |  | How much it grips what it lies on: 0 slides off, 0.5 (default), 1 sticks. |
@@ -1312,7 +1158,7 @@ Undo the most recent scene changes. Use it to back out of a change that did not 
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `steps` | integer (at least 1) |  | How many changes to step through. Default 1. |
 
 ## redo
@@ -1321,8 +1167,17 @@ Redo changes that were undone. Only possible until a new change is made.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `expected_revision` | integer (at least 0) |  |  |
 | `steps` | integer (at least 1) |  | How many changes to step through. Default 1. |
+
+## run_tools
+
+Run many tool calls in one call: use it whenever you already know the next several steps (all the furniture of a room, a set of lights, building something and then looking at it). Steps run in order and later ones can use objects that earlier ones made, by the names you gave them. All tools and argument names are checked before anything runs. If a step fails the rest are not run, the steps before it stay, and the result says which one failed: fix it and continue from there. The whole call is one undo step. The result is short: each step's object names and notes, every warning once, and only the last picture, so end with one capture_view.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `expected_revision` | integer (at least 0) |  |  |
+| `steps` | object[] | yes | The calls, e.g. [{"tool": "create_furniture", "arguments": {"kind": "table", "name": "Desk"}}, {"tool": "capture_view"}]. Any tool but run_tools, undo and redo. |
 
 ## capture_view
 

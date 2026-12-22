@@ -571,7 +571,7 @@ void register_modifier_commands(CommandProcessor& processor) {
         c.name = "set_modifier";
         c.description =
             "Change settings of an existing modifier: any of its type's arguments, 'enabled' to switch it off and "
-            "on, or 'new_name'. Arguments you leave out keep their value.";
+            "on, or 'new_name'. Arguments you leave out keep their value; add_modifier explains each.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
@@ -584,6 +584,9 @@ void register_modifier_commands(CommandProcessor& processor) {
             "required": ["name", "modifier"],
             "additionalProperties": false
         })");
+        // add_modifier describes these arguments: here only their names and types.
+        const json shared = json::parse("{" + modifier_properties() + "}");
+        for (const auto& [key, unused] : shared.items()) c.input_schema["properties"][key].erase("description");
         c.run = [](Scene& scene, const json& args) {
             Object& object = require_object(scene, required_string(args, "name"));
             const std::size_t index = require_modifier(object, required_string(args, "modifier"));

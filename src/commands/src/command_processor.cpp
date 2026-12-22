@@ -17,6 +17,46 @@ namespace {
 
 constexpr const char* kExpectedRevision = "expected_revision";
 
+// Puts right a common slip in the arguments, then checks them. Returns what is wrong, or "".
+std::string prepare_arguments(const CommandSpec& spec, json& arguments) {
+    // A single object given as 'name' to a command that takes a list of 'names' (set_material, place_on, ...):
+    // the commands differ, and this slip only costs the model a turn.
+    if (const json& properties = spec.input_schema.value("properties", json::object());
+        properties.contains("names") && !properties.contains("name") && arguments.contains("name") &&
+        !arguments.contains("names") && arguments.at("name").is_string()) {
+        arguments["names"] = json::array({arguments.at("name")});
+        arguments.erase("name");
+    }
+    return detail::check_arguments(spec.input_schema, arguments, spec.quiet_properties);
+}
+
+// A changing command's result within run_tools: names instead of whole object descriptions, plus its
+// plain values and notes. Warnings are gathered apart.
+json brief(const json& data) {
+    json out = json::object();
+    for (const auto& [key, value] : data.items()) {
+        if (key == "revision" || key == "warnings") continue;
+        if (value.is_primitive()) {
+            out[key] = value;
+        } else if (value.is_object() && value.contains("name")) {
+            out[key] = value["name"];
+        } else if (value.is_array()) {
+            json names = json::array();
+            for (const json& item : value) {
+                if (item.is_string()) names.push_back(item);
+                else if (item.is_object() && item.contains("name")) names.push_back(item["name"]);
+            }
+            if (names.size() > 20) {
+                const std::size_t more = names.size() - 20;
+                names.erase(names.begin() + 20, names.end());
+                names.push_back("... and " + std::to_string(more) + " more");
+            }
+            if (!names.empty()) out[key] = std::move(names);
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 CommandResult CommandResult::success(json data) {
@@ -77,6 +117,34 @@ CommandProcessor::CommandProcessor() {
         return step_history(redo_, undo_, detail::optional_integer(args, "steps").value_or(1), "redid");
     };
     add(std::move(redo));
+
+    CommandSpec run_tools;
+    run_tools.name = "run_tools";
+    run_tools.description =
+        "Run many tool calls in one call: use it whenever you already know the next several steps (all the "
+        "furniture of a room, a set of lights, building something and then looking at it). Steps run in order "
+        "and later ones can use objects that earlier ones made, by the names you gave them. All tools and "
+        "argument names are checked before anything runs. If a step fails the rest are not run, the steps before it "
+        "stay, and the result says which one failed: fix it and continue from there. The whole call is one "
+        "undo step. The result is short: each step's object names and notes, every warning once, and only the "
+        "last picture, so end with one capture_view.";
+    run_tools.input_schema = json::parse(R"({
+        "type": "object",
+        "properties": {
+            "steps": {"type": "array", "minItems": 1, "maxItems": 500,
+                      "items": {"type": "object",
+                                "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}},
+                                "required": ["tool"], "additionalProperties": false},
+                      "description": "The calls, e.g. [{\"tool\": \"create_furniture\", \"arguments\": {\"kind\": \"table\", \"name\": \"Desk\"}}, {\"tool\": \"capture_view\"}]. Any tool but run_tools, undo and redo."}
+        },
+        "required": ["steps"],
+        "additionalProperties": false
+    })");
+    run_tools.undoable = false;
+    run_tools.composite = true;
+    run_tools.destructive = true;  // a step may delete things
+    run_tools.run = [this](Scene&, const json& args) { return run_steps(args.at("steps")); };
+    add(std::move(run_tools));
 }
 
 void CommandProcessor::add(CommandSpec spec) {
@@ -88,13 +156,8 @@ void CommandProcessor::add(CommandSpec spec) {
     }
     if (!spec.read_only && spec.input_schema.is_object()) {
         // Every command that changes the scene can refuse to run on a scene that changed meanwhile.
-        spec.input_schema["properties"][kExpectedRevision] = {
-            {"type", "integer"},
-            {"minimum", 0},
-            {"description",
-             "Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has "
-             "changed the scene since, the command does nothing and fails, so you can look again before editing. "
-             "Use it when other agents may edit the same scene."}};
+        // Listed bare: the server instructions explain it once instead of in every tool.
+        spec.input_schema["properties"][kExpectedRevision] = {{"type", "integer"}, {"minimum", 0}};
     }
     commands_.push_back(std::move(spec));
 }
@@ -113,15 +176,7 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
     if (!arguments.is_object()) {
         return CommandResult::failure("arguments must be a JSON object");
     }
-    // A single object given as 'name' to a command that takes a list of 'names' (set_material, place_on, ...):
-    // the commands differ, and this slip only costs the model a turn.
-    if (const json& properties = spec->input_schema.value("properties", json::object());
-        properties.contains("names") && !properties.contains("name") && arguments.contains("name") &&
-        !arguments.contains("names") && arguments.at("name").is_string()) {
-        arguments["names"] = json::array({arguments.at("name")});
-        arguments.erase("name");
-    }
-    if (const std::string problem = detail::check_arguments(spec->input_schema, arguments); !problem.empty()) {
+    if (const std::string problem = prepare_arguments(*spec, arguments); !problem.empty()) {
         return CommandResult::failure(problem);
     }
     if (arguments.contains(kExpectedRevision)) {
@@ -165,7 +220,7 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
             redo_.clear();
             ++revision_;
         }
-    } else if (result.ok && !spec->read_only) {
+    } else if (result.ok && !spec->read_only && !spec->composite) {
         ++revision_;  // undo, redo and set_time change the scene without an undo step of their own
     }
     if (result.ok && !spec->read_only) {
@@ -227,6 +282,91 @@ void CommandProcessor::add_modifier_warnings(CommandResult& result) const {
         if (!list.is_array()) list = json::array();
         for (json& w : warnings) list.push_back(std::move(w));
     }
+}
+
+CommandResult CommandProcessor::run_steps(const json& steps) {
+    if (!steps.is_array() || steps.empty() || steps.size() > kMaxSteps) {
+        return CommandResult::failure("'steps' must be a list of 1 to " + std::to_string(kMaxSteps) + " tool calls");
+    }
+    // Look over every step first, so a slip in the last one does not leave half the work done.
+    std::vector<std::pair<std::string, json>> calls;
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const json& step = steps[i];
+        const std::string where = "step " + std::to_string(i + 1);
+        const std::string nothing = "; nothing was run";
+        if (!step.is_object() || !step.contains("tool") || !step["tool"].is_string()) {
+            return CommandResult::failure(where + " needs a 'tool' name" + nothing);
+        }
+        for (const auto& [key, unused] : step.items()) {
+            if (key != "tool" && key != "arguments") {
+                return CommandResult::failure(where + ": unknown key '" + key + "' (the tool's arguments go in 'arguments')" + nothing);
+            }
+        }
+        const std::string tool = step["tool"].get<std::string>();
+        const CommandSpec* spec = find(tool);
+        if (spec == nullptr) return CommandResult::failure(where + ": unknown tool '" + tool + "'" + nothing);
+        if (spec->composite || tool == "undo" || tool == "redo") {
+            return CommandResult::failure(where + ": " + tool + " cannot be a step of run_tools" + nothing);
+        }
+        json arguments = step.contains("arguments") && !step["arguments"].is_null() ? step["arguments"] : json::object();
+        if (!arguments.is_object()) return CommandResult::failure(where + ": 'arguments' must be an object" + nothing);
+        if (const std::string problem = prepare_arguments(*spec, arguments); !problem.empty()) {
+            return CommandResult::failure(where + " (" + tool + "): " + problem + nothing);
+        }
+        calls.emplace_back(tool, std::move(arguments));
+    }
+
+    // The steps record their history on an empty stack, which then becomes one step of the real one.
+    Scene before = scene_;
+    std::vector<Scene> history = std::move(undo_);
+    undo_.clear();
+
+    json done = json::array();
+    json warnings = json::array();
+    std::vector<ImageResult> images;
+    std::string failure;
+    for (std::size_t i = 0; i < calls.size(); ++i) {
+        const auto& [tool, arguments] = calls[i];
+        CommandResult result = execute(tool, arguments);
+        if (!result.ok) {
+            failure = "step " + std::to_string(i + 1) + " (" + tool + ") failed: " + result.data.value("error", "failed");
+            break;
+        }
+        if (result.data.contains("warnings") && result.data["warnings"].is_array()) {
+            for (json& w : result.data["warnings"]) {
+                if (std::find(warnings.begin(), warnings.end(), w) == warnings.end()) warnings.push_back(std::move(w));
+            }
+        }
+        json entry;
+        if (find(tool)->read_only) {  // asked for its answer: keep all of it
+            entry = std::move(result.data);
+            entry.erase("revision");
+            entry.erase("warnings");
+        } else {
+            entry = brief(result.data);
+        }
+        entry["tool"] = tool;
+        done.push_back(std::move(entry));
+        if (!result.images.empty()) images = std::move(result.images);
+    }
+
+    const bool changed = !undo_.empty();
+    undo_ = std::move(history);
+    if (changed) {
+        undo_.push_back(std::move(before));
+        if (undo_.size() > kMaxUndo) undo_.erase(undo_.begin());
+    }
+
+    CommandResult result = failure.empty() ? CommandResult::success(json::object()) : CommandResult::failure(failure);
+    if (!failure.empty()) {
+        result.data["note"] = "steps done and kept: " + std::to_string(done.size()) + "; not run: " +
+                              std::to_string(calls.size() - done.size() - 1);
+        result.data["revision"] = revision_;
+    }
+    result.data["steps"] = std::move(done);
+    if (!warnings.empty()) result.data["warnings"] = std::move(warnings);
+    result.images = std::move(images);
+    return result;
 }
 
 CommandResult CommandProcessor::step_history(std::vector<Scene>& from, std::vector<Scene>& to, int steps, const char* verb) {
