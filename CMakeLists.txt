@@ -58,10 +58,6 @@ add_subdirectory(src/render)
 add_subdirectory(src/commands)
 add_subdirectory(src/mcp)
 
-if(EMSCRIPTEN)
-    add_subdirectory(wasm)
-endif()
-
 if(SHAPEWORD_BUILD_VIEWER)
     add_subdirectory(src/viewer)
     add_subdirectory(app)
@@ -105,4 +101,9 @@ endif()
 if(SHAPEWORD_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+if(EMSCRIPTEN)
+    # After enable_testing(), as it has a test of its own.
+    add_subdirectory(wasm)
 endif()

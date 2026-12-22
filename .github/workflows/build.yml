@@ -114,3 +114,36 @@ jobs:
           name: shapeword-macos-arm64
           path: build/macos-release/package/*.tar.gz
           if-no-files-found: error
+
+  webassembly:
+    name: WebAssembly
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      EMSCRIPTEN_VERSION: 7.0.5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Emscripten and Ninja
+        run: |
+          sudo apt-get update || true
+          sudo apt-get install -y --no-install-recommends ninja-build
+          git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+          echo "EMSDK=$RUNNER_TEMP/emsdk" >> "$GITHUB_ENV"
+
+      # The test suite and the module run in the Node that comes with Emscripten.
+      - name: Build and test
+        run: |
+          cmake --preset wasm
+          cmake --build --preset wasm -- -k 0
+          ctest --preset wasm -j 2
+
+      # The page and everything it needs, the module included (its shapeword folder).
+      - name: Upload the demo page
+        uses: actions/upload-artifact@v7
+        with:
+          name: shapeword-wasm-demo
+          path: build/wasm/demo
+          if-no-files-found: error
