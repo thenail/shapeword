@@ -41,6 +41,11 @@ std::vector<glm::vec3> required_points3(const json& args, const char* key, std::
 bool apply_material_args(Material& material, const json& args);
 // The names of the material presets as a JSON array, for tool schemas.
 std::string material_preset_names_json();
+// A preset's look (set_material's 'material'); fails for an unknown name.
+Material preset_material(const std::string& name);
+// The material as a node graph to change and give back (set_material 'graph'): its own graph with its
+// numbers as they are now, or its pattern and numbers as one.
+json material_graph_json(const Material& material);
 // Folder that relative image paths are read from; the command processor sets it before each command.
 void set_file_directory(const std::filesystem::path& directory);
 // Applies any of location / rotation / scale present in args. Returns true if something was set.

@@ -8,8 +8,10 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -24,9 +26,11 @@
 #include <glm/vec4.hpp>
 
 #include "denoise.hpp"
+#include "gpu.hpp"
 #include "shapeword/core/cores.hpp"
 #include "shapeword/ops/bvh.hpp"
 #include "shapeword/ops/deform.hpp"
+#include "shapeword/ops/material_graph.hpp"
 #include "shapeword/ops/pattern.hpp"
 #include "shapeword/ops/tangents.hpp"
 #include "shapeword/core/display.hpp"
@@ -444,7 +448,9 @@ struct SurfaceObject {
     glm::mat3 normal_matrix{1.0f};
     glm::mat3 linear{1.0f};  // the world matrix without its translation
     glm::vec3 scale{1.0f};  // the object's own scale: patterns and images are laid out in its sized frame
-    enum class Look { Plain, Pattern, Image } look = Look::Plain;
+    glm::vec3 offset{0.0f};  // the world matrix's translation
+    enum class Look { Plain, Pattern, Image, Graph } look = Look::Plain;
+    const MaterialGraph* graph = nullptr;  // a node material
     bool swap_xy = false;
     ImageMapping mapping = ImageMapping::Tile;
     int wrap = 0;  // see wrap_texel
@@ -559,6 +565,7 @@ struct VolumeObject {
     float noise = 0.0f, noise_size = 1.0f;
     glm::vec3 emission{0.0f};            // radiance added per meter, at full density
     bool flipped = false;                // a mirroring placement turns its triangles inside out
+    std::uint32_t slice = ops::kEverySlice;  // a moving one's copy for one slice of the shutter time
 };
 
 // A stretch of a ray inside one medium: the fog (-1) or a volume (its index).
@@ -689,7 +696,9 @@ private:
         v.noise_size = std::max(m.volume_noise_size, 0.01f);
         if (m.emits()) v.emission = m.emission * m.emission_strength;
         v.flipped = glm::determinant(linear) < 0.0f;
+        v.slice = slice;
         volumes_.push_back(v);
+        volume_triangles_.push_back(static_cast<std::uint32_t>(mesh->indices.size() / 3));
         volume_instances_.push_back({mesh, placement, slice});
     }
 
@@ -702,6 +711,7 @@ private:
             s.mesh = mesh.get();
             s.normal_matrix = glm::transpose(glm::inverse(glm::mat3(placement)));
             s.linear = glm::mat3(placement);
+            s.offset = glm::vec3(placement[3]);
             s.scale = o.transform.scale;
             const Bounds local = mesh->bounds();
             s.sized_bounds.expand(local.min * s.scale);
@@ -735,7 +745,16 @@ private:
                 s.see_through = m.alpha_mode == AlphaMode::Mask ? picture || m.opacity < m.alpha_cutoff : picture || m.opacity < 1.0f;
                 see_through_ = see_through_ || s.see_through;
             }
-            if (m.image) {
+            if (m.graph) {
+                s.look = SurfaceObject::Look::Graph;
+                s.graph = m.graph.get();
+                s.swap_xy = ops::graph_swap_xy(*m.graph, local.size() * glm::abs(s.scale));
+                if (m.graph->alpha >= 0 && m.alpha_mode != AlphaMode::Opaque && !s.see_through) {
+                    s.see_through = true;
+                    see_through_ = true;
+                }
+                if (m.graph->emission >= 0 && m.emits()) s.emission_mean = graph_emission_mean(s, *mesh);
+            } else if (m.image) {
                 s.look = SurfaceObject::Look::Image;
             } else if (m.pattern != Pattern::None) {
                 s.look = SurfaceObject::Look::Pattern;
@@ -827,6 +846,359 @@ private:
 
 public:
     std::size_t triangles() const { return triangles_; }
+
+    // Why the GPU cannot render this scene yet ("" when it can): what trace.comp does not do.
+    std::string gpu_blocker() const {
+        // What moves is stored once for every moment of the shutter time.
+        std::size_t copies = 0;
+        for (const SurfaceObject& so : objects_) copies += so.slice != ops::kEverySlice ? so.mesh->indices.size() / 3 : 0;
+        if (copies > kMaxMovingTriangles) {
+            return "moving meshes this detailed (" + std::to_string(copies / 1000000) + " million triangles over the " + std::to_string(tables_.size()) + " moments of the motion blur)";
+        }
+        if (volume_crossings() > kMaxCrossings) return "volumes this folded (a ray crosses their surfaces more than " + std::to_string(kMaxCrossings) + " times)";
+        for (const SurfaceObject& so : objects_) {
+            const std::string on = " (on '" + so.object->name + "')";
+            if (so.mesh->normals.size() != so.mesh->positions.size()) return "meshes without normals" + on;
+        }
+        return "";
+    }
+
+    // How often a ray crosses the volumes' surfaces, with room to spare: the most of many trial rays,
+    // through all of them and through each. The card keeps a list this long for every ray.
+    static constexpr std::uint32_t kMaxCrossings = 63;
+    static constexpr std::size_t kMaxMovingTriangles = 8'000'000;  // several GB while the scene is made ready
+    std::uint32_t volume_crossings() const {
+        if (!volume_bvh_) return 0;
+        Random random(0x5eedull);
+        std::size_t most = 2;
+        const auto shoot = [&](const Bounds& box, int rays, std::uint32_t slice) {
+            const auto point = [&] {
+                const float x = random.uniform(), y = random.uniform(), z = random.uniform();
+                return box.min + glm::vec3(x, y, z) * box.size();
+            };
+            for (int k = 0; k < rays; ++k) {
+                const glm::vec3 a = point(), b = point();
+                if (!(glm::length(b - a) > 0.0f)) continue;
+                const glm::vec3 direction = glm::normalize(b - a), origin = a - direction * (2.0f * glm::length(box.size()));
+                std::vector<Crossing> crossings;
+                const CrossingContext context{this, &crossings, origin, direction};
+                const ops::InstanceFilter record{record_crossing, &context};
+                ops::InstanceHit hit;
+                (void)volume_bvh_->intersect({origin, direction, kInfinity}, hit, slice, &record);
+                most = std::max(most, crossings.size());
+            }
+        };
+        // With motion blur a ray sees one moment: what stands still, and what moves as it is then.
+        const bool moving = std::any_of(volumes_.begin(), volumes_.end(), [](const VolumeObject& v) { return v.slice != ops::kEverySlice; });
+        const std::size_t slices = moving ? tables_.size() : 1;
+        std::vector<Bounds> all(slices);
+        for (std::uint32_t i = 0; i < volumes_.size(); ++i) {
+            Bounds one;
+            for (std::uint32_t t = 0; t < volume_triangles_[i]; ++t) {
+                for (const glm::vec3& c : volume_bvh_->corners(i, t)) one.expand(c);
+            }
+            if (one.empty) continue;
+            const std::uint32_t slice = volumes_[i].slice;
+            for (std::size_t k = 0; k < slices; ++k) {
+                if (slice != ops::kEverySlice && slice != k) continue;
+                all[k].expand(one.min);
+                all[k].expand(one.max);
+            }
+            if (i < 64) shoot(one, 256, slice != ops::kEverySlice ? slice : moving ? 0u : ops::kEverySlice);
+        }
+        for (std::size_t k = 0; k < slices; ++k) {
+            if (!all[k].empty) shoot(all[k], slices > 1 ? 1024 : 4096, moving ? static_cast<std::uint32_t>(k) : ops::kEverySlice);
+        }
+        return static_cast<std::uint32_t>(most + most / 4 + 2);
+    }
+
+    // The scene as trace.comp reads it (the camera is filled in by render()).
+    detail::GpuScene gpu_scene() const {
+        detail::GpuScene g;
+        const auto bits = [](float f) {
+            std::uint32_t u;
+            std::memcpy(&u, &f, sizeof u);
+            return u;
+        };
+        const auto rec = [&](const glm::vec3& v, float w) { return glm::uvec4(bits(v.x), bits(v.y), bits(v.z), bits(w)); };
+        const auto rec_u = [&](const glm::vec3& v, std::uint32_t w) { return glm::uvec4(bits(v.x), bits(v.y), bits(v.z), w); };
+        std::vector<std::uint32_t> first_triangle(objects_.size(), 0);
+        for (std::uint32_t i = 0; i < objects_.size(); ++i) {
+            const SurfaceObject& so = objects_[i];
+            const Mesh& mesh = *so.mesh;
+            const Material& m = so.object->material;
+            first_triangle[i] = static_cast<std::uint32_t>(g.triangles.size());
+            // A node material that reads more than the box projection, and pictures, get the corners as
+            // the mesh has them: their places in the object's frame and their texture coordinates; for
+            // the maps that need them the second set of those, and the normal map's tangents (world).
+            const bool corners = so.textured || (so.look == SurfaceObject::Look::Graph && !ops::graph_tiles(*so.graph));
+            const bool has_uvs = mesh.uvs.size() == mesh.positions.size();
+            if (corners && g.data.empty()) g.data.emplace_back(0u);  // record 0 means none
+            // The same thing at the moment before: its corners are there already, unless its tangents turned with it.
+            const SurfaceObject* before = i > 0 ? &objects_[i - 1] : nullptr;
+            const bool same_corners = corners && so.slice != ops::kEverySlice && before != nullptr && before->slice != ops::kEverySlice && before->mesh == so.mesh &&
+                                      before->object->id == so.object->id && before->scale == so.scale && before->second == so.second && so.tangents == nullptr && before->tangents == nullptr;
+            const auto count = static_cast<std::uint32_t>(mesh.indices.size() / 3);
+            for (std::uint32_t t = 0; t < count; ++t) {
+                detail::GpuTriangle tri;
+                const std::array<glm::vec3, 3> c = bvh_->corners(i, t);
+                for (int k = 0; k < 3; ++k) {
+                    tri.corner[k] = c[static_cast<std::size_t>(k)];
+                    tri.normal[k] = so.normal_matrix * mesh.normals[mesh.indices[3 * static_cast<std::size_t>(t) + static_cast<std::size_t>(k)]];
+                }
+                if (same_corners) {
+                    tri.corners = g.triangles[first_triangle[i - 1] + t].corners;
+                } else if (corners) {
+                    tri.corners = static_cast<std::uint32_t>(g.data.size());
+                    glm::vec3 v(0.0f);
+                    for (int k = 0; k < 3; ++k) {
+                        const std::uint32_t index = mesh.indices[3 * static_cast<std::size_t>(t) + static_cast<std::size_t>(k)];
+                        const glm::vec2 uv = has_uvs ? mesh.uvs[index] : glm::vec2(0.0f);
+                        g.data.push_back(rec(mesh.positions[index] * so.scale, uv.x));
+                        v[k] = uv.y;
+                    }
+                    g.data.push_back(rec(v, 0.0f));
+                    const std::size_t first = 3 * static_cast<std::size_t>(t);
+                    if (so.second != 0) {
+                        const glm::vec2 a = mesh.uvs2[mesh.indices[first]], b = mesh.uvs2[mesh.indices[first + 1]], c2 = mesh.uvs2[mesh.indices[first + 2]];
+                        g.data.push_back(rec(glm::vec3(a, b.x), b.y));
+                        g.data.push_back(rec(glm::vec3(c2, 0.0f), 0.0f));
+                    }
+                    if (so.tangents != nullptr) {
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            const glm::vec4& tangent = (*so.tangents)[first + k];
+                            g.data.push_back(rec(so.linear * glm::vec3(tangent), tangent.w));
+                        }
+                    }
+                }
+                tri.object = i;
+                tri.moment = so.slice == ops::kEverySlice ? detail::kEveryMoment : so.slice;
+                tri.glass = m.transmission > 0.0f || (so.see_through && m.alpha_mode == AlphaMode::Blend);
+                tri.number = t;
+                tri.emitter = emitter_first_[i] >= 0 ? emitter_slot_[static_cast<std::size_t>(emitter_first_[i]) + t] : -1;
+                g.triangles.push_back(tri);
+            }
+        }
+        // The node materials' programs, once each: two records a step, then the color ramps' stops.
+        struct Program {
+            std::uint32_t steps, stops;
+        };
+        std::unordered_map<const MaterialGraph*, Program> programs;
+        for (const SurfaceObject& so : objects_) {
+            if (so.look != SurfaceObject::Look::Graph || programs.contains(so.graph)) continue;
+            Program program{static_cast<std::uint32_t>(g.data.size()), 0u};
+            for (const MaterialGraph::Step& s : so.graph->steps) {
+                const auto pair = [](std::uint16_t low, std::uint16_t high) { return static_cast<std::uint32_t>(low) | static_cast<std::uint32_t>(high) << 16; };
+                g.data.emplace_back(pair(s.op, s.out), pair(s.in[0], s.in[1]), pair(s.in[2], s.in[3]), pair(s.in[4], s.in[5]));
+                if (s.op == static_cast<std::uint16_t>(ops::GraphOp::Constant)) {
+                    g.data.push_back(rec(glm::vec3(s.value[0], s.value[1], s.value[2]), 0.0f));
+                } else {
+                    g.data.emplace_back(static_cast<std::uint32_t>(s.mode[0]), static_cast<std::uint32_t>(s.mode[1]), 0u, 0u);
+                }
+            }
+            program.stops = static_cast<std::uint32_t>(g.data.size());
+            for (const glm::vec4& stop : so.graph->data) g.data.push_back(rec(glm::vec3(stop), stop.w));
+            programs.emplace(so.graph, program);
+            g.graph_registers = std::max<std::uint32_t>(g.graph_registers, so.graph->registers);
+        }
+        // The pictures, once each, and what every textured object lays on (see trace.comp).
+        std::unordered_map<const Image*, std::uint32_t> first_texel;
+        std::vector<std::uint32_t> pictures(objects_.size(), 0u);
+        for (std::size_t i = 0; i < objects_.size(); ++i) {
+            const SurfaceObject& so = objects_[i];
+            if (!so.textured) continue;
+            g.pictures = true;
+            const Material& m = so.object->material;
+            const bool image = so.look == SurfaceObject::Look::Image || (so.look == SurfaceObject::Look::Graph && so.graph->base_color < 0);
+            // A picture under a node material that has a color of its own still gives the alpha.
+            const bool alpha_only = !image && so.see_through && so.look == SurfaceObject::Look::Graph && so.graph->alpha < 0;
+            const Image* const maps[5] = {image || alpha_only ? m.image.get() : nullptr, m.normal_strength > 0.0f ? m.normal_map.get() : nullptr, m.roughness_map.get(),
+                                          m.metallic_map.get(), so.emission != glm::vec3(0.0f) ? m.emission_map.get() : nullptr};
+            pictures[i] = static_cast<std::uint32_t>(g.data.size());  // never 0: the corners come first
+            const std::uint32_t flags = (so.second != 0 ? 1u : 0u) | (so.tangents != nullptr ? 2u : 0u) | (m.normal_map ? 4u : 0u) | (alpha_only ? 8u : 0u);
+            g.data.emplace_back(static_cast<std::uint32_t>(so.mapping), static_cast<std::uint32_t>(so.wrap), static_cast<std::uint32_t>(so.second), flags);
+            g.data.push_back(rec(glm::vec3(std::max(m.image_scale, 0.001f), so.aspect, m.normal_strength), 0.0f));
+            g.data.push_back(rec(m.image_tint, 0.0f));
+            g.data.push_back(rec(so.sized_bounds.min, 0.0f));
+            g.data.push_back(rec(so.sized_bounds.max, 0.0f));
+            for (const Image* map : maps) {
+                if (map == nullptr || map->width <= 0 || map->height <= 0) {
+                    g.data.emplace_back(0u);
+                    continue;
+                }
+                const auto [it, added] = first_texel.emplace(map, static_cast<std::uint32_t>(g.texels.size()));
+                if (added) {
+                    const std::size_t count = static_cast<std::size_t>(map->width) * static_cast<std::size_t>(map->height);
+                    g.texels.resize(g.texels.size() + count);
+                    std::memcpy(g.texels.data() + it->second, map->rgba.data(), 4 * count);
+                }
+                g.data.emplace_back(it->second, static_cast<std::uint32_t>(map->width), static_cast<std::uint32_t>(map->height), 1u);
+            }
+        }
+        detail::GpuParams& p = g.params;
+        p.offsets0.x = static_cast<std::uint32_t>(g.data.size());
+        for (std::size_t i = 0; i < objects_.size(); ++i) {
+            const SurfaceObject& so = objects_[i];
+            const Material& m = so.object->material;
+            g.data.push_back(rec(m.base_color, std::clamp(m.roughness, 0.0f, 1.0f)));
+            g.data.push_back(rec(so.emission, std::clamp(m.metallic, 0.0f, 1.0f)));
+            // See-through surfaces: 1 cut out below the cutoff, 2 blend; their opacity is with the pattern.
+            const std::uint32_t see_through = !so.see_through ? 0u : m.alpha_mode == AlphaMode::Mask ? 1u : 2u;
+            g.data.emplace_back(bits(std::clamp(m.transmission, 0.0f, 1.0f)), bits(std::clamp(m.ior, 1.0f, 3.0f)), see_through, bits(m.alpha_cutoff));
+            if (so.see_through) g.cutouts = std::max(g.cutouts, so.graph != nullptr && so.graph->alpha >= 0 ? 2u : 1u);
+            // The pattern, and the frames it is laid out in (the CPU reads them from the mesh): world to
+            // sized (local times scale), a world normal to the sized frame, and sized to world directions.
+            const bool patterned = so.look == SurfaceObject::Look::Pattern;
+            g.data.push_back(rec_u(m.pattern_color, patterned ? static_cast<std::uint32_t>(m.pattern) : so.graph != nullptr ? 255u : 0u));
+            g.data.push_back(rec(glm::vec3(std::max(m.pattern_scale, 0.001f), m.bump, so.swap_xy ? 1.0f : 0.0f), std::clamp(m.opacity, 0.0f, 1.0f)));
+            const glm::mat3 inverse_linear = glm::inverse(so.linear);
+            const glm::vec3 inv_scale = 1.0f / so.scale;
+            // Row r of each matrix, as (x, y, z) and the translation in w for the first.
+            for (int r = 0; r < 3; ++r) {
+                const glm::vec3 row = so.scale[r] * glm::vec3(inverse_linear[0][r], inverse_linear[1][r], inverse_linear[2][r]);
+                g.data.push_back(rec(row, -glm::dot(row, so.offset)));
+            }
+            // The rows' last places: subsurface scattering's share and mean free path.
+            const bool subsurface = m.subsurface > 0.0f && m.transmission <= 0.0f;
+            g.subsurface = g.subsurface || subsurface;
+            const glm::vec3 inside(subsurface ? std::min(m.subsurface, 1.0f) : 0.0f, std::max(m.subsurface_radius, 1e-4f), 0.0f);
+            for (int r = 0; r < 3; ++r) g.data.push_back(rec(inv_scale[r] * so.linear[r], inside[r]));  // (scale^-1 L^T) row r = column r of L
+            for (int r = 0; r < 3; ++r) {
+                g.data.push_back(rec(glm::vec3(so.linear[0][r], so.linear[1][r], so.linear[2][r]) * inv_scale, 0.0f));
+            }
+            // The node material: its program, and the registers its outputs read (255: none).
+            if (so.graph != nullptr) {
+                const MaterialGraph& graph = *so.graph;
+                const Program& program = programs.at(&graph);
+                const auto reg = [](int r) { return r >= 0 ? static_cast<std::uint32_t>(r) : 255u; };
+                g.data.emplace_back(program.steps, static_cast<std::uint32_t>(graph.steps.size()), program.stops, static_cast<std::uint32_t>(graph.coordinates));
+                g.data.emplace_back(reg(graph.base_color) | reg(graph.roughness) << 8 | reg(graph.metallic) << 16, reg(graph.height) | reg(graph.emission) << 8 | reg(graph.alpha) << 16,
+                                    bits(std::max(graph.scale, 1e-4f)), pictures[i]);
+            } else {
+                g.data.emplace_back(0u);
+                g.data.emplace_back(0u, 0u, 0u, pictures[i]);
+            }
+        }
+        p.offsets0.y = static_cast<std::uint32_t>(g.data.size());
+        for (const Emitter& e : emitters_) {
+            g.data.push_back(rec(e.corners[0], e.area));
+            g.data.push_back(rec(e.corners[1], e.power));
+            g.emitter_triangle_slots.push_back(static_cast<std::uint32_t>(g.data.size()));
+            g.data.push_back(rec_u(e.corners[2], first_triangle[e.instance] + e.triangle));
+        }
+        // The glowing triangles there are at each moment: the running total of their light, and which.
+        g.moments.assign(tables_.size(), detail::GpuMoment{});
+        for (std::size_t k = 0; k < tables_.size(); ++k) {
+            const EmitterTable& table = tables_[k];
+            detail::GpuMoment& moment = g.moments[k];
+            moment.emitters = static_cast<std::uint32_t>(table.emitters.size());
+            moment.emitter_total = table.total;
+            if (k > 0 && table.emitters == tables_[k - 1].emitters) {
+                moment.first_cdf = g.moments[k - 1].first_cdf;
+                continue;
+            }
+            moment.first_cdf = static_cast<std::uint32_t>(g.data.size());
+            for (std::size_t j = 0; j < table.cdf.size(); ++j) g.data.emplace_back(bits(table.cdf[j]), table.emitters[j], 0u, 0u);
+        }
+        p.offsets0.w = static_cast<std::uint32_t>(g.data.size());
+        for (const Lamp& l : lamps_) {
+            g.data.push_back(rec(l.position, l.spot ? 1.0f : 0.0f));
+            g.data.push_back(rec(l.axis, l.cos_outer));
+            g.data.push_back(rec(l.intensity, l.cos_inner));
+        }
+        p.offsets1.x = static_cast<std::uint32_t>(g.data.size());
+        for (const AreaLamp& a : area_lamps_) {
+            g.data.push_back(rec(a.center, a.area));
+            g.data.push_back(rec(a.half_x, 0.0f));
+            g.data.push_back(rec(a.half_y, 0.0f));
+            g.data.push_back(rec(a.normal, 0.0f));
+            g.data.push_back(rec(a.radiance, 0.0f));
+        }
+        p.offsets1.y = static_cast<std::uint32_t>(g.data.size());
+        if (sky_total_ > 0.0f) {
+            for (const SkyAlias& a : sky_alias_) g.data.emplace_back(bits(a.keep), a.alias, bits(a.weight), bits(a.alias_weight));
+        }
+        p.offsets1.z = static_cast<std::uint32_t>(g.data.size());
+        if (panorama_) {
+            for (std::size_t i = 0; i + 2 < panorama_->rgb.size(); i += 3) {
+                g.data.push_back(rec(glm::vec3(panorama_->rgb[i], panorama_->rgb[i + 1], panorama_->rgb[i + 2]), 0.0f));
+            }
+        }
+        // The tables of light kept by rough metal and rough glass, read at their grid points.
+        const auto pack = [&](const std::vector<float>& values) {
+            for (std::size_t i = 0; i < values.size(); i += 4) {
+                glm::uvec4 r(0u);
+                for (std::size_t k = 0; k < 4 && i + k < values.size(); ++k) r[static_cast<int>(k)] = bits(values[i + k]);
+                g.data.push_back(r);
+            }
+        };
+        p.offsets1.w = static_cast<std::uint32_t>(g.data.size());
+        {
+            std::vector<float> values;
+            for (int j = 0; j < 32; ++j) {
+                const float r = (static_cast<float>(j) + 0.5f) / 32.0f;
+                for (int i = 0; i < 32; ++i) values.push_back(ggx_albedo((static_cast<float>(i) + 0.5f) / 32.0f, r * r));
+            }
+            pack(values);
+        }
+        p.offsets2.x = static_cast<std::uint32_t>(g.data.size());
+        {
+            std::vector<float> values;
+            for (int side = 0; side < 2; ++side) {
+                for (int k = 0; k < 12; ++k) {
+                    const float ior = 1.0f + 2.0f * static_cast<float>(k) / 11.0f;
+                    for (int j = 0; j < 24; ++j) {
+                        const float r = (static_cast<float>(j) + 0.5f) / 24.0f;
+                        for (int i = 0; i < 24; ++i) values.push_back(glass_albedo((static_cast<float>(i) + 0.5f) / 24.0f, r * r, ior, side == 0));
+                    }
+                }
+            }
+            pack(values);
+        }
+
+        // The fog and the volumes, and the volumes' surfaces.
+        p.offsets2.z = static_cast<std::uint32_t>(g.data.size());
+        if (has_media_) {
+            g.media = fog_ > 0.0f ? 1u : 0u;
+            g.data.push_back(rec(fog_albedo_, fog_));
+            g.data.push_back(rec(fog_min_, fog_height_));
+            g.data.push_back(rec(fog_max_, fog_g_));
+            for (std::uint32_t i = 0; i < volumes_.size(); ++i) {
+                const VolumeObject& v = volumes_[i];
+                g.media |= v.noise > 0.0f ? 6u : 2u;
+                for (int r = 0; r < 3; ++r) g.data.push_back(rec(glm::vec3(v.to_sized[0][r], v.to_sized[1][r], v.to_sized[2][r]), v.to_sized[3][r]));
+                g.data.push_back(rec(v.center, v.density));
+                g.data.push_back(rec(v.half, v.g));
+                g.data.push_back(rec(v.albedo, v.noise));
+                g.data.push_back(rec(v.emission, v.noise_size));
+                for (std::uint32_t t = 0; t < volume_triangles_[i]; ++t) {
+                    detail::GpuTriangle tri;
+                    const std::array<glm::vec3, 3> c = volume_bvh_->corners(i, t);
+                    tri.corner[0] = c[0];
+                    tri.corner[1] = c[v.flipped ? 2 : 1];
+                    tri.corner[2] = c[v.flipped ? 1 : 2];
+                    tri.object = i;
+                    tri.moment = v.slice == ops::kEverySlice ? detail::kEveryMoment : v.slice;
+                    g.volume_triangles.push_back(tri);
+                }
+            }
+            g.crossings = volume_crossings();
+        }
+
+        p.clip.z = clamp_;
+        p.clip.w = environment_.ambient;
+        const bool sun = sun_irradiance_.r + sun_irradiance_.g + sun_irradiance_.b > 0.0f;
+        p.sun_dir = glm::vec4(sun_direction_, sun ? 1.0f : 0.0f);
+        p.sun_irr = glm::vec4(sun_irradiance_, sky_rotation_);
+        p.background = glm::vec4(background_, environment_.show_sky ? 1.0f : 0.0f);
+        p.totals = glm::vec4(sky_total_, 0.0f, environment_.shadows ? 1.0f : 0.0f, 0.0f);
+        p.size.w = static_cast<std::uint32_t>(max_bounces_);
+        p.counts = glm::uvec4(static_cast<std::uint32_t>(lamps_.size()), static_cast<std::uint32_t>(area_lamps_.size()), 0u, has_glass_ ? 1u : 0u);
+        if (panorama_) p.sky_info = glm::uvec4(1u, static_cast<std::uint32_t>(panorama_->width), static_cast<std::uint32_t>(panorama_->height),
+                                               static_cast<std::uint32_t>(sky_w_));
+        p.sky_info2 = glm::uvec4(static_cast<std::uint32_t>(sky_h_), static_cast<std::uint32_t>(sky_alias_.size()), 0u, 0u);
+        return g;
+    }
 
     const EmitterTable& table() const { return tables_[t_slice == ops::kEverySlice || t_slice >= tables_.size() ? 0 : t_slice]; }
 
@@ -1581,6 +1953,17 @@ private:
         }
         ops::PatternProjection sides[3];
         int side_count = 0;
+        ops::GraphShading shaded;
+        if (so.look == SurfaceObject::Look::Graph) {
+            ops::GraphPoint point = graph_point(so, hit.triangle, hit.u, hit.v);
+            point.world = s.position;
+            point.normal = ns;
+            shaded = ops::shade_material_graph(*so.graph, m, point, true);
+            if (shaded.slope != glm::vec3(0.0f)) {
+                const glm::vec3 tilted = glm::normalize(ns - (shaded.slope - ns * glm::dot(ns, shaded.slope)));
+                if (std::isfinite(tilted.x + tilted.y + tilted.z)) ns = tilted;
+            }
+        }
         if (so.look == SurfaceObject::Look::Pattern) {
             const float pattern_scale = std::max(m.pattern_scale, 0.001f);
             // The box projection blended by the smooth normal (in the sized frame), so curves show no seam.
@@ -1640,7 +2023,13 @@ private:
         }
 
         s.albedo = m.base_color;
-        if (so.look != SurfaceObject::Look::Plain) {
+        const bool graph = so.look == SurfaceObject::Look::Graph;
+        if (graph) {
+            s.albedo = shaded.base_color;
+            if (so.graph->base_color < 0 && m.image && m.image->width > 0 && so.textured) {
+                s.albedo = sample_image(*m.image, at(Material::kImageMap), clamp) * m.image_tint;
+            }
+        } else if (so.look != SurfaceObject::Look::Plain) {
             if (so.look == SurfaceObject::Look::Pattern) {
                 s.albedo = glm::vec3(0.0f);
                 for (int k = 0; k < side_count; ++k) s.albedo += sides[k].weight * ops::pattern_color(m, sides[k].uv.x, sides[k].uv.y);
@@ -1649,14 +2038,15 @@ private:
                 if (image.width > 0 && image.height > 0) s.albedo = sample_image(image, at(Material::kImageMap), clamp) * m.image_tint;
             }
         }
-        float roughness = std::clamp(m.roughness, 0.0f, 1.0f);
+        float roughness = std::clamp(graph ? shaded.roughness : m.roughness, 0.0f, 1.0f);
         if (m.roughness_map && m.roughness_map->width > 0) roughness *= sample_picture(*m.roughness_map, at(Material::kRoughnessMap), clamp, true).g;
         s.alpha = std::max(roughness * roughness, kMinAlpha);
-        s.metallic = std::clamp(m.metallic, 0.0f, 1.0f);
+        s.metallic = std::clamp(graph ? shaded.metallic : m.metallic, 0.0f, 1.0f);
         if (m.metallic_map && m.metallic_map->width > 0) s.metallic *= sample_picture(*m.metallic_map, at(Material::kMetallicMap), clamp, true).b;
         s.transmission = std::clamp(m.transmission, 0.0f, 1.0f);
         s.ior = std::clamp(m.ior, 1.0f, 3.0f);
         s.emission = so.emission;
+        if (graph && so.graph->emission >= 0) s.emission *= shaded.emission;
         if (m.emission_map && m.emission_map->width > 0 && so.emission != glm::vec3(0.0f)) {
             s.emission *= glm::vec3(sample_picture(*m.emission_map, at(Material::kEmissionMap), clamp, false));
         }
@@ -1737,15 +2127,84 @@ private:
     glm::vec3 emission_at(std::uint32_t instance, std::uint32_t triangle, float u, float v) const {
         const SurfaceObject& so = objects_[instance];
         const Material& m = so.object->material;
-        if (!m.emission_map || m.emission_map->width <= 0) return so.emission;
-        return so.emission * glm::vec3(sample_picture(*m.emission_map, texture_uv(so, triangle, u, v, Material::kEmissionMap), so.wrap, false));
+        glm::vec3 e = so.emission;
+        if (so.see_through) {
+            // What is cut away gives no light, and a see-through part only its share: as often as
+            // rays that run into the surface stop there (see accept_hit).
+            const float alpha = alpha_at(so, triangle, u, v);
+            e *= m.alpha_mode != AlphaMode::Mask ? alpha : alpha >= m.alpha_cutoff ? 1.0f : 0.0f;
+            if (e == glm::vec3(0.0f)) return e;
+        }
+        if (so.look == SurfaceObject::Look::Graph && so.graph->emission >= 0) {
+            e *= ops::shade_material_graph(*so.graph, m, graph_point(so, triangle, u, v), false).emission;
+        }
+        if (!m.emission_map || m.emission_map->width <= 0) return e;
+        return e * glm::vec3(sample_picture(*m.emission_map, texture_uv(so, triangle, u, v, Material::kEmissionMap), so.wrap, false));
+    }
+
+    // The point of a triangle as a node material reads it (world normal: the smooth one, unbumped).
+    ops::GraphPoint graph_point(const SurfaceObject& so, std::uint32_t triangle, float u, float v) const {
+        const Mesh& mesh = *so.mesh;
+        const std::size_t first = 3 * static_cast<std::size_t>(triangle);
+        const std::uint32_t i0 = mesh.indices[first], i1 = mesh.indices[first + 1], i2 = mesh.indices[first + 2];
+        const float w = 1.0f - u - v;
+        ops::GraphPoint p;
+        const glm::vec3 local = mesh.positions[i0] * w + mesh.positions[i1] * u + mesh.positions[i2] * v;
+        p.sized = local * so.scale;
+        p.world = so.linear * local + so.offset;
+        const glm::vec3 face = glm::cross((mesh.positions[i1] - mesh.positions[i0]) * so.scale, (mesh.positions[i2] - mesh.positions[i0]) * so.scale);
+        glm::vec3 smooth = mesh.normals.size() == mesh.positions.size() ? (mesh.normals[i0] * w + mesh.normals[i1] * u + mesh.normals[i2] * v) / so.scale : face;
+        if (!(glm::dot(smooth, smooth) > 0.0f) || !std::isfinite(smooth.x + smooth.y + smooth.z)) smooth = face;
+        p.sized_normal = smooth;
+        glm::vec3 n = so.normal_matrix * (mesh.normals.size() == mesh.positions.size() ? mesh.normals[i0] * w + mesh.normals[i1] * u + mesh.normals[i2] * v : face);
+        const float nl = glm::length(n);
+        p.normal = nl > 0.0f && std::isfinite(nl) ? n / nl : glm::vec3(0, 0, 1);
+        glm::mat3 unscale(1.0f);
+        for (int k = 0; k < 3; ++k) unscale[k][k] = so.scale[k] != 0.0f ? 1.0f / so.scale[k] : 0.0f;
+        p.sized_to_world = so.linear * unscale;
+        p.swap_xy = so.swap_xy;
+        if (mesh.uvs.size() == mesh.positions.size()) {
+            p.uv = mesh.uvs[i0] * w + mesh.uvs[i1] * u + mesh.uvs[i2] * v;
+            if (so.graph->coordinates == MaterialGraph::Coordinates::UV) {
+                // World meters per unit of u and of v on this triangle.
+                const glm::vec3 e1 = so.linear * (mesh.positions[i1] - mesh.positions[i0]), e2 = so.linear * (mesh.positions[i2] - mesh.positions[i0]);
+                const glm::vec2 d1 = mesh.uvs[i1] - mesh.uvs[i0], d2 = mesh.uvs[i2] - mesh.uvs[i0];
+                const float det = d1.x * d2.y - d2.x * d1.y;
+                if (std::abs(det) > 1e-12f) {
+                    p.along_u = (e1 * d2.y - e2 * d1.y) / det;
+                    p.along_v = (e2 * d1.x - e1 * d2.x) / det;
+                }
+            }
+        }
+        return p;
+    }
+
+    // A glowing node material's average emission over its surface, for weighing it as a light.
+    float graph_emission_mean(const SurfaceObject& so, const Mesh& mesh) const {
+        const std::size_t triangles = mesh.indices.size() / 3;
+        if (triangles == 0) return 1.0f;
+        float sum = 0.0f;
+        constexpr int kSamples = 256;
+        for (int k = 0; k < kSamples; ++k) {
+            const std::uint32_t h = mix32(static_cast<std::uint32_t>(k) * 0x9E3779B9u + 17u);
+            const auto t = static_cast<std::uint32_t>(h % static_cast<std::uint32_t>(triangles));
+            float u = static_cast<float>(mix32(h) >> 8) / 16777216.0f, v = static_cast<float>(mix32(h ^ 0x51ed27u) >> 8) / 16777216.0f;
+            if (u + v > 1.0f) {
+                u = 1.0f - u;
+                v = 1.0f - v;
+            }
+            sum += luminance(ops::shade_material_graph(*so.graph, so.object->material, graph_point(so, t, u, v), false).emission);
+        }
+        return std::max(sum / kSamples, 1e-3f);
     }
 
     // How much of a see-through surface is there at a point: its image's alpha times its opacity.
     float alpha_at(const SurfaceObject& so, std::uint32_t triangle, float u, float v) const {
         const Material& m = so.object->material;
         float alpha = std::clamp(m.opacity, 0.0f, 1.0f);
-        if (m.image && m.image->width > 0 && so.textured) {
+        if (so.look == SurfaceObject::Look::Graph && so.graph->alpha >= 0) {
+            alpha *= ops::shade_material_graph(*so.graph, m, graph_point(so, triangle, u, v), false).alpha;
+        } else if (m.image && m.image->width > 0 && so.textured) {
             alpha *= sample_picture(*m.image, texture_uv(so, triangle, u, v, Material::kImageMap), so.wrap, true).a;
         }
         return alpha;
@@ -2175,7 +2634,7 @@ private:
             const float pick = random.uniform() * table.total;
             const auto it = std::upper_bound(table.cdf.begin(), table.cdf.end(), pick);
             const Emitter& e = emitters_[table.emitters[std::min<std::size_t>(static_cast<std::size_t>(it - table.cdf.begin()), table.emitters.size() - 1)]];
-            if (e.instance != s.instance || e.triangle != s.triangle) {
+            if (s.medium || e.instance != s.instance || e.triangle != s.triangle) {  // a glowing triangle does not light itself
                 float a = random.uniform(), b = random.uniform();
                 if (a + b > 1.0f) {
                     a = 1.0f - a;
@@ -2223,6 +2682,7 @@ private:
     float fog_height_ = 0.0f;  // the fog thins by e every this many meters above z = 0 (0: even)
     float fog_g_ = 0.0f;       // its Henyey-Greenstein anisotropy
     std::vector<VolumeObject> volumes_;
+    std::vector<std::uint32_t> volume_triangles_;          // how many each has
     std::vector<ops::Instance> volume_instances_;          // their surfaces, until build() makes the BVH
     std::unique_ptr<ops::InstancedBvh> volume_bvh_;        // instance i is volumes_[i]
     bool has_media_ = false;                               // fog or any volume
@@ -2253,6 +2713,8 @@ private:
 };
 
 }  // namespace
+
+std::vector<std::string> gpu_devices() { return detail::gpu_devices(); }
 
 RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
     const auto start = std::chrono::steady_clock::now();
@@ -2327,6 +2789,42 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
         focus = std::max(focus, std::max(clip_start, 1e-3f));
     }
     t_slice = ops::kEverySlice;
+
+    // The graphics card, when asked for and it can take the scene.
+    std::unique_ptr<detail::GpuTracer> gpu;
+    std::string gpu_note;
+    static std::mutex gpu_mutex;  // one render on the card at a time
+    std::unique_lock<std::mutex> gpu_lock(gpu_mutex, std::defer_lock);
+    if (settings.device != RenderDevice::Cpu) {
+        std::string why = tracer.gpu_blocker();
+        const bool feature = !why.empty();
+        if (!feature) {
+            detail::GpuScene g = tracer.gpu_scene();
+            detail::GpuParams& p = g.params;
+            p.eye_tan.w = tan_half;
+            p.basis_x.w = aspect;
+            p.basis_y.w = aperture;
+            p.basis_z.w = focus;
+            for (std::size_t k = 0; k < views.size(); ++k) {
+                g.moments[k].eye = glm::vec4(views[k].eye, 0.0f);
+                g.moments[k].axis_x = glm::vec4(views[k].basis[0], 0.0f);
+                g.moments[k].axis_y = glm::vec4(views[k].basis[1], 0.0f);
+                g.moments[k].axis_z = glm::vec4(views[k].basis[2], 0.0f);
+            }
+            p.clip.x = clip_start;
+            p.clip.y = clip_end;
+            p.size.x = static_cast<std::uint32_t>(width);
+            p.size.y = static_cast<std::uint32_t>(height);
+            p.size.z = static_cast<std::uint32_t>((width + kAdaptiveBlock - 1) / kAdaptiveBlock);
+            gpu_lock.lock();
+            gpu = detail::make_gpu_tracer(std::move(g), width, height, why);
+            if (!gpu) gpu_lock.unlock();
+        }
+        if (!gpu) {
+            gpu_note = feature ? "rendered on the processor: the graphics card renderer does not do " + why + " yet"
+                               : "rendered on the processor: the graphics card could not be used (" + why + ")";
+        }
+    }
 
     const std::size_t pixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     std::vector<glm::vec3> sum(pixels, glm::vec3(0.0f));
@@ -2419,10 +2917,50 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
             }
             t_slice = ops::kEverySlice;
         };
-        std::vector<std::thread> pool;
-        for (unsigned i = 1; i < threads; ++i) pool.emplace_back(work);
-        work();
-        for (std::thread& t : pool) t.join();
+        if (gpu) {
+            for (std::size_t i = 0; i < pixels; ++i) {
+                if (active[block_of(static_cast<int>(i % static_cast<std::size_t>(width)), static_cast<int>(i / static_cast<std::size_t>(width)))]) taken[i] += pass;
+            }
+            try {
+                for (int k = done; k < done + pass; ++k) gpu->run(static_cast<std::uint32_t>(k), moment_of(k, views.size()), active);
+            } catch (const std::exception& e) {
+                // The card failed (it stopped responding, or its driver gave up): start over on the processor.
+                gpu.reset();
+                gpu_lock.unlock();
+                gpu_note = std::string("rendered on the processor: the graphics card failed (") + e.what() + ")";
+                std::fill(sum.begin(), sum.end(), glm::vec3(0.0f));
+                std::fill(sum_squares.begin(), sum_squares.end(), 0.0f);
+                std::fill(albedo.begin(), albedo.end(), glm::vec3(0.0f));
+                std::fill(normal.begin(), normal.end(), glm::vec3(0.0f));
+                std::fill(depth.begin(), depth.end(), 0.0f);
+                std::fill(through_albedo.begin(), through_albedo.end(), glm::vec3(0.0f));
+                std::fill(through_normal.begin(), through_normal.end(), glm::vec3(0.0f));
+                std::fill(through_depth.begin(), through_depth.end(), 0.0f);
+                std::fill(through.begin(), through.end(), 0);
+                std::fill(taken.begin(), taken.end(), 0);
+                std::fill(active.begin(), active.end(), std::uint8_t{1});
+                done = 0;
+                continue;
+            }
+            const glm::vec4* sums = gpu->sums();
+            for (std::size_t i = 0; i < pixels; ++i) {
+                const glm::vec4* own = sums + detail::kSums * i;
+                sum[i] = glm::vec3(own[0]);
+                sum_squares[i] = own[0].w;
+                albedo[i] = glm::vec3(own[1]);
+                depth[i] = own[1].w;
+                normal[i] = glm::vec3(own[2]);
+                through_albedo[i] = glm::vec3(own[3]);
+                through_depth[i] = own[3].w;
+                through_normal[i] = glm::vec3(own[4]);
+                through[i] = static_cast<int>(std::lround(own[4].w));
+            }
+        } else {
+            std::vector<std::thread> pool;
+            for (unsigned i = 1; i < threads; ++i) pool.emplace_back(work);
+            work();
+            for (std::thread& t : pool) t.join();
+        }
         done += pass;
         seconds_per_sample = std::chrono::duration<double>(std::chrono::steady_clock::now() - pass_start).count() / pass;
         if (settings.adaptive && done >= fewest && done < samples) {
@@ -2498,6 +3036,8 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
         result.camera_moves = result.camera_moves || glm::length(v.eye - views[0].eye) > 1e-6f ||
                               glm::length(v.basis[0] - views[0].basis[0]) + glm::length(v.basis[1] - views[0].basis[1]) > 1e-6f;
     }
+    if (gpu) result.device = gpu->device();
+    result.gpu_note = gpu_note;
     result.rgb.resize(pixels * 3);
     for (std::size_t i = 0; i < pixels; ++i) {
         const glm::vec3 c = display_color(image[i], rest_scene.environment().view_transform, rest_scene.environment().exposure);

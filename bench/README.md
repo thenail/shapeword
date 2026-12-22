@@ -79,6 +79,10 @@ a Principled Volume in each volume object. `--scenes volumes` renders one scene.
 - The two references are also compared with each other, to check that both engines rendered the
   same scene.
 
+`--gpu` renders Shapeword's side on the graphics card (Vulkan) while Cycles stays on the CPU; scenes
+the card renderer cannot take (volumes folded very often, very detailed moving meshes) fall back
+to the processor, and the bench prints the reason.
+
 Run timing tests on a quiet machine: other programs using the CPU change the results, the renders
 most of all.
 

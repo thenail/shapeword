@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.32.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.33.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -8,6 +8,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [create_primitive](#create_primitive)
 - [set_transform](#set_transform)
 - [set_material](#set_material)
+- [get_material](#get_material)
 - [rename_object](#rename_object)
 - [duplicate_object](#duplicate_object)
 - [set_collection](#set_collection)
@@ -27,6 +28,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [export_mesh](#export_mesh)
 - [import_mesh](#import_mesh)
 - [edit_faces](#edit_faces)
+- [sculpt](#sculpt)
 - [create_tree](#create_tree)
 - [create_rock](#create_rock)
 - [create_furniture](#create_furniture)
@@ -112,6 +114,7 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
+| `graph` | object |  | A node material: {coordinates, scale, nodes, output} as get_material describes and returns (noise, voronoi, waves, gradients, patterns, color ramps, mixing and math feeding base_color, roughness, metallic, bump, emission and alpha). It replaces the whole look, like 'material'; open a preset or an object's material with get_material, change it and give it back here. |
 | `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
 | `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
 | `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
@@ -147,7 +150,7 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. A liquid in a glass (wine, water in a vase): make it a glass object of its own, its sides and bottom reaching about halfway into the glass wall; where they overlap, light passes from the glass straight into the liquid, as in a real filled glass, with no layer of air between. |
 | `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
 | `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
 | `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
@@ -181,6 +184,7 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
+| `graph` | object |  | A node material: {coordinates, scale, nodes, output} as get_material describes and returns (noise, voronoi, waves, gradients, patterns, color ramps, mixing and math feeding base_color, roughness, metallic, bump, emission and alpha). It replaces the whole look, like 'material'; open a preset or an object's material with get_material, change it and give it back here. |
 | `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
 | `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
 | `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
@@ -204,11 +208,41 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. A liquid in a glass (wine, water in a vase): make it a glass object of its own, its sides and bottom reaching about halfway into the glass wall; where they overlap, light passes from the glass straight into the liquid, as in a real filled glass, with no layer of air between. |
 | `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
 | `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
 | `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
 | `volume_noise_size` | number |  | With volume_noise: the size of a puff in meters. Default 1. |
+
+## get_material
+
+Open a material as a node graph to change and give back with set_material 'graph': an object's (name) or a preset's (material: brick, oak, marble, ...). Every preset is a graph you can start from. A graph is {"coordinates": box|object|world|uv, "scale": meters per repeat (box), "nodes": {name: {"type": ..., inputs}}, "output": {...}}. box (default) lays the graph on each side of the object as patterns are, tiling every 'scale' meters (noise, voronoi and patterns tile with it); object and world are positions in meters (object moves with it); uv the mesh's own texture coordinates. A node input is a number, a color ("#rrggbb" or linear [r, g, b]) or another node's name, "node" for its first output or "node.output"; a vector input left out reads the coordinates. Outputs: base_color, roughness, metallic, bump (a height 0..1: 1 top, 0 grooves) with bump_depth in meters, emission (times emission_strength), alpha (with alpha_mode mask or blend); as plain numbers also transmission, ior, subsurface, subsurface_radius. Example, weathered stone: {"coordinates": "object", "nodes": {"n": {"type": "noise", "scale": 3, "detail": 5}, "c": {"type": "color_ramp", "fac": "n", "stops": [[0.35, "#4a4640"], [0.65, "#a09a90"]]}}, "output": {"base_color": "c", "roughness": 0.8, "bump": "n", "bump_depth": 0.004}}. Nodes:
+- coordinates: the point being shaded: the graph's own coordinates, the object's frame and the world's in meters, the world normal, the mesh's uv. Outputs: coordinates, object, world, normal, uv.
+- value: a number. Inputs: value. Outputs: value.
+- color: a color. Inputs: color. Outputs: color.
+- noise: fractal Perlin noise 0..1 (fac) and three of it as a color; scale = features per unit, detail = octaves (0..15), roughness = each octave's strength. Inputs: vector, scale, detail, roughness, distortion. seed: a whole number. Outputs: fac, color.
+- voronoi: cells: distance to the nearest cell's point (or the second nearest, or to the edge between them) and a random color per cell. Inputs: vector, scale, randomness. feature: f1|f2|edge. seed: a whole number. Outputs: distance, color.
+- wave: bands or rings, `scale` per unit, wavered by noise (distortion). Inputs: vector, scale, distortion, detail. kind: bands|rings. axis: x|y|z|diagonal. profile: sine|saw|triangle. Outputs: fac.
+- gradient: 0..1 along an axis: linear, quadratic, easing, diagonal, spherical (1 at the origin to 0 at 1 m) or radial (around the axis). Inputs: vector. kind: linear|quadratic|easing|diagonal|spherical|radial. axis: x|y|z. Outputs: fac.
+- checker: a 3D checkerboard, `scale` squares per unit. Inputs: vector, scale, color1, color2. Outputs: color, fac.
+- pattern: the material patterns, one repeat per unit (x, y of the vector): color1 the main color, color2 the mortar, grout, grain or veins; height 1 on top, 0 in the grooves. Inputs: vector, scale, color1, color2. pattern: bricks|tiles|wood|marble|noise|checker|stripes. Outputs: color, height.
+- color_ramp: maps 0..1 to colors: stops [[position, color], ...] (2 to 32). Inputs: fac. interpolation: linear|constant|ease. Outputs: color.
+- mix: blends b over a by fac; works for numbers too. Inputs: fac, a, b. blend: mix|multiply|add|subtract|screen|overlay|darken|lighten|difference|divide. clamp: true to clamp 0..1. Outputs: result.
+- math: math on numbers or per part of vectors and colors (smoothstep: of a between edges b and c). Inputs: a, b, c. operation: add|subtract|multiply|divide|multiply_add|power|logarithm|sqrt|absolute|minimum|maximum|less_than|greater_than|sign|round|floor|ceil|fraction|modulo|snap|sine|cosine|smoothstep|dot|cross|length|distance|normalize. clamp: true to clamp 0..1. Outputs: value.
+- map_range: remaps value from [from_min, from_max] to [to_min, to_max]. Inputs: value, from_min, from_max, to_min, to_max, steps. kind: linear|stepped|smoothstep|smootherstep. clamp: true to clamp 0..1. Outputs: result.
+- separate: splits a vector or color into numbers (x, y, z are also r, g, b). Inputs: vector. Outputs: x, y, z.
+- combine: three numbers into a vector or color (r, g, b are also accepted as x, y, z). Inputs: x, y, z. Outputs: vector.
+- hsv: shifts hue (0.5 keeps it), scales saturation and value. Inputs: color, hue, saturation, value, fac. Outputs: color.
+- invert: 1 - color. Inputs: color, fac. Outputs: color.
+- mapping: scales, then turns (degrees, XYZ) and moves coordinates. Inputs: vector, location, rotation, scale. Outputs: vector.
+
+
+Read-only: it does not change the scene.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `material` | string |  | A preset to open instead (the names set_material's 'material' takes). |
+| `name` | string |  | An object whose material to open. |
 
 ## rename_object
 
@@ -290,6 +324,7 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
+| `graph` | object |  | A node material: {coordinates, scale, nodes, output} as get_material describes and returns (noise, voronoi, waves, gradients, patterns, color ramps, mixing and math feeding base_color, roughness, metallic, bump, emission and alpha). It replaces the whole look, like 'material'; open a preset or an object's material with get_material, change it and give it back here. |
 | `height` | number | yes | Extrusion height along Z in meters. |
 | `holes` | number[2][][] |  | Outlines cut all the way through, each a list of [x, y] points inside the outline. |
 | `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
@@ -319,7 +354,7 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. A liquid in a glass (wine, water in a vase): make it a glass object of its own, its sides and bottom reaching about halfway into the glass wall; where they overlap, light passes from the glass straight into the liquid, as in a real filled glass, with no layer of air between. |
 | `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
 | `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
 | `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
@@ -340,6 +375,7 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
+| `graph` | object |  | A node material: {coordinates, scale, nodes, output} as get_material describes and returns (noise, voronoi, waves, gradients, patterns, color ramps, mixing and math feeding base_color, roughness, metallic, bump, emission and alpha). It replaces the whole look, like 'material'; open a preset or an object's material with get_material, change it and give it back here. |
 | `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
 | `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
 | `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
@@ -369,7 +405,7 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. A liquid in a glass (wine, water in a vase): make it a glass object of its own, its sides and bottom reaching about halfway into the glass wall; where they overlap, light passes from the glass straight into the liquid, as in a real filled glass, with no layer of air between. |
 | `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
 | `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
 | `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
@@ -391,6 +427,7 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `emission_strength` | number |  | Brightness of the glow: 0.5-1 (default 1) for screens and signs that keep their color (from about 2 they render white), 3-6 for neon, 5-20 for lamps and panels that light a room, up to 1000. |
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
+| `graph` | object |  | A node material: {coordinates, scale, nodes, output} as get_material describes and returns (noise, voronoi, waves, gradients, patterns, color ramps, mixing and math feeding base_color, roughness, metallic, bump, emission and alpha). It replaces the whole look, like 'material'; open a preset or an object's material with get_material, change it and give it back here. |
 | `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
 | `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
 | `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
@@ -423,7 +460,7 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `smooth_angle` | number (0 to 180) |  | Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading. |
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. A liquid in a glass (wine, water in a vase): make it a glass object of its own, its sides and bottom reaching about halfway into the glass wall; where they overlap, light passes from the glass straight into the liquid, as in a real filled glass, with no layer of air between. |
 | `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
 | `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
 | `volume_noise` | number (0 to 1) |  | With volume_density: breaks it into puffs with a 3D noise and thins it toward the object's sides, so a box or ball becomes a cloud or a smoke plume. 0 (default) even, 1 fully broken up. |
@@ -449,6 +486,7 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `flat_shading` | boolean |  | true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere. |
 | `font` | string |  | Installed font by name, e.g. "Arial", "Arial Bold", "Georgia Italic". Default: a common sans-serif font. |
+| `graph` | object |  | A node material: {coordinates, scale, nodes, output} as get_material describes and returns (noise, voronoi, waves, gradients, patterns, color ramps, mixing and math feeding base_color, roughness, metallic, bump, emission and alpha). It replaces the whole look, like 'material'; open a preset or an object's material with get_material, change it and give it back here. |
 | `image` | string |  | PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); "none" removes it. A relative path is read from Shapeword's working folder. |
 | `image_mapping` | `tile`, `fit`, `uv` |  | tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models). |
 | `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
@@ -479,7 +517,7 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | `subsurface` | number (0 to 1) |  | Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image. |
 | `subsurface_radius` | number |  | With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05. |
 | `text` | string | yes | The text; \n starts a new line. |
-| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. |
+| `transmission` | number (0 to 1) |  | Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. A liquid in a glass (wine, water in a vase): make it a glass object of its own, its sides and bottom reaching about halfway into the glass wall; where they overlap, light passes from the glass straight into the liquid, as in a real filled glass, with no layer of air between. |
 | `vertical_align` | `baseline`, `bottom`, `center`, `top` |  | Where y = 0 is: the first line's baseline (default) or the text's bottom, center or top. |
 | `volume_anisotropy` | number (-0.95 to 0.95) |  | With volume_density: which way it scatters light. 0 (default) evenly; 0.3-0.8 mostly forward, so it glows bright when looking toward the light (clouds, mist, dust in beams); negative scatters back. |
 | `volume_density` | number (0 to 1000) |  | Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape. |
@@ -605,6 +643,17 @@ Pick flat faces of a mesh object and extrude, inset, scale or move them, as in B
 | `outermost` | boolean |  | With facing: only the faces farthest out that way (the very top, not every upward ledge). Default false. |
 | `scale` | number or number[3] |  | Scale the picked faces about their center: one factor or [x, y, z] along the world axes (0 brings them to a point or a line). |
 | `within` | object |  | Faces whose centers lie inside this world box: {"min": [x, y, z], "max": [x, y, z]}. |
+
+## sculpt
+
+Sculpt a mesh object's surface with strokes described in words, as a sculptor's brush would make them: raise a bump or a horn, carve a hollow or an eye socket, inflate, smooth, flatten, pinch a ridge tight, cut a crease, lay a cloth fold, draw wrinkles, roughen stone or bark. Each stroke works around a point (at), along a path of points (a brow, a seam, a fold line), over faces picked as edit_faces picks them (faces), or everywhere, reaching 'radius' meters with a soft edge (falloff). Points should lie on or near the surface (a raycast or measure finds them). The surface gets finer where strokes reach (edges longer than 'detail' are cut in half, following its curve), so start from a plain primitive: a ball becomes a head, a box a rock. Strokes run in order. Strength is meters for raise, carve, inflate, crease, fold, wrinkles and roughen, and 0..1 for smooth, flatten and pinch. All in world meters. It changes the object's own shape (joined into one surface; texture coordinates are dropped); modifiers stay on top.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `detail` | number |  | Longest edge in meters where strokes reach: smaller is finer and slower. Default: each stroke's radius / 6 (radius / 10 for crease, wrinkles and roughen). |
+| `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
+| `name` | string | yes | Mesh object to sculpt. |
+| `strokes` | object[] | yes |  |
 
 ## create_tree
 
@@ -1030,6 +1079,7 @@ Read-only: it does not change the scene.
 | `camera` | string |  | Camera to render through. Default: the active camera. |
 | `clamp` | number (0 to 1000) |  | Brightest light one sample may add after bouncing off a rough surface (as Cycles' clamp indirect): lower removes rare bright speckles but dims strongly bounced light. Default 10; 0 for no limit. |
 | `denoise` | boolean |  | Smooth away the remaining noise, keeping edges. Default true; turn off to see the raw samples. |
+| `device` | `cpu`, `gpu`, `auto` |  | Where to render: cpu (default), or gpu for the graphics card through Vulkan (any card with a Vulkan driver, built-in graphics too), which leaves the processor free. The card gives the same picture, give or take the grain, for plain and node materials, patterns, pictures and texture maps, see-through and cut-out surfaces, subsurface scattering, glass, fog, volumes, every light, the skies, depth of field and motion blur; what it cannot take (volumes folded very often, very detailed moving meshes) is rendered on the processor, and the result's gpu_note says why. auto: the card when it can. |
 | `fps` | number (1 to 240) |  | Frames per second of the animation. Default 24. |
 | `frame_end` | integer (at least 0) |  | The last frame to render, inclusive. At most 1000 frames at a time. |
 | `frame_start` | integer (at least 0) |  | Render an animation from this frame (time = frame / fps). Needs frame_end and path. |

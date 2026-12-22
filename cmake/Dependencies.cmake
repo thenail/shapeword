@@ -114,4 +114,38 @@ if(EMSCRIPTEN)
         target_compile_options(${_target} PRIVATE
             "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include algorithm -include istream -include iterator>")
     endforeach()
+else()
+    # The GPU renderer (Vulkan compute). Vulkan-Headers (Apache-2.0/MIT) and volk (MIT), which loads the
+    # Vulkan driver at run time, so shapeword runs (rendering on the processor) where there is none.
+    FetchContent_Declare(vulkan_headers
+        GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+        GIT_TAG vulkan-sdk-1.4.335.0
+        GIT_SHALLOW TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(vulkan_headers)
+    set(VOLK_PULL_IN_VULKAN ON CACHE BOOL "" FORCE)
+    set(VOLK_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(volk
+        GIT_REPOSITORY https://github.com/zeux/volk.git
+        GIT_TAG vulkan-sdk-1.4.335.0
+        GIT_SHALLOW TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(volk)
+
+    # glslang (BSD-3-Clause and others): only its command-line compiler, run at build time to turn the
+    # renderer's GLSL into SPIR-V; nothing of it is linked into shapeword.
+    set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_GLSLANG_BINARIES ON CACHE BOOL "" FORCE)
+    set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+    set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
+    set(ENABLE_CTEST OFF CACHE BOOL "" FORCE)
+    set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(glslang
+        GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
+        GIT_TAG vulkan-sdk-1.4.335.0
+        GIT_SHALLOW TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(glslang)
 endif()

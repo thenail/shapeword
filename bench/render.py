@@ -1,7 +1,7 @@
 """Render benchmarks: Shapeword's path tracer against Blender Cycles (CPU) on the same scenes.
 
   python bench/render.py path/to/shapeword.exe path/to/shapeword_bench.exe path/to/blender.exe
-         [--scenes bottle,room,rocks (or volumes)] [--samples 64,256] [--reference 1024] [--out results.json]
+         [--scenes bottle,room,rocks (or volumes)] [--samples 64,256] [--reference 1024] [--gpu] [--out results.json]
 
 Each scene in bench/scenes is built in Shapeword through MCP, saved, and exported as .glb for Blender
 (bench/blender_render.py matches lights, the studio surroundings and the camera). Then, for each engine:
@@ -13,6 +13,8 @@ Each scene in bench/scenes is built in Shapeword through MCP, saved, and exporte
 - default: each engine's own defaults at the largest N (adaptive sampling and its denoiser), for time
   and a side-by-side picture.
 - the two references are also compared with each other, to check both engines rendered the same scene.
+
+--gpu renders Shapeword's side on the graphics card (Vulkan; the references too); Cycles stays on the CPU.
 """
 import json, math, os, re, subprocess, sys, time
 
@@ -44,11 +46,18 @@ def side_by_side(left, right, out):
     c.save(out)
 
 
+GPU = False
+
+
 def shapeword_render(bench, scene_file, scene, samples, fixed, out):
     args = [bench, scene_file, "--samples", str(samples), "--width", str(scene["width"]), "--height", str(scene["height"]), "--out", out]
     if fixed:
         args += ["--fixed", "--raw"]
+    if GPU:
+        args += ["--gpu"]
     text = subprocess.run(args, capture_output=True, text=True, check=True).stdout
+    if GPU and " on cpu" in text:
+        print("  " + text.strip().splitlines()[-1], flush=True)
     return float(re.match(r"\s*([\d.]+) s", text).group(1))
 
 
@@ -73,6 +82,10 @@ def main(argv):
         elif argv[i] == "--samples": samples = [int(s) for s in argv[i + 1].split(",")]; i += 2
         elif argv[i] == "--reference": reference = int(argv[i + 1]); i += 2
         elif argv[i] == "--out": out = argv[i + 1]; i += 2
+        elif argv[i] == "--gpu":
+            global GPU
+            GPU = True
+            i += 1
         else: i += 1
     os.makedirs(WORK, exist_ok=True)
     results = {}

@@ -31,6 +31,7 @@
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
 #include "shapeword/ops/remesh.hpp"
+#include "shapeword/ops/sculpt.hpp"
 #include "shapeword/ops/sweep.hpp"
 #include "shapeword/ops/text.hpp"
 
@@ -1426,6 +1427,203 @@ void register_modeling_commands(CommandProcessor& processor) {
             if (!object.modifiers.empty()) {
                 result["note"] = "its " + std::to_string(object.modifiers.size()) + (object.modifiers.size() == 1 ? " modifier applies" : " modifiers apply") +
                                  " on top of the edited shape";
+            }
+            if (!warnings.empty()) result["warnings"] = warnings;
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "sculpt";
+        c.description =
+            "Sculpt a mesh object's surface with strokes described in words, as a sculptor's brush would make them: raise a "
+            "bump or a horn, carve a hollow or an eye socket, inflate, smooth, flatten, pinch a ridge tight, cut a crease, "
+            "lay a cloth fold, draw wrinkles, roughen stone or bark. Each stroke works around a point (at), along a path "
+            "of points (a brow, a seam, a fold line), over faces picked as edit_faces picks them (faces), or everywhere, "
+            "reaching 'radius' meters with a soft edge (falloff). Points should lie on or near the surface (a raycast or "
+            "measure finds them). The surface gets finer where strokes reach (edges longer than 'detail' are cut in "
+            "half, following its curve), so start from a plain primitive: a ball becomes a head, a box a rock. Strokes run "
+            "in order. Strength is meters for raise, carve, inflate, crease, fold, wrinkles and roughen, and 0..1 for "
+            "smooth, flatten and pinch. All in world meters. It changes the object's own shape (joined into one "
+            "surface; texture coordinates are dropped); modifiers stay on top.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Mesh object to sculpt."},
+                "detail": {"type": "number", "exclusiveMinimum": 0, "description": "Longest edge in meters where strokes reach: smaller is finer and slower. Default: each stroke's radius / 6 (radius / 10 for crease, wrinkles and roughen)."},
+                "strokes": {"type": "array", "minItems": 1, "maxItems": 200, "items": {
+                    "type": "object",
+                    "properties": {
+                        "tool": {"type": "string", "enum": ["raise", "carve", "inflate", "smooth", "flatten", "pinch", "crease", "fold", "wrinkles", "roughen"],
+                                 "description": "raise/carve: push out/in along the surface's facing; inflate: swell along each point's own normal; smooth: relax bumps; flatten: toward the average plane; pinch: draw toward the point or path (tightens ridges and creases); crease: a sharp groove; fold: a soft ridge with a dip each side (cloth); wrinkles: fine parallel grooves along the path, 'spacing' apart; roughen: noise bumps 'spacing' across."},
+                        "at": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Around this world point."},
+                        "path": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2,
+                                 "description": "Along these world points, joined by straight lines."},
+                        "faces": {"type": "object", "description": "Over the flat faces this picks, as edit_faces does: {\"facing\": \"up\" | [x, y, z], \"angle\", \"outermost\", \"within\": {\"min\", \"max\"}, \"at\": [x, y, z]}. The stroke fades out over 'radius' around them."},
+                        "radius": {"type": "number", "exclusiveMinimum": 0, "description": "Meters the stroke reaches from its point, path or faces. Default 0.2."},
+                        "strength": {"type": "number", "description": "Meters (raise, carve, inflate, crease, fold, wrinkles, roughen; negative turns it around) or 0..1 (smooth, flatten, pinch). Default 0.02 or 0.5."},
+                        "falloff": {"type": "string", "enum": ["smooth", "linear", "sharp", "sphere", "constant"], "description": "How the stroke fades toward its edge. Default smooth."},
+                        "direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "raise, carve, crease, fold, wrinkles: push this world way instead of along the surface's facing."},
+                        "spacing": {"type": "number", "exclusiveMinimum": 0, "description": "wrinkles: meters between grooves; roughen: meters across a bump. Default radius / 3."},
+                        "passes": {"type": "integer", "minimum": 1, "maximum": 100, "description": "smooth: how many times. Default 3."},
+                        "seed": {"type": "integer", "minimum": 0, "description": "roughen: another pattern of bumps."}
+                    },
+                    "required": ["tool"],
+                    "additionalProperties": false
+                }}
+            },
+            "required": ["name", "strokes"],
+            "additionalProperties": false
+        })");
+        c.run = [](Scene& scene, const json& args) {
+            Object& object = require_object(scene, required_string(args, "name"));
+            if (object.type != ObjectType::Mesh || !object.mesh || object.mesh->triangle_count() == 0) {
+                throw std::invalid_argument("'" + object.name + "' has no surface to sculpt");
+            }
+            const glm::mat4 world = scene.world_matrix(object);
+            if (std::abs(glm::determinant(glm::mat3(world))) < 1e-12f) throw std::invalid_argument("'" + object.name + "' is scaled flat to nothing");
+            const bool mirrored = glm::determinant(glm::mat3(world)) < 0.0f;
+            ops::SharedVertexMesh geometry = ops::weld(*object.mesh);
+            for (glm::vec3& p : geometry.positions) p = glm::vec3(world * glm::vec4(p, 1.0f));
+            if (mirrored) {
+                for (std::size_t t = 0; t + 2 < geometry.indices.size(); t += 3) std::swap(geometry.indices[t + 1], geometry.indices[t + 2]);
+            }
+            const std::size_t triangles_before = geometry.indices.size() / 3;
+
+            ops::SculptOptions options;
+            if (auto detail = optional_number(args, "detail")) {
+                if (!(*detail > 0.0f) || !std::isfinite(*detail)) throw std::invalid_argument("'detail' must be above 0");
+                options.detail = *detail;
+            }
+            options.max_triangles = kMaxVertices / 2;
+            const json& list = args.at("strokes");
+            if (!list.is_array() || list.empty()) throw std::invalid_argument("'strokes' must be a list of strokes");
+            std::vector<ops::SculptStroke> strokes;
+            std::optional<ops::FaceMesh> faces;  // made when a stroke picks faces
+            for (std::size_t i = 0; i < list.size(); ++i) {
+                const json& j = list[i];
+                const std::string which = "stroke " + std::to_string(i + 1);
+                if (!j.is_object()) throw std::invalid_argument(which + " must be an object");
+                ops::SculptStroke s;
+                static const std::pair<const char*, ops::SculptTool> tools[] = {
+                    {"raise", ops::SculptTool::Raise},     {"carve", ops::SculptTool::Carve},   {"inflate", ops::SculptTool::Inflate},
+                    {"smooth", ops::SculptTool::Smooth},   {"flatten", ops::SculptTool::Flatten}, {"pinch", ops::SculptTool::Pinch},
+                    {"crease", ops::SculptTool::Crease},   {"fold", ops::SculptTool::Fold},     {"wrinkles", ops::SculptTool::Wrinkles},
+                    {"roughen", ops::SculptTool::Roughen}};
+                const std::string tool = required_string(j, "tool");
+                bool found = false;
+                for (const auto& [n, t] : tools) {
+                    if (tool == n) {
+                        s.tool = t;
+                        found = true;
+                    }
+                }
+                if (!found) throw std::invalid_argument(which + ": 'tool' must be raise, carve, inflate, smooth, flatten, pinch, crease, fold, wrinkles or roughen");
+                const bool fraction = s.tool == ops::SculptTool::Smooth || s.tool == ops::SculptTool::Flatten || s.tool == ops::SculptTool::Pinch;
+                s.strength = fraction ? 0.5f : 0.02f;
+                if (s.tool == ops::SculptTool::Smooth) s.passes = 3;
+                s.at = optional_vec3(j, "at");
+                if (j.contains("path")) {
+                    const json& path = j.at("path");
+                    if (!path.is_array() || path.size() < 2) throw std::invalid_argument(which + ": 'path' needs two points or more");
+                    for (const json& point : path) {
+                        if (!point.is_array() || point.size() != 3 || !point[0].is_number() || !point[1].is_number() || !point[2].is_number()) {
+                            throw std::invalid_argument(which + ": each point of 'path' must be [x, y, z]");
+                        }
+                        s.path.emplace_back(point[0].get<float>(), point[1].get<float>(), point[2].get<float>());
+                    }
+                }
+                if (j.contains("faces")) {
+                    const json& f = j.at("faces");
+                    if (!f.is_object()) throw std::invalid_argument(which + ": 'faces' must be an object such as {\"facing\": \"up\"}");
+                    ops::FaceQuery query;
+                    if (f.contains("facing")) {
+                        if (f.at("facing").is_string()) {
+                            static const std::pair<const char*, glm::vec3> names[] = {
+                                {"up", {0, 0, 1}}, {"down", {0, 0, -1}}, {"+z", {0, 0, 1}}, {"-z", {0, 0, -1}}, {"+x", {1, 0, 0}},
+                                {"-x", {-1, 0, 0}}, {"+y", {0, 1, 0}}, {"-y", {0, -1, 0}}, {"front", {0, -1, 0}}, {"back", {0, 1, 0}},
+                                {"left", {-1, 0, 0}}, {"right", {1, 0, 0}}};
+                            for (const auto& [n, v] : names) {
+                                if (f.at("facing") == n) query.facing = v;
+                            }
+                            if (!query.facing) throw std::invalid_argument(which + ": 'facing' must be up, down, +x, -x, +y, -y, front, back, left, right or [x, y, z]");
+                        } else {
+                            query.facing = optional_vec3(f, "facing");
+                        }
+                    }
+                    if (auto angle = optional_number(f, "angle")) query.angle = *angle;
+                    query.outermost = optional_bool(f, "outermost").value_or(false);
+                    query.at = optional_vec3(f, "at");
+                    if (f.contains("within")) {
+                        const json& box = f.at("within");
+                        if (!box.is_object() || !box.contains("min") || !box.contains("max")) throw std::invalid_argument(which + ": 'within' must be {\"min\": [x, y, z], \"max\": [x, y, z]}");
+                        Bounds b;
+                        b.min = *optional_vec3(box, "min");
+                        b.max = *optional_vec3(box, "max");
+                        b.empty = false;
+                        query.within = b;
+                    }
+                    if (!faces) faces = ops::flat_faces(geometry, 10.0f);
+                    const std::vector<bool> picked = ops::select_faces(*faces, query);
+                    s.region.assign(geometry.positions.size(), false);
+                    std::size_t count = 0;
+                    for (std::size_t t = 0; t < faces->face_of.size(); ++t) {
+                        if (!picked[faces->face_of[t]]) continue;
+                        for (int k = 0; k < 3; ++k) s.region[faces->geometry.indices[3 * t + static_cast<std::size_t>(k)]] = true;
+                        ++count;
+                    }
+                    if (count == 0) throw std::invalid_argument(which + ": 'faces' picks no face of '" + object.name + "'");
+                }
+                const int places = (s.at ? 1 : 0) + (s.path.empty() ? 0 : 1) + (s.region.empty() ? 0 : 1);
+                if (places > 1) throw std::invalid_argument(which + ": give one of 'at', 'path' or 'faces' (none works everywhere)");
+                if (auto radius = optional_number(j, "radius")) s.radius = *radius;
+                if (auto strength = optional_number(j, "strength")) s.strength = *strength;
+                if (fraction && !(s.strength >= 0.0f && s.strength <= 1.0f)) throw std::invalid_argument(which + ": " + tool + "'s 'strength' is 0..1");
+                if (auto falloff = optional_string(j, "falloff")) {
+                    static const std::pair<const char*, ops::SculptFalloff> names[] = {
+                        {"smooth", ops::SculptFalloff::Smooth}, {"linear", ops::SculptFalloff::Linear}, {"sharp", ops::SculptFalloff::Sharp},
+                        {"sphere", ops::SculptFalloff::Sphere}, {"constant", ops::SculptFalloff::Constant}};
+                    bool ok = false;
+                    for (const auto& [n, v] : names) {
+                        if (*falloff == n) {
+                            s.falloff = v;
+                            ok = true;
+                        }
+                    }
+                    if (!ok) throw std::invalid_argument(which + ": 'falloff' must be smooth, linear, sharp, sphere or constant");
+                }
+                if (auto direction = optional_vec3(j, "direction")) {
+                    if (!(glm::length(*direction) > 1e-6f)) throw std::invalid_argument(which + ": 'direction' must not be [0, 0, 0]");
+                    s.direction = glm::normalize(*direction);
+                }
+                if (auto spacing = optional_number(j, "spacing")) s.spacing = *spacing;
+                if (j.contains("passes")) s.passes = static_cast<int>(*optional_number(j, "passes"));
+                if (j.contains("seed")) s.seed = static_cast<std::uint32_t>(*optional_number(j, "seed"));
+                strokes.push_back(std::move(s));
+            }
+
+            ops::SculptResult sculpted = ops::sculpt(std::move(geometry), strokes, options);
+            const glm::mat4 local = glm::inverse(world);
+            for (glm::vec3& p : sculpted.geometry.positions) p = glm::vec3(local * glm::vec4(p, 1.0f));
+            if (mirrored) {
+                for (std::size_t t = 0; t + 2 < sculpted.geometry.indices.size(); t += 3) {
+                    std::swap(sculpted.geometry.indices[t + 1], sculpted.geometry.indices[t + 2]);
+                }
+            }
+            json warnings = sculpted.warnings;
+            if (!object.mesh->uvs.empty()) warnings.push_back("the shape's texture coordinates are dropped; images now lie as 'fit' would place them");
+            object.mesh = std::make_shared<const Mesh>(ops::with_auto_smooth_normals(sculpted.geometry, 60.0f, true));
+            const std::size_t triangles_after = object.mesh->triangle_count();
+            object.kind = "mesh";
+            json report = json::array();
+            for (const ops::SculptStrokeReport& r : sculpted.strokes) {
+                report.push_back({{"moved_vertices", r.vertices}, {"farthest", std::round(r.moved * 10000.0f) / 10000.0f}});
+            }
+            json result = {{"updated", describe(scene, object)}, {"triangles", {{"before", triangles_before}, {"after", triangles_after}}}, {"strokes", report}};
+            if (!object.modifiers.empty()) {
+                result["note"] = "its " + std::to_string(object.modifiers.size()) + (object.modifiers.size() == 1 ? " modifier applies" : " modifiers apply") +
+                                 " on top of the sculpted shape";
             }
             if (!warnings.empty()) result["warnings"] = warnings;
             return CommandResult::success(result);

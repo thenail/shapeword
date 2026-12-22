@@ -15,6 +15,7 @@
 
 #include "shapeword/io/image.hpp"
 #include "shapeword/io/png.hpp"
+#include "shapeword/ops/material_graph.hpp"
 
 namespace shapeword::io {
 
@@ -450,6 +451,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             material["alpha_cutoff"] = m.alpha_cutoff;
         }
         if (m.opacity != 1.0f) material["opacity"] = m.opacity;
+        if (m.graph) material["graph"] = json::parse(m.graph->source);
         object["material"] = std::move(material);
         if (o.type == ObjectType::Light) {
             object["light"] = {{"type", to_string(o.light.type)},
@@ -830,6 +832,15 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         }
         if (m.contains("alpha_cutoff")) o.material.alpha_cutoff = number_field(m, "alpha_cutoff", 0.0f, 1.0f);
         if (m.contains("opacity")) o.material.opacity = number_field(m, "opacity", 0.0f, 1.0f);
+        if (m.contains("graph")) {
+            // Compiled anew (and so checked): the material's own numbers are read above.
+            if (!m.at("graph").is_object()) bad("'graph' must be an object");
+            try {
+                o.material.graph = ops::compile_material_graph(m.at("graph").dump());
+            } catch (const std::invalid_argument& e) {
+                bad(std::string("graph: ") + e.what());
+            }
+        }
 
         std::size_t focus = SIZE_MAX;  // what a camera focuses on
         if (o.type == ObjectType::Light) {

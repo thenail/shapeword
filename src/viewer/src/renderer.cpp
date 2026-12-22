@@ -22,6 +22,8 @@
 #include <glm/vec3.hpp>
 
 #include "shapeword/core/sky.hpp"
+#include "material_graph_glsl.hpp"
+#include "shapeword/ops/material_graph.hpp"
 #include "shapeword/ops/pattern.hpp"
 
 namespace shapeword::detail {
@@ -381,12 +383,22 @@ float lamp_lit(int i, vec3 n) {
     return sum * 0.25;
 }
 
+// @graph
 void main() {
     g_face_normal = cross(dFdx(v_world), dFdy(v_world));
     g_face_normal = dot(g_face_normal, g_face_normal) > 1e-20 ? normalize(g_face_normal) : normalize(v_normal);
-    vec3 n = bumped(normalize(v_normal));
+    GraphOut graph;
+    vec3 n = normalize(v_normal);
+    if (u_has_graph != 0) {
+        vec3 slope;
+        graph = graph_shade(slope);
+        if (dot(slope, slope) > 0.0) n = normalize(n - (slope - n * dot(n, slope)));
+    } else {
+        n = bumped(n);
+    }
     vec2 uv = u_image_mode != 0 ? image_uv() : vec2(0.0);
     float alpha = u_opacity;
+    if (u_has_graph != 0) alpha *= graph.alpha;
     if (u_has_image != 0 && u_image_mode != 0) {
         // Farther away the picture is averaged (mipmaps), which thins cut-out details such as
         // fences, twigs and lettering until they vanish: their alpha is read from a sharper level.
@@ -397,8 +409,8 @@ void main() {
     if (u_alpha_mode == 1 && alpha < u_alpha_cutoff) discard;  // cut out
     n = mapped(n, uv_for(uv, 2));
     if (!gl_FrontFacing) n = -n;  // light the back of open surfaces too
-    vec3 albedo = base_color();
-    float metallic = u_metallic;
+    vec3 albedo = u_has_graph != 0 && u_graph_out0.x >= 0 ? graph.base_color : base_color();
+    float metallic = u_has_graph != 0 ? graph.metallic : u_metallic;
     if (u_has_metallic_map != 0) metallic *= texture(u_metallic_map, uv_for(uv, 8)).b;
     float occlusion = u_has_occlusion_map != 0 ? mix(1.0, texture(u_occlusion_map, uv_for(uv, 16)).r, u_occlusion_strength) : 1.0;
     // Creases and contacts the screen shows (glass, see-through surfaces and volumes are not in it).
@@ -406,12 +418,13 @@ void main() {
         occlusion *= texture(u_ao, gl_FragCoord.xy * u_screen_texel).r;
     }
     vec3 emission = u_emission;
+    if (u_has_graph != 0) emission *= graph.emission;
     if (u_has_emission_map != 0) emission *= texture(u_emission_map, uv_for(uv, 32)).rgb;
     vec3 to_eye = normalize(u_eye - v_world);
     float head_light = max(dot(n, to_eye), 0.0);
     vec3 ambient = mix(vec3(0.10, 0.09, 0.08), vec3(0.22, 0.24, 0.28), 0.5 + 0.5 * n.z);
 
-    float roughness = u_roughness;
+    float roughness = u_has_graph != 0 ? graph.roughness : u_roughness;
     if (u_has_roughness_map != 0) roughness *= texture(u_roughness_map, uv_for(uv, 4)).g;
     roughness = clamp(roughness, 0.03, 1.0);
     vec3 f0 = mix(vec3(0.04), albedo, metallic);  // reflectance at normal incidence
@@ -892,6 +905,24 @@ std::vector<glm::vec3> resample(const SkyImage& image, int w, int h) {
     return out;
 }
 
+// A float as the 16-bit half float textures take (round to nearest; small values flush to 0).
+std::uint16_t half_float(float value) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    const std::uint32_t sign = (bits >> 16) & 0x8000u;
+    const int exponent = static_cast<int>((bits >> 23) & 0xffu) - 127 + 15;
+    std::uint32_t mantissa = bits & 0x7fffffu;
+    if (exponent <= 0) return static_cast<std::uint16_t>(sign);
+    if (exponent >= 31) return static_cast<std::uint16_t>(sign | 0x7c00u);
+    mantissa += 0x1000u;  // round
+    if (mantissa & 0x800000u) {
+        mantissa = 0;
+        if (exponent + 1 >= 31) return static_cast<std::uint16_t>(sign | 0x7c00u);
+        return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exponent + 1) << 10));
+    }
+    return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exponent) << 10) | (mantissa >> 13));
+}
+
 gl::GLuint compile_shader(gl::GLenum type, const char* source) {
     const gl::GLuint shader = gl::CreateShader(type);
     gl::ShaderSource(shader, 1, &source, nullptr);
@@ -959,7 +990,9 @@ float volume_opacity(const Scene& scene, const Object& o, float& density) {
 
 Renderer::Renderer() {
     try {
-        mesh_program_ = link_program(kMeshVertexShader, kMeshFragmentShader);
+        std::string fragment = kMeshFragmentShader;
+        fragment.replace(fragment.find("// @graph"), 9, kMaterialGraphGlsl);
+        mesh_program_ = link_program(kMeshVertexShader, fragment.c_str());
         mesh_model_ = gl::GetUniformLocation(mesh_program_, "u_model");
         mesh_view_proj_ = gl::GetUniformLocation(mesh_program_, "u_view_proj");
         mesh_color_ = gl::GetUniformLocation(mesh_program_, "u_color");
@@ -974,6 +1007,15 @@ Renderer::Renderer() {
         mesh_pattern_scale_ = gl::GetUniformLocation(mesh_program_, "u_pattern_scale");
         mesh_swap_xy_ = gl::GetUniformLocation(mesh_program_, "u_swap_xy");
         mesh_bump_ = gl::GetUniformLocation(mesh_program_, "u_bump");
+        mesh_has_graph_ = gl::GetUniformLocation(mesh_program_, "u_has_graph");
+        mesh_graph_steps_ = gl::GetUniformLocation(mesh_program_, "u_graph_steps");
+        mesh_graph_ = gl::GetUniformLocation(mesh_program_, "u_graph");
+        mesh_graph_data_ = gl::GetUniformLocation(mesh_program_, "u_graph_data");
+        mesh_graph_mode_ = gl::GetUniformLocation(mesh_program_, "u_graph_mode");
+        mesh_graph_scale_ = gl::GetUniformLocation(mesh_program_, "u_graph_scale");
+        mesh_graph_out0_ = gl::GetUniformLocation(mesh_program_, "u_graph_out0");
+        mesh_graph_out1_ = gl::GetUniformLocation(mesh_program_, "u_graph_out1");
+        mesh_graph_patterns_ = gl::GetUniformLocation(mesh_program_, "u_graph_patterns");
         mesh_shadow_map_ = gl::GetUniformLocation(mesh_program_, "u_shadow_map");
         mesh_use_shadow_ = gl::GetUniformLocation(mesh_program_, "u_use_shadow");
         mesh_light_view_proj_ = gl::GetUniformLocation(mesh_program_, "u_light_view_proj");
@@ -1507,6 +1549,77 @@ void Renderer::build_catcher() {
     gl::EnableVertexAttribArray(0);
     gl::VertexAttribPointer(0, 3, gl::FLOAT, 0, static_cast<gl::GLsizei>(sizeof(glm::vec3)), nullptr);
     gl::BindVertexArray(0);
+}
+
+gl::GLuint Renderer::graph_texture_for(const std::shared_ptr<const MaterialGraph>& shared) {
+    const MaterialGraph& graph = *shared;
+    auto it = graph_textures_.find(&graph);
+    if (it == graph_textures_.end()) {
+        // Four texels per step, then the stops (see material_graph_glsl.hpp).
+        std::vector<float> texels;
+        texels.reserve((graph.steps.size() * 4 + graph.data.size()) * 4);
+        for (const MaterialGraph::Step& s : graph.steps) {
+            const float row[16] = {static_cast<float>(s.op), static_cast<float>(s.out), static_cast<float>(s.in[0]), static_cast<float>(s.in[1]),
+                                   static_cast<float>(s.in[2]), static_cast<float>(s.in[3]), static_cast<float>(s.in[4]), static_cast<float>(s.in[5]),
+                                   static_cast<float>(s.mode[0]), static_cast<float>(s.mode[1]), s.value[0], s.value[1],
+                                   s.value[2], s.value[3], s.value[4], s.value[5]};
+            texels.insert(texels.end(), row, row + 16);
+        }
+        for (const glm::vec4& d : graph.data) texels.insert(texels.end(), {d.x, d.y, d.z, d.w});
+        if (texels.empty()) texels.assign(4, 0.0f);
+        GraphTextureEntry entry;
+        entry.graph = shared;
+        gl::GenTextures(1, &entry.texture);
+        gl::BindTexture(gl::TEXTURE_2D, entry.texture);
+        gl::TexImage2D(gl::TEXTURE_2D, 0, static_cast<gl::GLint>(gl::RGBA32F), static_cast<gl::GLsizei>(texels.size() / 4), 1, 0, gl::RGBA, gl::FLOAT,
+                       texels.data());
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<gl::GLint>(gl::NEAREST));
+        gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<gl::GLint>(gl::NEAREST));
+        it = graph_textures_.emplace(&graph, entry).first;
+    }
+    it->second.used = true;
+    return it->second.texture;
+}
+
+gl::GLuint Renderer::pattern_weights_texture() {
+    if (pattern_weights_ != 0) return pattern_weights_;
+    // Each pattern's shares of its two colors and its height (ops::pattern_weights,
+    // ops::pattern_height), one 512 x 512 layer each in the order of the Pattern enum after None.
+    constexpr int kSize = 512, kLayers = 7;
+    std::vector<std::uint16_t> texels(static_cast<std::size_t>(kSize) * kSize * 4 * kLayers);
+    for (int layer = 0; layer < kLayers; ++layer) {
+        const auto pattern = static_cast<Pattern>(layer + 1);
+        const bool hard = pattern == Pattern::Checker || pattern == Pattern::Stripes || pattern == Pattern::Bricks ||
+                          pattern == Pattern::Wood || pattern == Pattern::Tiles;
+        const int samples = hard ? 3 : 1;
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize; ++x) {
+                glm::vec2 sum(0.0f);
+                for (int sy = 0; sy < samples; ++sy) {
+                    for (int sx = 0; sx < samples; ++sx) {
+                        sum += ops::pattern_weights(pattern, (static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) / static_cast<float>(samples)) / kSize,
+                                                    (static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) / static_cast<float>(samples)) / kSize);
+                    }
+                }
+                sum /= static_cast<float>(samples * samples);
+                const float height = ops::pattern_height(pattern, (static_cast<float>(x) + 0.5f) / kSize, (static_cast<float>(y) + 0.5f) / kSize);
+                std::uint16_t* t = &texels[((static_cast<std::size_t>(layer) * kSize + static_cast<std::size_t>(y)) * kSize + static_cast<std::size_t>(x)) * 4];
+                t[0] = half_float(sum.x);
+                t[1] = half_float(sum.y);
+                t[2] = half_float(height);
+                t[3] = half_float(1.0f);
+            }
+        }
+    }
+    gl::GenTextures(1, &pattern_weights_);
+    gl::BindTexture(gl::TEXTURE_2D_ARRAY, pattern_weights_);
+    gl::TexImage3D(gl::TEXTURE_2D_ARRAY, 0, static_cast<gl::GLint>(gl::RGBA16F), kSize, kSize, kLayers, 0, gl::RGBA, gl::HALF_FLOAT, texels.data());
+    gl::GenerateMipmap(gl::TEXTURE_2D_ARRAY);
+    gl::TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MIN_FILTER, static_cast<gl::GLint>(gl::LINEAR_MIPMAP_LINEAR));
+    gl::TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MAG_FILTER, static_cast<gl::GLint>(gl::LINEAR));
+    gl::TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_WRAP_S, static_cast<gl::GLint>(gl::REPEAT));
+    gl::TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_WRAP_T, static_cast<gl::GLint>(gl::REPEAT));
+    return pattern_weights_;
 }
 
 gl::GLuint Renderer::texture_for(const Material& m) {
@@ -2043,6 +2156,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     for (auto& [key, entry] : textures_) entry.used = false;
     for (auto& [key, entry] : images_) entry.used = false;
     for (auto& [key, entry] : maps_) entry.used = false;
+    for (auto& [key, entry] : graph_textures_) entry.used = false;
 
     const bool solid = options.shading == Shading::Solid;
     const SunShadow light = solid ? fit_light(scene, view) : SunShadow{};
@@ -2080,6 +2194,8 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     gl::Uniform3fv(mesh_eye_, 1, glm::value_ptr(eye));
     gl::Uniform1i(mesh_pattern_, 0);
     gl::Uniform1i(mesh_image_, 0);
+    gl::Uniform1i(mesh_graph_, 12);
+    gl::Uniform1i(mesh_graph_patterns_, 13);
     for (int i = 0; i < 5; ++i) gl::Uniform1i(mesh_map_[i], 4 + i);  // texture units 4-8
     gl::Uniform1i(mesh_shadow_map_, 1);
     gl::Uniform1i(mesh_use_shadow_, light.enabled ? 1 : 0);
@@ -2235,7 +2351,24 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
             const glm::vec3 extent = mesh->bounds().size() * glm::abs(object.transform.scale);
             gl::Uniform1i(mesh_swap_xy_, ops::grain_along_x(object.material, extent) ? 1 : 0);
         }
-        gl::Uniform1f(mesh_bump_, patterned ? object.material.bump : 0.0f);
+        const MaterialGraph* graph = object.material.graph.get();
+        gl::Uniform1i(mesh_has_graph_, graph != nullptr ? 1 : 0);
+        if (graph != nullptr) {
+            gl::ActiveTexture(gl::TEXTURE12);
+            gl::BindTexture(gl::TEXTURE_2D, graph_texture_for(object.material.graph));
+            gl::ActiveTexture(gl::TEXTURE13);
+            gl::BindTexture(gl::TEXTURE_2D_ARRAY, pattern_weights_texture());
+            gl::ActiveTexture(gl::TEXTURE0);
+            gl::Uniform1i(mesh_graph_steps_, static_cast<gl::GLint>(graph->steps.size()));
+            gl::Uniform1i(mesh_graph_data_, static_cast<gl::GLint>(4 * graph->steps.size()));
+            gl::Uniform1i(mesh_graph_mode_, static_cast<gl::GLint>(graph->coordinates));
+            gl::Uniform1f(mesh_graph_scale_, std::max(graph->scale, 1e-4f));
+            gl::Uniform3i(mesh_graph_out0_, graph->base_color, graph->roughness, graph->metallic);
+            gl::Uniform3i(mesh_graph_out1_, graph->height, graph->emission, graph->alpha);
+            const glm::vec3 extent = mesh->bounds().size() * glm::abs(object.transform.scale);
+            gl::Uniform1i(mesh_swap_xy_, ops::graph_swap_xy(*graph, extent) ? 1 : 0);
+        }
+        gl::Uniform1f(mesh_bump_, patterned || graph != nullptr ? object.material.bump : 0.0f);
         gl::BindVertexArray(gpu.vao);
         gl::DrawElements(gl::TRIANGLES, gpu.index_count, gl::UNSIGNED_INT, nullptr);
     };
@@ -2361,6 +2494,14 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         if (!it->second.used) {
             gl::DeleteTextures(1, &it->second.texture);
             it = textures_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = graph_textures_.begin(); it != graph_textures_.end();) {
+        if (!it->second.used) {
+            gl::DeleteTextures(1, &it->second.texture);
+            it = graph_textures_.erase(it);
         } else {
             ++it;
         }

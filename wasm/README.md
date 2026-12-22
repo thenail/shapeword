@@ -61,8 +61,8 @@ render only if it can take a screenshot of the page. Tested in Chrome 159 starte
 ## Differences from the desktop app
 
 - No `capture_view`, which needs the viewer: use `render_image`.
-- One thread, so rendering takes several times longer than on the desktop. Keep pictures small and
-  `samples` low while working.
+- No rendering on the graphics card, and one thread, so rendering takes several times longer than on the
+  desktop. Keep pictures small and `samples` low while working.
 - No fonts until `addFont` is called, and no .mp4 video (GIF and PNG frames work).
 - Files are in memory and gone when the page closes: save what matters with `readFile`.
 - At most 4 GB of memory.

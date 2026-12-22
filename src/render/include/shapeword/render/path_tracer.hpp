@@ -3,11 +3,16 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "shapeword/core/scene.hpp"
 
 namespace shapeword::render {
+
+// Where the samples are taken: the processor, the graphics card (Vulkan compute, any card with a
+// Vulkan driver, built-in graphics included), or the card when it can take the scene.
+enum class RenderDevice { Cpu, Gpu, Auto };
 
 struct RenderSettings {
     int width = 1024;
@@ -32,6 +37,10 @@ struct RenderSettings {
     float shutter = 0.0f;
     float fps = 24.0f;
     int motion_steps = 0;  // moments the shutter time is cut into; 0: one per sample, at most 16
+    // Gpu and Auto render on the graphics card when it can take the scene, with the same light
+    // paths as the processor (the same picture, give or take the grain), and otherwise on the
+    // processor; RenderResult says which and why.
+    RenderDevice device = RenderDevice::Cpu;
 };
 
 struct RenderResult {
@@ -48,12 +57,17 @@ struct RenderResult {
     int motion_steps = 0;           // with motion blur: the moments rendered; 0 without
     std::size_t moving_objects = 0; // with motion blur: the shown objects that move while the shutter is open
     bool camera_moves = false;      // with motion blur: the camera moves while the shutter is open
+    std::string device = "cpu";     // "cpu", or the graphics card's name
+    std::string gpu_note;           // asked for the card but rendered on the processor: why
 };
+
+// The graphics cards Vulkan can use on this machine, by name (none without a Vulkan driver).
+std::vector<std::string> gpu_devices();
 
 // Renders the scene through a camera by path tracing: soft shadows from the sun and every lamp,
 // light bouncing between surfaces, reflections of other objects, glowing surfaces that light the
 // scene, and glass that bends light, with the viewer's materials,
-// patterns, images and surroundings (studio, daylight sky or panorama), and the camera's depth of field. Runs on the CPU; needs no GPU.
+// patterns, images and surroundings (studio, daylight sky or panorama), and the camera's depth of field. Runs on the CPU, or on the graphics card (settings.device).
 // Modifier results must be up to date. Throws std::invalid_argument when there is no camera.
 RenderResult render(const Scene& scene, const RenderSettings& settings);
 
