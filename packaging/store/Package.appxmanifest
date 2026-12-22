@@ -9,11 +9,12 @@
   refuses the upload. Never change them once the app is in the Store.
 -->
 <!--
-  Two applications: Shapeword, the window that watches the AI build
+  One application, Shapeword: the window that watches the AI build
   (shapeword-viewer.exe, which starts shapeword.exe in watch mode without a
-  console), and the command line and MCP server (shapeword.exe: no Start
-  entry; `shapeword` on the command line through its execution alias, which
-  is what Claude Desktop and Claude Code run as the MCP server).
+  console). Its execution alias runs the command line and MCP server,
+  shapeword.exe, as `shapeword`: what Claude Desktop and Claude Code run as the
+  MCP server. A second application with no Start entry would be a "headless
+  app", which the Store refuses without a waiver.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -55,32 +56,25 @@
   </Resources>
 
   <Applications>
-    <Application Id="Shapeword" Executable="shapeword-viewer.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application
+      Id="Shapeword"
+      Executable="shapeword-viewer.exe"
+      EntryPoint="Windows.FullTrustApplication"
+      desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements
         DisplayName="Shapeword"
         Description="Watch an AI build 3D scenes, live."
         BackgroundColor="transparent"
         Square150x150Logo="Images\Square150x150Logo.png"
         Square44x44Logo="Images\Square44x44Logo.png" />
-    </Application>
-
-    <Application
-      Id="Cli"
-      Executable="shapeword.exe"
-      EntryPoint="Windows.FullTrustApplication"
-      desktop4:Subsystem="console"
-      desktop4:SupportsMultipleInstances="true">
-      <uap:VisualElements
-        AppListEntry="none"
-        DisplayName="Shapeword command line"
-        Description="The Shapeword MCP server and command line."
-        BackgroundColor="transparent"
-        Square150x150Logo="Images\Square150x150Logo.png"
-        Square44x44Logo="Images\Square44x44Logo.png" />
       <Extensions>
         <!-- %LOCALAPPDATA%\Microsoft\WindowsApps\shapeword.exe, on PATH:
-             what Shapeword's setup command registers with the AI apps. -->
-        <uap5:Extension Category="windows.appExecutionAlias">
+             what Shapeword's setup command registers with the AI apps. It
+             starts shapeword.exe, not the application's own executable. -->
+        <uap5:Extension
+          Category="windows.appExecutionAlias"
+          Executable="shapeword.exe"
+          EntryPoint="Windows.FullTrustApplication">
           <uap5:AppExecutionAlias desktop4:Subsystem="console">
             <uap5:ExecutionAlias Alias="shapeword.exe" />
           </uap5:AppExecutionAlias>

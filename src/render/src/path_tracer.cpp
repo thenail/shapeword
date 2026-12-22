@@ -72,6 +72,7 @@ constexpr float kShadowWorth = 0.01f;    // light (white = 1) below which a shad
 constexpr float kRegularAlpha = 0.09f;   // after a rough bounce glossy surfaces are at least this rough (roughness 0.3): no caustic fireflies
 constexpr float kSmoothAlpha = 0.01f;    // below this a surface counts as a mirror for the denoiser
 constexpr int kMaxGlassLayers = 8;       // glass surfaces a shadow ray may pass through
+constexpr int kMaxNestedGlass = 4;       // glass objects inside one another a path keeps track of
 constexpr float kInfinity = std::numeric_limits<float>::max();
 constexpr int kTile = 16;
 constexpr int kSkyGridWidth = 2048;  // the panorama is importance-sampled on a grid at most this size
@@ -624,6 +625,11 @@ struct Feature {
     glm::vec3 normal{0.0f};
     float depth = 0.0f;
     bool set = false;
+    // Glass reflected the path before the surface was found. Glass picks reflection or refraction
+    // at random, so such samples would mix two different surfaces into a pixel's features in
+    // random shares, and the denoiser would take the noise for edges: they count only where no
+    // sample of the pixel went through.
+    bool reflected = false;
 };
 
 class Tracer {
@@ -1227,6 +1233,27 @@ public:
         bool after_fog = false;  // the ray left a point in the fog
         glm::vec3 sampled_from(0.0f);  // where that surface is
         int glass_since_sampled = 0;
+        // Nested glass: the glass objects the path is inside, the one it entered last (the one it is
+        // in now) last. A liquid modelled a little into the wall of its glass then meets one surface
+        // where they touch, glass to wine, as in a real glass: the glass's own inner surface, met
+        // while already in the wine, is no surface at all there.
+        struct Inside {
+            std::uint32_t instance;
+            float ior;
+            glm::vec3 color;
+        };
+        std::array<Inside, kMaxNestedGlass> inside{};
+        int inside_count = 0;
+        const auto inside_index = [&](std::uint32_t instance) {
+            for (int k = inside_count - 1; k >= 0; --k) {
+                if (inside[static_cast<std::size_t>(k)].instance == instance) return k;
+            }
+            return -1;
+        };
+        const auto leave = [&](int k) {
+            for (int j = k; j + 1 < inside_count; ++j) inside[static_cast<std::size_t>(j)] = inside[static_cast<std::size_t>(j + 1)];
+            --inside_count;
+        };
         for (;;) {
             ops::InstanceHit hit;
             const FilterContext context{this, nullptr, ray_seed(ray.origin, ray.direction), camera_ray ? blend_chance : -1.0f};
@@ -1361,6 +1388,16 @@ public:
             glm::vec3 wo = -ray.direction;
             Surface s = surface(ray, hit, wo);
             distance += hit.t;
+            if (s.transmission > 0.0f && !s.front && inside_count > 1) {
+                // Leaving glass the path is no longer in: what was entered since fills it here.
+                const int k = inside_index(s.instance);
+                if (k >= 0 && k != inside_count - 1) {
+                    leave(k);
+                    if (++glass_surfaces > max_bounces_ + kGlassBounces) break;
+                    ray = {offset(s, ray.direction), ray.direction, kInfinity};
+                    continue;
+                }
+            }
 
             if (s.emission.r + s.emission.g + s.emission.b > 0.0f) {
                 float weight = 1.0f;
@@ -1402,7 +1439,30 @@ public:
             glm::vec3 wi, weight;
             if (glass) {
                 bool refracted = false;
+                // The indices on the two sides: the glass the path is in, or air, and the one it enters.
+                const bool entering = s.front;
+                const int k = inside_index(s.instance);
+                const Inside* other = nullptr;  // glass on the other side of the surface, if any
+                if (entering && inside_count > 0) other = &inside[static_cast<std::size_t>(inside_count - 1)];
+                if (!entering && k >= 0 && k == inside_count - 1 && k > 0) other = &inside[static_cast<std::size_t>(k - 1)];
+                const glm::vec3 own_color = s.albedo;
+                const float own_ior = s.ior;
+                if (other != nullptr) {
+                    const float eta = entering ? other->ior / s.ior : s.ior / other->ior;  // incident / transmitted
+                    s.front = eta <= 1.0f;
+                    s.ior = s.front ? 1.0f / eta : eta;
+                    // Each side tints the light by its own color once per surface crossed.
+                    s.albedo = glm::clamp(s.albedo, 0.0f, 1.0f) * glm::clamp(other->color, 0.0f, 1.0f);
+                }
                 if (!sample_glass(s, wo, random, wi, weight, refracted)) break;
+                if (refracted) {
+                    if (entering && k < 0 && inside_count < kMaxNestedGlass) {
+                        inside[static_cast<std::size_t>(inside_count++)] = {s.instance, own_ior, own_color};
+                    } else if (!entering && k >= 0) {
+                        leave(k);
+                    }
+                }
+                if (!refracted && !feature.set) feature.reflected = true;
                 only_through_glass = only_through_glass && refracted && s.alpha < kSmoothAlpha;
                 // Sampling sees neither reflections nor past kMaxGlassLayers surfaces.
                 if (!refracted || ++glass_since_sampled > kMaxGlassLayers) light_sampled = lamps_sampled = false;
@@ -2770,6 +2830,10 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
     std::vector<float> sum_squares(pixels, 0.0f);  // of luminance, for the denoiser's noise estimate
     std::vector<glm::vec3> albedo(pixels, glm::vec3(0.0f)), normal(pixels, glm::vec3(0.0f));
     std::vector<float> depth(pixels, 0.0f);
+    // The same, of the samples that glass did not reflect first (see Feature::reflected).
+    std::vector<glm::vec3> through_albedo(pixels, glm::vec3(0.0f)), through_normal(pixels, glm::vec3(0.0f));
+    std::vector<float> through_depth(pixels, 0.0f);
+    std::vector<int> through(pixels, 0);
     std::vector<int> taken(pixels, 0);  // samples per pixel
     // Adaptive sampling: blocks of pixels that still take samples.
     const int blocks_x = (width + kAdaptiveBlock - 1) / kAdaptiveBlock, blocks_y = (height + kAdaptiveBlock - 1) / kAdaptiveBlock;
@@ -2840,6 +2904,12 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
                             albedo[pixel] += feature.albedo;
                             normal[pixel] += feature.normal;
                             depth[pixel] += feature.depth;
+                            if (!feature.reflected) {
+                                through_albedo[pixel] += feature.albedo;
+                                through_normal[pixel] += feature.normal;
+                                through_depth[pixel] += feature.depth;
+                                ++through[pixel];
+                            }
                         }
                     }
                 }
@@ -2862,6 +2932,10 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
                 std::fill(albedo.begin(), albedo.end(), glm::vec3(0.0f));
                 std::fill(normal.begin(), normal.end(), glm::vec3(0.0f));
                 std::fill(depth.begin(), depth.end(), 0.0f);
+                std::fill(through_albedo.begin(), through_albedo.end(), glm::vec3(0.0f));
+                std::fill(through_normal.begin(), through_normal.end(), glm::vec3(0.0f));
+                std::fill(through_depth.begin(), through_depth.end(), 0.0f);
+                std::fill(through.begin(), through.end(), 0);
                 std::fill(taken.begin(), taken.end(), 0);
                 std::fill(active.begin(), active.end(), std::uint8_t{1});
                 done = 0;
@@ -2869,11 +2943,16 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
             }
             const glm::vec4* sums = gpu->sums();
             for (std::size_t i = 0; i < pixels; ++i) {
-                sum[i] = glm::vec3(sums[3 * i]);
-                sum_squares[i] = sums[3 * i].w;
-                albedo[i] = glm::vec3(sums[3 * i + 1]);
-                depth[i] = sums[3 * i + 1].w;
-                normal[i] = glm::vec3(sums[3 * i + 2]);
+                const glm::vec4* own = sums + detail::kSums * i;
+                sum[i] = glm::vec3(own[0]);
+                sum_squares[i] = own[0].w;
+                albedo[i] = glm::vec3(own[1]);
+                depth[i] = own[1].w;
+                normal[i] = glm::vec3(own[2]);
+                through_albedo[i] = glm::vec3(own[3]);
+                through_depth[i] = own[3].w;
+                through_normal[i] = glm::vec3(own[4]);
+                through[i] = static_cast<int>(std::lround(own[4].w));
             }
         } else {
             std::vector<std::thread> pool;
@@ -2927,10 +3006,17 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
         input.color[i] = sum[i] / n;
         const float mean = luminance(input.color[i]);
         input.variance[i] = std::max(0.0f, sum_squares[i] / n - mean * mean) / n;
-        input.albedo[i] = albedo[i] / n;
+        if (through[i] > 0) {
+            const float t = static_cast<float>(through[i]);
+            input.albedo[i] = through_albedo[i] / t;
+            input.depth[i] = through_depth[i] / t;
+            normal[i] = through_normal[i];
+        } else {
+            input.albedo[i] = albedo[i] / n;
+            input.depth[i] = depth[i] / n;
+        }
         const float length = glm::length(normal[i]);
         input.normal[i] = length > 0.0f ? normal[i] / length : glm::vec3(0.0f);
-        input.depth[i] = depth[i] / n;
     }
     const std::vector<glm::vec3> image = settings.denoise && done > 0 ? detail::denoise(input) : input.color;
 

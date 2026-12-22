@@ -400,7 +400,7 @@ public:
         width_ = width;
         height_ = height;
         const VkDeviceSize sizes[kBuffers] = {sizeof(GpuParams), nodes.size() * sizeof(glm::uvec4), tris.size() * sizeof(glm::uvec4),
-                                       scene.data.size() * sizeof(glm::uvec4), (3 * pixels + blocks) * sizeof(glm::vec4),
+                                       scene.data.size() * sizeof(glm::uvec4), (kSums * pixels + blocks) * sizeof(glm::vec4),
                                        scene.texels.size() * sizeof(std::uint32_t)};
         for (std::size_t i = 1; i < kBuffers; ++i) {
             if (sizes[i] > properties_.limits.maxStorageBufferRange) {
@@ -417,7 +417,7 @@ public:
                                              (i == 4 ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : 0u);
             buffers_[i] = make_buffer(sizes[i], usage, Memory::Device);
         }
-        readback_ = make_buffer(3 * pixels * sizeof(glm::vec4), VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
+        readback_ = make_buffer(kSums * pixels * sizeof(glm::vec4), VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
         make_commands();
         {
             Buffer staging = make_buffer(sizes[1] + sizes[2] + sizes[3] + sizes[5], VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
@@ -532,7 +532,7 @@ public:
                         VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
                 if (y0 == 0) {
                     // Which blocks still take samples, after the sums (in pieces: an update holds 64 KB at most).
-                    const VkDeviceSize base = 3 * pixels_ * sizeof(glm::vec4), total = blocks_ * sizeof(glm::vec4);
+                    const VkDeviceSize base = kSums * pixels_ * sizeof(glm::vec4), total = blocks_ * sizeof(glm::vec4);
                     for (VkDeviceSize done = 0; done < total; done += 65536) {
                         const VkDeviceSize n = std::min<VkDeviceSize>(65536, total - done);
                         vkCmdUpdateBuffer(c, buffers_[4].buffer, base + done, n, reinterpret_cast<const std::uint8_t*>(flags_.data()) + done);
@@ -559,7 +559,7 @@ public:
     const glm::vec4* sums() override {
         submit([&](VkCommandBuffer c) {
             barrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-            const VkBufferCopy region{0, 0, 3 * pixels_ * sizeof(glm::vec4)};
+            const VkBufferCopy region{0, 0, kSums * pixels_ * sizeof(glm::vec4)};
             vkCmdCopyBuffer(c, buffers_[4].buffer, readback_.buffer, 1, &region);
             barrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
         });

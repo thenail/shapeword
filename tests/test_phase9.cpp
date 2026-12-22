@@ -14,6 +14,7 @@
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/io/gltf.hpp"
 #include "shapeword/io/scene_file.hpp"
+#include "shapeword/ops/boolean.hpp"
 #include "shapeword/ops/primitives.hpp"
 #include "shapeword/render/path_tracer.hpp"
 
@@ -192,6 +193,47 @@ void test_glass() {
     CHECK(mean(b, 0, 0, 48, 32) > 0.05f);
 }
 
+void test_nested_glass() {
+    test::context = "nested glass";
+    // A hollow glass box filled with a liquid of the same index, the liquid reaching halfway into
+    // the walls: light crosses one surface on the way in and one on the way out, like a solid
+    // block. A thin layer of air between them (the liquid not touching) adds four more surfaces,
+    // each reflecting part of the light away, so the floor behind looks darker.
+    const auto floor_through = [](const std::vector<std::pair<Mesh, glm::vec3>>& parts) {
+        Scene scene = dark_floor();
+        scene.environment().sun_direction = glm::normalize(glm::vec3(0.2f, 0.1f, 1));
+        scene.environment().sun_strength = 3.0f;  // and a black sky: light reflected away is lost
+        int i = 0;
+        for (const auto& [mesh, color] : parts) {
+            Material glass;
+            glass.transmission = 1.0f;
+            glass.roughness = 0.0f;
+            glass.ior = 1.5f;
+            glass.base_color = color;
+            scene.add("Part " + std::to_string(i++), std::make_shared<const Mesh>(mesh), {glm::vec3(0, 0, 1.5f), glm::vec3(25, 0, 0), glm::vec3(1)}, glass);
+        }
+        render::RenderSettings settings;
+        settings.width = 48;
+        settings.height = 32;
+        settings.samples = 256;
+        settings.denoise = false;
+        settings.adaptive = false;
+        return mean(render::render(scene, settings), 20, 12, 28, 20);
+    };
+    const glm::vec3 clear(1.0f);
+    const Mesh shell = ops::boolean(ops::make_cube(1.0f), ops::make_cube(0.8f), ops::BooleanOp::Difference);
+    const float solid = floor_through({{ops::make_cube(1.0f), clear}});
+    const float filled = floor_through({{shell, clear}, {ops::make_cube(0.9f), clear}});
+    const float gap = floor_through({{shell, clear}, {ops::make_cube(0.78f), clear}});
+    CHECK(gap < 0.93f * solid);
+    CHECK(std::abs(filled - solid) < 0.3f * (solid - gap));
+    // A tinted liquid tints the light once, as a solid block of its color would.
+    const glm::vec3 red(1.0f, 0.3f, 0.3f);
+    const float red_block = floor_through({{ops::make_cube(1.0f), red}});
+    const float red_filled = floor_through({{shell, clear}, {ops::make_cube(0.9f), red}});
+    CHECK(red_block < 0.8f * solid && std::abs(red_filled - red_block) < 0.15f * red_block);
+}
+
 float rms(const std::vector<glm::vec3>& a, const std::vector<glm::vec3>& b) {
     double sum = 0.0;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -263,6 +305,51 @@ void test_denoiser() {
     CHECK(error(smooth) < 0.8 * error(raw));
 }
 
+void test_denoise_through_glass() {
+    test::context = "denoiser through glass";
+    // A clear pane between the camera and a lit floor: the floor seen through it is smoothed as well
+    // as the floor beside it. Glass reflects some samples and refracts the rest at random; the
+    // reflected ones must not make the pane's features noisy, or the denoiser leaves its grain.
+    Scene scene = dark_floor();
+    scene.environment().sun_direction = glm::normalize(glm::vec3(0.4f, 0.2f, 1));
+    scene.environment().sun_strength = 2.0f;
+    scene.environment().ambient = 0.6f;
+    scene.environment().background = glm::vec3(0.6f);
+    Material glass;
+    glass.transmission = 1.0f;
+    glass.roughness = 0.0f;
+    glass.ior = 1.5f;
+    scene.add("Pane", std::make_shared<const Mesh>(ops::make_cube(1.0f)), {glm::vec3(0, 0, 2), glm::vec3(20, 0, 0), glm::vec3(2.0f, 2.0f, 0.05f)}, glass);
+    render::RenderSettings settings;
+    settings.width = 48;
+    settings.height = 32;
+    settings.samples = 512;
+    settings.denoise = false;
+    settings.adaptive = false;
+    const render::RenderResult reference = render::render(scene, settings);
+    settings.samples = 8;
+    const render::RenderResult raw = render::render(scene, settings);
+    settings.denoise = true;
+    const render::RenderResult smooth = render::render(scene, settings);
+    // In linear light, over the middle of the image, which the pane covers.
+    const auto error = [&](const render::RenderResult& r) {
+        double sum = 0.0;
+        int count = 0;
+        for (int y = 10; y < 22; ++y) {
+            for (int x = 16; x < 32; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const std::size_t k = (static_cast<std::size_t>(y) * 48 + static_cast<std::size_t>(x)) * 3 + static_cast<std::size_t>(c);
+                    const double d = test::from_display(r.rgb[k] / 255.0f) - test::from_display(reference.rgb[k] / 255.0f);
+                    sum += d * d;
+                    ++count;
+                }
+            }
+        }
+        return std::sqrt(sum / count);
+    };
+    CHECK(error(smooth) < 0.5 * error(raw));
+}
+
 void test_render_options() {
     test::context = "render_image denoise";
     CommandProcessor p;
@@ -281,6 +368,8 @@ void run_phase9_tests() {
     test_material_args();
     test_emission();
     test_glass();
+    test_nested_glass();
     test_denoiser();
+    test_denoise_through_glass();
     test_render_options();
 }

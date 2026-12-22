@@ -19,12 +19,12 @@ The logos come from [../icon/make_icon.py](../icon/make_icon.py), which draws th
 
 ## What differs when packaged
 
-The package has two applications:
-
-| | Runs | Start menu | Command line |
-|---|---|---|---|
-| **Shapeword** | `shapeword-viewer.exe`, which starts `shapeword.exe --watch` without a console | yes | |
-| **Shapeword command line** | `shapeword.exe` | no | `shapeword`, through the execution alias `%LOCALAPPDATA%\Microsoft\WindowsApps\shapeword.exe` |
+The package has one application, **Shapeword**. Its Start menu entry runs `shapeword-viewer.exe`,
+which starts `shapeword.exe --watch` without a console. Its execution alias,
+`%LOCALAPPDATA%\Microsoft\WindowsApps\shapeword.exe`, runs `shapeword.exe` (the alias names its own
+`Executable`), so `shapeword` works on the command line. A second application with no Start menu
+entry (`AppListEntry="none"`) would be a headless app, which the Store refuses without a waiver
+("HeadlessAppBypass").
 
 AI apps run the alias: `shapeword --mcp`. Packaged, `shapeword --setup` registers that alias path,
 not the `C:\Program Files\WindowsApps\...` folder the package is installed in, which changes with
@@ -99,7 +99,17 @@ never changes. The manifest's `Properties/DisplayName` has to be one of the name
    - **Submission options > Notes for certification**: the text under [Listing](#listing).
    - **Store listings**: English (United States), with the text and screenshots under
      [Listing](#listing). Leave the other languages out: the app is English only.
+     The text comes in as an import: **Store listings > Export listings** gives a .csv,
+     `python packaging/store/make_listing_import.py <exported.csv>` fills it from
+     [listings.json](listings.json) into `build\store\listing-import\Shapeword`, and **Import
+     listings > Upload .csv** takes `listings.csv` from there. A folder upload with the
+     screenshots failed from a script-driven browser, so the screenshots were uploaded on the
+     listing page, one at a time; uploads there save at once, in upload order. Dragging a
+     screenshot to reorder it drops its caption: set the order first, then the captions (by hand,
+     or by exporting again and filling `DesktopScreenshotCaption1`...`6` in the new export).
 3. Submit. Certification usually takes a few days.
+
+The first submission went in on 2026-12-22, version 1.32.0.0.
 
 ## Listing
 

@@ -64,6 +64,8 @@ const float kShadowWorth = 0.01;
 const float kRegularAlpha = 0.09;
 const float kSmoothAlpha = 0.01;
 const int kMaxGlassLayers = 8;
+const int kMaxNestedGlass = 4;  // glass objects inside one another a path keeps track of
+const uint kSums = 5u;          // per pixel in `accum`: color, features (2), the same of samples glass did not reflect first (2)
 const int kWalkSteps = 256;  // subsurface scattering: the longest walk inside
 const int kWalkBurst = 16;   // its steps for each round of shading elsewhere (measured: 1 is 9% slower)
 const float kInfinity = 3.402823466e38;
@@ -2255,6 +2257,28 @@ vec3 media_lamp_light(uint spans, vec3 origin, vec3 direction) {
 vec3 f_albedo, f_normal;
 float f_depth;
 bool f_set;
+bool f_reflected;  // glass reflected the path before that surface was found (Feature::reflected)
+
+// Nested glass: the glass objects the path is inside, the one it is in now last (see Tracer::trace).
+struct Nested {
+    uint object;
+    float ior;
+    vec3 color;
+};
+Nested g_nested[kMaxNestedGlass];
+int g_nested_count;
+
+int nested_index(uint object) {
+    for (int k = g_nested_count - 1; k >= 0; --k) {
+        if (g_nested[k].object == object) return k;
+    }
+    return -1;
+}
+
+void leave_nested(int k) {
+    for (int j = k; j + 1 < g_nested_count; ++j) g_nested[j] = g_nested[j + 1];
+    --g_nested_count;
+}
 
 // Light wandering inside a surface (Tracer::subsurface_walk). Its steps go through the loop in trace
 // like any other ray, one each time round: there is one ray search to compile, and paths inside a
@@ -2332,6 +2356,7 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
     bool light_sampled = false, lamps_sampled = false;
     vec3 sampled_from = vec3(0.0);
     int glass_since_sampled = 0;
+    g_nested_count = 0;
     const int max_bounces = int(P.size.w);
     Walk walk;
     walk.left = 0;
@@ -2465,6 +2490,17 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
                 wo = s.normal;
             } else {
                 distance += hit.t;
+                if (s.transmission > 0.0 && !s.front && g_nested_count > 1) {
+                    // Leaving glass the path is no longer in: what was entered since fills it here.
+                    const int k = nested_index(tris[6u * hit.tri].w & 0x7fffffffu);
+                    if (k >= 0 && k != g_nested_count - 1) {
+                        leave_nested(k);
+                        if (++glass_surfaces > max_bounces + kGlassBounces) break;
+                        origin = offset_from(s, direction);
+                        t_max = kInfinity;
+                        continue;
+                    }
+                }
             }
 
             if (s.emission.r + s.emission.g + s.emission.b > 0.0) {
@@ -2503,7 +2539,31 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
         vec3 wi, weight;
         if (glass) {
             bool refracted = false;
+            // The indices on the two sides: the glass the path is in, or air, and the one it enters.
+            const bool entering = s.front;
+            const uint object = tris[6u * hit.tri].w & 0x7fffffffu;
+            const int k = g_nested_count > 0 ? nested_index(object) : -1;
+            int other = -1;  // glass on the other side of the surface, if any
+            if (entering && g_nested_count > 0) other = g_nested_count - 1;
+            if (!entering && k > 0 && k == g_nested_count - 1) other = k - 1;
+            const vec3 own_color = s.albedo;
+            const float own_ior = s.ior;
+            if (other >= 0) {
+                const float eta = entering ? g_nested[other].ior / s.ior : s.ior / g_nested[other].ior;  // incident / transmitted
+                s.front = eta <= 1.0;
+                s.ior = s.front ? 1.0 / eta : eta;
+                // Each side tints the light by its own color once per surface crossed.
+                s.albedo = clamp(s.albedo, 0.0, 1.0) * clamp(g_nested[other].color, 0.0, 1.0);
+            }
             if (!sample_glass(s, wo, wi, weight, refracted)) break;
+            if (refracted) {
+                if (entering && k < 0 && g_nested_count < kMaxNestedGlass) {
+                    g_nested[g_nested_count++] = Nested(object, own_ior, own_color);
+                } else if (!entering && k >= 0) {
+                    leave_nested(k);
+                }
+            }
+            if (!refracted && !f_set) f_reflected = true;
             only_through_glass = only_through_glass && refracted && s.alpha < kSmoothAlpha;
             if (!refracted || ++glass_since_sampled > kMaxGlassLayers) {
                 light_sampled = false;
@@ -2557,7 +2617,7 @@ void main() {
     const uint pixel = y * width + x;
     const uint pixels = width * height;
     const uint block = (y / uint(kAdaptiveBlock)) * P.size.z + x / uint(kAdaptiveBlock);
-    if (accum[3u * pixels + block].x <= 0.0) return;
+    if (accum[kSums * pixels + block].x <= 0.0) return;
 
     const uint k = push.sample_index;
     g_state = hash32(pixel * 0x9E3779B9u ^ 0x2545F491u, k);
@@ -2590,12 +2650,17 @@ void main() {
     f_normal = vec3(0.0);
     f_depth = 0.0;
     f_set = false;
+    f_reflected = false;
     // The golden-ratio sequence from a per-pixel start: evenly spread over any number of samples.
     const float blend_chance = fract(float(mix32(pixel * 0x9E3779B9u) >> 8) * (1.0 / 16777216.0) + 0.6180339887 * float(k));
     vec3 c = trace(origin + direction * (clip_start / along), direction, (clip_end - clip_start) / along, blend_chance);
     if (!finite3(c)) c = vec3(0.0);
     const float l = luminance(c);
-    accum[3u * pixel] += vec4(c, l * l);
-    accum[3u * pixel + 1u] += vec4(f_albedo, f_depth);
-    accum[3u * pixel + 2u].xyz += f_normal;
+    accum[kSums * pixel] += vec4(c, l * l);
+    accum[kSums * pixel + 1u] += vec4(f_albedo, f_depth);
+    accum[kSums * pixel + 2u].xyz += f_normal;
+    if (!f_reflected) {
+        accum[kSums * pixel + 3u] += vec4(f_albedo, f_depth);
+        accum[kSums * pixel + 4u] += vec4(f_normal, 1.0);
+    }
 }

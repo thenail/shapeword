@@ -72,13 +72,17 @@ struct GpuScene {
     std::uint32_t crossings = 0;
 };
 
+constexpr std::size_t kSums = 5;  // records per pixel in GpuTracer::sums
+
 class GpuTracer {
 public:
     virtual ~GpuTracer() = default;
     // Adds one sample (sample number `sample`, taken at `moment`) to every pixel of an active block. `active` has one
-    // flag per 8x8 block. Sums are per pixel: color + luminance squared, albedo + depth, normal.
+    // flag per 8x8 block. Sums are per pixel: color +
+    // luminance squared, albedo + depth, normal; then, of the samples that glass did not reflect first,
+    // albedo + depth and normal + how many (see Feature::reflected).
     virtual void run(std::uint32_t sample, std::size_t moment, const std::vector<std::uint8_t>& active) = 0;
-    virtual const glm::vec4* sums() = 0;  // 3 per pixel, read back from the card
+    virtual const glm::vec4* sums() = 0;  // kSums per pixel, read back from the card
     virtual std::string device() const = 0;     // the card's name
 };
 

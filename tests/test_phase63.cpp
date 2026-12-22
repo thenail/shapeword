@@ -929,6 +929,52 @@ void test_motion() {
     }
 }
 
+void test_nested_glass() {
+    test::context = "nested glass on the GPU";
+    if (render::gpu_devices().empty()) return;
+    // Wine and a stone in a tumbler: each liquid reaches into the wall of what holds it, so light goes
+    // straight from glass to wine; frosted glass and a glass ball inside the wine as well.
+    CommandProcessor p;
+    run(p, "create_primitive", {{"shape", "plane"}, {"name", "Floor"}, {"size", 6}});
+    run(p, "set_material", {{"names", {"Floor"}}, {"pattern", "checker"}, {"pattern_scale", 0.25}});
+    const auto tumbler = [&](const std::string& name, double x, const json& wine, const json& glass) {
+        run(p, "create_primitive", {{"shape", "cylinder"}, {"name", name}, {"radius", 0.5}, {"depth", 1}, {"location", {x, 0, 0.51}}});
+        run(p, "create_primitive", {{"shape", "cylinder"}, {"name", "Hollow"}, {"radius", 0.42}, {"depth", 1}, {"location", {x, 0, 0.61}}});
+        run(p, "boolean", {{"target", name}, {"tools", {"Hollow"}}, {"operation", "difference"}});
+        run(p, "create_primitive", {{"shape", "cylinder"}, {"name", name + " wine"}, {"radius", 0.46}, {"depth", 0.6}, {"location", {x, 0, 0.36}}});
+        run(p, "create_primitive", {{"shape", "uv_sphere"}, {"name", name + " ball"}, {"radius", 0.18}, {"location", {x, 0, 0.4}}});
+        const auto look = [&](const std::string& part, json material) {
+            material["names"] = {part};
+            material["transmission"] = 1;
+            if (!material.contains("roughness")) material["roughness"] = 0;
+            run(p, "set_material", material);
+        };
+        look(name, glass);
+        look(name + " wine", wine);
+        look(name + " ball", {{"color", "#ffffff"}, {"ior", 2.4}});
+    };
+    tumbler("Clear", -0.65, {{"color", "#c02040"}, {"ior", 1.33}}, {{"color", "#ffffff"}, {"ior", 1.5}});
+    tumbler("Frosted", 0.65, {{"color", "#f0d060"}, {"ior", 1.36}}, {{"color", "#e0ffe8"}, {"ior", 1.5}, {"roughness", 0.25}});
+    run(p, "create_light", {{"name", "Soft"}, {"type", "area"}, {"location", {-1.5, -1.5, 3}}, {"look_at", {0, 0, 0}}, {"size", 1}, {"power", 120}});
+    run(p, "create_camera", {{"name", "Cam"}, {"location", {0, -3.4, 1.6}}, {"look_at", {0, 0, 0.45}}, {"active", true}});
+    if (!same_picture(p.scene(), "wine, frosted glass and glass balls in the wine", 1024)) CHECK(!gpu_required());
+
+    // The denoiser gets the same features: a few samples, smoothed, come out alike.
+    render::RenderSettings s;
+    s.width = 64;
+    s.height = 48;
+    s.samples = 64;
+    s.adaptive = false;
+    s.max_seconds = 600.0;
+    const std::vector<double> a = blocks(render::render(p.scene(), s));
+    s.device = render::RenderDevice::Gpu;
+    const std::vector<double> b = blocks(render::render(p.scene(), s));
+    double apart = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) apart += std::abs(a[i] - b[i]) / static_cast<double>(a.size());
+    std::printf("  64 samples, denoised: blocks %.2f apart on average\n", apart);
+    CHECK(apart < 1.5);
+}
+
 void test_fallback() {
     test::context = "what the GPU cannot do yet goes to the CPU";
     CommandProcessor p;
@@ -976,5 +1022,6 @@ void run_phase63_tests() {
     test_subsurface();
     test_media();
     test_motion();
+    test_nested_glass();
     test_fallback();
 }
