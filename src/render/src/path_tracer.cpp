@@ -24,6 +24,7 @@
 #include <glm/vec4.hpp>
 
 #include "denoise.hpp"
+#include "shapeword/core/cores.hpp"
 #include "shapeword/ops/bvh.hpp"
 #include "shapeword/ops/deform.hpp"
 #include "shapeword/ops/pattern.hpp"
@@ -2345,7 +2346,7 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
         return static_cast<std::size_t>(y / kAdaptiveBlock) * static_cast<std::size_t>(blocks_x) + static_cast<std::size_t>(x / kAdaptiveBlock);
     };
     const int tiles_x = (width + kTile - 1) / kTile, tiles_y = (height + kTile - 1) / kTile;
-    unsigned threads = settings.threads != 0 ? settings.threads : std::max(1u, std::thread::hardware_concurrency());
+    unsigned threads = settings.threads != 0 && usable_cores() > 1 ? settings.threads : usable_cores();
     threads = std::min<unsigned>(threads, static_cast<unsigned>(tiles_x * tiles_y));
 
     // Render in passes of a few samples each, so a time limit can stop between passes.

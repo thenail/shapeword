@@ -6,6 +6,7 @@
 #include <cstring>
 #include <thread>
 
+#include "shapeword/core/cores.hpp"
 #include "shapeword/core/sse.hpp"
 #include <unordered_map>
 
@@ -20,7 +21,7 @@ namespace {
 // Runs body(begin, end) over 0..count, on several cores when there is enough to do.
 template <class Body>
 void in_parallel(std::size_t count, const Body& body) {
-    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned cores = usable_cores();
     // Below about 64k vertices a chunk the work is mostly memory traffic, which more threads do
     // not speed up.
     const std::size_t chunks = std::min<std::size_t>(std::min(cores, 8u), std::max<std::size_t>(1, count / 65536));

@@ -38,6 +38,13 @@ if(SHAPEWORD_SANITIZE)
     add_link_options(/INCREMENTAL:NO /DEBUG)
 endif()
 
+if(EMSCRIPTEN)
+    # WebAssembly (preset "wasm"): these apply to the dependencies too, as all code must agree on how
+    # exceptions work. SIMD and WebAssembly exceptions are in every current browser.
+    add_compile_options(-fwasm-exceptions -msimd128 -msse2)
+    add_link_options(-fwasm-exceptions)
+endif()
+
 include(cmake/Dependencies.cmake)
 include(cmake/CompilerOptions.cmake)
 
@@ -50,6 +57,10 @@ add_subdirectory(src/io)
 add_subdirectory(src/render)
 add_subdirectory(src/commands)
 add_subdirectory(src/mcp)
+
+if(EMSCRIPTEN)
+    add_subdirectory(wasm)
+endif()
 
 if(SHAPEWORD_BUILD_VIEWER)
     add_subdirectory(src/viewer)

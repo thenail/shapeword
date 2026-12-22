@@ -7,6 +7,7 @@
 #include <thread>
 #include <utility>
 
+#include "shapeword/core/cores.hpp"
 #include "shapeword/core/sse.hpp"
 
 namespace shapeword::ops::detail {
@@ -201,7 +202,7 @@ void trailing_update(double* F, std::size_t m, std::size_t r0, std::size_t w, co
     }
 }
 
-unsigned cores() { return std::max(1u, std::min(16u, std::thread::hardware_concurrency())); }
+unsigned cores() { return std::min(16u, usable_cores()); }
 
 }  // namespace
 

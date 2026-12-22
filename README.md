@@ -206,6 +206,8 @@ cmake --preset linux-release && cmake --build --preset linux-release && ctest --
 cpack --config build/linux-release/CPackConfig.cmake -B build/linux-release/package   # the .tar.gz
 ```
 
+For browsers and Node there is a WebAssembly module, without the viewer: see [wasm/README.md](wasm/README.md).
+
 Use the `macos-release` preset on a Mac. There, and on Linux, MP4 video is not available yet (frames
 and GIFs are), and each `shapeword --watch` opens its own window.
 

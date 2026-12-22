@@ -186,7 +186,7 @@ bool wait_for(app::LiveWatcher& watcher, F done, double seconds = 5.0) {
     return false;
 }
 
-void test_watching_over_a_pipe() {
+[[maybe_unused]] void test_watching_over_a_pipe() {
     test::context = "watching over a pipe";
     const std::string prefix = "shapeword-test-" + std::to_string(std::random_device{}()) + "-";
     CommandProcessor p;
@@ -272,7 +272,7 @@ void test_watching_over_a_pipe() {
     CHECK(wait_for(watcher, [&] { return watcher.sessions().empty(); }));
 }
 
-void test_two_sessions() {
+[[maybe_unused]] void test_two_sessions() {
     test::context = "two sessions";
     const std::string prefix = "shapeword-test-" + std::to_string(std::random_device{}()) + "-";
     app::LiveShare first(prefix);
@@ -317,6 +317,8 @@ void run_phase24_tests() {
     test_live_updates_are_checked();
     test_client_labels();
     test_following_sessions();
+#ifndef __EMSCRIPTEN__  // no other processes or threads to talk to
     test_watching_over_a_pipe();
     test_two_sessions();
+#endif
 }

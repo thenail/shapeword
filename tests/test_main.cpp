@@ -1,12 +1,12 @@
 // Headless tests: no window or GPU needed.
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 
 #ifdef _MSC_VER
 #include <crtdbg.h>
-#include <cstdlib>
 #endif
 
 #include "check.hpp"
