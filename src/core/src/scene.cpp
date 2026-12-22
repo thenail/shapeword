@@ -227,6 +227,64 @@ std::size_t play_clip(Scene& scene, std::string_view name, const ClipPlay& setti
     return count;
 }
 
+namespace {
+template <typename Visit>
+void for_each_dependency(const Object& o, const Visit& visit) {
+    if (o.parent != 0) visit(o.parent);
+    for (const Relation& r : o.relations) {
+        if (r.target != 0) visit(r.target);
+        if (r.second != 0) visit(r.second);
+    }
+}
+}  // namespace
+
+std::vector<ObjectId> dependency_order(const Scene& scene, std::vector<ObjectId>& loop) {
+    const std::vector<Object>& objects = scene.objects();
+    std::unordered_map<ObjectId, std::size_t> index;
+    for (std::size_t i = 0; i < objects.size(); ++i) index.emplace(objects[i].id, i);
+    std::vector<std::vector<std::size_t>> users(objects.size());
+    std::vector<std::size_t> waiting(objects.size(), 0);
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        for_each_dependency(objects[i], [&](ObjectId id) {
+            const auto it = index.find(id);
+            if (it == index.end()) return;
+            users[it->second].push_back(i);
+            ++waiting[i];
+        });
+    }
+    std::vector<std::size_t> ready;
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        if (waiting[i] == 0) ready.push_back(i);
+    }
+    std::vector<ObjectId> order;
+    for (std::size_t k = 0; k < ready.size(); ++k) {
+        const std::size_t i = ready[k];
+        order.push_back(objects[i].id);
+        for (const std::size_t user : users[i]) {
+            if (--waiting[user] == 0) ready.push_back(user);
+        }
+    }
+    loop.clear();
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        if (waiting[i] != 0) loop.push_back(objects[i].id);
+    }
+    return order;
+}
+
+bool depends_on(const Scene& scene, ObjectId object, ObjectId other) {
+    std::vector<ObjectId> todo{object};
+    std::unordered_map<ObjectId, bool> seen{{object, true}};
+    for (std::size_t i = 0; i < todo.size(); ++i) {
+        if (todo[i] == other) return true;
+        const Object* o = scene.find(todo[i]);
+        if (o == nullptr) continue;
+        for_each_dependency(*o, [&](ObjectId id) {
+            if (seen.emplace(id, true).second) todo.push_back(id);
+        });
+    }
+    return false;
+}
+
 Facing facing_of(const Object& object) {
     if (object.animation.facing_set) return object.animation.facing;
     return object.type == ObjectType::Mesh || object.type == ObjectType::Bone ? Facing::NegY : Facing::NegZ;

@@ -539,7 +539,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             "custom profiles such as L-shaped walls, letters, gears, brackets or floor plans. The outline is a "
             "list of [x, y] points in meters forming a simple polygon (it must not cross itself; either winding "
             "works; do not repeat the first point at the end). The solid is centered on z = 0 in its own space, "
-            "so set the z location to half the height to rest it on the ground. Sharp corners stay crisp. 'holes' "
+            "so rest it with set_relations 'on' or place_on. Sharp corners stay crisp. 'holes' "
             "cuts outlines through it: a washer, a picture frame, a gear's bore, a wall with window openings.";
         c.input_schema = schema(R"({
             "type": "object",

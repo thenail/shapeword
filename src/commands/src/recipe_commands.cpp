@@ -193,10 +193,11 @@ CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const 
     json result = {{"updated", describe(scene, object)}, {"recipe", recipe_to_json(object)}};
     if (!changed_parts.empty()) result["parts"] = changed_parts;
     const Bounds after = scene.world_bounds(*scene.find(id));
-    if (!before.empty && !after.empty && (std::abs(after.min.z - before.min.z) > 1e-4f || std::abs(after.max.z - before.max.z) > 1e-4f)) {
+    const bool rests = std::any_of(object.relations.begin(), object.relations.end(), [](const Relation& r) { return (r.owns() & Relation::kZ) != 0; });
+    if (!rests && !before.empty && !after.empty && (std::abs(after.min.z - before.min.z) > 1e-4f || std::abs(after.max.z - before.max.z) > 1e-4f)) {
         const auto mm = [](float v) { return json(std::round(static_cast<double>(v) * 1000.0) / 1000.0).dump(); };
         result["note"] = "it now reaches from z = " + mm(after.min.z) + " to " + mm(after.max.z) + " (before: " + mm(before.min.z) + " to " +
-                         mm(before.max.z) + "); place_on rests it, and things standing on it, again";
+                         mm(before.max.z) + "); place_on rests it again, and keeps it so";
     }
     for (const ObjectId child : scene.children(id)) {
         if (scene.find(child)->kind == "hair") warnings.push_back("'" + scene.find(child)->name + "' grows on the old shape: call grow_hair again");
@@ -245,8 +246,8 @@ void register_recipe_commands(CommandProcessor& processor) {
         "tree's seed, a vase's profile. Use this instead of scaling (which stretches details) or deleting and "
         "making it again: its name, placement, material, modifiers, animation and children stay, and edit_faces "
         "changes are made again on the new shape. Works on anything a create tool made; get_scene with 'names' "
-        "shows each object's recipe. Shapes centered on their location grow both ways, so place_on them again "
-        "after changing their height.";
+        "shows each object's recipe. What it stands on and what stands on it (place_on, set_relations) stays true; "
+        "other shapes centered on their location grow both ways.";
     c.input_schema = json::parse(R"({
         "type": "object",
         "properties": {

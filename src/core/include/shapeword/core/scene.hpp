@@ -12,6 +12,7 @@
 #include "shapeword/core/animation.hpp"
 #include "shapeword/core/mesh.hpp"
 #include "shapeword/core/modifier.hpp"
+#include "shapeword/core/relation.hpp"
 #include "shapeword/core/shape_keys.hpp"
 #include "shapeword/core/skin.hpp"
 #include "shapeword/core/transform.hpp"
@@ -264,6 +265,8 @@ struct Object {
     Bone bone;                         // used when type is Bone
     Transform transform;               // relative to the parent, if there is one
     ObjectId parent = 0;               // 0: none. The object follows its parent's placement and animation.
+    std::vector<Relation> relations;   // what its placement follows from; `transform` is the solved result
+    glm::vec3 nudge{0.0f};             // meters in the world, part of `transform`: how far it is off where its relations put it
     Material material;
     bool visible = true;               // hidden objects are not drawn or exported (e.g. boolean cutters)
     std::string collection;            // the collection it belongs to, for organizing; empty for none
@@ -379,6 +382,13 @@ private:
     float time_ = 0.0f;
     ObjectId next_id_ = 1;
 };
+
+// The objects in an order in which each comes after its parent and the targets of its relations. Those
+// in a loop of dependencies cannot be ordered: they are left out and listed in `loop`.
+std::vector<ObjectId> dependency_order(const Scene& scene, std::vector<ObjectId>& loop);
+
+// Whether `object` depends on `other`, itself or through others: by parent or by relation.
+bool depends_on(const Scene& scene, ObjectId object, ObjectId other);
 
 // The object's front, for following a path and tracking: the one it was given, or -Z for cameras
 // and lights (the way they look) and -Y for anything else (the side Blender's front view sees).

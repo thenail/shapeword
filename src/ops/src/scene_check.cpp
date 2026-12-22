@@ -510,6 +510,8 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
             }
         }
         if (touching || below >= ck.shapes.size() || gap <= ck.tol * 2.0f) continue;
+        // Held there by a relation: the distance is meant.
+        if (std::any_of(a.object->relations.begin(), a.object->relations.end(), [](const Relation& r) { return (r.owns() & Relation::kZ) != 0; })) continue;
         if (gap < near_reach) {
             add("floating", {a.object->id, ck.shapes[below].object->id},
                 name(a) + " floats " + length_text(gap) + " above " + name(ck.shapes[below]) +

@@ -6,6 +6,7 @@
 
 #include "args.hpp"
 #include "recipes.hpp"
+#include "relations.hpp"
 #include "shapeword/ops/modifiers.hpp"
 #include "shapeword/ops/scene_check.hpp"
 #include "scene_commands.hpp"
@@ -58,6 +59,27 @@ json brief(const json& data) {
     return out;
 }
 
+// What solving the relations did, for the result: who came along, which relations ended or broke.
+void add_solved(const detail::SolveReport& report, json& data) {
+    if (!data.is_object()) return;
+    constexpr std::size_t kListed = 20;
+    if (!report.followed.empty()) {
+        json names = json::array();
+        for (std::size_t i = 0; i < report.followed.size() && i < kListed; ++i) names.push_back(report.followed[i]);
+        if (report.followed.size() > kListed) names.push_back("... and " + std::to_string(report.followed.size() - kListed) + " more");
+        data["followed"] = std::move(names);
+    }
+    if (!report.notes.empty()) {
+        json& notes = data["relations_ended"];
+        for (std::size_t i = 0; i < report.notes.size() && i < kListed; ++i) notes.push_back(report.notes[i]);
+    }
+    if (!report.warnings.empty()) {
+        json& warnings = data["warnings"];
+        if (!warnings.is_array()) warnings = json::array();
+        for (std::size_t i = 0; i < report.warnings.size() && i < kListed; ++i) warnings.push_back(report.warnings[i]);
+    }
+}
+
 }  // namespace
 
 CommandResult CommandResult::success(json data) {
@@ -91,6 +113,7 @@ CommandProcessor::CommandProcessor() {
     detail::register_shape_commands(*this);
     detail::register_cloth_commands(*this);
     detail::register_recipe_commands(*this);
+    detail::register_relation_commands(*this);
 
     const json steps_schema = json::parse(R"({
         "type": "object",
@@ -208,6 +231,10 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
         detail::set_file_directory(export_directory_);
         result = spec->run(scene_, arguments);
         if (result.ok && spec->makes_object) detail::record_recipe(*spec, scene_, arguments, result.data);
+        if (result.ok && records_history && !spec->replaces_scene) {
+            ops::evaluate_modifiers(scene_);
+            add_solved(detail::solve_relations(scene_, before), result.data);
+        }
     } catch (const std::exception& e) {
         result = CommandResult::failure(e.what());
     }

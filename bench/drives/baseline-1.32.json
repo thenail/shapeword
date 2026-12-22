@@ -1,0 +1,533 @@
+{
+ "version": "shapeword 1.32.0",
+ "label": "1.32",
+ "model": "claude-opus-5-6",
+ "effort": "medium",
+ "date": "2026-12-22",
+ "scenes": [
+  {
+   "scene": "desk",
+   "tools": 68,
+   "model": "claude-opus-5-6",
+   "minutes": 3.2,
+   "cost_usd": 1.03,
+   "build": {
+    "turns": 6,
+    "tool_calls": 56,
+    "steps": 56,
+    "failed_calls": 0,
+    "written_z": 27,
+    "placement_warnings": 0,
+    "input_tokens": 613372,
+    "uncached_input_tokens": 38452,
+    "output_tokens": 14215,
+    "tools": {
+     "create_primitive": 17,
+     "create_extrusion": 6,
+     "create_tube": 4,
+     "capture_view": 4,
+     "set_material": 4,
+     "create_furniture": 3,
+     "add_modifier": 3,
+     "create_lathe": 2,
+     "set_environment": 2,
+     "set_parent": 2,
+     "get_scene": 1,
+     "create_text": 1,
+     "create_light": 1,
+     "create_camera": 1,
+     "place_on": 1,
+     "check_scene": 1,
+     "set_transform": 1,
+     "set_light": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Monitor Neck' runs into 'Monitor Base' (about 44% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 1 Pages' runs into 'Book 1' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 2 Pages' runs into 'Book 2' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 3 Pages' runs into 'Book 3' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 4 Pages' runs into 'Book 4' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 5 Pages' runs into 'Book 5' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 6 Pages' runs into 'Book 6' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 4,
+    "tool_calls": 34,
+    "steps": 34,
+    "failed_calls": 0,
+    "written_z": 18,
+    "placement_warnings": 0,
+    "input_tokens": 522878,
+    "uncached_input_tokens": 17572,
+    "output_tokens": 4122,
+    "tools": {
+     "set_transform": 19,
+     "measure": 4,
+     "capture_view": 3,
+     "set_modifier": 3,
+     "delete_objects": 1,
+     "create_furniture": 1,
+     "set_material": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Monitor Neck' runs into 'Monitor Base' (about 44% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 1 Pages' runs into 'Book 1' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 2 Pages' runs into 'Book 2' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 3 Pages' runs into 'Book 3' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 4 Pages' runs into 'Book 4' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 5 Pages' runs into 'Book 5' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Book 6 Pages' runs into 'Book 6' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "living_room",
+   "tools": 68,
+   "model": "claude-opus-5-6",
+   "minutes": 3.2,
+   "cost_usd": 1.16,
+   "build": {
+    "turns": 8,
+    "tool_calls": 72,
+    "steps": 72,
+    "failed_calls": 0,
+    "written_z": 30,
+    "placement_warnings": 3,
+    "input_tokens": 880645,
+    "uncached_input_tokens": 45889,
+    "output_tokens": 18565,
+    "tools": {
+     "create_primitive": 21,
+     "add_modifier": 8,
+     "create_furniture": 6,
+     "capture_view": 5,
+     "raycast": 5,
+     "set_transform": 4,
+     "set_material": 4,
+     "create_lathe": 3,
+     "set_environment": 3,
+     "create_extrusion": 2,
+     "check_scene": 2,
+     "duplicate_object": 2,
+     "set_light": 2,
+     "create_tree": 1,
+     "create_camera": 1,
+     "grow_hair": 1,
+     "set_camera": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside",
+      "buried",
+      "intersecting"
+     ],
+     "messages": [
+      "'Window Glass' is completely inside 'Window Frame', so it cannot be seen: move it out, or make 'Window Frame' glass (transmission) if it should show through",
+      "'Plant Pot' is about 27% buried under 'Plant leaves': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant leaves' and add a conform modifier with object 'Plant leaves'; otherwise move it up",
+      "'Picture' runs into 'Picture Frame' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 28,
+    "steps": 28,
+    "failed_calls": 0,
+    "written_z": 15,
+    "placement_warnings": 2,
+    "input_tokens": 406469,
+    "uncached_input_tokens": 14047,
+    "output_tokens": 3416,
+    "tools": {
+     "set_transform": 18,
+     "edit_faces": 2,
+     "capture_view": 2,
+     "measure": 2,
+     "delete_objects": 1,
+     "create_furniture": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside",
+      "buried",
+      "intersecting"
+     ],
+     "messages": [
+      "'Window Glass' is completely inside 'Window Frame', so it cannot be seen: move it out, or make 'Window Frame' glass (transmission) if it should show through",
+      "'Plant Pot' is about 27% buried under 'Plant leaves': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant leaves' and add a conform modifier with object 'Plant leaves'; otherwise move it up",
+      "'Picture' runs into 'Picture Frame' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "forest",
+   "tools": 68,
+   "model": "claude-opus-5-6",
+   "minutes": 4.2,
+   "cost_usd": 1.48,
+   "build": {
+    "turns": 8,
+    "tool_calls": 58,
+    "steps": 58,
+    "failed_calls": 0,
+    "written_z": 14,
+    "placement_warnings": 1,
+    "input_tokens": 828569,
+    "uncached_input_tokens": 41405,
+    "output_tokens": 10214,
+    "tools": {
+     "set_transform": 12,
+     "capture_view": 6,
+     "get_scene": 5,
+     "add_modifier": 5,
+     "create_tree": 5,
+     "create_primitive": 4,
+     "set_environment": 4,
+     "scatter_objects": 3,
+     "create_rock": 2,
+     "delete_objects": 2,
+     "raycast": 2,
+     "check_scene": 2,
+     "grow_hair": 2,
+     "set_modifier": 1,
+     "create_camera": 1,
+     "place_on": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "tips_over"
+     ],
+     "messages": [
+      "'Ground' would tip over: its middle is 35.62 m beyond what it stands on. Stand it upright, give it a wider base, or let drop_objects settle it; if something beside it holds it up, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 6,
+    "tool_calls": 42,
+    "steps": 42,
+    "failed_calls": 0,
+    "written_z": 8,
+    "placement_warnings": 97,
+    "input_tokens": 933555,
+    "uncached_input_tokens": 55986,
+    "output_tokens": 8228,
+    "tools": {
+     "raycast": 11,
+     "set_transform": 8,
+     "capture_view": 7,
+     "place_on": 5,
+     "check_scene": 3,
+     "set_modifier": 2,
+     "grow_hair": 2,
+     "set_visibility": 2,
+     "get_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "tips_over"
+     ],
+     "messages": [
+      "'Ground' would tip over: its middle is 35.58 m beyond what it stands on. Stand it upright, give it a wider base, or let drop_objects settle it; if something beside it holds it up, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "product",
+   "tools": 68,
+   "model": "claude-opus-5-6",
+   "minutes": 1.5,
+   "cost_usd": 0.6,
+   "build": {
+    "turns": 7,
+    "tool_calls": 32,
+    "steps": 32,
+    "failed_calls": 0,
+    "written_z": 2,
+    "placement_warnings": 0,
+    "input_tokens": 660555,
+    "uncached_input_tokens": 23221,
+    "output_tokens": 7208,
+    "tools": {
+     "capture_view": 6,
+     "set_environment": 5,
+     "set_material": 5,
+     "create_lathe": 2,
+     "create_light": 2,
+     "add_modifier": 2,
+     "check_scene": 2,
+     "get_scene": 1,
+     "create_backdrop": 1,
+     "create_text": 1,
+     "create_camera": 1,
+     "set_parent": 1,
+     "set_light": 1,
+     "set_transform": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 8,
+    "steps": 8,
+    "failed_calls": 0,
+    "written_z": 3,
+    "placement_warnings": 0,
+    "input_tokens": 321262,
+    "uncached_input_tokens": 5614,
+    "output_tokens": 1485,
+    "tools": {
+     "set_transform": 3,
+     "capture_view": 2,
+     "edit_faces": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  },
+  {
+   "scene": "village",
+   "tools": 68,
+   "model": "claude-opus-5-6",
+   "minutes": 5.0,
+   "cost_usd": 1.92,
+   "build": {
+    "turns": 9,
+    "tool_calls": 108,
+    "steps": 108,
+    "failed_calls": 0,
+    "written_z": 40,
+    "placement_warnings": 0,
+    "input_tokens": 1166332,
+    "uncached_input_tokens": 91786,
+    "output_tokens": 24470,
+    "tools": {
+     "create_primitive": 20,
+     "raycast": 12,
+     "capture_view": 9,
+     "create_extrusion": 8,
+     "duplicate_object": 8,
+     "set_transform": 8,
+     "add_modifier": 5,
+     "set_environment": 5,
+     "create_tree": 4,
+     "mirror_object": 4,
+     "set_material": 4,
+     "set_parent": 3,
+     "place_on": 3,
+     "get_scene": 2,
+     "create_tube": 2,
+     "delete_objects": 2,
+     "scatter_objects": 2,
+     "check_scene": 2,
+     "create_camera": 1,
+     "create_light": 1,
+     "set_light": 1,
+     "create_rock": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside"
+     ],
+     "messages": [
+      "'Cream Attic Pane' is completely inside 'Cream Attic Frame', so it cannot be seen: move it out, or make 'Cream Attic Frame' glass (transmission) if it should show through"
+     ]
+    }
+   },
+   "change": {
+    "turns": 5,
+    "tool_calls": 30,
+    "steps": 30,
+    "failed_calls": 1,
+    "written_z": 8,
+    "placement_warnings": 0,
+    "input_tokens": 938815,
+    "uncached_input_tokens": 24439,
+    "output_tokens": 5092,
+    "tools": {
+     "set_transform": 7,
+     "raycast": 6,
+     "capture_view": 5,
+     "edit_faces": 3,
+     "get_scene": 2,
+     "create_primitive": 1,
+     "set_parent": 1,
+     "check_scene": 1,
+     "PowerShell": 1,
+     "place_on": 1,
+     "set_camera": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside",
+      "hidden_inside"
+     ],
+     "messages": [
+      "'Brick Side Window Pane' is completely inside 'Brick Side Window Frame', so it cannot be seen: move it out, or make 'Brick Side Window Frame' glass (transmission) if it should show through",
+      "'Cream Attic Pane' is completely inside 'Cream Attic Frame', so it cannot be seen: move it out, or make 'Cream Attic Frame' glass (transmission) if it should show through"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "bathroom",
+   "tools": 68,
+   "model": "claude-opus-5-6",
+   "minutes": 3.1,
+   "cost_usd": 0.96,
+   "build": {
+    "turns": 5,
+    "tool_calls": 56,
+    "steps": 56,
+    "failed_calls": 0,
+    "written_z": 28,
+    "placement_warnings": 0,
+    "input_tokens": 542515,
+    "uncached_input_tokens": 40159,
+    "output_tokens": 17012,
+    "tools": {
+     "create_primitive": 22,
+     "add_modifier": 9,
+     "create_tube": 5,
+     "create_extrusion": 4,
+     "capture_view": 3,
+     "create_lathe": 2,
+     "set_environment": 2,
+     "set_material": 2,
+     "clear_scene": 1,
+     "create_light": 1,
+     "create_camera": 1,
+     "set_visibility": 1,
+     "check_scene": 1,
+     "set_transform": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Window glass' is completely inside 'Window frame', so it cannot be seen: move it out, or make 'Window frame' glass (transmission) if it should show through",
+      "'Door handles' runs into 'Vanity door left' (about 32% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Mirror' runs into 'Mirror frame' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Door handles' runs into 'Vanity door right' (about 32% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Basin tap lever' runs into 'Basin tap' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap body' runs into 'Bath tap handles' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap mounts' runs into 'Bath tap body' (about 26% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 16,
+    "steps": 16,
+    "failed_calls": 0,
+    "written_z": 11,
+    "placement_warnings": 0,
+    "input_tokens": 377984,
+    "uncached_input_tokens": 8469,
+    "output_tokens": 2649,
+    "tools": {
+     "set_transform": 11,
+     "measure": 2,
+     "set_modifier": 1,
+     "capture_view": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Window glass' is completely inside 'Window frame', so it cannot be seen: move it out, or make 'Window frame' glass (transmission) if it should show through",
+      "'Door handles' runs into 'Vanity door left' (about 32% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Mirror' runs into 'Mirror frame' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Door handles' runs into 'Vanity door right' (about 32% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Basin tap lever' runs into 'Basin tap' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap body' runs into 'Bath tap handles' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap mounts' runs into 'Bath tap body' (about 26% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   }
+  }
+ ]
+}

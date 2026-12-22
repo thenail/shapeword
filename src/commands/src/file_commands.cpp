@@ -139,6 +139,7 @@ void register_file_commands(CommandProcessor& processor) {
             "required": ["path"],
             "additionalProperties": false
         })");
+        c.replaces_scene = true;
         c.destructive = true;
         c.run = [&processor](Scene& scene, const json& args) {
             const std::filesystem::path path = scene_path(processor.export_directory(), required_string(args, "path"));

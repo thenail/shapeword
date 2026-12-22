@@ -137,3 +137,37 @@ removed and the scene exported as `.glb` (the leaves share one mesh). Then:
   adaptive sampling and denoiser on both), and how far the two pictures are apart.
 
 Last run: import 0.22 s against 8.1 s, render 5.6 s against 10.3 s, the pictures 4.4/255 apart on average; Shapeword's leaves come out slightly lighter. Needs numpy and Pillow.
+
+## Test drives: `drives/drive.py`
+
+```powershell
+python bench/drives/drive.py --exe build/release/app/shapeword.exe --label new --out C:\temp\drives
+```
+
+How much work a scene is for an AI client. A fresh Claude Code session, with only the Shapeword tools and
+none of your settings, builds each of the six scenes in `drives/scenes.json` from a written brief and then
+makes one follow-up change ("make the desk 20 cm taller and 40 cm wider"). The script counts turns, calls,
+tokens, typed heights and placement warnings, runs `check_scene` on both saved scenes and draws them, so look
+at the pictures too: few calls for a poor scene is no gain. It needs Claude Code signed in and uses its quota:
+the six scenes took about 20 minutes of sessions and $7.15 at API prices. `--budget` caps each scene.
+
+Shapeword 1.32.0, one run per scene, Claude Opus 5.6 at medium effort, 2026-12-22 (`drives/baseline-1.32.json`):
+
+| Scene | Build: calls (turns) | Typed heights | Change: calls (turns) | Typed heights | Input tokens | Output tokens |
+|---|---|---|---|---|---|---|
+| Living room | 72 (8) | 30 | 28 (3) | 15 | 1,287k | 22.0k |
+| Forest | 58 (8) | 14 | 42 (6) | 8 | 1,762k | 18.4k |
+| Product shot | 32 (7) | 2 | 8 (3) | 3 | 982k | 8.7k |
+| Village | 108 (9) | 40 | 30 (5) | 8 | 2,105k | 29.6k |
+| Bathroom | 56 (5) | 28 | 16 (3) | 11 | 920k | 19.7k |
+| Desk | 56 (6) | 27 | 34 (4) | 18 | 1,136k | 18.3k |
+| **Sum** | **382 (43)** | **141** | **158 (24)** | **63** | **8,193k** | **116.7k** |
+
+- Input tokens count everything the model reads again each turn; 407k of the sum were new, the rest came from
+  the prompt cache. The first turn alone is about 82k, nearly all of it the tool list and instructions.
+- Typed heights are places given with a z other than 0, cameras and lamps left out. They include things that
+  hang on a wall and parts of one object, not only things that rest on something.
+- Placement warnings (buried, or left behind when their support changed): 4 while building, 99 in the
+  changes. 97 of those came from the forest, where each plant put back on the higher hills named its neighbors
+  as left behind. Compare the other scenes separately.
+- One run of a scene differs from the next, so compare sums, and rerun a scene before reading much into it.

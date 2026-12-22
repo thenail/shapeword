@@ -13,6 +13,7 @@
 
 #include "args.hpp"
 #include "recipes.hpp"
+#include "relations.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
@@ -207,7 +208,7 @@ void register_scene_commands(CommandProcessor& processor) {
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "List only these objects, each with the recipe that made it (see set_recipe)."},
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "List only these objects, each with the recipe that made it and its relations (see set_recipe, set_relations)."},
                 "collection": {"type": "string", "description": "List only the objects in this collection."},
                 "parent": {"type": "string", "description": "List only this object's children."},
                 "summary": {"type": "boolean", "description": "Counts only, no object details. Default false."}
@@ -238,6 +239,7 @@ void register_scene_commands(CommandProcessor& processor) {
                 for (json& listed : summary["objects"]) {
                     const Object* object = scene.find_by_name(listed.value("name", ""));
                     if (object != nullptr && object->recipe_holds()) listed["recipe"] = recipe_to_json(*object);
+                    if (object != nullptr && !object->relations.empty()) listed["relations"] = relations_to_json(scene, *object);
                 }
             }
             if (!processor.scene_file().empty()) {
@@ -258,7 +260,7 @@ void register_scene_commands(CommandProcessor& processor) {
             "radius 1 and depth 2 along Z, torus major radius 1 and minor radius 0.25 lying in the XY plane. "
             "A box has separate X, Y and Z dimensions and can have rounded edges (bevel), which looks far more "
             "realistic for furniture, devices and buildings than a sharp cube. "
-            "To rest a shape on the ground (z = 0), set its z location to half its height. Pass only the size "
+            "To rest it on the ground or on an object use set_relations 'on' or place_on; do not work out z. Pass only the size "
             "arguments that belong to the chosen shape. Returns the created object; its name may get a suffix "
             "such as .001 if the name is taken.";
         c.input_schema = schema((std::string(R"({

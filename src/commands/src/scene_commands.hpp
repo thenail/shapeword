@@ -12,6 +12,7 @@ void register_scene_commands(CommandProcessor& processor);
 
 // Registers create_extrusion, create_lathe, boolean, array_object, mirror_object, import_gltf and export_gltf.
 void register_recipe_commands(CommandProcessor& processor);
+void register_relation_commands(CommandProcessor& processor);
 void register_modeling_commands(CommandProcessor& processor);
 
 // Registers add_modifier, set_modifier, remove_modifier, move_modifier, apply_modifiers and set_visibility.

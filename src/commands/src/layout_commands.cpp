@@ -25,6 +25,8 @@
 #include <glm/vec4.hpp>
 
 #include "args.hpp"
+#include "layout.hpp"
+#include "relations.hpp"
 #include "scene_commands.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/core/path.hpp"
@@ -71,12 +73,12 @@ const char* axis_name(int axis) {
     return axis == 0 ? "x" : axis == 1 ? "y" : "z";
 }
 
+}  // namespace
+
 glm::vec3 world_location(const Scene& scene, const Object& object) {
     return glm::vec3(scene.world_matrix(object)[3]);
 }
 
-// World bounds of an object together with everything attached to it; a point at its location when
-// none of them has a shape (a light, a camera, an empty group).
 Bounds body_bounds(const Scene& scene, const Object& object) {
     Bounds bounds;
     for (const ObjectId id : ops::with_descendants(scene, object.id)) {
@@ -87,7 +89,6 @@ Bounds body_bounds(const Scene& scene, const Object& object) {
     return bounds;
 }
 
-// Moves an object (and so everything attached to it) by `offset` in world space.
 void move_world(Scene& scene, Object& object, const glm::vec3& offset) {
     const glm::mat3 parent(scene.parent_matrix(object));
     if (std::abs(glm::determinant(parent)) < 1e-12f) {
@@ -96,7 +97,6 @@ void move_world(Scene& scene, Object& object, const glm::vec3& offset) {
     object.transform.translation += glm::inverse(parent) * offset;
 }
 
-// Sets an object's world placement. Returns false if it could only be matched approximately.
 bool set_world_matrix(Scene& scene, Object& object, const glm::mat4& world) {
     const glm::mat4 parent = scene.parent_matrix(object);
     if (std::abs(glm::determinant(parent)) < 1e-12f) {
@@ -108,7 +108,7 @@ bool set_world_matrix(Scene& scene, Object& object, const glm::mat4& world) {
 }
 
 // The turn that takes unit vector `from` onto unit vector `to`.
-glm::mat4 rotation_between(const glm::vec3& from, const glm::vec3& to) {
+static glm::mat4 rotation_between(const glm::vec3& from, const glm::vec3& to) {
     const float c = std::clamp(glm::dot(from, to), -1.0f, 1.0f);
     glm::vec3 axis = glm::cross(from, to);
     if (glm::length(axis) < 1e-6f) {
@@ -124,37 +124,53 @@ double rounded(float value) {
     return r == 0.0 ? 0.0 : r;  // no -0
 }
 
-std::string meters(float value) {
+static std::string meters(float value) {
     char text[32];
     std::snprintf(text, sizeof(text), "%.3g", static_cast<double>(value));
     return text;
 }
 
-std::string object_name(const Scene& scene, ObjectId id) {
+static std::string object_name(const Scene& scene, ObjectId id) {
     const Object* o = scene.find(id);
     return o != nullptr ? o->name : std::string();
 }
 
 // ---- resting on surfaces ----
 
-struct Contact {
-    float move = kInfinity;  // along the direction; negative: it has to back out of something
-    ObjectId on = 0;         // 0 with `ground`: the ground plane
-    bool ground = false;
-    bool was_inside = false;
-};
+bool is_part_of(const Scene& scene, const Object& object, ObjectId target) {
+    const Object* o = &object;
+    while (o->id != target) {
+        if (o->recipe_part.empty()) return false;
+        o = scene.find(o->parent);
+        if (o == nullptr) return false;
+    }
+    return true;
+}
 
 // How far the object and everything attached to it can move along `direction` before touching
 // another shape (or the ground plane z = 0). Shapes are tested at their vertices both ways: the
 // mover's vertices against the others' surfaces, and the others' vertices against the mover's.
-Contact find_contact(const Scene& scene, const Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground) {
+Contact find_contact(const Scene& scene, const Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground,
+                     const ops::SceneGeometry* ready) {
     const std::vector<ObjectId> body = ops::with_descendants(scene, object.id);
     const std::unordered_set<ObjectId> in_body(body.begin(), body.end());
-    const ops::SceneGeometry moving(scene, [&](const Object& o) { return in_body.count(o.id) != 0; });
-    if (moving.empty()) throw std::invalid_argument("'" + object.name + "' has no visible shape to rest on anything");
-    const ops::SceneGeometry others(scene, [&](const Object& o) { return in_body.count(o.id) == 0 && (!onto || o.id == *onto); });
+    // The mover's own vertices and box. Its triangles are only indexed if something reaches into its path.
+    std::vector<glm::vec3> mover_points;
+    Bounds mb;
+    for (const ObjectId id : body) {
+        const Object& o = *scene.find(id);
+        const std::shared_ptr<const Mesh>& mesh = o.shown_mesh();
+        if (o.type != ObjectType::Mesh || !o.visible || !mesh || mesh->indices.size() < 3) continue;
+        const std::size_t first = mover_points.size();
+        const glm::mat4 world = scene.world_matrix(o);
+        for (const glm::vec3& p : mesh->positions) mover_points.emplace_back(world * glm::vec4(p, 1.0f));
+        for (const std::uint32_t k : mesh->indices) mb.expand(mover_points[first + k]);
+    }
+    if (mb.empty) throw std::invalid_argument("'" + object.name + "' has no visible shape to rest on anything");
+    std::optional<ops::SceneGeometry> made;
+    if (ready == nullptr) made.emplace(scene, [&](const Object& o) { return in_body.count(o.id) == 0 && (!onto || is_part_of(scene, o, *onto)); });
+    const ops::SceneGeometry& others = ready != nullptr ? *ready : *made;
 
-    const Bounds mb = moving.bounds();
     const float scale = 1.0f + std::max({std::abs(mb.min.x), std::abs(mb.min.y), std::abs(mb.min.z), std::abs(mb.max.x), std::abs(mb.max.y), std::abs(mb.max.z)});
     const float eps = 1e-4f * scale;
 
@@ -195,8 +211,31 @@ Contact find_contact(const Scene& scene, const Object& object, const glm::vec3& 
     };
     const auto stride = [](std::size_t count) { return std::max<std::size_t>(1, count / kMaxContactPoints); };
 
-    const std::vector<glm::vec3> mover_points = moving.points();
-    for (std::size_t i = 0; i < mover_points.size(); i += stride(mover_points.size())) {
+    // A point still further from the others' box than something is known to touch cannot touch first, nor
+    // be inside anything: a ray from the point furthest along tells how far that is, and most of a ball or
+    // a chair needs no rays at all.
+    const std::size_t step = stride(mover_points.size());
+    float box_near = kInfinity;
+    if (!others.empty()) {
+        const Bounds b = others.bounds();
+        for (int k = 0; k < 8; ++k) {
+            box_near = std::min(box_near, glm::dot(direction, glm::vec3((k & 1) ? b.max.x : b.min.x, (k & 2) ? b.max.y : b.min.y, (k & 4) ? b.max.z : b.min.z)));
+        }
+    }
+    float reach_known = kInfinity;
+    {
+        std::size_t furthest = 0;
+        for (std::size_t i = 0; i < mover_points.size(); i += step) {
+            if (glm::dot(direction, mover_points[i]) > glm::dot(direction, mover_points[furthest])) furthest = i;
+        }
+        test(others, inward(mover_points[furthest]), direction, false);
+        if (!overlap.was_inside) reach_known = best.move;
+        best = {};  // found again below, in the order of the points
+        overlap = {};
+        overlap.move = 0.0f;
+    }
+    for (std::size_t i = 0; i < mover_points.size(); i += step) {
+        if (box_near - glm::dot(direction, mover_points[i]) > std::min(reach_known, best.move) + 4.0f * eps) continue;
         test(others, inward(mover_points[i]), direction, false);
     }
     // Others' vertices reaching up into the mover's path: only those within the box it sweeps.
@@ -213,14 +252,16 @@ Contact find_contact(const Scene& scene, const Object& object, const glm::vec3& 
         const std::vector<glm::vec3> near = others.points_in(swept, &owner_of);
         // Rays go from the other's vertex back toward the mover; what they hit is reported as the
         // object the vertex belongs to.
+        std::optional<ops::SceneGeometry> moving;
+        if (!near.empty()) moving.emplace(scene, [&](const Object& o) { return in_body.count(o.id) != 0; });
         for (std::size_t i = 0; i < near.size(); i += stride(near.size())) {
             const glm::vec3 q = inward(near[i]);
-            std::optional<ops::SceneHit> hit = moving.cast(q + direction * eps, -direction, kFar);
-            if (hit && !hit->front && hit->distance <= 2.0f * eps) hit = moving.cast(q - direction * eps, -direction, kFar);
+            std::optional<ops::SceneHit> hit = moving->cast(q + direction * eps, -direction, kFar);
+            if (hit && !hit->front && hit->distance <= 2.0f * eps) hit = moving->cast(q - direction * eps, -direction, kFar);
             if (!hit) continue;
             const ObjectId on = owner_of[i];
             if (!hit->front) {
-                const std::optional<ops::SceneHit> out = moving.cast(q - direction * eps, direction, kFar);
+                const std::optional<ops::SceneHit> out = moving->cast(q - direction * eps, direction, kFar);
                 if (out && out->object == hit->object && !out->front) {
                     inside(-(out->distance - eps), on, false);
                     continue;
@@ -245,7 +286,7 @@ Contact find_contact(const Scene& scene, const Object& object, const glm::vec3& 
 
 // Cameras and lights have no shape to rest with: their origin goes `height` meters short of the first
 // surface along the direction (eye height above the ground, a lamp above a table).
-json place_point(Scene& scene, Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground, float height) {
+static json place_point(Scene& scene, Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground, float height) {
     const glm::vec3 from = world_location(scene, object);
     const ops::SceneGeometry others(scene, [&](const Object& o) { return o.id != object.id && (!onto || o.id == *onto); });
     std::optional<ops::SceneHit> hit = others.cast(from, direction, kFar);
@@ -273,8 +314,87 @@ json place_point(Scene& scene, Object& object, const glm::vec3& direction, std::
             {"above", on}, {"height", rounded(height)}};
 }
 
-json place_on(Scene& scene, Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground, bool align,
-              float gap, json& warnings) {
+glm::mat4 tilt_to_surface(Scene& scene, Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground, json& warnings) {
+    // Tilt so the object's current up (against the direction) follows the surface below its middle.
+    const std::vector<ObjectId> body = ops::with_descendants(scene, object.id);
+    const std::unordered_set<ObjectId> in_body(body.begin(), body.end());
+    const ops::SceneGeometry others(scene, [&](const Object& o) { return in_body.count(o.id) == 0 && (!onto || is_part_of(scene, o, *onto)); });
+    const Bounds own = body_bounds(scene, object);
+    const std::optional<ops::SceneHit> below = others.cast(own.center(), direction, kFar, true);
+    glm::vec3 normal = -direction;
+    if (below) {
+        normal = below->normal;
+    } else if (ground && direction.z < -1e-6f) {
+        normal = glm::vec3(0, 0, 1);
+    }
+    // Over its whole footprint: the plane that best fits the surface under a 5 x 5 grid of points,
+    // so a car on a bumpy road or a crate on rough ground sits on the slope, not on one bump.
+    {
+        const glm::vec3 d = glm::normalize(direction);
+        const glm::vec3 u = glm::normalize(std::abs(d.z) < 0.9f ? glm::cross(d, glm::vec3(0, 0, 1)) : glm::cross(d, glm::vec3(1, 0, 0)));
+        const glm::vec3 v = glm::cross(d, u);
+        const glm::vec3 half = 0.5f * own.size();
+        const float reach_u = std::abs(u.x) * half.x + std::abs(u.y) * half.y + std::abs(u.z) * half.z;
+        const float reach_v = std::abs(v.x) * half.x + std::abs(v.y) * half.y + std::abs(v.z) * half.z;
+        double m[3][4] = {};
+        int hits = 0;
+        for (int i = 0; i < 5; ++i) {
+            for (int j = 0; j < 5; ++j) {
+                const float s = reach_u * (static_cast<float>(i) / 2.0f - 1.0f) * 0.9f, t = reach_v * (static_cast<float>(j) / 2.0f - 1.0f) * 0.9f;
+                const glm::vec3 from = own.center() + u * s + v * t;
+                std::optional<ops::SceneHit> hit = others.cast(from, direction, kFar, true);
+                float h = 0.0f;
+                if (hit) {
+                    h = -glm::dot(hit->point - own.center(), d);
+                } else if (ground && d.z < -1e-6f) {
+                    h = -glm::dot(from + d * ((0.0f - from.z) / d.z) - own.center(), d);
+                } else {
+                    continue;
+                }
+                const double row[3] = {s, t, 1.0};
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) m[a][b] += row[a] * row[b];
+                    m[a][3] += row[a] * h;
+                }
+                ++hits;
+            }
+        }
+        bool solved = hits >= 6;
+        for (int c = 0; c < 3 && solved; ++c) {  // Gauss-Jordan with partial pivoting
+            int pivot = c;
+            for (int r = c + 1; r < 3; ++r) {
+                if (std::abs(m[r][c]) > std::abs(m[pivot][c])) pivot = r;
+            }
+            if (std::abs(m[pivot][c]) < 1e-12) {
+                solved = false;
+                break;
+            }
+            for (int k = 0; k < 4; ++k) std::swap(m[c][k], m[pivot][k]);
+            for (int r = 0; r < 3; ++r) {
+                if (r == c) continue;
+                const double f = m[r][c] / m[c][c];
+                for (int k = c; k < 4; ++k) m[r][k] -= f * m[c][k];
+            }
+        }
+        if (solved) {
+            const float a = static_cast<float>(m[0][3] / m[0][0]), b = static_cast<float>(m[1][3] / m[1][1]);
+            const glm::vec3 fitted = glm::normalize(-d - a * u - b * v);
+            if (glm::dot(fitted, -d) > 0.2f) normal = fitted;
+        }
+    }
+    const glm::mat4 world = scene.world_matrix(object);
+    const glm::vec3 pivot(world[3]);
+    const glm::mat4 lean = rotation_between(-direction, normal);
+    const glm::mat4 turn = glm::translate(glm::mat4(1.0f), pivot) * lean * glm::translate(glm::mat4(1.0f), -pivot);
+    if (!set_world_matrix(scene, object, turn * world)) {
+        warnings.push_back("'" + object.name + "' could not be tilted exactly: its parent is scaled unevenly");
+    }
+    return lean;
+}
+
+// `found` is what it came to rest on, and `tilt` how it was leaned.
+static json place_on(Scene& scene, Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground, bool align,
+                     float gap, json& warnings, Contact& found, glm::mat4& tilt) {
     // Over the target first, if it is not there already: above its top, and above its middle when it
     // is beside it.
     if (onto && direction.z < -0.99f) {
@@ -288,87 +408,14 @@ json place_on(Scene& scene, Object& object, const glm::vec3& direction, std::opt
         if (own.min.z < target.max.z) offset.z = target.max.z - own.min.z + 0.01f * (1.0f + own.size().z);
         if (offset != glm::vec3(0.0f)) move_world(scene, object, offset);
     }
-    if (align) {
-        // Tilt so the object's current up (against the direction) follows the surface below its middle.
-        const std::vector<ObjectId> body = ops::with_descendants(scene, object.id);
-        const std::unordered_set<ObjectId> in_body(body.begin(), body.end());
-        const ops::SceneGeometry others(scene, [&](const Object& o) { return in_body.count(o.id) == 0 && (!onto || o.id == *onto); });
-        const Bounds own = body_bounds(scene, object);
-        const std::optional<ops::SceneHit> below = others.cast(own.center(), direction, kFar, true);
-        glm::vec3 normal = -direction;
-        if (below) {
-            normal = below->normal;
-        } else if (ground && direction.z < -1e-6f) {
-            normal = glm::vec3(0, 0, 1);
-        }
-        // Over its whole footprint: the plane that best fits the surface under a 5 x 5 grid of points,
-        // so a car on a bumpy road or a crate on rough ground sits on the slope, not on one bump.
-        {
-            const glm::vec3 d = glm::normalize(direction);
-            const glm::vec3 u = glm::normalize(std::abs(d.z) < 0.9f ? glm::cross(d, glm::vec3(0, 0, 1)) : glm::cross(d, glm::vec3(1, 0, 0)));
-            const glm::vec3 v = glm::cross(d, u);
-            const glm::vec3 half = 0.5f * own.size();
-            const float reach_u = std::abs(u.x) * half.x + std::abs(u.y) * half.y + std::abs(u.z) * half.z;
-            const float reach_v = std::abs(v.x) * half.x + std::abs(v.y) * half.y + std::abs(v.z) * half.z;
-            double m[3][4] = {};
-            int hits = 0;
-            for (int i = 0; i < 5; ++i) {
-                for (int j = 0; j < 5; ++j) {
-                    const float s = reach_u * (static_cast<float>(i) / 2.0f - 1.0f) * 0.9f, t = reach_v * (static_cast<float>(j) / 2.0f - 1.0f) * 0.9f;
-                    const glm::vec3 from = own.center() + u * s + v * t;
-                    std::optional<ops::SceneHit> hit = others.cast(from, direction, kFar, true);
-                    float h = 0.0f;
-                    if (hit) {
-                        h = -glm::dot(hit->point - own.center(), d);
-                    } else if (ground && d.z < -1e-6f) {
-                        h = -glm::dot(from + d * ((0.0f - from.z) / d.z) - own.center(), d);
-                    } else {
-                        continue;
-                    }
-                    const double row[3] = {s, t, 1.0};
-                    for (int a = 0; a < 3; ++a) {
-                        for (int b = 0; b < 3; ++b) m[a][b] += row[a] * row[b];
-                        m[a][3] += row[a] * h;
-                    }
-                    ++hits;
-                }
-            }
-            bool solved = hits >= 6;
-            for (int c = 0; c < 3 && solved; ++c) {  // Gauss-Jordan with partial pivoting
-                int pivot = c;
-                for (int r = c + 1; r < 3; ++r) {
-                    if (std::abs(m[r][c]) > std::abs(m[pivot][c])) pivot = r;
-                }
-                if (std::abs(m[pivot][c]) < 1e-12) {
-                    solved = false;
-                    break;
-                }
-                for (int k = 0; k < 4; ++k) std::swap(m[c][k], m[pivot][k]);
-                for (int r = 0; r < 3; ++r) {
-                    if (r == c) continue;
-                    const double f = m[r][c] / m[c][c];
-                    for (int k = c; k < 4; ++k) m[r][k] -= f * m[c][k];
-                }
-            }
-            if (solved) {
-                const float a = static_cast<float>(m[0][3] / m[0][0]), b = static_cast<float>(m[1][3] / m[1][1]);
-                const glm::vec3 fitted = glm::normalize(-d - a * u - b * v);
-                if (glm::dot(fitted, -d) > 0.2f) normal = fitted;
-            }
-        }
-        const glm::mat4 world = scene.world_matrix(object);
-        const glm::vec3 pivot(world[3]);
-        const glm::mat4 turn = glm::translate(glm::mat4(1.0f), pivot) * rotation_between(-direction, normal) * glm::translate(glm::mat4(1.0f), -pivot);
-        if (!set_world_matrix(scene, object, turn * world)) {
-            warnings.push_back("'" + object.name + "' could not be tilted exactly: its parent is scaled unevenly");
-        }
-    }
+    if (align) tilt = tilt_to_surface(scene, object, direction, onto, ground, warnings);
     const Contact contact = find_contact(scene, object, direction, onto, ground);
     if (!std::isfinite(contact.move)) {
         throw std::invalid_argument("there is nothing " + std::string(direction.z < -0.99f ? "below" : "in that direction from") + " '" +
                                     object.name + "'" + (onto ? " on '" + object_name(scene, *onto) + "'" : std::string()) +
                                     (ground ? "" : "; pass ground: true to rest it on the ground"));
     }
+    found = contact;
     const float move = contact.move - gap;
     move_world(scene, object, direction * move);
     const std::string on = contact.ground ? "ground" : object_name(scene, contact.on);
@@ -380,6 +427,8 @@ json place_on(Scene& scene, Object& object, const glm::vec3& direction, std::opt
     if (!on.empty()) result["resting_on"] = on;
     return result;
 }
+
+namespace {
 
 // ---- random numbers that are the same on every platform ----
 
@@ -685,7 +734,8 @@ void register_layout_commands(CommandProcessor& processor) {
             "'direction' pushes another way instead, e.g. [1, 0, 0] against a wall. Objects are placed one "
             "after another, so later ones can rest on earlier ones (stacking). Children move along with their "
             "parent. Contact is found at vertices, so a very coarse shape resting on a single sharp edge may "
-            "sink in slightly.";
+            "sink in slightly. They stay on it from then on: when it moves or changes size they follow (see "
+            "set_relations).";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
@@ -695,7 +745,8 @@ void register_layout_commands(CommandProcessor& processor) {
                 "ground": {"type": "boolean", "description": "The ground plane z = 0 holds up what has nothing else below it. Default true, or false when 'onto' is given."},
                 "align": {"type": "boolean", "description": "Tilt each object so its up axis follows the surface under its middle. Default false."},
                 "gap": {"type": "number", "description": "Stop this many meters short of the surface. Default 0."},
-                "height": {"type": "number", "description": "Cameras and lights: meters above the surface to put them. Default 1.6 (eye height)."}
+                "height": {"type": "number", "description": "Cameras and lights: meters above the surface to put them. Default 1.6 (eye height)."},
+                "keep": {"type": "boolean", "description": "Stay on it when it changes later. Default true; false moves them just this once."}
             },
             "required": ["names"],
             "additionalProperties": false
@@ -711,6 +762,7 @@ void register_layout_commands(CommandProcessor& processor) {
             const bool ground = boolean(args, "ground", !onto.has_value());
             const bool align = boolean(args, "align", false);
             const float gap = number_in(args, "gap", 0.0f, -1000.0f, 1000.0f);
+            const bool keep = boolean(args, "keep", true) && direction.z < -0.9999f;
             json placed = json::array(), warnings = json::array();
             for (const std::string& name : names) {
                 Object& object = require_object(scene, name);
@@ -738,6 +790,7 @@ void register_layout_commands(CommandProcessor& processor) {
                     for (const Object& o : scene.objects()) {
                         if (in_body.count(o.id) != 0 || !o.visible || o.type != ObjectType::Mesh || !o.mesh) continue;
                         if (std::find(names.begin(), names.end(), o.name) != names.end()) continue;
+                        if (std::any_of(o.relations.begin(), o.relations.end(), [&](const Relation& r) { return in_body.count(r.target) != 0; })) continue;  // follows
                         const Bounds b = scene.world_bounds(o);
                         if (b.empty || b.min.z < before.min.z + 0.1f * size.z) continue;  // beside it or under it
                         const glm::vec3 other = b.size();
@@ -747,7 +800,25 @@ void register_layout_commands(CommandProcessor& processor) {
                         }
                     }
                 }
-                placed.push_back(place_on(scene, object, direction, onto, ground, align, gap, warnings));
+                Contact contact;
+                glm::mat4 tilt(1.0f);
+                placed.push_back(place_on(scene, object, direction, onto, ground, align, gap, warnings, contact, tilt));
+                if (keep && !object.animation.has_path() && object.animation.location.empty()) {
+                    Relation r;
+                    r.kind = Relation::Kind::On;
+                    r.gap = gap;
+                    r.tilt = align && !contact.ground;
+                    if (r.tilt) r.turn = glm::normalize(glm::quat_cast(glm::mat3(tilt)));
+                    // On a cushion is on the sofa: the parts of one thing are remade with it.
+                    const Object* on = contact.ground ? nullptr : scene.find(contact.on);
+                    while (on != nullptr && !on->recipe_part.empty() && scene.find(on->parent) != nullptr) on = scene.find(on->parent);
+                    r.target = on != nullptr ? on->id : 0;
+                    const glm::vec3 now = world_location(scene, object);
+                    if (glm::length(glm::vec2(now) - glm::vec2(was)) > 1e-3f) {  // taken over it: its place across is new too
+                        std::erase_if(object.relations, [](const Relation& old) { return old.kind != Relation::Kind::On && (old.owns() & (Relation::kX | Relation::kY)) != 0; });
+                    }
+                    keep_relation(scene, object.id, r, warnings);
+                }
                 ops::evaluate_modifiers(scene);  // booleans cut by this object change with it
                 if (!attached.empty() && glm::length(world_location(scene, object) - was) > 0.01f) {
                     std::string list;
@@ -772,7 +843,7 @@ void register_layout_commands(CommandProcessor& processor) {
             "Line objects up along world axes by their bounding boxes: same bottom (side 'min' on 'z'), centered "
             "on each other ('center'), flush right edges ('max' on 'x'). They line up with 'to' (an object), with "
             "'value' (a coordinate), or by default with the box around all of them. Each object moves as a "
-            "whole, with its children.";
+            "whole, with its children. With 'to' they stay lined up when that object changes later.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
@@ -780,7 +851,8 @@ void register_layout_commands(CommandProcessor& processor) {
                 "axes": {"type": "array", "items": {"type": "string", "enum": ["x", "y", "z"]}, "minItems": 1, "description": "World axes to align along, e.g. [\"x\", \"y\"] to center in plan."},
                 "side": {"type": "string", "enum": ["min", "center", "max"], "description": "Which part of each box lines up: min (left/front/bottom), center, or max (right/back/top)."},
                 "to": {"type": "string", "description": "Line up with this object's box (it does not move)."},
-                "value": {"type": "number", "description": "Line up with this world coordinate instead."}
+                "value": {"type": "number", "description": "Line up with this world coordinate instead."},
+                "keep": {"type": "boolean", "description": "With 'to': stay in line with it. Default true."}
             },
             "required": ["names", "axes", "side"],
             "additionalProperties": false
@@ -802,22 +874,36 @@ void register_layout_commands(CommandProcessor& processor) {
             std::vector<Object*> objects;
             for (const std::string& name : names) objects.push_back(&require_object(scene, name));
             Bounds reference;
+            ObjectId keep_to = 0;
+            const bool keep = boolean(args, "keep", true);
             const std::optional<float> value = optional_number(args, "value");
             if (auto to = optional_string(args, "to")) {
-                reference = body_bounds(scene, require_object(scene, *to));
+                const Object& target = require_object(scene, *to);
+                reference = body_bounds(scene, target);
+                if (keep && target.visible) keep_to = target.id;
             } else {
                 for (Object* o : objects) reference.expand(body_bounds(scene, *o));
             }
-            json moved = json::array();
+            json moved = json::array(), notes = json::array();
             for (const std::string& name : names) {
                 Object& object = require_object(scene, name);
                 const Bounds b = body_bounds(scene, object);
                 glm::vec3 offset(0.0f);
                 for (const int axis : axes) offset[axis] = (value ? *value : pick(reference, axis)) - pick(b, axis);
                 move_world(scene, object, offset);
+                if (keep_to != 0 && keep_to != object.id && !object.animation.has_path() && object.animation.location.empty()) {
+                    Relation r;
+                    r.kind = Relation::Kind::Align;
+                    r.target = keep_to;
+                    for (const int axis : axes) r.axes = static_cast<std::uint8_t>(r.axes | (1u << axis));
+                    r.side = side == "min" ? -1 : side == "max" ? 1 : 0;
+                    keep_relation(scene, object.id, r, notes);
+                }
                 moved.push_back({{"name", object.name}, {"moved", to_json(offset)}, {"location", to_json(world_location(scene, object))}});
             }
-            return CommandResult::success({{"moved", moved}});
+            json result = {{"moved", moved}};
+            if (!notes.empty()) result["warnings"] = notes;
+            return CommandResult::success(result);
         };
         processor.add(std::move(c));
     }
@@ -828,13 +914,14 @@ void register_layout_commands(CommandProcessor& processor) {
             "Space objects evenly along a world axis by their bounding boxes, in their current order along it. "
             "Without 'gap' the first and last stay put and the ones between get equal gaps (needs 3 or more). "
             "With 'gap' they are lined up from the first one with exactly that space between neighbors (a "
-            "row of chairs 0.3 m apart; 0 makes them touch).";
+            "row of chairs 0.3 m apart; 0 makes them touch), and each keeps that distance to the one before it.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
                 "names": {"type": "array", "items": {"type": "string"}, "minItems": 2, "description": "Objects to space out."},
                 "axis": {"type": "string", "enum": ["x", "y", "z"], "description": "World axis to space them along."},
-                "gap": {"type": "number", "description": "Meters between neighboring boxes. Default: equal gaps between the first and last."}
+                "gap": {"type": "number", "description": "Meters between neighboring boxes. Default: equal gaps between the first and last."},
+                "keep": {"type": "boolean", "description": "With 'gap': keep the distance when one of them moves or changes size. Default true."}
             },
             "required": ["names", "axis"],
             "additionalProperties": false
@@ -856,6 +943,8 @@ void register_layout_commands(CommandProcessor& processor) {
             }
             std::stable_sort(items.begin(), items.end(), [axis](const Item& a, const Item& b) { return a.bounds.center()[axis] < b.bounds.center()[axis]; });
             std::optional<float> gap = optional_number(args, "gap");
+            const bool keep = boolean(args, "keep", true) && gap && std::abs(*gap) <= 1000.0f;
+            ObjectId previous = 0;
             json warnings = json::array();
             if (!gap) {
                 if (items.size() < 3) throw std::invalid_argument("give 'gap', or at least 3 objects to spread between the first and last");
@@ -872,6 +961,15 @@ void register_layout_commands(CommandProcessor& processor) {
                 Object& object = *scene.find(item.id);
                 move_world(scene, object, offset);
                 cursor += item.bounds.size()[axis] + *gap;
+                if (keep && previous != 0 && scene.find(previous)->visible && !object.animation.has_path() && object.animation.location.empty()) {
+                    Relation r;
+                    r.kind = Relation::Kind::Beside;
+                    r.target = previous;
+                    r.axis = static_cast<std::uint8_t>(axis);
+                    r.gap = *gap;
+                    keep_relation(scene, object.id, r, warnings);
+                }
+                previous = item.id;
                 moved.push_back({{"name", object.name}, {"location", to_json(world_location(scene, object))}});
             }
             json result = {{"order", moved}, {"axis", axis_name(axis)}, {"gap", rounded(*gap)}};
@@ -1203,6 +1301,7 @@ void register_layout_commands(CommandProcessor& processor) {
                 ObjectId id = 0;
                 for (const Object& part : body) {
                     Object copy = part;
+                    copy.relations.clear();  // scattered copies stand where they were put
                     copy.visible = true;
                     if (part.id == source_id) {
                         copy.parent = group_id;
@@ -1453,6 +1552,7 @@ void register_layout_commands(CommandProcessor& processor) {
                 ObjectId id = 0;
                 for (const Object& part : body) {
                     Object copy = part;
+                    copy.relations.clear();  // scattered copies stand where they were put
                     copy.visible = true;
                     if (part.id == source_id) {
                         copy.parent = group_id;

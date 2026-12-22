@@ -211,3 +211,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     each, and arguments that many tools share are explained once *(done)*
 67. **Recipes**: objects remember the tool call that made them, face edits included, also in scene files;
     `set_recipe` changes its arguments and rebuilds the object in place *(done)*
+68. **Relations**: objects stay on, inside, against, beside, between or facing others when those move, turn or
+    change size; `set_relations` says so without coordinates, and `place_on`, `align_objects` and
+    `distribute_objects` keep what they did *(done)*

@@ -21,13 +21,20 @@ struct Collected {
 
 Collected collect(const Scene& scene, const std::function<bool(const Object&)>& include) {
     Collected c;
-    const std::vector<glm::mat4> world = scene.world_matrices();
+    std::vector<std::size_t> chosen;
     for (std::size_t i = 0; i < scene.objects().size(); ++i) {
         const Object& o = scene.objects()[i];
         const std::shared_ptr<const Mesh>& mesh = o.shown_mesh();
         if (o.type != ObjectType::Mesh || !o.visible || !mesh || mesh->indices.size() < 3) continue;
         if (include && !include(o)) continue;
-        c.instances.push_back({mesh, world[i]});
+        chosen.push_back(i);
+    }
+    // Often only one support of many objects is asked for: then the others' placements are not needed.
+    const bool few = chosen.size() <= 8;
+    const std::vector<glm::mat4> world = few ? std::vector<glm::mat4>{} : scene.world_matrices();
+    for (const std::size_t i : chosen) {
+        const Object& o = scene.objects()[i];
+        c.instances.push_back({o.shown_mesh(), few ? scene.world_matrix(o) : world[i]});
         c.owners.push_back(o.id);
     }
     return c;

@@ -66,8 +66,9 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | Tool | What it does |
 |---|---|
 | `run_tools` | Runs a list of tool calls in one call and one undo step, stopping at the first failure; the steps before it stay |
-| `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names (which also shows each object's recipe), collection or parent, or `summary` counts |
+| `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names (which also shows each object's recipe and relations), collection or parent, or `summary` counts |
 | `set_recipe` | Changes the arguments an object was made with and rebuilds it in place, keeping its placement, look, modifiers, animation and children |
+| `set_relations` | Says where objects stand relative to others (on, inside, against, beside, between, facing) and keeps it true when those change |
 | `create_primitive` | Adds a box (with optional rounded edges), cube, plane, uv_sphere, cylinder, cone or torus |
 | `create_extrusion` | Extrudes a flat `[x, y]` outline along Z, with optional `holes` through it (L-shapes, brackets, floor plans, washers, frames) and a rounded `bevel` on its top and bottom edges |
 | `create_lathe` | Spins a `[radius, z]` profile around Z, cornered or `smooth` through its points (vases, bottles, cups, columns) |
@@ -177,6 +178,40 @@ arguments given and rebuilds the object, so a table gets longer without its legs
 - A recipe ends when something else changes the mesh itself: `boolean`, `array_object`, applying modifiers,
   cloth and the like. Modifiers keep it, since they stay editable.
 - Recipes are saved in `.shapeword` files. Older files open as before; their objects have no recipe.
+
+### Relations: things that stay where they belong
+
+`place_on` does not only move a vase onto the table: the vase stays on it. Make the table taller, turn it or
+move it, and the vase comes along, with whatever stands on the vase. The result lists them under `followed`.
+`set_relations` says the same in more ways, without coordinates:
+
+```json
+{"names": ["Sofa"], "on": "ground", "against": "North wall"}
+{"names": ["Lamp"], "on": "ground", "beside": {"object": "Sofa", "side": "-x", "gap": 0.1}}
+{"names": ["Vase"], "on": "Table", "at": [0.25, 0.5]}
+```
+
+| Relation | Decides | Meaning |
+|---|---|---|
+| `on` | height | Rests on the object, or on the `ground`; `tilt` leans it with the surface, `gap` keeps it clear |
+| `at` | x and y | Where on it: fractions of its top, turning with it, or flush with an edge such as `"+y"` |
+| `inside` | x, y and height | Rests within the object: a drink in a glass, a book in a bookcase |
+| `against` | x or y | Touches the object's surface from one side; two of them make a corner |
+| `beside` | x or y | Next to its box and centered on it |
+| `between` | x and y | Between the middles of two objects |
+| `facing` | the turn about Z | Its front looks at the object |
+
+- An object can have several, as long as each decides something else. `nudge` adds a last offset in meters.
+- `align_objects` with `to` and `distribute_objects` with `gap` also set relations; `keep: false` on these and
+  on `place_on` moves things just once.
+- Moving an object by hand on something a relation decides ends that relation, and the result says so. A cup
+  slid across the table stays on the table; lifted, it is free.
+- Without `at`, an object on a support keeps its place as the support moves and turns, and is brought in from
+  the edge when the support shrinks. A book stays on its shelf when the bookcase grows.
+- Deleting what an object relates to ends the relation; the object stays where it is.
+- Relations hold at rest. To carry something along in an animation, use `set_parent`.
+- Relations that depend on each other in a loop are refused, naming the objects. They are saved in
+  `.shapeword` files.
 
 ## Modifiers
 

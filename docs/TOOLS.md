@@ -69,6 +69,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [set_shape_key](#set_shape_key)
 - [simulate_cloth](#simulate_cloth)
 - [set_recipe](#set_recipe)
+- [set_relations](#set_relations)
 - [undo](#undo)
 - [redo](#redo)
 - [run_tools](#run_tools)
@@ -91,13 +92,13 @@ Read-only: it does not change the scene.
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `collection` | string |  | List only the objects in this collection. |
-| `names` | string[] |  | List only these objects, each with the recipe that made it (see set_recipe). |
+| `names` | string[] |  | List only these objects, each with the recipe that made it and its relations (see set_recipe, set_relations). |
 | `parent` | string |  | List only this object's children. |
 | `summary` | boolean |  | Counts only, no object details. Default false. |
 
 ## create_primitive
 
-Add a primitive shape to the scene. Shapes are centered on their location and use Blender's default sizes: cube and plane size 2 (so a default cube spans -1..1), sphere radius 1, cylinder and cone radius 1 and depth 2 along Z, torus major radius 1 and minor radius 0.25 lying in the XY plane. A box has separate X, Y and Z dimensions and can have rounded edges (bevel), which looks far more realistic for furniture, devices and buildings than a sharp cube. To rest a shape on the ground (z = 0), set its z location to half its height. Pass only the size arguments that belong to the chosen shape. Returns the created object; its name may get a suffix such as .001 if the name is taken.
+Add a primitive shape to the scene. Shapes are centered on their location and use Blender's default sizes: cube and plane size 2 (so a default cube spans -1..1), sphere radius 1, cylinder and cone radius 1 and depth 2 along Z, torus major radius 1 and minor radius 0.25 lying in the XY plane. A box has separate X, Y and Z dimensions and can have rounded edges (bevel), which looks far more realistic for furniture, devices and buildings than a sharp cube. To rest it on the ground or on an object use set_relations 'on' or place_on; do not work out z. Pass only the size arguments that belong to the chosen shape. Returns the created object; its name may get a suffix such as .001 if the name is taken.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -246,7 +247,7 @@ Delete every object to start over. Can be undone.
 
 ## create_extrusion
 
-Create a solid by extruding a flat outline straight up along Z, like a cookie cutter: use it for custom profiles such as L-shaped walls, letters, gears, brackets or floor plans. The outline is a list of [x, y] points in meters forming a simple polygon (it must not cross itself; either winding works; do not repeat the first point at the end). The solid is centered on z = 0 in its own space, so set the z location to half the height to rest it on the ground. Sharp corners stay crisp. 'holes' cuts outlines through it: a washer, a picture frame, a gear's bore, a wall with window openings.
+Create a solid by extruding a flat outline straight up along Z, like a cookie cutter: use it for custom profiles such as L-shaped walls, letters, gears, brackets or floor plans. The outline is a list of [x, y] points in meters forming a simple polygon (it must not cross itself; either winding works; do not repeat the first point at the end). The solid is centered on z = 0 in its own space, so rest it with set_relations 'on' or place_on. Sharp corners stay crisp. 'holes' cuts outlines through it: a washer, a picture frame, a gear's bore, a wall with window openings.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -914,7 +915,7 @@ Let objects fall under gravity and settle where they come to rest, tumbling, sli
 
 ## place_on
 
-Move objects straight down until they rest on whatever is below them: another object or the ground. Use it instead of computing heights: a cup on a table, books on a shelf, a car on a road, a lamp on a desk. Cameras and lights go 'height' above the surface (a camera at eye height on hilly ground; aim it afterwards with set_transform look_at). 'onto' rests them on one object only (and first moves them over it if they are beside it). 'align' also tilts them to the surface (rocks on a slope, a sign on a ramp). 'direction' pushes another way instead, e.g. [1, 0, 0] against a wall. Objects are placed one after another, so later ones can rest on earlier ones (stacking). Children move along with their parent. Contact is found at vertices, so a very coarse shape resting on a single sharp edge may sink in slightly.
+Move objects straight down until they rest on whatever is below them: another object or the ground. Use it instead of computing heights: a cup on a table, books on a shelf, a car on a road, a lamp on a desk. Cameras and lights go 'height' above the surface (a camera at eye height on hilly ground; aim it afterwards with set_transform look_at). 'onto' rests them on one object only (and first moves them over it if they are beside it). 'align' also tilts them to the surface (rocks on a slope, a sign on a ramp). 'direction' pushes another way instead, e.g. [1, 0, 0] against a wall. Objects are placed one after another, so later ones can rest on earlier ones (stacking). Children move along with their parent. Contact is found at vertices, so a very coarse shape resting on a single sharp edge may sink in slightly. They stay on it from then on: when it moves or changes size they follow (see set_relations).
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -924,17 +925,19 @@ Move objects straight down until they rest on whatever is below them: another ob
 | `gap` | number |  | Stop this many meters short of the surface. Default 0. |
 | `ground` | boolean |  | The ground plane z = 0 holds up what has nothing else below it. Default true, or false when 'onto' is given. |
 | `height` | number |  | Cameras and lights: meters above the surface to put them. Default 1.6 (eye height). |
+| `keep` | boolean |  | Stay on it when it changes later. Default true; false moves them just this once. |
 | `names` | string[] | yes | Objects to move, in order. |
 | `onto` | string |  | Rest only on this object, ignoring everything else. |
 
 ## align_objects
 
-Line objects up along world axes by their bounding boxes: same bottom (side 'min' on 'z'), centered on each other ('center'), flush right edges ('max' on 'x'). They line up with 'to' (an object), with 'value' (a coordinate), or by default with the box around all of them. Each object moves as a whole, with its children.
+Line objects up along world axes by their bounding boxes: same bottom (side 'min' on 'z'), centered on each other ('center'), flush right edges ('max' on 'x'). They line up with 'to' (an object), with 'value' (a coordinate), or by default with the box around all of them. Each object moves as a whole, with its children. With 'to' they stay lined up when that object changes later.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `axes` | `x`, `y`, `z`[] | yes | World axes to align along, e.g. ["x", "y"] to center in plan. |
 | `expected_revision` | integer (at least 0) |  |  |
+| `keep` | boolean |  | With 'to': stay in line with it. Default true. |
 | `names` | string[] | yes | Objects to move. |
 | `side` | `min`, `center`, `max` | yes | Which part of each box lines up: min (left/front/bottom), center, or max (right/back/top). |
 | `to` | string |  | Line up with this object's box (it does not move). |
@@ -942,13 +945,14 @@ Line objects up along world axes by their bounding boxes: same bottom (side 'min
 
 ## distribute_objects
 
-Space objects evenly along a world axis by their bounding boxes, in their current order along it. Without 'gap' the first and last stay put and the ones between get equal gaps (needs 3 or more). With 'gap' they are lined up from the first one with exactly that space between neighbors (a row of chairs 0.3 m apart; 0 makes them touch).
+Space objects evenly along a world axis by their bounding boxes, in their current order along it. Without 'gap' the first and last stay put and the ones between get equal gaps (needs 3 or more). With 'gap' they are lined up from the first one with exactly that space between neighbors (a row of chairs 0.3 m apart; 0 makes them touch), and each keeps that distance to the one before it.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `axis` | `x`, `y`, `z` | yes | World axis to space them along. |
 | `expected_revision` | integer (at least 0) |  |  |
 | `gap` | number |  | Meters between neighboring boxes. Default: equal gaps between the first and last. |
+| `keep` | boolean |  | With 'gap': keep the distance when one of them moves or changes size. Default true. |
 | `names` | string[] | yes | Objects to space out. |
 
 ## scatter_objects
@@ -1155,13 +1159,34 @@ Make objects cloth and let them fall, drape and fold over everything else: a tab
 
 ## set_recipe
 
-Change how an object was made and rebuild it in place: a table's dimensions, a box's bevel, a text's words, a tree's seed, a vase's profile. Use this instead of scaling (which stretches details) or deleting and making it again: its name, placement, material, modifiers, animation and children stay, and edit_faces changes are made again on the new shape. Works on anything a create tool made; get_scene with 'names' shows each object's recipe. Shapes centered on their location grow both ways, so place_on them again after changing their height.
+Change how an object was made and rebuild it in place: a table's dimensions, a box's bevel, a text's words, a tree's seed, a vase's profile. Use this instead of scaling (which stretches details) or deleting and making it again: its name, placement, material, modifiers, animation and children stay, and edit_faces changes are made again on the new shape. Works on anything a create tool made; get_scene with 'names' shows each object's recipe. What it stands on and what stands on it (place_on, set_relations) stays true; other shapes centered on their location grow both ways.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `arguments` | object | yes | Only the arguments to change, as its create tool takes them, e.g. {"dimensions": [1.6, 0.9, 0.95]}; null puts one back to its default. Not placement (set_transform) or, for shapes, material (set_material). |
 | `expected_revision` | integer (at least 0) |  |  |
 | `name` | string | yes | Object to rebuild. |
+
+## set_relations
+
+Say where objects stand relative to others, instead of giving coordinates, and keep it true: a vase on a table, a sofa against a wall, a lamp beside the sofa, a chair facing the desk. When the other object moves, turns or changes size, they follow. Give several at once as long as each decides something else: 'on' the height (with 'at' also where on it), 'against' and 'beside' one horizontal axis, 'between' x and y, 'facing' the turn about Z; the rest stays as it is. Given ones replace those of the same kind. place_on, align_objects with 'to' and distribute_objects with 'gap' set relations too. set_transform on something a relation decides ends that relation; get_scene with 'names' shows them. Over time, in animations, use set_parent instead.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `against` | any |  | Touch this object's surface from the side: a name, {"object", "side", "gap"}, or two of them for a corner. side is which side of it they stand on: "+x", "-x", "+y", "-y" (default: the one they are on). |
+| `at` | any |  | Where on it: [x, y] as fractions of its top ([0.5, 0.5] the middle, [0, 0] its left front corner), or "+x", "-x", "+y", "-y" flush with that edge. With 'inside': [x, y, z], z the height to settle down from. Default: where they are; inside, the middle. |
+| `beside` | any |  | Next to this object's box and centered on it: a name or {"object", "side", "gap", "centered"}. |
+| `between` | string[2] |  | Between the middles of two objects, seen from above. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `facing` | string |  | Turn about Z so their front (-Y, see track_object) faces this object. |
+| `gap` | number |  | Meters kept clear of what they are on or inside. Default 0. |
+| `inside` | string |  | Rest within this object: liquid in a glass, a book on a shelf of a bookcase. |
+| `names` | string[] | yes | Objects to place; each gets the same relations. |
+| `nudge` | number[3] |  | Meters off from where the relations put them, in the world. |
+| `on` | string |  | Rest on top of this object, or "ground" for z = 0. Beside it, they are first moved over its middle. |
+| `remove` | `on`, `inside`, `against`, `beside`, `between`, `aligned`, `facing`, `all`[] |  | Relations to end; they stay where they are. |
+| `t` | number (0 to 1) |  | With 'between': 0 at the first, 1 at the second. Default 0.5. |
+| `tilt` | boolean |  | Lean with the surface under them (rocks on a slope). Default false. |
 
 ## undo
 

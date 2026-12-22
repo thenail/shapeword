@@ -10,7 +10,9 @@
 #include <utility>
 
 #include <glm/vec2.hpp>
+#include <glm/geometric.hpp>
 #include <glm/vec4.hpp>
+#include <glm/vector_relational.hpp>
 #include <nlohmann/json.hpp>
 
 #include "shapeword/io/image.hpp"
@@ -62,6 +64,8 @@ constexpr std::size_t kMaxPathPoints = 10'000;
 constexpr std::size_t kMaxShapeKeys = 1'000;  // per object
 constexpr std::size_t kMaxNameLength = 1024;
 constexpr std::size_t kMaxFaceEdits = 10'000;  // per recipe
+constexpr std::size_t kMaxRelations = 16;       // per object
+constexpr const char* kRelationKinds[] = {"on", "inside", "against", "beside", "between", "align", "facing"};  // as Relation::Kind
 
 // ---- writing ----
 
@@ -400,6 +404,20 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                 it = recipe_index.emplace(o.recipe.get(), recipes.size() - 1).first;
             }
             object["recipe"] = it->second;
+        }
+        if (!live && !o.relations.empty()) {
+            json relations = json::array();
+            for (const Relation& r : o.relations) {
+                json entry = {{"kind", kRelationKinds[static_cast<std::size_t>(r.kind)]}, {"at", static_cast<int>(r.at)}, {"spot", vec3_json(r.spot)},
+                              {"axis", r.axis}, {"positive", r.positive}, {"centered", r.centered}, {"axes", r.axes}, {"side", r.side}, {"t", r.t},
+                              {"gap", r.gap}, {"tilt", r.tilt}, {"turn", {r.turn.x, r.turn.y, r.turn.z, r.turn.w}}};
+                for (const auto& [key, id] : {std::pair{"target", r.target}, std::pair{"second", r.second}}) {
+                    if (const auto it = object_index.find(id); id != 0 && it != object_index.end()) entry[key] = it->second;
+                }
+                relations.push_back(std::move(entry));
+            }
+            object["relations"] = std::move(relations);
+            object["nudge"] = vec3_json(o.nudge);
         }
         if (!live && !o.recipe_part.empty()) {
             object["recipe_part"] = o.recipe_part;
@@ -795,6 +813,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     std::vector<ObjectId> ids;
     std::vector<std::size_t> parent_indices;  // SIZE_MAX for none
     std::vector<std::vector<std::size_t>> tool_indices;  // per object, per modifier; SIZE_MAX for none
+    std::vector<std::vector<std::pair<std::size_t, std::size_t>>> relation_indices;  // per object and relation: its targets
     std::vector<std::size_t> focus_indices;              // per object: what a camera focuses on; SIZE_MAX for none
     std::vector<std::size_t> track_indices;              // per object: what it keeps facing; SIZE_MAX for none
     std::vector<std::pair<std::size_t, std::size_t>> ik_indices;  // per object: what it reaches for, and its pole
@@ -816,6 +835,46 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             o.recipe = recipes[index_field(j.at("recipe"), recipes.size(), "recipe")];
             o.recipe_mesh = o.mesh;
         }
+        // Relations (added later: optional). Their targets are known once all objects are there.
+        std::vector<std::pair<std::size_t, std::size_t>> relation_targets;
+        if (j.contains("relations")) {
+            const json& list = j.at("relations");
+            if (!list.is_array() || list.size() > kMaxRelations) bad("an object's 'relations' must be a list of at most 16");
+            for (const json& rj : list) {
+                Relation r;
+                const std::string kind = string_field(rj, "kind");
+                const auto it = std::find(std::begin(kRelationKinds), std::end(kRelationKinds), kind);
+                if (it == std::end(kRelationKinds)) bad("unknown relation '" + kind + "'");
+                r.kind = static_cast<Relation::Kind>(it - std::begin(kRelationKinds));
+                r.at = static_cast<Relation::At>(static_cast<int>(index_field(field(rj, "at"), 3, "relation's place")));
+                r.spot = vec3_field(rj, "spot");
+                if (glm::any(glm::lessThan(r.spot, glm::vec3(0.0f))) || glm::any(glm::greaterThan(r.spot, glm::vec3(1.0f)))) bad("a relation's 'spot' must be within 0 to 1");
+                r.axis = static_cast<std::uint8_t>(index_field(field(rj, "axis"), 3, "relation's axis"));
+                r.positive = bool_field(rj, "positive");
+                r.centered = bool_field(rj, "centered");
+                r.axes = static_cast<std::uint8_t>(index_field(field(rj, "axes"), 8, "relation's axes"));
+                r.side = static_cast<std::int8_t>(number_field(rj, "side", -1.0f, 1.0f));
+                r.t = number_field(rj, "t", 0.0f, 1.0f);
+                r.gap = number_field(rj, "gap", -1000.0f, 1000.0f);
+                r.tilt = bool_field(rj, "tilt");
+                const json& turn = field(rj, "turn");
+                if (!turn.is_array() || turn.size() != 4) bad("a relation's 'turn' must be 4 numbers");
+                glm::vec4 q(0.0f);
+                for (int c = 0; c < 4; ++c) q[c] = number(turn[static_cast<std::size_t>(c)], "a relation's 'turn'", -1.01f, 1.01f);
+                if (std::abs(glm::length(q) - 1.0f) > 1e-2f) bad("a relation's 'turn' must be a rotation");
+                q = glm::normalize(q);
+                r.turn = glm::quat(q.w, q.x, q.y, q.z);
+                const std::size_t target = rj.contains("target") ? index_field(rj.at("target"), object_list.size(), "relation's target") : SIZE_MAX;
+                const std::size_t second = rj.contains("second") ? index_field(rj.at("second"), object_list.size(), "relation's target") : SIZE_MAX;
+                if (target == SIZE_MAX && r.kind != Relation::Kind::On) bad("a relation has no target");
+                if ((second != SIZE_MAX) != (r.kind == Relation::Kind::Between)) bad("only 'between' relates to two objects");
+                if (r.at == Relation::At::Edge && r.axis > 1) bad("a relation's edge must be along x or y");
+                o.relations.push_back(r);
+                relation_targets.emplace_back(target, second);
+            }
+            o.nudge = vec3_field(j, "nudge");
+        }
+        relation_indices.push_back(std::move(relation_targets));
         if (j.contains("recipe_part")) {
             o.recipe_part = string_field(j, "recipe_part");
             if (bool_field(j, "recipe_part_holds")) o.recipe_mesh = o.mesh;
@@ -1205,6 +1264,11 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             const std::size_t tool = tool_indices[i][k];
             o.modifiers[k].tool = tool == SIZE_MAX || tool == i ? 0 : ids[tool];
         }
+        for (std::size_t k = 0; k < o.relations.size(); ++k) {
+            const auto [target, second] = relation_indices[i][k];
+            if (target != SIZE_MAX) o.relations[k].target = ids[target];
+            if (second != SIZE_MAX) o.relations[k].second = ids[second];
+        }
         if (focus_indices[i] != SIZE_MAX && focus_indices[i] != i) o.camera.focus_object = ids[focus_indices[i]];
         if (track_indices[i] != SIZE_MAX && track_indices[i] != i) o.animation.track = ids[track_indices[i]];
         if (const auto [target, pole] = ik_indices[i]; target != SIZE_MAX && target != i && o.type == ObjectType::Bone) {
@@ -1213,6 +1277,9 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         }
         for (const std::size_t bone : skin_indices[i]) o.skin.bones.push_back(ids[bone]);
     }
+    std::vector<ObjectId> loop;
+    dependency_order(scene, loop);
+    if (!loop.empty()) bad("its objects' relations form a loop");
     if (document.contains("clips")) {
         const json& clips = document.at("clips");
         if (!clips.is_array() || clips.size() > kMaxClips) bad("'clips' must be a list of at most 10000");

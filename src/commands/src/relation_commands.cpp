@@ -1,0 +1,915 @@
+// Relations: an object stands on, beside or against another one and stays there when either changes.
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include <glm/geometric.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/mat3x3.hpp>
+#include <glm/vec4.hpp>
+
+#include "args.hpp"
+#include "layout.hpp"
+#include "relations.hpp"
+#include "scene_commands.hpp"
+#include "shapeword/commands/command_processor.hpp"
+#include "shapeword/ops/modifiers.hpp"
+#include "shapeword/ops/scene_query.hpp"
+
+namespace shapeword::detail {
+namespace {
+
+using Kind = Relation::Kind;
+using At = Relation::At;
+
+constexpr glm::vec3 kDown{0.0f, 0.0f, -1.0f};
+constexpr float kMoved = 5e-4f;             // meters: less is rounding, not a move
+constexpr std::size_t kMaxNewRelated = 32;  // copies in one change that are looked at for keeping their relation
+constexpr int kMaxPasses = 4;
+
+const char* name_of(Kind kind) {
+    switch (kind) {
+        case Kind::On: return "on";
+        case Kind::Inside: return "inside";
+        case Kind::Against: return "against";
+        case Kind::Beside: return "beside";
+        case Kind::Between: return "between";
+        case Kind::Align: return "aligned to";
+        case Kind::Facing: return "facing";
+    }
+    return "on";
+}
+
+std::string quoted_name(const Scene& scene, ObjectId id) {
+    if (id == 0) return "the ground";
+    const Object* o = scene.find(id);
+    return o != nullptr ? "'" + o->name + "'" : std::string("an object that is gone");
+}
+
+std::string words(const Scene& scene, const Relation& r) {
+    std::string text = std::string(name_of(r.kind)) + " " + quoted_name(scene, r.target);
+    if (r.kind == Kind::Between) text += " and " + quoted_name(scene, r.second);
+    return text;
+}
+
+float tolerance(const glm::vec3& p) {
+    return kMoved + 1e-5f * std::max({std::abs(p.x), std::abs(p.y), std::abs(p.z)});
+}
+
+bool same_matrix(const glm::mat4& a, const glm::mat4& b) {
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 3; ++r) {
+            if (std::abs(a[c][r] - b[c][r]) > 1e-6f * (1.0f + std::abs(b[c][r]))) return false;
+        }
+    }
+    return true;
+}
+
+glm::mat3 rotation_of(const glm::mat4& m) {
+    glm::vec3 x(m[0]), y(m[1]);
+    if (glm::length(x) < 1e-9f || glm::length(y) < 1e-9f) return glm::mat3(1.0f);
+    x = glm::normalize(x);
+    y -= x * glm::dot(x, y);
+    if (glm::length(y) < 1e-9f) return glm::mat3(1.0f);
+    y = glm::normalize(y);
+    return glm::mat3(x, y, glm::cross(x, y));
+}
+
+// Turned square to the world: the corners of its box are where its box in the world is.
+bool square(const glm::mat4& m) {
+    for (int c = 0; c < 3; ++c) {
+        const glm::vec3 a = glm::abs(glm::vec3(m[c]));
+        const float largest = std::max({a.x, a.y, a.z});
+        if (a.x + a.y + a.z - largest > 1e-5f * largest) return false;
+    }
+    return true;
+}
+
+// The exact world box of the visible shapes among `ids`: world_bounds is too large for turned ones.
+Bounds exact_bounds(const Scene& scene, const std::vector<ObjectId>& ids) {
+    Bounds bounds;
+    for (const ObjectId id : ids) {
+        const Object& o = *scene.find(id);
+        if (!o.visible || !o.shown_mesh()) continue;
+        const glm::mat4 world = scene.world_matrix(o);
+        if (square(world)) {
+            bounds.expand(scene.world_bounds(o));
+        } else {
+            for (const glm::vec3& p : o.shown_mesh()->positions) bounds.expand(glm::vec3(world * glm::vec4(p, 1.0f)));
+        }
+    }
+    return bounds;
+}
+
+Bounds own_bounds(const Scene& scene, const Object& object) {
+    Bounds bounds = exact_bounds(scene, ops::with_descendants(scene, object.id));
+    if (bounds.empty) bounds.expand(world_location(scene, object));
+    return bounds;
+}
+
+// The box of what `mover` relates to: the target with everything attached to it, or with only the
+// parts it was made with; never the mover itself.
+Bounds target_bounds(const Scene& scene, ObjectId target, ObjectId mover, bool parts_only) {
+    const std::vector<ObjectId> body = ops::with_descendants(scene, mover);
+    std::vector<ObjectId> ids = ops::with_descendants(scene, target);
+    std::erase_if(ids, [&](ObjectId id) {
+        return std::find(body.begin(), body.end(), id) != body.end() || (parts_only && !is_part_of(scene, *scene.find(id), target));
+    });
+    Bounds bounds = exact_bounds(scene, ids);
+    if (bounds.empty) bounds.expand(world_location(scene, *scene.find(target)));
+    return bounds;
+}
+
+bool over(const Bounds& box, const glm::vec3& point) {
+    return point.x >= box.min.x && point.x <= box.max.x && point.y >= box.min.y && point.y <= box.max.y;
+}
+
+void turn_about_origin(Scene& scene, Object& object, const glm::mat4& turn) {
+    const glm::mat4 world = scene.world_matrix(object);
+    const glm::vec3 pivot(world[3]);
+    set_world_matrix(scene, object, glm::translate(glm::mat4(1.0f), pivot) * turn * glm::translate(glm::mat4(1.0f), -pivot) * world);
+}
+
+void turn_about_z(Scene& scene, Object& object, float angle) {
+    if (std::abs(angle) > 1e-5f) turn_about_origin(scene, object, glm::rotate(glm::mat4(1.0f), angle, glm::vec3(0, 0, 1)));
+}
+
+bool usable(const Scene& scene, const Relation& r) {
+    for (const ObjectId id : {r.target, r.second}) {
+        if (id == 0) continue;
+        const Object* o = scene.find(id);
+        if (o == nullptr || !o->visible) return false;
+    }
+    return true;
+}
+
+// If all of `target` only moved and turned about Z since `was`, that motion; nothing otherwise.
+std::optional<glm::mat4> level_motion(const Scene& scene, const Scene& was, ObjectId target) {
+    const glm::mat4 m0 = was.world_matrix(*was.find(target)), m1 = scene.world_matrix(*scene.find(target));
+    if (std::abs(glm::determinant(glm::mat3(m0))) < 1e-12f) return std::nullopt;
+    glm::mat4 motion = m1 * glm::inverse(m0);
+    const float angle = std::atan2(motion[0].y, motion[0].x);
+    const glm::vec3 pivot(m0[3]), to(m1[3]);
+    motion = glm::translate(glm::mat4(1.0f), to) * glm::rotate(glm::mat4(1.0f), angle, glm::vec3(0, 0, 1)) * glm::translate(glm::mat4(1.0f), -pivot);
+    const std::vector<ObjectId> parts = ops::with_descendants(scene, target), before = ops::with_descendants(was, target);
+    const auto count = [target](const Scene& s, const std::vector<ObjectId>& ids) {
+        return std::count_if(ids.begin(), ids.end(), [&](ObjectId id) { return is_part_of(s, *s.find(id), target); });
+    };
+    if (count(scene, parts) != count(was, before)) return std::nullopt;
+    for (const ObjectId id : parts) {
+        const Object& now = *scene.find(id);
+        if (!is_part_of(scene, now, target)) continue;
+        const Object* then = was.find(id);
+        if (then == nullptr || then->shown_mesh() != now.shown_mesh() || then->visible != now.visible) return std::nullopt;
+        const glm::mat4 expected = motion * was.world_matrix(*then), is = scene.world_matrix(now);
+        for (int c = 0; c < 4; ++c) {
+            if (glm::length(glm::vec3(expected[c] - is[c])) > 1e-5f * (1.0f + glm::length(glm::vec3(is[c])))) return std::nullopt;
+        }
+    }
+    return motion;
+}
+
+// The triangles of what objects stand on, indexed once for all that do.
+class Supports {
+public:
+    const ops::SceneGeometry* of(const Scene& scene, ObjectId target, ObjectId mover) {
+        if (is_part_of(scene, *scene.find(mover), target)) return nullptr;  // it is among them itself
+        auto& made = made_[target];
+        if (!made) made = std::make_unique<ops::SceneGeometry>(scene, [&](const Object& o) { return is_part_of(scene, o, target); });
+        return made.get();
+    }
+    void moved(const Scene& scene, ObjectId id) {  // it, and so whatever it or what is attached to it is part of
+        for (const ObjectId d : ops::with_descendants(scene, id)) made_.erase(d);
+        for (const Object* o = scene.find(id); o != nullptr; o = scene.find(o->parent)) made_.erase(o->id);
+    }
+    void clear() { made_.clear(); }
+
+private:
+    std::unordered_map<ObjectId, std::unique_ptr<ops::SceneGeometry>> made_;
+};
+
+// Places one object where its relations say. With `was`, the scene before the change that made this
+// necessary, it keeps its place on its support as that moves (`carry`), turns and changes size;
+// without, it comes from above. Throws if a relation cannot be met.
+void place(Scene& scene, ObjectId id, const Scene* was, bool carry, bool turned_by_hand, Supports& supports) {
+    Object& o = *scene.find(id);  // nothing is added or removed here, so this stays valid
+    if (!o.visible) return;
+    json unused = json::array();
+    move_world(scene, o, -o.nudge);
+
+    Relation* rest = nullptr;
+    unsigned owned = 0;
+    bool several = false;
+    for (Relation& r : o.relations) {
+        if (!usable(scene, r)) continue;
+        if (r.kind == Kind::On || r.kind == Kind::Inside) rest = &r;
+        else several = true;
+        owned |= r.owns();
+    }
+
+    // The support only moved or turned: so does what stands on it, exactly, with nothing to find out.
+    if (carry && !several && rest != nullptr && rest->kind == Kind::On && rest->at != At::Edge && rest->target != 0 && was != nullptr &&
+        was->find(id) != nullptr && was->find(rest->target) != nullptr) {
+        const std::vector<ObjectId> body = ops::with_descendants(scene, id);
+        const bool same_shape = std::all_of(body.begin(), body.end(), [&](ObjectId part) {
+            const Object* then = was->find(part);
+            return then != nullptr && then->shown_mesh() == scene.find(part)->shown_mesh() && then->visible == scene.find(part)->visible;
+        });
+        if (const auto motion = same_shape ? level_motion(scene, *was, rest->target) : std::nullopt) {
+            const glm::vec3 from = world_location(scene, o);
+            move_world(scene, o, glm::vec3(*motion * glm::vec4(from, 1.0f)) - from);
+            turn_about_z(scene, o, std::atan2((*motion)[0].y, (*motion)[0].x));
+            if (rest->tilt) {
+                const glm::quat turn = glm::quat_cast(glm::mat3(*motion));
+                rest->turn = glm::normalize(turn * rest->turn * glm::conjugate(turn));
+            }
+            move_world(scene, o, o.nudge);
+            return;
+        }
+    }
+
+    // How high it stood on its support, as a share of the support's height: a book stays on its
+    // shelf when the bookcase grows.
+    std::optional<float> share;
+    bool resized = false;
+    const Object* target_was = nullptr;
+    if (rest != nullptr && rest->kind == Kind::On && rest->target != 0 && was != nullptr) {
+        const Object* own_was = was->find(id);
+        target_was = was->find(rest->target);
+        if (own_was != nullptr && target_was != nullptr) {
+            const Bounds b0 = target_bounds(*was, rest->target, id, true), b1 = target_bounds(scene, rest->target, id, true);
+            const float bottom = own_bounds(*was, *own_was).min.z - own_was->nudge.z - rest->gap;
+            const float height = b0.size().z;
+            share = height > 1e-4f ? std::clamp((bottom - b0.min.z) / height, 0.0f, 1.0f) : 1.0f;
+            resized = std::abs(height - b1.size().z) > 1e-5f;
+        }
+    }
+    if (rest != nullptr && rest->tilt && !turned_by_hand) turn_about_origin(scene, o, glm::mat4_cast(glm::conjugate(rest->turn)));
+    if (rest != nullptr) rest->turn = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    if (carry && share && target_was != nullptr) {
+        const glm::mat4 m0 = was->world_matrix(*target_was), m1 = scene.world_matrix(*scene.find(rest->target));
+        const glm::mat3 turn = rotation_of(m1) * glm::transpose(rotation_of(m0));
+        const glm::vec3 from = world_location(scene, o);
+        const glm::vec3 to = glm::vec3(m1[3]) + turn * (from - glm::vec3(m0[3]));
+        move_world(scene, o, {to.x - from.x, to.y - from.y, 0.0f});
+        turn_about_z(scene, o, std::atan2(turn[0].y, turn[0].x));
+    }
+
+    const auto shift = [&](int axis, float amount) {
+        glm::vec3 offset(0.0f);
+        offset[axis] = amount;
+        move_world(scene, o, offset);
+    };
+    const auto sideways = [&](const Relation& r) {
+        const Bounds own = own_bounds(scene, o);
+        const glm::vec3 center = own.center();
+        if (r.kind == Kind::Facing) {
+            const glm::mat3 basis = rotation_of(scene.world_matrix(o));
+            const glm::vec3 front = basis * axis_of(facing_of(o));
+            const glm::vec3 to = aim_point(scene, *scene.find(r.target)) - world_location(scene, o);
+            if (glm::length(glm::vec2(front)) < 1e-3f) throw std::invalid_argument("its front points up or down, so it cannot turn to face anything");
+            if (glm::length(glm::vec2(to)) < 1e-4f) return;  // right above it: any way faces it
+            turn_about_z(scene, o, std::atan2(front.x * to.y - front.y * to.x, front.x * to.x + front.y * to.y));
+            return;
+        }
+        const Bounds target = r.target != 0 ? target_bounds(scene, r.target, id, r.kind == Kind::On || r.kind == Kind::Inside) : Bounds{};
+        const int axis = r.axis;
+        switch (r.kind) {
+            case Kind::On: {
+                if (r.target == 0) break;
+                if (r.at == At::Spot) {
+                    const Object& t = *scene.find(r.target);
+                    glm::vec3 point = target.min + r.spot * target.size();
+                    if (t.shown_mesh() && !t.shown_mesh()->bounds().empty) {  // on its own axes, so the spot turns with it
+                        const Bounds local = t.shown_mesh()->bounds();
+                        point = glm::vec3(scene.world_matrix(t) * glm::vec4(local.min + glm::vec3(r.spot.x, r.spot.y, 1.0f) * local.size(), 1.0f));
+                    }
+                    move_world(scene, o, {point.x - center.x, point.y - center.y, 0.0f});
+                } else if (r.at == At::Edge) {
+                    const int other = 1 - axis;
+                    shift(axis, r.positive ? target.max[axis] - own.max[axis] : target.min[axis] - own.min[axis]);
+                    shift(other, target.center()[other] - center[other]);
+                } else if (!over(target, center)) {
+                    // Off its edge. From nowhere: over the middle. Because the support shrank: just inside.
+                    for (int a = 0; a < 2; ++a) {
+                        const float half = 0.5f * own.size()[a], low = target.min[a] + half, high = target.max[a] - half;
+                        if ((owned & (1u << a)) != 0) continue;
+                        shift(a, (share && low < high ? std::clamp(center[a], low, high) : target.center()[a]) - center[a]);
+                    }
+                }
+                break;
+            }
+            case Kind::Inside: {
+                for (int a = 0; a < 2; ++a) {
+                    const float half = 0.5f * own.size()[a], low = target.min[a] + half, high = target.max[a] - half;
+                    const float wanted = target.min[a] + r.spot[a] * target.size()[a];
+                    shift(a, (low < high ? std::clamp(wanted, low, high) : target.center()[a]) - center[a]);
+                }
+                break;
+            }
+            case Kind::Beside: {
+                shift(axis, r.positive ? target.max[axis] + r.gap - own.min[axis] : target.min[axis] - r.gap - own.max[axis]);
+                if (r.centered && axis < 2 && (owned & (1u << (1 - axis))) == 0) shift(1 - axis, target.center()[1 - axis] - center[1 - axis]);
+                break;
+            }
+            case Kind::Against: {
+                const float clear = 0.01f * (1.0f + own.size()[axis]);
+                shift(axis, r.positive ? target.max[axis] + clear - own.min[axis] : target.min[axis] - clear - own.max[axis]);
+                glm::vec3 toward(0.0f);
+                toward[axis] = r.positive ? -1.0f : 1.0f;
+                const Contact contact = find_contact(scene, o, toward, r.target, false, supports.of(scene, r.target, id));
+                // Level with nothing of it (hung higher, or to its side): in line with its box.
+                const float move = std::isfinite(contact.move) ? contact.move : clear;
+                shift(axis, toward[axis] * (move - r.gap));
+                break;
+            }
+            case Kind::Between: {
+                const glm::vec3 point = glm::mix(target.center(), target_bounds(scene, r.second, id, false).center(), r.t);
+                move_world(scene, o, {point.x - center.x, point.y - center.y, 0.0f});
+                break;
+            }
+            case Kind::Align: {
+                for (int a = 0; a < 3; ++a) {
+                    if ((r.axes & (1u << a)) == 0) continue;
+                    shift(a, r.side < 0 ? target.min[a] - own.min[a] : r.side > 0 ? target.max[a] - own.max[a] : target.center()[a] - center[a]);
+                }
+                break;
+            }
+            case Kind::Facing: break;
+        }
+    };
+    const auto settle = [&](Relation& r) {
+        Bounds own = own_bounds(scene, o);
+        if (r.target == 0) {
+            shift(2, r.gap - own.min.z);
+            return;
+        }
+        const Bounds target = target_bounds(scene, r.target, id, true);
+        const float above = target.max.z + 0.01f * (1.0f + own.size().z);
+        const auto fall_from = [&](float height) {
+            shift(2, height - own_bounds(scene, o).min.z);
+            if (r.tilt) {
+                // Lean afresh each time: the last lean is part of where it stands now.
+                turn_about_origin(scene, o, glm::mat4_cast(glm::conjugate(r.turn)));
+                r.turn = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                r.turn = glm::normalize(glm::quat_cast(glm::mat3(tilt_to_surface(scene, o, kDown, r.target, false, unused))));
+                shift(2, height - own_bounds(scene, o).min.z);
+            }
+            return find_contact(scene, o, kDown, r.target, false, supports.of(scene, r.target, id));
+        };
+        Contact contact;
+        if (r.kind == Kind::Inside) {
+            contact = fall_from(target.min.z + r.spot.z * target.size().z);
+            own = own_bounds(scene, o);
+            if (!std::isfinite(contact.move)) throw std::invalid_argument("there is nothing inside " + quoted_name(scene, r.target) + " to hold it there");
+            if (contact.was_inside && own.min.z - contact.move > target.max.z - 1e-3f * (1.0f + target.size().z)) {
+                throw std::invalid_argument("it does not fit inside " + quoted_name(scene, r.target) + " there");
+            }
+        } else {
+            if (share && *share < 0.999f) {
+                contact = fall_from(target.min.z + *share * target.size().z + (resized ? 0.02f * target.size().z : 0.0f));
+            }
+            if (!std::isfinite(contact.move)) contact = fall_from(above);
+            if (!std::isfinite(contact.move)) throw std::invalid_argument("there is nothing of " + quoted_name(scene, r.target) + " under it");
+        }
+        shift(2, -(contact.move - r.gap));
+    };
+
+    // Where it touches depends on how high it stands, and which way it faces on where it is: settle twice more.
+    const int rounds = several ? 3 : 1;
+    for (int round = 0; round < rounds; ++round) {
+        for (const Relation& r : o.relations) {
+            if (r.kind == Kind::Facing && usable(scene, r)) sideways(r);
+        }
+        for (const Relation& r : o.relations) {
+            if (r.kind != Kind::Facing && &r != rest && usable(scene, r)) sideways(r);
+        }
+        if (rest != nullptr) {
+            sideways(*rest);
+            settle(*rest);
+        }
+    }
+    move_world(scene, o, o.nudge);
+}
+
+// What changed between two scenes, by object; an object also counts as changed when something
+// attached to it does, as that is part of what others stand on or beside.
+std::unordered_set<ObjectId> changed_objects(const Scene& scene, const Scene& before) {
+    const std::vector<glm::mat4> now = scene.world_matrices(), then = before.world_matrices();
+    std::unordered_map<ObjectId, std::size_t> index;
+    for (std::size_t i = 0; i < before.objects().size(); ++i) index.emplace(before.objects()[i].id, i);
+    std::unordered_set<ObjectId> changed;
+    for (std::size_t i = 0; i < scene.objects().size(); ++i) {
+        const Object& o = scene.objects()[i];
+        const auto it = index.find(o.id);
+        if (it != index.end()) {
+            const Object& b = before.objects()[it->second];
+            if (o.shown_mesh() == b.shown_mesh() && o.visible == b.visible && same_matrix(now[i], then[it->second])) continue;
+        }
+        for (const Object* up = &o; up != nullptr && changed.insert(up->id).second;) up = scene.find(up->parent);
+    }
+    return changed;
+}
+
+void mark_changed(const Scene& scene, ObjectId id, std::unordered_set<ObjectId>& changed) {
+    for (const ObjectId d : ops::with_descendants(scene, id)) changed.insert(d);
+    for (const Object* up = scene.find(scene.find(id)->parent); up != nullptr && changed.insert(up->id).second;) up = scene.find(up->parent);
+}
+
+// Ends the relations that decided what was just changed by hand.
+void release_moved(const Scene& scene, const Scene& before, Object& o, const Object& was, bool by_hand, bool& turned, std::vector<std::string>& notes) {
+    const glm::mat4 now = scene.world_matrix(o), then = before.world_matrix(was);
+    const glm::vec3 delta = glm::vec3(now[3]) - glm::vec3(then[3]);
+    const float tol = tolerance(glm::vec3(now[3]));
+    unsigned moved = 0;
+    for (int a = 0; a < 3; ++a) moved |= std::abs(delta[a]) > tol ? 1u << a : 0u;
+    const glm::mat3 r0 = rotation_of(then), r1 = rotation_of(now);
+    turned = glm::length(r0[0] - r1[0]) + glm::length(r0[1] - r1[1]) > 1e-3f;
+    if (turned) moved |= Relation::kTurn;
+    if (moved == 0) return;
+    const std::string name = "'" + o.name + "'";
+    std::erase_if(o.relations, [&](Relation& r) {
+        if (r.kind == Kind::On && r.at != At::Anywhere && by_hand && (moved & 7u & r.owns()) != 0 && (moved & Relation::kZ) == 0) {
+            r.at = At::Anywhere;  // still on it, elsewhere
+            notes.push_back(name + " was moved: it is no longer kept at its spot on " + quoted_name(scene, r.target));
+        }
+        if (by_hand && (moved & r.owns()) != 0) {
+            notes.push_back(name + " was moved: it is no longer kept " + words(scene, r));
+            return true;
+        }
+        if (by_hand && r.kind == Kind::Beside && r.axis < 2 && (moved & (1u << (1 - r.axis))) != 0) r.centered = false;
+        if (r.kind == Kind::On && r.at == At::Anywhere && r.target != 0 && scene.find(r.target) != nullptr &&
+            !over(target_bounds(scene, r.target, o.id, true), own_bounds(scene, o).center())) {
+            notes.push_back(name + " was moved off " + quoted_name(scene, r.target) + ": it is no longer kept on it");
+            return true;
+        }
+        return false;
+    });
+    if (o.relations.empty()) o.nudge = glm::vec3(0.0f);
+}
+
+}  // namespace
+
+SolveReport solve_relations(Scene& scene, const Scene& before) {
+    SolveReport report;
+    if (std::none_of(scene.objects().begin(), scene.objects().end(), [](const Object& o) { return !o.relations.empty(); })) return report;
+
+    // A copy keeps standing on what it stands on; whatever else was said of the original is not true of it.
+    std::vector<ObjectId> fresh;
+    for (Object& o : scene.objects_for_update()) {
+        if (!o.relations.empty() && before.find(o.id) == nullptr) fresh.push_back(o.id);
+    }
+    for (std::size_t i = 0; i < fresh.size(); ++i) {
+        Object& o = *scene.find(fresh[i]);
+        std::vector<Relation> kept;
+        for (Relation r : o.relations) {
+            if (i >= kMaxNewRelated || r.kind != Kind::On || !o.visible || !usable(scene, r) || o.type != ObjectType::Mesh) continue;
+            const Bounds own = own_bounds(scene, o);
+            if (own.size() == glm::vec3(0.0f)) continue;
+            const float off = r.target == 0 ? own.min.z - r.gap : find_contact(scene, o, kDown, r.target, false).move - r.gap;
+            r.at = At::Anywhere;
+            if (std::abs(off) < 2e-3f) kept.push_back(r);
+        }
+        o.relations = std::move(kept);
+        o.nudge = glm::vec3(0.0f);
+    }
+
+    // Relations to what was deleted end.
+    for (Object& o : scene.objects_for_update()) {
+        std::erase_if(o.relations, [&](const Relation& r) {
+            for (const ObjectId id : {r.target, r.second}) {
+                if (id == 0 || scene.find(id) != nullptr) continue;
+                const Object* gone = before.find(id);
+                report.notes.push_back("'" + o.name + "' was " + name_of(r.kind) + " '" + (gone != nullptr ? gone->name : std::string("?")) +
+                                       "', which is gone: it stays where it is");
+                return true;
+            }
+            return false;
+        });
+        if (o.relations.empty()) o.nudge = glm::vec3(0.0f);
+    }
+
+    std::vector<ObjectId> loop;
+    std::vector<ObjectId> order = dependency_order(scene, loop);
+    if (!loop.empty()) {
+        std::string names;
+        for (std::size_t i = 0; i < loop.size() && i < 8; ++i) names += (i > 0 ? ", " : "") + quoted_name(scene, loop[i]);
+        throw std::invalid_argument("these would each have to be placed before the other: " + names +
+                                    "; remove a relation (set_relations 'remove') or a parent first");
+    }
+    std::erase_if(order, [&](ObjectId id) { return scene.find(id)->relations.empty(); });
+    if (order.empty()) return report;
+
+    std::unordered_set<ObjectId> changed = changed_objects(scene, before);
+    const auto touched = [&](ObjectId id) {
+        const Object& o = *scene.find(id);
+        return changed.count(id) != 0 || std::any_of(o.relations.begin(), o.relations.end(), [&](const Relation& r) {
+                   return changed.count(r.target) != 0 || changed.count(r.second) != 0;
+               });
+    };
+    if (std::none_of(order.begin(), order.end(), touched)) return report;  // most changes: nothing to copy or solve
+    const Scene start = scene;  // as the command left it
+    Scene last = before;        // what the current pass compares with
+    for (int pass = 0; pass < kMaxPasses && !changed.empty(); ++pass) {
+        Supports supports;
+        std::unordered_set<ObjectId> solved;  // moved in this pass, with what is attached to them
+        for (const ObjectId id : order) {
+            Object& o = *scene.find(id);
+            // A tool that sets relations has placed the object itself: only what moves after that counts.
+            const Object* was = before.find(id);
+            const bool set_now = pass == 0 && (was == nullptr || was->relations != start.find(id)->relations || was->nudge != o.nudge);
+            const std::unordered_set<ObjectId>& dirt = set_now ? solved : changed;
+            bool dirty = dirt.count(id) != 0;
+            for (const Relation& r : o.relations) dirty = dirty || dirt.count(r.target) != 0 || dirt.count(r.second) != 0;
+            if (!dirty) continue;
+
+            const Scene& reference = set_now ? start : last;
+            bool carry = pass == 0, turned = false;
+            if (pass == 0 && !set_now) {
+                const bool reparented = o.parent != was->parent;
+                const bool by_hand = reparented || o.transform.translation != was->transform.translation || o.transform.rotation != was->transform.rotation ||
+                                     o.transform.scale != was->transform.scale;
+                const bool with_parent = !reparented && o.parent != 0 && !same_matrix(scene.parent_matrix(o), before.parent_matrix(*was));
+                carry = !by_hand && !with_parent;
+                if (by_hand || with_parent) release_moved(scene, before, o, *was, by_hand, turned, report.notes);
+                if (o.relations.empty()) continue;
+            }
+            const Transform transform = o.transform;
+            const std::vector<Relation> relations = o.relations;
+            const glm::mat4 world = scene.world_matrix(o);
+            try {
+                place(scene, id, &reference, carry, turned, supports);
+            } catch (const std::exception& e) {
+                o.transform = transform;
+                o.relations = relations;
+                std::string text = "'" + o.name + "' could not be kept " + words(scene, o.relations.front()) + ": " + e.what() + "; it stays where it was";
+                if (std::find(report.warnings.begin(), report.warnings.end(), text) == report.warnings.end()) report.warnings.push_back(std::move(text));
+                continue;
+            }
+            if (same_matrix(world, scene.world_matrix(o))) {
+                o.transform = transform;  // not even rounding
+                continue;
+            }
+            supports.moved(scene, id);
+            mark_changed(scene, id, solved);
+            mark_changed(scene, id, changed);
+            if (std::find(report.followed.begin(), report.followed.end(), o.name) == report.followed.end()) report.followed.push_back(o.name);
+        }
+        if (solved.empty()) break;
+        // Moving them may have changed shapes cut by or fitted to them, which others stand on in turn.
+        last = scene;
+        ops::evaluate_modifiers(scene);
+        changed = changed_objects(scene, last);
+        if (pass + 1 == kMaxPasses && !changed.empty()) report.warnings.push_back("some objects keep moving each other through their modifiers; check where they stand");
+    }
+    return report;
+}
+
+bool keep_relation(Scene& scene, ObjectId object, const Relation& relation, json& notes) {
+    for (const ObjectId id : {relation.target, relation.second}) {
+        if (id != 0 && depends_on(scene, id, object)) {
+            notes.push_back("'" + scene.find(object)->name + "' is not kept " + words(scene, relation) + ", because " + quoted_name(scene, id) +
+                            " is itself placed by or attached to it");
+            return false;
+        }
+    }
+    Object& o = *scene.find(object);
+    std::erase_if(o.relations, [&](const Relation& r) {
+        if ((r.owns() & relation.owns()) == 0) return false;
+        const bool same = r.kind == relation.kind || (r.kind == Kind::On && relation.kind == Kind::Inside) || (r.kind == Kind::Inside && relation.kind == Kind::On);
+        if (!same) notes.push_back("'" + o.name + "' is no longer kept " + words(scene, r));
+        return true;
+    });
+    for (Relation& r : o.relations) {
+        if (r.kind == Kind::Beside && r.axis < 2 && (relation.owns() & (1u << (1 - r.axis))) != 0) r.centered = false;
+    }
+    o.relations.push_back(relation);
+    o.nudge = glm::vec3(0.0f);
+    return true;
+}
+
+json relations_to_json(const Scene& scene, const Object& object) {
+    if (object.relations.empty()) return nullptr;
+    json out = json::object();
+    const auto name = [&](ObjectId id) { return id == 0 ? std::string("ground") : scene.find(id) != nullptr ? scene.find(id)->name : std::string(); };
+    const auto side = [](const Relation& r) { return std::string(r.positive ? "+" : "-") + "xyz"[r.axis]; };
+    for (const Relation& r : object.relations) {
+        switch (r.kind) {
+            case Kind::On:
+            case Kind::Inside:
+                out[name_of(r.kind)] = name(r.target);
+                if (r.kind == Kind::Inside) out["at"] = {rounded(r.spot.x), rounded(r.spot.y), rounded(r.spot.z)};
+                else if (r.at == At::Spot) out["at"] = {rounded(r.spot.x), rounded(r.spot.y)};
+                else if (r.at == At::Edge) out["at"] = side(r);
+                if (r.tilt) out["tilt"] = true;
+                if (r.gap != 0.0f) out["gap"] = rounded(r.gap);
+                break;
+            case Kind::Against:
+            case Kind::Beside: {
+                json entry = {{"object", name(r.target)}, {"side", side(r)}};
+                if (r.gap != 0.0f) entry["gap"] = rounded(r.gap);
+                if (r.kind == Kind::Beside && r.axis < 2) entry["centered"] = r.centered;
+                json& slot = out[name_of(r.kind)];
+                if (slot.is_null()) slot = std::move(entry);
+                else if (slot.is_array()) slot.push_back(std::move(entry));
+                else slot = json::array({slot, std::move(entry)});
+                break;
+            }
+            case Kind::Between:
+                out["between"] = {name(r.target), name(r.second)};
+                out["t"] = rounded(r.t);
+                break;
+            case Kind::Align: {
+                std::string axes;
+                for (int a = 0; a < 3; ++a) {
+                    if ((r.axes & (1u << a)) != 0) axes += "xyz"[a];
+                }
+                json entry = {{"object", name(r.target)}, {"axes", axes}, {"side", r.side < 0 ? "min" : r.side > 0 ? "max" : "center"}};
+                out["aligned"].push_back(std::move(entry));  // by align_objects
+                break;
+            }
+            case Kind::Facing: out["facing"] = name(r.target); break;
+        }
+    }
+    if (object.nudge != glm::vec3(0.0f)) out["nudge"] = to_json(object.nudge);
+    return out;
+}
+
+namespace {
+
+// ---- set_relations ----
+
+ObjectId read_target(const Scene& scene, const json& value, const char* key, bool ground = false) {
+    if (!value.is_string()) throw std::invalid_argument(std::string("'") + key + "' must name an object");
+    const std::string name = value.get<std::string>();
+    if (ground && name == "ground" && scene.find_by_name(name) == nullptr) return 0;
+    const Object* o = scene.find_by_name(name);
+    if (o == nullptr) throw std::invalid_argument(std::string("'") + key + "': there is no object named '" + name + "'");
+    if (!o->visible) throw std::invalid_argument(std::string("'") + key + "': '" + name + "' is hidden");
+    return o->id;
+}
+
+void read_side(const json& value, Relation& r) {
+    static const std::array<std::string, 4> sides = {"+x", "-x", "+y", "-y"};
+    const std::string text = value.is_string() ? value.get<std::string>() : std::string();
+    const auto it = std::find(sides.begin(), sides.end(), text);
+    if (it == sides.end()) throw std::invalid_argument("a side must be \"+x\", \"-x\", \"+y\" or \"-y\"");
+    r.axis = static_cast<std::uint8_t>((it - sides.begin()) / 2);
+    r.positive = text[0] == '+';
+}
+
+float read_gap(const json& from) {
+    const float gap = optional_number(from, "gap").value_or(0.0f);
+    if (std::abs(gap) > 1000.0f) throw std::invalid_argument("'gap' must be between -1000 and 1000");
+    return gap;
+}
+
+// The side of the target the object is on now.
+void nearest_side(const Scene& scene, const Object& object, Relation& r) {
+    const Bounds own = own_bounds(scene, object), target = target_bounds(scene, r.target, object.id, false);
+    const glm::vec3 apart = own.center() - target.center(), room = 0.5f * (own.size() + target.size()) + 1e-4f;
+    r.axis = std::abs(apart.y) / room.y > std::abs(apart.x) / room.x ? 1 : 0;
+    r.positive = apart[r.axis] >= 0.0f;
+}
+
+std::vector<Relation> read_sided(const Scene& scene, const Object& object, const json& value, Kind kind) {
+    const char* key = name_of(kind);
+    const json list = value.is_array() ? value : json::array({value});
+    if (list.empty() || list.size() > 2) throw std::invalid_argument(std::string("'") + key + "' takes one object, or a list of two on different axes");
+    std::vector<Relation> out;
+    for (const json& entry : list) {
+        Relation r;
+        r.kind = kind;
+        r.centered = kind == Kind::Beside;
+        if (entry.is_object()) {
+            for (const auto& [name, unused] : entry.items()) {
+                if (name != "object" && name != "side" && name != "gap" && (name != "centered" || kind != Kind::Beside)) {
+                    throw std::invalid_argument(std::string("'") + key + "': unknown key '" + name + "' (expected object, side, gap" +
+                                                (kind == Kind::Beside ? ", centered)" : ")"));
+                }
+            }
+            if (!entry.contains("object")) throw std::invalid_argument(std::string("'") + key + "' needs an 'object'");
+            r.target = read_target(scene, entry.at("object"), key);
+            r.gap = read_gap(entry);
+            if (entry.contains("centered")) {
+                if (!entry.at("centered").is_boolean()) throw std::invalid_argument("'centered' must be true or false");
+                r.centered = entry.at("centered").get<bool>();
+            }
+        } else {
+            r.target = read_target(scene, entry, key);
+        }
+        if (entry.is_object() && entry.contains("side")) read_side(entry.at("side"), r);
+        else nearest_side(scene, object, r);
+        out.push_back(r);
+    }
+    return out;
+}
+
+void read_spot(const json& at, Relation& r) {
+    if (at.is_string() && r.kind == Kind::On) {
+        read_side(at, r);
+        r.at = At::Edge;
+        return;
+    }
+    const std::size_t wanted = r.kind == Kind::Inside ? 3 : 2;
+    if (!at.is_array() || at.size() < 2 || at.size() > wanted) {
+        throw std::invalid_argument(r.kind == Kind::Inside ? "'at' must be [x, y] or [x, y, z] fractions of the box, 0 to 1"
+                                                           : "'at' must be [x, y] fractions of its top, 0 to 1, or an edge such as \"+y\"");
+    }
+    for (std::size_t i = 0; i < at.size(); ++i) {
+        if (!at[i].is_number() || !(at[i].get<float>() >= 0.0f && at[i].get<float>() <= 1.0f)) throw std::invalid_argument("'at' fractions must be between 0 and 1");
+        r.spot[static_cast<int>(i)] = at[i].get<float>();
+    }
+    r.at = At::Spot;
+}
+
+CommandResult set_relations(Scene& scene, const json& args) {
+    const std::vector<std::string> names = required_names(args, "names");
+    ops::evaluate_modifiers(scene);
+    const Scene was = scene;
+    const bool rests = args.contains("on") || args.contains("inside");
+    if (args.contains("on") && args.contains("inside")) throw std::invalid_argument("give 'on' or 'inside', not both");
+    std::vector<ObjectId> ids;
+    json notes = json::array();
+    std::unordered_set<ObjectId> from_above;
+    for (const std::string& name : names) {
+        Object& o = require_object(scene, name);
+        if (!o.visible) throw std::invalid_argument("'" + name + "' is hidden");
+        ids.push_back(o.id);
+        std::vector<Relation> added;
+        if (rests) {
+            Relation r;
+            r.kind = args.contains("on") ? Kind::On : Kind::Inside;
+            r.target = args.contains("on") ? read_target(scene, args.at("on"), "on", true) : read_target(scene, args.at("inside"), "inside");
+            if (own_bounds(scene, o).size() == glm::vec3(0.0f)) throw std::invalid_argument("'" + name + "' has no shape to rest with: place_on puts cameras and lights at a height");
+            r.gap = read_gap(args);
+            if (args.contains("at")) {
+                if (r.target == 0) throw std::invalid_argument("'at' needs an object to be on, not the ground");
+                read_spot(args.at("at"), r);
+            }
+            if (args.contains("tilt")) {
+                if (!args.at("tilt").is_boolean()) throw std::invalid_argument("'tilt' must be true or false");
+                r.tilt = args.at("tilt").get<bool>() && r.kind == Kind::On && r.target != 0;
+            }
+            added.push_back(r);
+            from_above.insert(o.id);
+        } else {
+            Relation* rest = nullptr;
+            for (Relation& r : o.relations) {
+                if (r.kind == Kind::On || r.kind == Kind::Inside) rest = &r;
+            }
+            for (const char* key : {"at", "tilt", "gap"}) {
+                if (args.contains(key) && rest == nullptr) throw std::invalid_argument(std::string("'") + key + "' goes with 'on' or 'inside', and '" + name + "' has neither");
+            }
+            if (rest != nullptr) {
+                if (args.contains("at")) {
+                    if (rest->target == 0) throw std::invalid_argument("'at' needs an object to be on, not the ground");
+                    read_spot(args.at("at"), *rest);
+                }
+                if (args.contains("gap")) rest->gap = read_gap(args);
+                if (args.contains("tilt")) {
+                    if (!args.at("tilt").is_boolean()) throw std::invalid_argument("'tilt' must be true or false");
+                    if (rest->tilt) turn_about_origin(scene, o, glm::mat4_cast(glm::conjugate(rest->turn)));
+                    rest->turn = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                    rest->tilt = args.at("tilt").get<bool>() && rest->kind == Kind::On && rest->target != 0;
+                }
+            }
+        }
+        for (const Kind kind : {Kind::Against, Kind::Beside}) {
+            if (!args.contains(name_of(kind))) continue;
+            for (const Relation& r : read_sided(scene, o, args.at(name_of(kind)), kind)) added.push_back(r);
+        }
+        if (args.contains("between")) {
+            const json& pair = args.at("between");
+            if (!pair.is_array() || pair.size() != 2) throw std::invalid_argument("'between' must list two objects");
+            Relation r;
+            r.kind = Kind::Between;
+            r.target = read_target(scene, pair[0], "between");
+            r.second = read_target(scene, pair[1], "between");
+            r.t = optional_number(args, "t").value_or(0.5f);
+            if (!(r.t >= 0.0f && r.t <= 1.0f)) throw std::invalid_argument("'t' must be between 0 and 1");
+            added.push_back(r);
+        } else if (args.contains("t")) {
+            throw std::invalid_argument("'t' goes with 'between'");
+        }
+        if (args.contains("facing")) {
+            Relation r;
+            r.kind = Kind::Facing;
+            r.target = read_target(scene, args.at("facing"), "facing");
+            added.push_back(r);
+        }
+        // Removed ones first, then those given again replace the ones of their kind.
+        if (args.contains("remove")) {
+            const json list = args.at("remove").is_array() ? args.at("remove") : json::array({args.at("remove")});
+            for (const json& entry : list) {
+                const std::string what = entry.is_string() ? entry.get<std::string>() : std::string();
+                const std::size_t count = std::erase_if(o.relations, [&](const Relation& r) {
+                    return what == "all" || what == (r.kind == Kind::Align ? "aligned" : name_of(r.kind));
+                });
+                if (count == 0 && what != "all") throw std::invalid_argument("'" + name + "' has no relation '" + what + "' to remove");
+            }
+        }
+        for (const Relation& r : added) {
+            std::erase_if(o.relations, [&](const Relation& old) {
+                return old.kind == r.kind || (rests && (old.kind == Kind::On || old.kind == Kind::Inside));
+            });
+        }
+        for (const Relation& r : added) {
+            for (const Relation& other : o.relations) {
+                if (const unsigned both = r.owns() & other.owns(); both != 0) {
+                    std::string axes;
+                    for (int a = 0; a < 3; ++a) {
+                        if ((both & (1u << a)) != 0) axes += std::string(axes.empty() ? "" : ", ") + "xyz"[a];
+                    }
+                    throw std::invalid_argument("'" + name + "' cannot be both " + words(scene, other) + " and " + words(scene, r) + ": both decide its " +
+                                                (axes.empty() ? "direction" : axes) + " (use 'remove' to give one up, or another side)");
+                }
+            }
+            for (const ObjectId id : {r.target, r.second}) {
+                if (id != 0 && depends_on(scene, id, o.id)) {
+                    throw std::invalid_argument("'" + name + "' cannot be " + words(scene, r) + ": " +
+                                                (id == o.id ? "that is the object itself" : quoted_name(scene, id) + " is itself placed by or attached to '" + name + "'"));
+                }
+            }
+            o.relations.push_back(r);
+        }
+        if (const auto nudge = optional_vec3(args, "nudge")) {
+            if (o.relations.empty()) throw std::invalid_argument("'nudge' needs a relation to be off from; use set_transform");
+            move_world(scene, o, *nudge - o.nudge);
+            o.nudge = *nudge;
+        }
+        if (o.relations.empty()) o.nudge = glm::vec3(0.0f);
+        if (o.animation.has_path() || !o.animation.location.empty()) {
+            notes.push_back("'" + name + "' has location keys or a path, which decide where it is while the animation plays");
+        }
+    }
+    std::vector<ObjectId> loop;
+    json placed = json::array();
+    for (const ObjectId id : dependency_order(scene, loop)) {
+        if (std::find(ids.begin(), ids.end(), id) == ids.end()) continue;
+        Object& o = *scene.find(id);
+        if (!o.relations.empty()) {
+            try {
+                Supports supports;
+                place(scene, id, from_above.count(id) != 0 ? nullptr : &was, false, false, supports);
+            } catch (const std::exception& e) {
+                throw std::invalid_argument("'" + o.name + "' cannot be placed: " + e.what());
+            }
+            ops::evaluate_modifiers(scene);
+        }
+        json entry = {{"name", o.name}, {"location", to_json(world_location(scene, o))}};
+        if (!o.relations.empty()) entry["relations"] = relations_to_json(scene, o);
+        placed.push_back(std::move(entry));
+    }
+    json result = {{"placed", placed}};
+    if (!notes.empty()) result["warnings"] = notes;
+    return CommandResult::success(result);
+}
+
+}  // namespace
+
+void register_relation_commands(CommandProcessor& processor) {
+    CommandSpec c;
+    c.name = "set_relations";
+    c.description =
+        "Say where objects stand relative to others, instead of giving coordinates, and keep it true: a vase on a "
+        "table, a sofa against a wall, a lamp beside the sofa, a chair facing the desk. When the other object "
+        "moves, turns or changes size, they follow. Give several at once as long as each decides something else: "
+        "'on' the height (with 'at' also where on it), 'against' and 'beside' one horizontal axis, 'between' x and y, 'facing' "
+        "the turn about Z; the rest stays as it is. Given ones replace those of the same kind. place_on, "
+        "align_objects with 'to' and distribute_objects with 'gap' set relations too. set_transform on something a relation decides ends "
+        "that relation; get_scene with 'names' shows them. Over time, in animations, use set_parent instead.";
+    c.input_schema = json::parse(R"({
+        "type": "object",
+        "properties": {
+            "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Objects to place; each gets the same relations."},
+            "on": {"type": "string", "description": "Rest on top of this object, or \"ground\" for z = 0. Beside it, they are first moved over its middle."},
+            "at": {"description": "Where on it: [x, y] as fractions of its top ([0.5, 0.5] the middle, [0, 0] its left front corner), or \"+x\", \"-x\", \"+y\", \"-y\" flush with that edge. With 'inside': [x, y, z], z the height to settle down from. Default: where they are; inside, the middle."},
+            "tilt": {"type": "boolean", "description": "Lean with the surface under them (rocks on a slope). Default false."},
+            "gap": {"type": "number", "description": "Meters kept clear of what they are on or inside. Default 0."},
+            "inside": {"type": "string", "description": "Rest within this object: liquid in a glass, a book on a shelf of a bookcase."},
+            "against": {"description": "Touch this object's surface from the side: a name, {\"object\", \"side\", \"gap\"}, or two of them for a corner. side is which side of it they stand on: \"+x\", \"-x\", \"+y\", \"-y\" (default: the one they are on)."},
+            "beside": {"description": "Next to this object's box and centered on it: a name or {\"object\", \"side\", \"gap\", \"centered\"}."},
+            "between": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2, "description": "Between the middles of two objects, seen from above."},
+            "t": {"type": "number", "minimum": 0, "maximum": 1, "description": "With 'between': 0 at the first, 1 at the second. Default 0.5."},
+            "facing": {"type": "string", "description": "Turn about Z so their front (-Y, see track_object) faces this object."},
+            "nudge": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Meters off from where the relations put them, in the world."},
+            "remove": {"type": "array", "items": {"type": "string", "enum": ["on", "inside", "against", "beside", "between", "aligned", "facing", "all"]}, "description": "Relations to end; they stay where they are."}
+        },
+        "required": ["names"],
+        "additionalProperties": false
+    })");
+    c.run = [](Scene& scene, const json& args) { return set_relations(scene, args); };
+    processor.add(std::move(c));
+}
+
+}  // namespace shapeword::detail

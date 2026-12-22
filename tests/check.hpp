@@ -117,4 +117,5 @@ void run_phase61_tests();
 void run_fuzz_tests();
 void run_run_tools_tests();
 void run_recipe_tests();
+void run_relation_tests();
 void run_mcp_tests();
