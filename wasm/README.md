@@ -42,7 +42,8 @@ special headers are needed.
 
 ## Demo page
 
-The build also puts a page in `build/wasm/demo`, with everything it needs, for any static host. To try it:
+The page is online at https://shapeword.nagel.se. The build puts it in `build/wasm/demo`, with everything it
+needs, for any static host (`wrangler.jsonc` is for Cloudflare). To try it locally:
 
 ```
 python -m http.server 8080 --bind 127.0.0.1 --directory build/wasm/demo
