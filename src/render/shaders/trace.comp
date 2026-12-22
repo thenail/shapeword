@@ -1,0 +1,2601 @@
+#version 450
+// The path tracer on the GPU (Vulkan compute): one sample of every pixel still taking samples per
+// dispatch, added to the pixel's sums. A line-by-line port of Tracer::trace in path_tracer.cpp for
+// the scenes the GPU takes (plain and node materials, patterns, pictures, glass, see-through and
+// cut-out surfaces, subsurface scattering, fog, volumes, every kind of light, the skies, depth of field, motion blur); the CPU prepares the scene, so both see the same triangles, lights and sky tables.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std140, binding = 0) uniform Params {
+    vec4 eye_tan;        // .w: tan of half the vertical field of view (where the camera is: see Push)
+    vec4 basis_x;        // .w: aspect, aperture, focus
+    vec4 basis_y;
+    vec4 basis_z;
+    vec4 clip;           // clip start, clip end, clamp, ambient
+    vec4 sun_dir;        // .w: 1 with a sun
+    vec4 sun_irr;        // .w: sky rotation
+    vec4 background;     // .w: 1 when the camera sees the sky
+    vec4 totals;         // sky total, -, 1 when the sun casts shadows
+    uvec4 size;          // width, height, blocks across, max bounces
+    uvec4 counts;        // lamps, area lamps, -, 1 with glass or see-through (blend) surfaces
+    uvec4 sky_info;      // 1 with a panorama, its width, height, sky grid width
+    uvec4 sky_info2;     // sky grid height, alias slots, first row, rows
+    uvec4 offsets0;      // in `data`: objects, emitters, -, lamps
+    uvec4 offsets1;      // area lamps, alias table, panorama, ggx table
+    uvec4 offsets2;      // glass table, -, the fog and volumes
+} P;
+
+// Set per scene when the pipeline is made, so scenes without node materials carry none of their code.
+layout(constant_id = 0) const uint kGraphRegisters = 8u;  // the most registers a node material uses
+layout(constant_id = 1) const bool kHasGraphs = false;
+layout(constant_id = 2) const bool kHasPictures = false;
+layout(constant_id = 3) const uint kCutouts = 0u;  // 1: some surfaces are see-through or cut out, 2: also by a node material's alpha
+layout(constant_id = 4) const bool kHasSubsurface = false;
+layout(constant_id = 5) const uint kMedia = 0u;      // 1: fog, 2: volumes, 4: some of them broken into puffs
+layout(constant_id = 6) const uint kSpanSlots = 2u;  // room for the stretches of two rays inside them
+
+layout(push_constant) uniform Push {
+    uint sample_index;
+    uint first_row;
+    uint rows;
+    // The moment of the shutter time this sample is taken at (motion blur; the only one without):
+    uint root;           // the ray index's first node: what stands still and what moves, as it is then
+    uint volume_root;    // the volumes' ray index, the same
+    uint first_cdf;      // in `data`: the glowing triangles there are then, by running total
+    uint emitters;       // how many
+    float emitter_total;
+    vec4 eye, axis_x, axis_y, axis_z;  // where the camera is
+} push;
+
+layout(std430, binding = 1) readonly buffer Nodes { uvec4 nodes[]; };
+layout(std430, binding = 2) readonly buffer Tris { uvec4 tris[]; };
+layout(std430, binding = 3) readonly buffer Data { uvec4 data[]; };
+layout(std430, binding = 4) buffer Accum { vec4 accum[]; };
+layout(std430, binding = 5) readonly buffer Texels { uint texels[]; };  // the pictures' pixels, RGBA bytes
+
+const float kPi = 3.14159265358979323846;
+const float kLightScale = 0.2 * kPi;
+const float kSunAngle = 0.026;
+const float kLampRadius = 0.1;
+const float kMinAlpha = 0.002;
+const int kAdaptiveBlock = 8;
+const int kGlassBounces = 12;
+const float kShadowWorth = 0.01;
+const float kRegularAlpha = 0.09;
+const float kSmoothAlpha = 0.01;
+const int kMaxGlassLayers = 8;
+const int kWalkSteps = 256;  // subsurface scattering: the longest walk inside
+const int kWalkBurst = 16;   // its steps for each round of shading elsewhere (measured: 1 is 9% slower)
+const float kInfinity = 3.402823466e38;
+const int kSobolNumbers = 24;
+const uint kObjectRecords = 16u;  // per object in `data`: material (3), pattern (2), frames (9), node material (2)
+const uint kGraphLook = 255u;     // in the pattern's place: a node material
+
+vec4 f4(uint i) { return uintBitsToFloat(data[i]); }
+
+// ---- random numbers: the CPU's Owen-scrambled Sobol pairs first, then a 32-bit PCG ----
+
+uint reverse_bits(uint x) { return bitfieldReverse(x); }
+
+uint laine_karras(uint x, uint seed) {
+    x += seed;
+    x ^= x * 0x6c50b47cu;
+    x ^= x * 0xb82f1e52u;
+    x ^= x * 0xc7afe638u;
+    x ^= x * 0x8d22f6e6u;
+    return x;
+}
+
+uint owen_scramble(uint x, uint seed) { return reverse_bits(laine_karras(reverse_bits(x), seed)); }
+
+uint hash32(uint a, uint b) {
+    uint h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u + (a << 6) + (a >> 2));
+    h ^= h >> 16;
+    h *= 0x85EBCA6Bu;
+    h ^= h >> 13;
+    h *= 0xC2B2AE35u;
+    return h ^ (h >> 16);
+}
+
+uint mix32(uint x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+uint sobol1(uint i) {
+    uint r = 0u, v = 1u << 31;
+    for (; i != 0u; i >>= 1, v ^= v >> 1) {
+        if ((i & 1u) != 0u) r ^= v;
+    }
+    return r;
+}
+
+uint g_state, g_pixel_seed, g_sample;
+int g_drawn;
+float g_second;
+
+uint next_random() {
+    const uint old = g_state;
+    g_state = old * 747796405u + 2891336453u;
+    const uint word = ((old >> ((old >> 28u) + 4u)) ^ old) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float uniform_random() {
+    if (g_drawn >= kSobolNumbers) return float(next_random() >> 8) * (1.0 / 16777216.0);
+    const int k = g_drawn++;
+    if ((k & 1) != 0) return g_second;
+    const uint pair = uint(k >> 1);
+    const uint seed = hash32(g_pixel_seed, pair);
+    const uint index = owen_scramble(g_sample, seed);
+    const uint a = owen_scramble(reverse_bits(index), hash32(seed, 1u)), b = owen_scramble(sobol1(index), hash32(seed, 2u));
+    g_second = float(b >> 8) * (1.0 / 16777216.0);
+    return float(a >> 8) * (1.0 / 16777216.0);
+}
+
+// ---- small helpers, as in path_tracer.cpp ----
+
+float pow5(float x) {
+    const float x2 = x * x;
+    return x2 * x2 * x;
+}
+
+float luminance(vec3 c) { return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; }
+
+void make_frame(vec3 n, out vec3 t, out vec3 b) {
+    const float sign_z = n.z >= 0.0 ? 1.0 : -1.0;
+    const float a = -1.0 / (sign_z + n.z);
+    const float c = n.x * n.y * a;
+    t = vec3(1.0 + sign_z * n.x * n.x * a, sign_z * c, -sign_z * n.x);
+    b = vec3(c, sign_z + n.y * n.y * a, -n.y);
+}
+
+vec3 sample_ggx(vec3 n, float alpha, float u1, float u2) {
+    vec3 t, b;
+    make_frame(n, t, b);
+    const float a2 = alpha * alpha;
+    const float cos_theta = sqrt((1.0 - u2) / (1.0 + (a2 - 1.0) * u2));
+    const float sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
+    const float phi = 2.0 * kPi * u1;
+    return t * (sin_theta * cos(phi)) + b * (sin_theta * sin(phi)) + n * cos_theta;
+}
+
+float ggx_d(float nh, float alpha) {
+    const float a2 = alpha * alpha;
+    const float d = nh * nh * (a2 - 1.0) + 1.0;
+    return a2 / (kPi * d * d);
+}
+
+float smith_g1(float x, float alpha) {
+    const float a2 = alpha * alpha;
+    x = abs(x);
+    return 2.0 * x / (x + sqrt(a2 + (1.0 - a2) * x * x));
+}
+
+float table_at(uint first, int i) {
+    const uint k = uint(i);
+    return uintBitsToFloat(data[first + k / 4u][k % 4u]);
+}
+
+float ggx_albedo(float cos_v, float alpha) {
+    const int kSize = 32;
+    const float x = clamp(cos_v * kSize - 0.5, 0.0, kSize - 1.0), y = clamp(sqrt(alpha) * kSize - 0.5, 0.0, kSize - 1.0);
+    const int x0 = int(x), y0 = int(y), x1 = min(x0 + 1, kSize - 1), y1 = min(y0 + 1, kSize - 1);
+    const float fx = x - float(x0), fy = y - float(y0);
+    const uint t = P.offsets1.w;
+    const float e = (table_at(t, y0 * kSize + x0) * (1.0 - fx) + table_at(t, y0 * kSize + x1) * fx) * (1.0 - fy) +
+                    (table_at(t, y1 * kSize + x0) * (1.0 - fx) + table_at(t, y1 * kSize + x1) * fx) * fy;
+    return max(e, 0.05);
+}
+
+float fresnel_dielectric(float cos_i, float eta) {
+    const float sin2_t = eta * eta * (1.0 - cos_i * cos_i);
+    if (sin2_t >= 1.0) return 1.0;
+    const float cos_t = sqrt(1.0 - sin2_t);
+    const float rs = (eta * cos_i - cos_t) / (eta * cos_i + cos_t);
+    const float rp = (cos_i - eta * cos_t) / (cos_i + eta * cos_t);
+    return 0.5 * (rs * rs + rp * rp);
+}
+
+float glass_albedo(float cos_v, float alpha, float ior, bool front) {
+    const int kSize = 24, kIors = 12;
+    const float x = clamp(cos_v * kSize - 0.5, 0.0, kSize - 1.0), y = clamp(sqrt(alpha) * kSize - 0.5, 0.0, kSize - 1.0);
+    const float z = clamp((ior - 1.0) / 2.0 * (kIors - 1), 0.0, kIors - 1.0);
+    const int x0 = int(x), y0 = int(y), z0 = int(z);
+    const int x1 = min(x0 + 1, kSize - 1), y1 = min(y0 + 1, kSize - 1), z1 = min(z0 + 1, kIors - 1);
+    const float fx = x - float(x0), fy = y - float(y0), fz = z - float(z0);
+    const int side = front ? 0 : 1;
+    const uint t = P.offsets2.x;
+#define GLASS_AT(i, j, k) table_at(t, ((side * kIors + (k)) * kSize + (j)) * kSize + (i))
+    const float p0 = (GLASS_AT(x0, y0, z0) * (1.0 - fx) + GLASS_AT(x1, y0, z0) * fx) * (1.0 - fy) + (GLASS_AT(x0, y1, z0) * (1.0 - fx) + GLASS_AT(x1, y1, z0) * fx) * fy;
+    const float p1 = (GLASS_AT(x0, y0, z1) * (1.0 - fx) + GLASS_AT(x1, y0, z1) * fx) * (1.0 - fy) + (GLASS_AT(x0, y1, z1) * (1.0 - fx) + GLASS_AT(x1, y1, z1) * fx) * fy;
+#undef GLASS_AT
+    return max(p0 * (1.0 - fz) + p1 * fz, 0.05);
+}
+
+// ---- the sky ----
+
+vec3 studio_sky(vec3 dir) {
+    const vec3 floor_color = vec3(0.16, 0.155, 0.15), horizon = vec3(0.85), sky = vec3(0.55, 0.60, 0.68);
+    const float blur = 0.15;
+    return dir.z < 0.0 ? mix(horizon, floor_color, smoothstep(0.0, blur, -dir.z)) : mix(horizon, sky, smoothstep(0.0, blur, dir.z));
+}
+
+vec2 panorama_uv(vec3 direction, float rotation) {
+    const float l = length(direction);
+    const vec3 d = l > 0.0 ? direction / l : vec3(0, 0, 1);
+    float u = 0.5 - (atan(d.y, d.x) - rotation) / (2.0 * kPi);
+    u -= floor(u);
+    const float v = acos(clamp(d.z, -1.0, 1.0)) / kPi;
+    return vec2(u, v);
+}
+
+vec3 panorama_direction(vec2 uv, float rotation) {
+    const float phi = (0.5 - uv.x) * 2.0 * kPi + rotation;
+    const float theta = uv.y * kPi;
+    const float s = sin(theta);
+    return vec3(s * cos(phi), s * sin(phi), cos(theta));
+}
+
+vec3 panorama_texel(int px, int py) {
+    const int w = int(P.sky_info.y), h = int(P.sky_info.z);
+    px = ((px % w) + w) % w;
+    py = clamp(py, 0, h - 1);
+    return f4(P.offsets1.z + uint(py * w + px)).xyz;
+}
+
+vec3 sample_panorama(vec2 uv) {
+    const int w = int(P.sky_info.y), h = int(P.sky_info.z);
+    const float x = uv.x * float(w) - 0.5;
+    const float y = clamp(uv.y * float(h) - 0.5, 0.0, float(h - 1));
+    const float fx = floor(x), fy = floor(y);
+    const float tx = x - fx, ty = y - fy;
+    const int x0 = int(fx), y0 = int(fy);
+    return mix(mix(panorama_texel(x0, y0), panorama_texel(x0 + 1, y0), tx), mix(panorama_texel(x0, y0 + 1), panorama_texel(x0 + 1, y0 + 1), tx), ty);
+}
+
+vec3 surroundings(vec3 direction) {
+    const float ambient = P.clip.w;
+    if (ambient <= 0.0) return vec3(0.0);
+    if (P.sky_info.x == 0u) return studio_sky(direction) * ambient;
+    return sample_panorama(panorama_uv(direction, P.sun_irr.w)) * ambient;
+}
+
+float sky_cell(uint cell) { return f4(P.offsets1.y + cell).z; }  // the slot's own weight is its cell's
+
+float sky_pdf(vec3 direction) {
+    const int sw = int(P.sky_info.w), sh = int(P.sky_info2.x);
+    const vec2 uv = panorama_uv(direction, P.sun_irr.w);
+    const int cx = clamp(int(uv.x * float(sw)), 0, sw - 1);
+    const int cy = clamp(int(uv.y * float(sh)), 0, sh - 1);
+    const float sin_theta = sin(uv.y * kPi);
+    if (sin_theta <= 1e-6) return 0.0;
+    const float p = sky_cell(uint(cy * sw + cx)) / P.totals.x;
+    return p * float(sw * sh) / (2.0 * kPi * kPi * sin_theta);
+}
+
+vec3 sample_sky(out float p, out vec3 light) {
+    const uint slots = P.sky_info2.y;
+    uint hi, lo;
+    umulExtended(next_random(), slots, hi, lo);
+    const uint slot = hi;
+    const vec4 a = f4(P.offsets1.y + slot);  // keep, alias (bits), weight, alias weight
+    const bool keep = uniform_random() < a.x;
+    const uint cell = keep ? slot : floatBitsToUint(a.y);
+    const float weight = keep ? a.z : a.w;
+    const int sw = int(P.sky_info.w), sh = int(P.sky_info2.x);
+    const int cx = int(cell % uint(sw)), cy = int(cell / uint(sw));
+    const float ux = uniform_random();
+    const float uy = uniform_random();
+    const vec2 uv = vec2((float(cx) + ux) / float(sw), (float(cy) + uy) / float(sh));
+    const vec3 direction = panorama_direction(uv, P.sun_irr.w);
+    const float sin_theta = sqrt(max(0.0, 1.0 - direction.z * direction.z));
+    p = sin_theta > 1e-6 ? weight / P.totals.x * float(sw * sh) / (2.0 * kPi * kPi * sin_theta) : 0.0;
+    light = P.clip.w > 0.0 ? sample_panorama(uv) * P.clip.w : vec3(0.0);
+    return direction;
+}
+
+vec3 limit_light(vec3 light, bool clamp_it) {
+    const float c = P.clip.z;
+    if (!clamp_it || c <= 0.0) return light;
+    const float l = luminance(light);
+    return l > c ? light * (c / l) : light;
+}
+
+// ---- patterns: a port of ops/pattern.cpp, laid out as Tracer::surface does it ----
+
+const int kChecker = 1, kStripes = 2, kBricks = 3, kWood = 4, kMarble = 5, kNoise = 6, kTiles = 7;
+
+uint pattern_hash(uint x, uint y, uint seed) {
+    uint h = x * 0x8da6b343u ^ y * 0xd8163841u ^ seed * 0xcb1ab31fu;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return h;
+}
+
+float random01(uint x, uint y, uint seed) { return float(pattern_hash(x, y, seed) & 0xffffffu) / 16777215.0; }
+
+// a mod p in 0..p-1 for any sign of a (GLSL leaves % of negative numbers undefined).
+int imod(int a, int p) { return a >= 0 ? a % p : p - 1 - ((-a - 1) % p); }
+
+float periodic_noise(float u, float v, int period, uint seed, int period_v) {
+    if (period_v <= 0) period_v = period;
+    const float x = u * float(period), y = v * float(period_v);
+    const float fx = floor(x), fy = floor(y);
+    const int ix = int(fx), iy = int(fy);
+    const float tx = x - fx, ty = y - fy;
+    const float sx = tx * tx * (3.0 - 2.0 * tx), sy = ty * ty * (3.0 - 2.0 * ty);
+    const uint x0 = uint(imod(ix, period)), x1 = uint(imod(ix + 1, period));
+    const uint y0 = uint(imod(iy, period_v)), y1 = uint(imod(iy + 1, period_v));
+    const float a = mix(random01(x0, y0, seed), random01(x1, y0, seed), sx);
+    const float b = mix(random01(x0, y1, seed), random01(x1, y1, seed), sx);
+    return mix(a, b, sy);
+}
+
+float fbm(float u, float v, int period, uint seed, int octaves) {
+    float sum = 0.0, amplitude = 0.5, norm = 0.0;
+    for (int o = 0; o < octaves; ++o) {
+        sum += amplitude * periodic_noise(u, v, period << o, seed + uint(o), 0);
+        norm += amplitude;
+        amplitude *= 0.5;
+    }
+    return sum / norm;
+}
+
+const float kGrout = 0.025;
+
+float min4(float a, float b, float c, float d) { return min(min(a, b), min(c, d)); }
+
+// How much of the base color (x) and of the pattern color (y) shows at tile coordinates (u, v).
+vec2 pattern_weights(int pattern, float u, float v) {
+    const vec2 a = vec2(1.0, 0.0), b = vec2(0.0, 1.0);
+    if (pattern == kChecker) return ((int(floor(u * 2.0)) + int(floor(v * 2.0))) & 1) == 0 ? a : b;
+    if (pattern == kStripes) return fract(u * 2.0) < 0.5 ? a : b;
+    if (pattern == kBricks) {
+        const float row = v * 4.0;
+        const int r = imod(int(floor(row)), 4);
+        const float col = u * 2.0 + (r % 2 == 1 ? 0.5 : 0.0);
+        const int c = imod(int(floor(col)), 2);
+        const float mortar = 0.06;
+        if (fract(row) < mortar * 2.0 || fract(col) < mortar) return b;
+        const float variation = 0.85 + 0.3 * random01(uint(c + 2 * r), 0u, 7u);
+        return a * (variation * (0.92 + 0.16 * fbm(u, v, 16, 3u, 3)));
+    }
+    if (pattern == kTiles) {
+        const float x = u * 2.0, y = v * 2.0;
+        const float edge = min4(fract(x), 1.0 - fract(x), fract(y), 1.0 - fract(y));
+        if (edge < kGrout) return b;
+        const uint tx = uint(int(floor(x)) & 1), ty = uint(int(floor(y)) & 1);
+        return a * (0.95 + 0.1 * random01(tx, ty, 61u));
+    }
+    if (pattern == kWood) {
+        const int kBoards = 4;
+        const float x = u * float(kBoards);
+        const float fx = floor(x);
+        const int column = imod(int(fx), kBoards);
+        const float across = x - fx;
+        const float y = v + random01(uint(column), 0u, 41u);
+        const float along = y - floor(y);
+        const uint board = uint(column);
+        const float shade = 0.72 + 0.45 * random01(board, 1u, 43u);
+        const float waver = periodic_noise(u, v, kBoards * 4, 47u, 2) * 0.7;
+        const float lines = fract(across * 3.0 + waver + random01(board, 2u, 53u));
+        const float grain = pow(max(sin(lines * kPi), 0.0), 12.0);
+        const float streaks = periodic_noise(u, v, 128, 5u, 3) * 0.6 + periodic_noise(u, v, 256, 6u, 6) * 0.4;
+        const float t = clamp(grain * 0.5 + (streaks - 0.5) * 0.5 + 0.2, 0.0, 1.0);
+        const float side = min(across, 1.0 - across) / 0.03;
+        const float end = min(along, 1.0 - along) / (0.03 / float(kBoards));
+        const float joint = smoothstep(0.0, 1.0, min(side, end));
+        return vec2(joint * (1.0 - t) * shade, joint * t * shade + (1.0 - joint) * 0.4);
+    }
+    if (pattern == kMarble) {
+        const float turbulence = fbm(u, v, 4, 21u, 6);
+        const float vein = 0.5 + 0.5 * sin(2.0 * kPi * fract(u + v + 2.5 * turbulence));
+        const float k = pow(max(1.0 - vein, 0.0), 5.0);
+        return vec2(1.0 - k, k);
+    }
+    if (pattern == kNoise) {
+        const float k = smoothstep(0.25, 0.75, fbm(u, v, 8, 31u, 5));
+        return vec2(1.0 - k, k);
+    }
+    return a;
+}
+
+float pattern_height(int pattern, float u, float v) {
+    const float kEdge = 0.012;
+    if (pattern == kChecker) {
+        const float fu = fract(u * 2.0), fv = fract(v * 2.0);
+        if (((int(floor(u * 2.0)) + int(floor(v * 2.0))) & 1) != 0) return 0.0;
+        return smoothstep(0.0, kEdge, min4(fu, 1.0 - fu, fv, 1.0 - fv) * 0.5);
+    }
+    if (pattern == kStripes) {
+        const float f = fract(u * 2.0);
+        if (f >= 0.5) return 0.0;
+        return smoothstep(0.0, kEdge, min(f, 0.5 - f) * 0.5);
+    }
+    if (pattern == kBricks) {
+        const float row = v * 4.0;
+        const int r = imod(int(floor(row)), 4);
+        const float col = u * 2.0 + (r % 2 == 1 ? 0.5 : 0.0);
+        const float mortar = 0.06;
+        const float fr = fract(row), fc = fract(col);
+        if (fr < mortar * 2.0 || fc < mortar) return 0.1 * fbm(u, v, 64, 9u, 2);
+        const float edge = min4((fr - mortar * 2.0) / 4.0, (1.0 - fr) / 4.0, (fc - mortar) / 2.0, (1.0 - fc) / 2.0);
+        return smoothstep(0.0, kEdge, edge) * (0.94 + 0.06 * fbm(u, v, 16, 3u, 3));
+    }
+    if (pattern == kTiles) {
+        const float x = u * 2.0, y = v * 2.0;
+        const float edge = min4(fract(x), 1.0 - fract(x), fract(y), 1.0 - fract(y));
+        if (edge < kGrout) return 0.05 * fbm(u, v, 64, 13u, 2);
+        return smoothstep(kGrout, kGrout + 0.06, edge);
+    }
+    if (pattern == kWood) {
+        const int kBoards = 4;
+        const float x = u * float(kBoards);
+        const float fx = floor(x);
+        const int column = imod(int(fx), kBoards);
+        const float across = x - fx;
+        const float y = v + random01(uint(column), 0u, 41u);
+        const float along = y - floor(y);
+        const uint board = uint(column);
+        const float waver = periodic_noise(u, v, kBoards * 4, 47u, 2) * 0.7;
+        const float lines = fract(across * 3.0 + waver + random01(board, 2u, 53u));
+        const float grain = pow(max(sin(lines * kPi), 0.0), 12.0);
+        const float side = min(across, 1.0 - across) / 0.03;
+        const float end = min(along, 1.0 - along) / (0.03 / float(kBoards));
+        return smoothstep(0.0, 1.0, min(side, end)) * (1.0 - 0.12 * grain);
+    }
+    if (pattern == kMarble) {
+        const float turbulence = fbm(u, v, 4, 21u, 6);
+        const float vein = 0.5 + 0.5 * sin(2.0 * kPi * fract(u + v + 2.5 * turbulence));
+        return 1.0 - pow(max(1.0 - vein, 0.0), 5.0);
+    }
+    if (pattern == kNoise) return 1.0 - smoothstep(0.25, 0.75, fbm(u, v, 8, 31u, 5));
+    return 1.0;
+}
+
+vec3 swapped(vec3 v, bool swap_xy) { return swap_xy ? vec3(v.y, v.x, v.z) : v; }
+
+// pattern_uv for a projection side along `axis` (in the possibly swapped frame).
+vec2 side_uv(vec3 position, int axis, float scale, bool swap_xy) {
+    const vec3 p = swapped(position, swap_xy) / scale;
+    if (axis == 0) return vec2(p.z, p.y);
+    if (axis == 1) return vec2(p.x, p.z);
+    return vec2(p.x, p.y);
+}
+
+void side_axes(int axis, bool swap_xy, out vec3 along_u, out vec3 along_v) {
+    vec3 u = vec3(1, 0, 0), v = vec3(0, 1, 0);
+    if (axis == 0) {
+        u = vec3(0, 0, 1);
+    } else if (axis == 1) {
+        v = vec3(0, 0, 1);
+    }
+    along_u = swapped(u, swap_xy);
+    along_v = swapped(v, swap_xy);
+}
+
+vec3 sized_row_apply(uint o, vec3 x) { return vec3(dot(f4(o).xyz, x), dot(f4(o + 1u).xyz, x), dot(f4(o + 2u).xyz, x)); }
+
+// pattern_projections: how much of the color each side of the box projection gives, by the sixth
+// power of the (swapped) normal's parts; a side below a hundredth is left out.
+vec3 box_shares(vec3 n) {
+    const float l = length(n);
+    const vec3 a = l > 0.0 && !isinf(l) && !isnan(l) ? abs(n) / l : vec3(0, 0, 1);
+    vec3 w = a * a * a;
+    w *= w;
+    w /= w.x + w.y + w.z;
+    w *= vec3(greaterThanEqual(w, vec3(0.01)));
+    return w / (w.x + w.y + w.z);
+}
+
+// The patterned color at a hit, and the shading normal tilted by its relief. `o` is the object's
+// first record; c are the world corners, n the world corner normals.
+vec3 patterned(uint o, vec3 base, vec3 world, vec3 c[3], vec3 n_interp, inout vec3 ns) {
+    const uvec4 q = data[o + 3u];
+    const int pattern = int(q.w);
+    const vec3 other = uintBitsToFloat(q.xyz);
+    const vec4 settings = f4(o + 4u);
+    const float scale = settings.x, bump = settings.y;
+    const bool swap_xy = settings.z > 0.5;
+    const vec4 r0 = f4(o + 5u), r1 = f4(o + 6u), r2 = f4(o + 7u);
+    const vec3 sized = vec3(dot(r0.xyz, world) + r0.w, dot(r1.xyz, world) + r1.w, dot(r2.xyz, world) + r2.w);
+    vec3 smooth_n = sized_row_apply(o + 8u, n_interp);
+    if (!(dot(smooth_n, smooth_n) > 0.0) || isnan(smooth_n.x + smooth_n.y + smooth_n.z) || isinf(smooth_n.x + smooth_n.y + smooth_n.z)) {
+        const vec3 e1 = sized_row_apply(o + 5u, c[1] - c[0]), e2 = sized_row_apply(o + 5u, c[2] - c[0]);
+        smooth_n = cross(e1, e2);
+    }
+    const vec3 share = box_shares(swapped(smooth_n, swap_xy));
+    vec3 albedo = vec3(0.0), slope = vec3(0.0);
+    const float e = 0.0015;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (share[axis] <= 0.0) continue;
+        const float weight = share[axis];
+        const vec2 uv = side_uv(sized, axis, scale, swap_xy);
+        const vec2 k = pattern_weights(pattern, uv.x, uv.y);
+        albedo += weight * clamp(k.x * base + k.y * other, 0.0, 1.0);
+        if (bump > 0.0) {
+            const float du = (pattern_height(pattern, uv.x + e, uv.y) - pattern_height(pattern, uv.x - e, uv.y)) / (2.0 * e);
+            const float dv = (pattern_height(pattern, uv.x, uv.y + e) - pattern_height(pattern, uv.x, uv.y - e)) / (2.0 * e);
+            vec3 along_u, along_v;
+            side_axes(axis, swap_xy, along_u, along_v);
+            const vec3 wu = sized_row_apply(o + 11u, along_u), wv = sized_row_apply(o + 11u, along_v);
+            const float lu = dot(wu, wu), lv = dot(wv, wv);
+            if (lu > 0.0 && lv > 0.0) slope += weight * (bump / scale) * (du * wu / lu + dv * wv / lv);
+        }
+    }
+    if (bump > 0.0) {
+        const vec3 tilted = normalize(ns - (slope - ns * dot(ns, slope)));
+        if (!isnan(tilted.x + tilted.y + tilted.z) && !isinf(tilted.x + tilted.y + tilted.z)) ns = tilted;
+    }
+    return albedo;
+}
+
+// ---- node materials: ops/material_graph.cpp's steps and shade_material_graph, line for line ----
+// (viewer/src/material_graph_glsl.hpp has them for the viewer: change all three together.)
+//
+// A step is two records: op | out << 16, then the six input registers in pairs; then its two modes,
+// or a constant's three numbers.
+
+vec3 g_r[kGraphRegisters];
+
+uint hash4(uint x, uint y, uint z, uint seed) {
+    uint h = x * 0x8da6b343u ^ y * 0xd8163841u ^ z * 0xcb1ab31fu ^ seed * 0x165667b1u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return h;
+}
+
+float to01(uint h) { return float(h & 0xffffffu) / 16777215.0; }
+
+int wrap_cell(int c, int period) { return period <= 0 ? c : imod(c, period); }
+
+float gradient_dot(uint h, vec3 f) {
+    const uint k = h & 15u;
+    const float u = k < 8u ? f.x : f.y;
+    const float v = k < 4u ? f.y : (k == 12u || k == 14u ? f.x : f.z);
+    return ((k & 1u) != 0u ? -u : u) + ((k & 2u) != 0u ? -v : v);
+}
+
+float perlin(vec3 p, ivec3 period, uint seed) {
+    const vec3 i = floor(p);
+    const vec3 f = p - i;
+    const vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    const ivec3 c = ivec3(i);
+    // The corners' trilinear sum, one at a time.
+    float sum = 0.0;
+    for (int k = 0; k < 8; ++k) {
+        const ivec3 d = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        const uint h = hash4(uint(wrap_cell(c.x + d.x, period.x)), uint(wrap_cell(c.y + d.y, period.y)), uint(wrap_cell(c.z + d.z, period.z)), seed);
+        const vec3 share = mix(1.0 - u, u, vec3(d));
+        sum += share.x * share.y * share.z * gradient_dot(h, f - vec3(d));
+    }
+    return sum;
+}
+
+float fractal(vec3 p, float detail, float roughness, ivec3 period, uint seed) {
+    const float d = clamp(detail, 0.0, 15.0);
+    const int n = int(floor(d));
+    const float rest = d - float(n);
+    float sum = 0.0, amplitude = 1.0, total = 0.0, scale = 1.0, value = 0.0;
+    ivec3 per = period;
+    for (int o = 0; o <= (rest > 0.0 ? n + 1 : n); ++o) {
+        const float octave = amplitude * perlin(p * scale, per, seed + uint(o));
+        if (o > n) {  // the last one blended in by the fraction
+            value = mix(value, (sum + octave) / (total + amplitude), rest);
+            break;
+        }
+        sum += octave;
+        total += amplitude;
+        value = sum / total;
+        amplitude *= clamp(roughness, 0.0, 1.0);
+        scale *= 2.0;
+        per *= 2;
+    }
+    return 0.5 + 0.5 * value;
+}
+
+vec3 random3(ivec3 c, uint seed) {
+    const uint x = uint(c.x), y = uint(c.y), z = uint(c.z);
+    return vec3(to01(hash4(x, y, z, seed)), to01(hash4(x, y, z, seed + 1u)), to01(hash4(x, y, z, seed + 2u)));
+}
+
+vec3 rgb_to_hsv(vec3 c) {
+    const float mx = max(max(c.r, c.g), c.b), mn = min(min(c.r, c.g), c.b);
+    const float delta = mx - mn;
+    float h = 0.0;
+    if (delta > 0.0) {
+        if (mx == c.r) h = (c.g - c.b) / delta;
+        else if (mx == c.g) h = 2.0 + (c.b - c.r) / delta;
+        else h = 4.0 + (c.r - c.g) / delta;
+        h /= 6.0;
+        if (h < 0.0) h += 1.0;
+    }
+    return vec3(h, mx > 0.0 ? delta / mx : 0.0, mx);
+}
+
+vec3 hsv_to_rgb(vec3 hsv) {
+    const float h = (hsv.x - floor(hsv.x)) * 6.0;
+    const vec3 k = clamp(abs(mod(vec3(h) + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+    return hsv.z * mix(vec3(1.0), k, hsv.y);
+}
+
+// As std::pow where GLSL's is undefined: a zero or negative base.
+float safe_power(float a, float b) {
+    if (b == 0.0) return 1.0;
+    if (a == 0.0) return b > 0.0 ? 0.0 : uintBitsToFloat(0x7f800000u);
+    if (a > 0.0) return pow(a, b);
+    if (b == floor(b)) return (mod(b, 2.0) == 0.0 ? 1.0 : -1.0) * pow(-a, b);
+    return 0.0;
+}
+
+float math1(int op, float a, float b, float c) {
+    switch (op) {
+        case 0: return a + b;
+        case 1: return a - b;
+        case 2: return a * b;
+        case 3: return b != 0.0 ? a / b : 0.0;
+        case 4: return a * b + c;
+        case 5: return safe_power(a, b);
+        case 6: return a > 0.0 && b > 0.0 && b != 1.0 ? log(a) / log(b) : 0.0;
+        case 7: return a > 0.0 ? sqrt(a) : 0.0;
+        case 8: return abs(a);
+        case 9: return min(a, b);
+        case 10: return max(a, b);
+        case 11: return a < b ? 1.0 : 0.0;
+        case 12: return a > b ? 1.0 : 0.0;
+        case 13: return sign(a);
+        case 14: return floor(a + 0.5);
+        case 15: return floor(a);
+        case 16: return ceil(a);
+        case 17: return a - floor(a);
+        case 18: return b != 0.0 ? a - b * floor(a / b) : 0.0;
+        case 19: return b != 0.0 ? floor(a / b) * b : 0.0;
+        case 20: return sin(a);
+        case 21: return cos(a);
+        case 22: {  // written out: GLSL's smoothstep is undefined for edges the wrong way round
+            const float t = clamp((a - b) / (c - b), 0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
+        }
+    }
+    return 0.0;
+}
+
+vec3 graph_blend(int mode, float f, vec3 a, vec3 b) {
+    switch (mode) {
+        case 0: return mix(a, b, f);
+        case 1: return mix(a, a * b, f);
+        case 2: return a + b * f;
+        case 3: return a - b * f;
+        case 4: return vec3(1.0) - (vec3(1.0 - f) + f * (vec3(1.0) - b)) * (vec3(1.0) - a);
+        case 5: {
+            vec3 r;
+            for (int k = 0; k < 3; ++k) {
+                r[k] = a[k] < 0.5 ? a[k] * (1.0 - f + 2.0 * f * b[k]) : 1.0 - (1.0 - f + 2.0 * f * (1.0 - b[k])) * (1.0 - a[k]);
+            }
+            return r;
+        }
+        case 6: return mix(a, min(a, b), f);
+        case 7: return mix(a, max(a, b), f);
+        case 8: return mix(a, abs(a - b), f);
+        case 9: {
+            vec3 r;
+            for (int k = 0; k < 3; ++k) r[k] = b[k] != 0.0 ? mix(a[k], a[k] / b[k], f) : a[k];
+            return r;
+        }
+    }
+    return a;
+}
+
+mat3 euler_degrees(vec3 degrees) {
+    const vec3 r = radians(degrees);
+    const float cx = cos(r.x), sx = sin(r.x), cy = cos(r.y), sy = sin(r.y), cz = cos(r.z), sz = sin(r.z);
+    const mat3 rx = mat3(1, 0, 0, 0, cx, sx, 0, -sx, cx);
+    const mat3 ry = mat3(cy, 0, -sy, 0, 1, 0, sy, 0, cy);
+    const mat3 rz = mat3(cz, sz, 0, -sz, cz, 0, 0, 0, 1);
+    return rz * ry * rx;
+}
+
+void graph_run(uint first_step, uint step_count, uint stops) {
+    for (uint i = 0u; i < step_count; ++i) {
+        const uvec4 q = data[first_step + 2u * i], m = data[first_step + 2u * i + 1u];
+        const int op = int(q.x & 0xffffu), mode0 = int(m.x), mode1 = int(m.y);
+        const uint out_reg = q.x >> 16;
+        const vec3 a = g_r[q.y & 0xffffu], b = g_r[q.y >> 16], c = g_r[q.z & 0xffffu], d = g_r[q.z >> 16];
+        switch (op) {
+            case 0:  // constant
+                g_r[out_reg] = uintBitsToFloat(m.xyz);
+                break;
+            case 1:  // convert
+                g_r[out_reg] = vec3(mode0 == 0 ? luminance(a) : (a.x + a.y + a.z) / 3.0);
+                break;
+            case 2: {  // noise
+                const bool periodic = (mode1 & 1) != 0;
+                const float scale = periodic ? max(1.0, floor(b.x + 0.5)) : b.x;
+                const ivec3 per = periodic ? ivec3(int(scale), int(scale), 0) : ivec3(0);
+                vec3 p = a * scale;
+                const uint seed = uint(mode0);
+                const float distortion = g_r[q.w & 0xffffu].x;
+                if (distortion != 0.0) {
+                    vec3 wobble;
+                    for (int k = 0; k < 3; ++k) wobble[k] = perlin(p, per, seed + 101u + uint(k));
+                    p += distortion * wobble;
+                }
+                vec3 color = vec3(0.0);
+                const int parts = (mode1 & 2) != 0 ? 3 : 1;
+                for (int k = 0; k < parts; ++k) color[k] = fractal(p, c.x, d.x, per, seed + 1000u * uint(k));
+                g_r[out_reg] = vec3(color.x);
+                g_r[out_reg + 1u] = parts == 3 ? color : vec3(color.x);
+                break;
+            }
+            case 3: {  // voronoi
+                const bool periodic = (mode1 & 1) != 0;
+                const int feature = (mode1 >> 1) & 3;
+                const float scale = periodic ? max(1.0, floor(b.x + 0.5)) : b.x;
+                const ivec3 per = periodic ? ivec3(int(scale), int(scale), 0) : ivec3(0);
+                const vec3 p = a * scale;
+                const vec3 cell = floor(p);
+                const vec3 f = p - cell;
+                const ivec3 ci = ivec3(cell);
+                const uint seed = uint(mode0);
+                const float randomness = clamp(c.x, 0.0, 1.0);
+                float f1 = 1e9, f2 = 1e9;
+                ivec3 nearest = ivec3(0);
+                for (int k = 0; k < 27; ++k) {  // z slowest, x fastest, as the CPU goes
+                    const ivec3 dc = ivec3(k % 3, (k / 3) % 3, k / 9) - 1;
+                    const ivec3 w = ivec3(wrap_cell(ci.x + dc.x, per.x), wrap_cell(ci.y + dc.y, per.y), wrap_cell(ci.z + dc.z, per.z));
+                    const float dist = length(vec3(dc) + randomness * random3(w, seed) - f);
+                    if (dist < f1) {
+                        f2 = f1;
+                        f1 = dist;
+                        nearest = w;
+                    } else if (dist < f2) {
+                        f2 = dist;
+                    }
+                }
+                g_r[out_reg] = vec3(feature == 0 ? f1 : feature == 1 ? f2 : f2 - f1);
+                g_r[out_reg + 1u] = random3(nearest, seed + 7u);
+                break;
+            }
+            case 4: {  // wave
+                const vec3 p = a * b.x;
+                const int axis = mode1 & 3, profile = (mode1 >> 4) & 3;
+                float n = mode0 == 0 ? (axis == 3 ? (p.x + p.y + p.z) / 3.0 : p[axis]) : length(p);
+                if (c.x != 0.0) n += c.x * (fractal(p, d.x, 0.5, ivec3(0), 9u) * 2.0 - 1.0);
+                n -= floor(n);
+                g_r[out_reg] = vec3(profile == 0 ? 0.5 + 0.5 * sin(2.0 * kPi * n - 0.5 * kPi) : profile == 1 ? n : 1.0 - abs(n * 2.0 - 1.0));
+                break;
+            }
+            case 5: {  // gradient
+                const float x = a[mode1], y = a[(mode1 + 1) % 3];
+                float t = 0.0;
+                if (mode0 == 0) t = x;
+                else if (mode0 == 1) t = max(x, 0.0) * max(x, 0.0);
+                else if (mode0 == 2) { const float e = clamp(x, 0.0, 1.0); t = e * e * (3.0 - 2.0 * e); }
+                else if (mode0 == 3) t = (x + y) * 0.5;
+                else if (mode0 == 4) t = max(1.0 - length(a), 0.0);
+                else if (mode0 == 5) t = (x == 0.0 && y == 0.0 ? 0.0 : atan(y, x)) / (2.0 * kPi) + 0.5;
+                g_r[out_reg] = vec3(clamp(t, 0.0, 1.0));
+                break;
+            }
+            case 6: {  // checker
+                const ivec3 p = ivec3(floor(a * b.x));
+                const bool first = ((p.x + p.y + p.z) & 1) == 0;
+                g_r[out_reg] = first ? c : d;
+                g_r[out_reg + 1u] = vec3(first ? 1.0 : 0.0);
+                break;
+            }
+            case 7: {  // pattern
+                const vec3 p = a * b.x;
+                const vec2 w = pattern_weights(mode0, p.x, p.y);
+                g_r[out_reg] = clamp(w.x * c + w.y * d, 0.0, 1.0);
+                g_r[out_reg + 1u] = vec3(pattern_height(mode0, p.x, p.y));
+                break;
+            }
+            case 8: {  // color ramp
+                const uint first = stops + m.x;
+                const int count = mode1 & 255, interpolation = mode1 >> 8;
+                const float t = a.x;
+                const vec4 low = f4(first), high = f4(first + uint(count) - 1u);
+                vec3 color = low.yzw;
+                if (t >= high.x) {
+                    color = high.yzw;
+                } else if (t > low.x) {
+                    vec4 before = low;
+                    for (int k = 1; k < count; ++k) {
+                        const vec4 stop = f4(first + uint(k));
+                        if (t <= stop.x) {
+                            const float span = stop.x - before.x;
+                            float f = span > 0.0 ? (t - before.x) / span : 1.0;
+                            if (interpolation == 1) f = 0.0;
+                            if (interpolation == 2) f = f * f * (3.0 - 2.0 * f);
+                            color = mix(before.yzw, stop.yzw, f);
+                            break;
+                        }
+                        before = stop;
+                    }
+                }
+                g_r[out_reg] = color;
+                break;
+            }
+            case 9: {  // mix
+                const vec3 v = graph_blend(mode0, clamp(a.x, 0.0, 1.0), b, c);
+                g_r[out_reg] = mode1 != 0 ? clamp(v, 0.0, 1.0) : v;
+                break;
+            }
+            case 10: {  // math
+                vec3 v;
+                if (mode0 == 100) v = vec3(dot(a, b));
+                else if (mode0 == 101) v = cross(a, b);
+                else if (mode0 == 102) v = vec3(length(a));
+                else if (mode0 == 103) v = vec3(distance(a, b));
+                else if (mode0 == 104) v = length(a) > 0.0 ? a / length(a) : vec3(0.0);
+                else for (int k = 0; k < 3; ++k) v[k] = math1(mode0, a[k], b[k], c[k]);
+                g_r[out_reg] = mode1 != 0 ? clamp(v, 0.0, 1.0) : v;
+                break;
+            }
+            case 11: {  // map range
+                const vec3 to_min = d, to_max = g_r[q.w & 0xffffu];
+                const float steps = g_r[q.w >> 16].x;
+                vec3 v;
+                for (int k = 0; k < 3; ++k) {
+                    const float span = c[k] - b[k];
+                    float f = span != 0.0 ? (a[k] - b[k]) / span : 0.0;
+                    if (mode0 == 1) f = steps > 0.0 ? floor(f * (steps + 1.0)) / steps : f;
+                    else if (mode0 == 2) { f = clamp(f, 0.0, 1.0); f = f * f * (3.0 - 2.0 * f); }
+                    else if (mode0 == 3) { f = clamp(f, 0.0, 1.0); f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0); }
+                    v[k] = to_min[k] + f * (to_max[k] - to_min[k]);
+                    if (mode1 != 0) v[k] = clamp(v[k], min(to_min[k], to_max[k]), max(to_min[k], to_max[k]));
+                }
+                g_r[out_reg] = v;
+                break;
+            }
+            case 12:  // separate
+                g_r[out_reg] = vec3(a.x);
+                g_r[out_reg + 1u] = vec3(a.y);
+                g_r[out_reg + 2u] = vec3(a.z);
+                break;
+            case 13:  // combine
+                g_r[out_reg] = vec3(a.x, b.x, c.x);
+                break;
+            case 14: {  // hsv
+                vec3 hsv = rgb_to_hsv(a);
+                hsv.x += b.x - 0.5;
+                hsv.y = clamp(hsv.y * c.x, 0.0, 1.0);
+                hsv.z *= d.x;
+                g_r[out_reg] = mix(a, hsv_to_rgb(hsv), clamp(g_r[q.w & 0xffffu].x, 0.0, 1.0));
+                break;
+            }
+            case 15:  // invert
+                g_r[out_reg] = mix(a, vec3(1.0) - a, clamp(b.x, 0.0, 1.0));
+                break;
+            case 16:  // mapping
+                g_r[out_reg] = euler_degrees(c) * (a * d) + b;
+                break;
+        }
+    }
+}
+
+struct GraphShading {
+    vec3 base_color;
+    float roughness;
+    float metallic;
+    vec3 emission;
+    float alpha;
+    vec3 slope;
+};
+
+// ops::shade_material_graph at the point (u, v) of a triangle: `world` where it is, `normal` its
+// world shading normal. Every reading of the graph (the box projection's sides, the relief's
+// neighbors) goes through the one graph_run below, which keeps the compiled shader small.
+GraphShading shade_graph(uint o, uint tri, float u, float v, vec3 world, vec3 normal, bool want_slope) {
+    const uvec4 program = data[o + 14u], registers = data[o + 15u];  // program: steps, their count, stops, coordinates
+    const int mode = int(program.w);
+    const float bump = f4(o + 4u).y, scale = uintBitsToFloat(registers.z);
+    const bool swap_xy = f4(o + 4u).z > 0.5;
+    const uint out_color = registers.x & 255u, out_rough = (registers.x >> 8) & 255u, out_metal = (registers.x >> 16) & 255u;
+    const uint out_height = registers.y & 255u, out_glow = (registers.y >> 8) & 255u, out_alpha = (registers.y >> 16) & 255u;  // 255: the material's own
+    const bool relief = want_slope && out_height != 255u && bump > 0.0;
+
+    const vec3 e1 = uintBitsToFloat(tris[6u * tri + 1u].xyz), e2 = uintBitsToFloat(tris[6u * tri + 2u].xyz);
+    const float w = 1.0 - u - v;
+    vec3 sized;
+    vec2 uv = vec2(0.0);
+    vec3 along_u = vec3(0.0), along_v = vec3(0.0);
+    const uint corners = tris[6u * tri + 1u].w;
+    if (corners != 0u) {  // the corners in the object's frame, exactly, and their texture coordinates
+        const vec4 k0 = f4(corners), k1 = f4(corners + 1u), k2 = f4(corners + 2u), k3 = f4(corners + 3u);
+        sized = k0.xyz * w + k1.xyz * u + k2.xyz * v;
+        const vec2 uv0 = vec2(k0.w, k3.x), uv1 = vec2(k1.w, k3.y), uv2 = vec2(k2.w, k3.z);
+        uv = uv0 * w + uv1 * u + uv2 * v;
+        const vec2 d1 = uv1 - uv0, d2 = uv2 - uv0;
+        const float det = d1.x * d2.y - d2.x * d1.y;
+        if (abs(det) > 1e-12) {
+            along_u = (e1 * d2.y - e2 * d1.y) / det;
+            along_v = (e2 * d1.x - e1 * d2.x) / det;
+        }
+    } else {
+        sized = sized_row_apply(o + 5u, world) + vec3(f4(o + 5u).w, f4(o + 6u).w, f4(o + 7u).w);
+    }
+
+    // The box projection's sides and their shares; the other coordinates have one side.
+    vec3 share = vec3(1.0, 0.0, 0.0);
+    if (mode == 0) {
+        const vec3 n = uintBitsToFloat(tris[6u * tri + 3u].xyz) * w + uintBitsToFloat(tris[6u * tri + 4u].xyz) * u +
+                       uintBitsToFloat(tris[6u * tri + 5u].xyz) * v;
+        vec3 smooth_n = sized_row_apply(o + 8u, n);
+        const float square = dot(smooth_n, smooth_n);
+        if (!(square > 0.0) || isinf(square)) smooth_n = cross(sized_row_apply(o + 5u, e1), sized_row_apply(o + 5u, e2));
+        share = box_shares(swapped(smooth_n, swap_xy));
+    }
+    const float e = mode == 0 ? 0.0015 : 0.0005;
+    const vec3 start = mode == 0 ? vec3(0.0) : mode == 1 ? sized : mode == 2 ? world : vec3(uv, 0.0);
+    // Readings per side: the point itself, then a step either way along each axis of the relief.
+    const int readings = !relief ? 1 : mode == 1 || mode == 2 ? 7 : 5;
+
+    GraphShading s = GraphShading(vec3(0.0), 0.0, 0.0, vec3(0.0), 0.0, vec3(0.0));
+    vec3 grad = vec3(0.0);
+    for (int j = 0; j < (mode == 0 ? 3 * readings : readings); ++j) {
+        const int side = j / readings, k = j % readings;
+        if (share[side] <= 0.0) continue;
+        const int axis = (k - 1) / 2;
+        const float way = (k & 1) == 1 ? 1.0 : -1.0;
+        vec3 at = mode == 0 ? vec3(side_uv(sized, side, scale, swap_xy), 0.0) : start;
+        vec3 at_sized = sized, at_world = world;
+        if (k > 0) {
+            at[axis] += way * e;
+            if (mode == 1) at_sized[axis] += way * e;
+            if (mode == 2) at_world[axis] += way * e;
+        }
+        g_r[0] = at;
+        g_r[1] = at_sized;
+        g_r[2] = at_world;
+        g_r[3] = normal;
+        g_r[4] = vec3(uv, 0.0);
+        graph_run(program.x, program.y, program.z);
+        if (k == 0) {
+            grad = vec3(0.0);
+            s.base_color += share[side] * (out_color != 255u ? g_r[out_color] : f4(o).xyz);
+            s.roughness += share[side] * (out_rough != 255u ? g_r[out_rough].x : f4(o).w);
+            s.metallic += share[side] * (out_metal != 255u ? g_r[out_metal].x : f4(o + 1u).w);
+            s.emission += share[side] * (out_glow != 255u ? g_r[out_glow] : vec3(1.0));
+            if (kCutouts == 2u) s.alpha += share[side] * (out_alpha != 255u ? g_r[out_alpha].x : 1.0);
+        } else {
+            grad[axis] += way * g_r[out_height].x / (2.0 * e);
+            if (k == readings - 1) {  // the side's slope, per world meter
+                if (mode == 1) {
+                    s.slope = bump * (f4(o + 5u).xyz * grad.x + f4(o + 6u).xyz * grad.y + f4(o + 7u).xyz * grad.z);
+                } else if (mode == 2) {
+                    s.slope = bump * grad;
+                } else {
+                    vec3 wu = along_u, wv = along_v;
+                    float height = bump;
+                    if (mode == 0) {
+                        vec3 su, sv;
+                        side_axes(side, swap_xy, su, sv);
+                        wu = sized_row_apply(o + 11u, su);
+                        wv = sized_row_apply(o + 11u, sv);
+                        height = share[side] * bump / scale;
+                    }
+                    const float lu = dot(wu, wu), lv = dot(wv, wv);
+                    if (lu > 0.0 && lv > 0.0) s.slope += height * (grad.x * wu / lu + grad.y * wv / lv);
+                }
+            }
+        }
+    }
+    s.base_color = clamp(s.base_color, 0.0, 1.0);
+    s.roughness = clamp(s.roughness, 0.0, 1.0);
+    s.metallic = clamp(s.metallic, 0.0, 1.0);
+    s.emission = max(s.emission, vec3(0.0));
+    s.alpha = clamp(s.alpha, 0.0, 1.0);
+    const float total = s.slope.x + s.slope.y + s.slope.z;
+    if (isnan(total) || isinf(total)) s.slope = vec3(0.0);
+    return s;
+}
+
+// ---- pictures and texture maps: sample_picture, texture_uv, mapped_normal and image_uv ----
+//
+// An object's pictures are ten records: (mapping, wrap, maps on the second uvs, flags), (scale,
+// aspect, normal strength), the tint, the sized bounds' two corners, then (first texel, width,
+// height, 1 when there is one) for each picture. A triangle's corners are four records (sized
+// position + u, then the three v), two more with second uvs and three with tangents.
+
+const int kTile = 0, kFit = 1;                                    // ImageMapping; 2: the mesh's uvs
+const uint kSecondUvs = 1u, kTangents = 2u, kValidReflection = 4u, kAlphaOnly = 8u;  // flags; the last: the picture gives the alpha, not the color
+const uint kImage = 0u, kNormalMap = 1u, kRoughnessMap = 2u, kMetallicMap = 3u, kEmissionMap = 4u;
+const uint kMapBit[5] = uint[5](1u, 2u, 4u, 8u, 32u);             // Material::MapBit
+
+int wrap_texel(int p, int size, int wrap) {
+    if (wrap == 1) return clamp(p, 0, size - 1);
+    if (wrap == 2) {
+        const int m = imod(p, 2 * size);
+        return m < size ? m : 2 * size - 1 - m;
+    }
+    return imod(p, size);
+}
+
+bool has_picture(uint pictures, uint which) { return data[pictures + 5u + which].w != 0u; }
+
+vec4 sample_picture(uint pictures, uint which, vec2 uv, bool numbers) {
+    const uvec4 image = data[pictures + 5u + which];
+    const int wrap = int(data[pictures].y), width = int(image.y), height = int(image.z);
+    const vec2 p = uv * vec2(width, height) - 0.5;
+    if (isnan(p.x) || isnan(p.y) || isinf(p.x) || isinf(p.y)) return vec4(0.0);
+    const vec2 f = floor(p), t = p - f;
+    const ivec2 first = ivec2(clamp(f, -1e9, 1e9));
+    vec4 c[4];
+    for (int k = 0; k < 4; ++k) {
+        const int x = wrap_texel(first.x + (k & 1), width, wrap), y = wrap_texel(first.y + (k >> 1), height, wrap);
+        c[k] = unpackUnorm4x8(texels[image.x + uint(y) * uint(width) + uint(x)]);
+        if (!numbers) c[k].rgb = mix(pow((c[k].rgb + 0.055) / 1.055, vec3(2.4)), c[k].rgb / 12.92, lessThanEqual(c[k].rgb, vec3(0.04045)));
+    }
+    return mix(mix(c[0], c[1], t.x), mix(c[2], c[3], t.x), t.y);
+}
+
+// ops::image_uv: tiled or fitted pictures, projected along the axis the face points along most.
+vec2 image_uv(uint pictures, vec3 position, vec3 normal) {
+    const vec4 settings = f4(pictures + 1u);
+    const vec3 lo = f4(pictures + 3u).xyz, hi = f4(pictures + 4u).xyz, size = hi - lo;
+    const vec3 a = abs(normal);
+    int across = 0, up = 1;
+    float side = normal.z >= 0.0 ? 1.0 : -1.0;
+    if (a.x >= a.y && a.x >= a.z) {
+        side = normal.x >= 0.0 ? 1.0 : -1.0;
+        across = 1;
+        up = 2;
+    } else if (a.y >= a.z) {
+        side = normal.y >= 0.0 ? -1.0 : 1.0;
+        up = 2;
+    }
+    const float x = side * position[across];
+    if (int(data[pictures].x) == kTile) {
+        const float scale = max(settings.x, 1e-4);
+        return vec2(x / scale, -position[up] / (scale * max(settings.y, 1e-4)));
+    }
+    return vec2((x - (side > 0.0 ? lo[across] : -hi[across])) / max(size[across], 1e-6), 1.0 - (position[up] - lo[up]) / max(size[up], 1e-6));
+}
+
+// The triangle's corners on one of the pictures.
+void corner_uvs(uint pictures, uint which, uint corners, out vec2 t[3]) {
+    const vec4 k0 = f4(corners), k1 = f4(corners + 1u), k2 = f4(corners + 2u);
+    const uvec4 settings = data[pictures];
+    if (int(settings.x) == kTile || int(settings.x) == kFit) {
+        const vec3 face = cross(k1.xyz - k0.xyz, k2.xyz - k0.xyz);
+        t[0] = image_uv(pictures, k0.xyz, face);
+        t[1] = image_uv(pictures, k1.xyz, face);
+        t[2] = image_uv(pictures, k2.xyz, face);
+    } else if ((settings.z & kMapBit[which]) != 0u) {
+        const vec4 a = f4(corners + 4u), b = f4(corners + 5u);
+        t[0] = a.xy;
+        t[1] = a.zw;
+        t[2] = b.xy;
+    } else {
+        const vec4 k3 = f4(corners + 3u);
+        t[0] = vec2(k0.w, k3.x);
+        t[1] = vec2(k1.w, k3.y);
+        t[2] = vec2(k2.w, k3.z);
+    }
+}
+
+// Where the point (u, v) of a triangle lies on one of the pictures. Tiles and fits are affine over
+// a triangle, but are worked out at the point, as the CPU does.
+vec2 texture_uv(uint pictures, uint which, uint corners, float u, float v) {
+    const float w = 1.0 - u - v;
+    if (int(data[pictures].x) <= kFit) {
+        const vec3 a = f4(corners).xyz, b = f4(corners + 1u).xyz, c = f4(corners + 2u).xyz;
+        return image_uv(pictures, a * w + b * u + c * v, cross(b - a, c - a));
+    }
+    vec2 t[3];
+    corner_uvs(pictures, which, corners, t);
+    return t[0] * w + t[1] * u + t[2] * v;
+}
+
+vec3 mapped_normal(uint o, uint pictures, uint corners, float u, float v, vec3 ns) {
+    const uvec4 settings = data[pictures];
+    vec3 tangent;
+    float turn;
+    if ((settings.w & kTangents) != 0u) {
+        const uint first = corners + ((settings.w & kSecondUvs) != 0u ? 6u : 4u);
+        const vec4 a = f4(first), b = f4(first + 1u), c = f4(first + 2u);  // already in the world's frame
+        tangent = a.xyz * (1.0 - u - v) + b.xyz * u + c.xyz * v;
+        turn = a.w < 0.0 ? -1.0 : 1.0;
+    } else {
+        vec2 t[3];
+        corner_uvs(pictures, kNormalMap, corners, t);
+        const vec3 p0 = f4(corners).xyz, e1 = f4(corners + 1u).xyz - p0, e2 = f4(corners + 2u).xyz - p0;
+        const vec2 d1 = t[1] - t[0], d2 = t[2] - t[0];
+        const float det = d1.x * d2.y - d2.x * d1.y;
+        if (!(abs(det) > 1e-12)) return ns;
+        tangent = sized_row_apply(o + 11u, (e1 * d2.y - e2 * d1.y) / det);
+        const vec3 up = sized_row_apply(o + 11u, -(e2 * d1.x - e1 * d2.x) / det);
+        turn = dot(cross(ns, tangent), up) < 0.0 ? -1.0 : 1.0;
+    }
+    tangent -= ns * dot(ns, tangent);
+    const float l = length(tangent);
+    if (!(l > 1e-12)) return ns;
+    tangent /= l;
+    const vec3 bitangent = cross(ns, tangent) * turn;
+    vec3 local = sample_picture(pictures, kNormalMap, texture_uv(pictures, kNormalMap, corners, u, v), true).xyz * 2.0 - 1.0;
+    local.xy *= f4(pictures + 1u).z;
+    const vec3 tilted = tangent * local.x + bitangent * local.y + ns * max(local.z, 0.0);
+    const float tl = length(tilted);
+    return tl > 1e-12 && !isinf(tl) ? tilted / tl : ns;
+}
+
+// A normal tilted so far that mirror reflections would point into the surface, turned back until
+// they graze it.
+vec3 valid_reflection(vec3 ng, vec3 wo, vec3 n) {
+    const vec3 r = 2.0 * dot(n, wo) * n - wo;
+    const float iz = dot(wo, ng);
+    const float threshold = min(0.9 * iz, 0.01);
+    if (dot(ng, r) >= threshold) return n;
+    vec3 x = n - dot(n, ng) * ng;
+    const float lx = length(x);
+    if (!(lx > 1e-9)) return n;
+    x /= lx;
+    const float ix = dot(wo, x);
+    const float a = ix * ix + iz * iz;
+    const float b = 2.0 * (a + iz * threshold);
+    const float c = (threshold + iz) * (threshold + iz);
+    const float root = sqrt(max(b * b - 4.0 * a * c, 0.0));
+    const float nz2 = ix < 0.0 ? 0.25 * (b + root) / a : 0.25 * (b - root) / a;
+    if (!(a > 0.0) || isnan(nz2) || isinf(nz2)) return n;
+    return normalize(sqrt(max(1.0 - nz2, 0.0)) * x + sqrt(max(nz2, 0.0)) * ng);
+}
+
+// ---- surfaces ----
+
+// ---- rays against the triangles ----
+
+struct Hit {
+    float t, u, v;
+    uint tri;
+    float alpha;  // see-through surfaces: how much of one is there
+};
+
+bool graph_alpha(uint o) { return kHasGraphs && kCutouts == 2u && data[o + 3u].w == kGraphLook && ((data[o + 15u].y >> 16) & 255u) != 255u; }
+
+// The alpha of a surface whose node material gives none: its opacity times its picture's.
+float plain_alpha(uint o, uint tri, float u, float v) {
+    const uint pictures = kHasPictures ? data[o + 15u].w : 0u;
+    const float alpha = f4(o + 4u).w;
+    if (pictures == 0u || !has_picture(pictures, kImage)) return alpha;
+    return alpha * sample_picture(pictures, kImage, texture_uv(pictures, kImage, tris[6u * tri + 1u].w, u, v), true).a;
+}
+
+// Tracer::alpha_at: how much of a see-through surface is there at a point of one of its triangles.
+float alpha_at(uint o, uint tri, float u, float v) {
+    if (graph_alpha(o)) {
+        const vec3 world = uintBitsToFloat(tris[6u * tri].xyz) + uintBitsToFloat(tris[6u * tri + 1u].xyz) * u + uintBitsToFloat(tris[6u * tri + 2u].xyz) * v;
+        const vec3 n = uintBitsToFloat(tris[6u * tri + 3u].xyz) * (1.0 - u - v) + uintBitsToFloat(tris[6u * tri + 4u].xyz) * u +
+                       uintBitsToFloat(tris[6u * tri + 5u].xyz) * v;
+        const float l = length(n);
+        return f4(o + 4u).w * shade_graph(o, tri, u, v, world, l > 0.0 && !isinf(l) ? n / l : vec3(0, 0, 1), false).alpha;
+    }
+    return plain_alpha(o, tri, u, v);
+}
+
+uint ray_seed(vec3 origin, vec3 direction) {
+    uint h = mix32(floatBitsToUint(direction.z));
+    h = mix32(h ^ floatBitsToUint(direction.y));
+    h = mix32(h ^ floatBitsToUint(direction.x));
+    h = mix32(h ^ floatBitsToUint(origin.z));
+    h = mix32(h ^ floatBitsToUint(origin.y));
+    return mix32(h ^ floatBitsToUint(origin.x));
+}
+
+// Tracer::accept_hit: rays skip what is cut away, and pass a see-through (blend) surface by chance,
+// as often as it lets light through. `chance`: a camera ray's, spread over the pixel's samples (-1
+// for other rays, -2 for light inside a surface, which everything stops); `exact`: every blend surface counts, the caller weighs them by `alpha`.
+bool accept_hit(uint tri, uint object, float u, float v, uint seed, float chance, bool exact, out float alpha) {
+    const uint o = P.offsets0.x + kObjectRecords * object;
+    const uvec4 look = data[o + 2u];  // .z: 0 solid, 1 cut out, 2 blend; .w: the cutoff
+    alpha = 1.0;
+    if (look.z == 0u) return true;
+    alpha = alpha_at(o, tri, u, v);
+    if (look.z == 1u) return alpha >= uintBitsToFloat(look.w);
+    if (exact || alpha >= 1.0) return true;
+    if (!(alpha > 0.0)) return false;
+    const uint layer = mix32(object * 0x9E3779B9u ^ mix32(tris[6u * tri + 3u].w));  // .w: the triangle's number in its mesh
+    if (chance >= 0.0) return fract(chance + float(layer >> 8) * (1.0 / 16777216.0)) < alpha;
+    return float(mix32(seed ^ layer) >> 8) * (1.0 / 16777216.0) < alpha;
+}
+
+// mode 0: every triangle, 1: all but glass and blend surfaces, 2: only those. The rest: see accept_hit.
+bool traverse(vec3 origin, vec3 direction, float t_max, uint mode, bool any_hit, uint seed, float chance, bool exact, out Hit hit) {
+    hit.t = t_max;
+    hit.u = 0.0;
+    hit.v = 0.0;
+    hit.tri = 0u;
+    hit.alpha = 1.0;
+    const vec3 inv = vec3(1.0 / (abs(direction.x) > 1e-30 ? direction.x : (direction.x < 0.0 ? -1e-30 : 1e-30)),
+                          1.0 / (abs(direction.y) > 1e-30 ? direction.y : (direction.y < 0.0 ? -1e-30 : 1e-30)),
+                          1.0 / (abs(direction.z) > 1e-30 ? direction.z : (direction.z < 0.0 ? -1e-30 : 1e-30)));
+    uint stack[64];
+    float enters[64];
+    int top = 0;
+    stack[top] = push.root;
+    enters[top++] = 0.0;
+    bool found = false;
+    while (top > 0) {
+        --top;
+        if (enters[top] > hit.t) continue;
+        uint node = stack[top];
+        for (;;) {
+            const uvec4 lo = nodes[2u * node], hi = nodes[2u * node + 1u];
+            if (hi.w > 0u) {  // a leaf: lo.w is its first triangle, hi.w how many
+                for (uint i = lo.w; i < lo.w + hi.w; ++i) {
+                    const uvec4 q0 = tris[6u * i];
+                    const bool glass = (q0.w & 0x80000000u) != 0u;
+                    if ((mode == 1u && glass) || (mode == 2u && !glass)) continue;
+                    const vec3 a = uintBitsToFloat(q0.xyz);
+                    const vec3 e1 = uintBitsToFloat(tris[6u * i + 1u].xyz);
+                    const vec3 e2 = uintBitsToFloat(tris[6u * i + 2u].xyz);
+                    const vec3 p = cross(direction, e2);
+                    const float det = dot(e1, p);
+                    if (abs(det) < 1e-20) continue;
+                    const float inv_det = 1.0 / det;
+                    const vec3 s = origin - a;
+                    const float u = dot(s, p) * inv_det;
+                    if (u < 0.0 || u > 1.0) continue;
+                    const vec3 q = cross(s, e1);
+                    const float v = dot(direction, q) * inv_det;
+                    if (v < 0.0 || u + v > 1.0) continue;
+                    const float distance = dot(e2, q) * inv_det;
+                    if (distance <= 0.0 || distance >= hit.t) continue;
+                    if (kCutouts != 0u && chance > -2.0) {
+                        float alpha;
+                        if (!accept_hit(i, q0.w & 0x7fffffffu, u, v, seed, chance, exact, alpha)) continue;
+                        hit.alpha = alpha;
+                    }
+                    found = true;
+                    hit.t = distance;
+                    hit.u = u;
+                    hit.v = v;
+                    hit.tri = i;
+                    if (any_hit) return true;
+                }
+                break;
+            }
+            // Both children: go on with the nearer, keep the other for later.
+            const uint left = node + 1u, right = lo.w;
+            const uvec4 l0 = nodes[2u * left], l1 = nodes[2u * left + 1u];
+            const uvec4 r0 = nodes[2u * right], r1 = nodes[2u * right + 1u];
+            const vec3 la = (uintBitsToFloat(l0.xyz) - origin) * inv, lb = (uintBitsToFloat(l1.xyz) - origin) * inv;
+            const vec3 ra = (uintBitsToFloat(r0.xyz) - origin) * inv, rb = (uintBitsToFloat(r1.xyz) - origin) * inv;
+            const vec3 lmin = min(la, lb), lmax = max(la, lb), rmin = min(ra, rb), rmax = max(ra, rb);
+            const float l_in = max(max(lmin.x, lmin.y), max(lmin.z, 0.0)), l_out = min(min(lmax.x, lmax.y), min(lmax.z, hit.t));
+            const float r_in = max(max(rmin.x, rmin.y), max(rmin.z, 0.0)), r_out = min(min(rmax.x, rmax.y), min(rmax.z, hit.t));
+            const bool l_hit = l_in <= l_out, r_hit = r_in <= r_out;
+            if (l_hit && r_hit) {
+                const bool left_first = l_in <= r_in;
+                if (top < 64) {
+                    stack[top] = left_first ? right : left;
+                    enters[top++] = left_first ? r_in : l_in;
+                }
+                node = left_first ? left : right;
+            } else if (l_hit) {
+                node = left;
+            } else if (r_hit) {
+                node = right;
+            } else {
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+// ---- the surface a ray meets ----
+
+struct Surface {
+    vec3 position;
+    vec3 geometric_normal;
+    vec3 normal;
+    bool front;
+    vec3 albedo;
+    float alpha;
+    float metallic;
+    float transmission;
+    float ior;
+    vec3 emission;
+    uint tri;
+    int emitter;
+    bool medium;
+    vec3 lifted;
+    bool has_lifted;
+    float subsurface;         // share of the diffuse light that walks inside first
+    float subsurface_radius;
+    float diffuse_scale;      // 0: only the glossy layer on top (the rest goes inside)
+    bool lambert;             // a plain matte surface of albedo 1: where walked light comes out
+    float phase_g;            // in a medium: its anisotropy
+};
+
+Surface surface_at(vec3 origin, vec3 direction, Hit hit, vec3 wo) {
+    Surface s;
+    const uvec4 q0 = tris[6u * hit.tri], q1 = tris[6u * hit.tri + 1u], q2 = tris[6u * hit.tri + 2u];
+    const vec3 c0 = uintBitsToFloat(q0.xyz), e1 = uintBitsToFloat(q1.xyz), e2 = uintBitsToFloat(q2.xyz);
+    const vec3 c[3] = vec3[3](c0, c0 + e1, c0 + e2);
+    const vec3 n0 = uintBitsToFloat(tris[6u * hit.tri + 3u].xyz), n1 = uintBitsToFloat(tris[6u * hit.tri + 4u].xyz),
+               n2 = uintBitsToFloat(tris[6u * hit.tri + 5u].xyz);
+    const uint object = q0.w & 0x7fffffffu;
+    const float w = 1.0 - hit.u - hit.v;
+    s.tri = hit.tri;
+    s.emitter = int(q2.w);
+    s.medium = false;
+    s.position = origin + direction * hit.t;
+    vec3 ng = cross(c[1] - c[0], c[2] - c[0]);
+    ng = length(ng) > 0.0 ? normalize(ng) : -direction;
+    vec3 ns = n0 * w + n1 * hit.u + n2 * hit.v;
+    ns = length(ns) > 0.0 ? normalize(ns) : ng;
+    if (dot(ns, ng) < 0.0) ns = -ns;
+    const uint o = P.offsets0.x + kObjectRecords * object;
+    const vec4 m0 = f4(o), m1 = f4(o + 1u), m2 = f4(o + 2u);
+    s.albedo = m0.xyz;
+    float roughness = m0.w;
+    s.emission = m1.xyz;
+    s.metallic = m1.w;
+    if (kHasGraphs && data[o + 3u].w == kGraphLook) {
+        const GraphShading g = shade_graph(o, hit.tri, hit.u, hit.v, s.position, ns, true);
+        s.albedo = g.base_color;
+        roughness = g.roughness;
+        s.metallic = g.metallic;
+        s.emission *= g.emission;
+        if (g.slope != vec3(0.0)) {
+            const vec3 tilted = normalize(ns - (g.slope - ns * dot(ns, g.slope)));
+            const float t = tilted.x + tilted.y + tilted.z;
+            if (!isnan(t) && !isinf(t)) ns = tilted;
+        }
+    } else if (data[o + 3u].w != 0u) s.albedo = patterned(o, m0.xyz, s.position, c, n0 * w + n1 * hit.u + n2 * hit.v, ns);
+    const uint pictures = kHasPictures ? data[o + 15u].w : 0u;
+    if (pictures != 0u) {
+        const uint corners = q1.w;
+        if (has_picture(pictures, kNormalMap)) ns = mapped_normal(o, pictures, corners, hit.u, hit.v, ns);
+        if (has_picture(pictures, kImage) && (data[pictures].w & kAlphaOnly) == 0u) {
+            s.albedo = sample_picture(pictures, kImage, texture_uv(pictures, kImage, corners, hit.u, hit.v), false).rgb * f4(pictures + 2u).xyz;
+        }
+        if (has_picture(pictures, kRoughnessMap)) {
+            roughness *= sample_picture(pictures, kRoughnessMap, texture_uv(pictures, kRoughnessMap, corners, hit.u, hit.v), true).g;
+        }
+        if (has_picture(pictures, kMetallicMap)) {
+            s.metallic *= sample_picture(pictures, kMetallicMap, texture_uv(pictures, kMetallicMap, corners, hit.u, hit.v), true).b;
+        }
+        if (has_picture(pictures, kEmissionMap)) {
+            s.emission *= sample_picture(pictures, kEmissionMap, texture_uv(pictures, kEmissionMap, corners, hit.u, hit.v), false).rgb;
+        }
+    }
+    s.front = dot(ng, wo) >= 0.0;
+    if (!s.front) {
+        ng = -ng;
+        ns = -ns;
+    }
+    if (dot(ns, wo) <= 0.0) ns = ng;
+    if (pictures != 0u && (data[pictures].w & kValidReflection) != 0u) ns = valid_reflection(ng, wo, ns);
+    s.geometric_normal = ng;
+    s.normal = ns;
+    {
+        const vec3 n[3] = vec3[3](n0, n1, n2);
+        const float b[3] = float[3](w, hit.u, hit.v);
+        vec3 lift = vec3(0.0);
+        for (int k = 0; k < 3; ++k) {
+            const float l = length(n[k]);
+            if (!(l > 0.0)) continue;
+            const vec3 nk = n[k] / l * (dot(n[k], ng) >= 0.0 ? 1.0 : -1.0);
+            lift -= b[k] * min(dot(s.position - c[k], nk), 0.0) * nk;
+        }
+        s.has_lifted = dot(lift, lift) > 0.0 && !isnan(lift.x + lift.y + lift.z) && !isinf(lift.x + lift.y + lift.z);
+        s.lifted = s.position + lift;
+    }
+    s.alpha = max(roughness * roughness, kMinAlpha);
+    s.transmission = m2.x;
+    s.ior = m2.y;
+    s.subsurface = kHasSubsurface ? f4(o + 8u).w : 0.0;
+    s.subsurface_radius = kHasSubsurface ? f4(o + 9u).w : 0.0;
+    s.diffuse_scale = 1.0;
+    s.lambert = false;
+    return s;
+}
+
+bool faces(Surface s, vec3 wi) {
+    return s.medium || dot(wi, s.geometric_normal) > 0.0 || (s.has_lifted && dot(wi, s.normal) > 0.0);
+}
+
+float cosine(Surface s, vec3 wi) { return s.medium ? 1.0 : dot(s.normal, wi); }
+
+float max3(vec3 v) { return max(max(abs(v.x), abs(v.y)), abs(v.z)); }
+
+vec3 offset_from(Surface s, vec3 direction) {
+    if (kMedia != 0u && s.medium) return s.position;
+    const float scale = 1e-4 * (1.0 + max3(s.position));
+    return s.position + s.geometric_normal * (dot(direction, s.geometric_normal) >= 0.0 ? scale : -scale);
+}
+
+vec3 shadow_origin(Surface s, vec3 direction) {
+    if (!s.has_lifted || s.medium || dot(direction, s.normal) <= 0.0) return offset_from(s, direction);
+    const float scale = 1e-4 * (1.0 + max3(s.lifted));
+    return s.lifted + s.geometric_normal * scale;
+}
+
+// ---- fog and volumes: smoke, clouds, glowing gas, liquid in glass ----
+//
+// In `data` at offsets2.z: the fog (color + density, box low + height it thins over, box high +
+// anisotropy), then seven records per volume: three rows from the world to its sized frame, center +
+// density, half size + anisotropy, color + noise, glow + noise size. The volumes' surfaces have a ray
+// index of their own (root push.volume_root); their triangles face out.
+
+const uint kFogMedium = 0xffffffffu;
+
+// The stretches of a ray inside each medium: the first half for the path's own ray, the second for
+// shadow rays. While they are gathered, the places where the ray crosses a volume's surface.
+float g_from[kSpanSlots], g_to[kSpanSlots];
+uint g_medium[kSpanSlots];
+
+uint volume_at(uint medium) { return P.offsets2.z + 3u + 7u * medium; }
+
+vec3 medium_color(uint medium) { return f4(medium == kFogMedium ? P.offsets2.z : volume_at(medium) + 5u).xyz; }
+float medium_g(uint medium) { return f4(medium == kFogMedium ? P.offsets2.z + 2u : volume_at(medium) + 4u).w; }
+
+float henyey_greenstein(float cos_theta, float g) {
+    const float d = 1.0 + g * g - 2.0 * g * cos_theta;
+    return (1.0 - g * g) / (4.0 * kPi * d * sqrt(max(d, 1e-12)));
+}
+
+vec3 sample_phase(vec3 forward, float g, float u1, float u2) {
+    float cos_t = 1.0 - 2.0 * u1;
+    if (abs(g) > 1e-3) {
+        const float s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u1);
+        cos_t = (1.0 + g * g - s * s) / (2.0 * g);
+    }
+    cos_t = clamp(cos_t, -1.0, 1.0);
+    const float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t)), phi = 2.0 * kPi * u2;
+    vec3 t, b;
+    make_frame(forward, t, b);
+    return normalize(t * (sin_t * cos(phi)) + b * (sin_t * sin(phi)) + forward * cos_t);
+}
+
+// ops::fractal_noise.
+float fractal_noise(vec3 p, uint seed) {
+    float sum = 0.0, amplitude = 1.0, total = 0.0, frequency = 1.0;
+    for (uint octave = 0u; octave < 4u; ++octave) {
+        const vec3 at = p * frequency + 17.3 * float(octave);
+        const vec3 f = floor(at), t = at - f;
+        const vec3 w = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+        const ivec3 cell = ivec3(f);
+        vec4 low, high;
+        for (int k = 0; k < 8; ++k) {
+            const uvec3 c = uvec3(cell + ivec3(k & 1, (k >> 1) & 1, k >> 2));
+            uint h = c.x * 0x8da6b343u ^ c.y * 0xd8163841u ^ c.z * 0xcb1ab31fu ^ (seed + octave) * 0x9e3779b9u;
+            h ^= h >> 15;
+            h *= 0x2c1b3c6du;
+            h ^= h >> 12;
+            h *= 0x297a2d39u;
+            h ^= h >> 15;
+            const float value = float(h & 0xffffffu) / 8388607.5 - 1.0;
+            if (k < 4) low[k] = value; else high[k - 4] = value;
+        }
+        const vec4 c = mix(low, high, w.z);
+        const vec2 e = mix(c.xy, c.zw, w.y);
+        sum += amplitude * mix(e.x, e.y, w.x);
+        total += amplitude;
+        amplitude *= 0.5;
+        frequency *= 2.0;
+    }
+    return sum / total;
+}
+
+float volume_density_at(uint v, vec3 p) {
+    const vec4 center = f4(v + 3u);
+    const float noise = f4(v + 5u).w;
+    if ((kMedia & 4u) == 0u || noise <= 0.0) return center.w;
+    const vec4 at = vec4(p, 1.0);
+    const vec3 q = vec3(dot(f4(v), at), dot(f4(v + 1u), at), dot(f4(v + 2u), at));
+    // Not smoothstep for the edge: its limits run backwards, which GLSL leaves undefined.
+    const float puff = smoothstep(-0.12, 0.32, fractal_noise(q / f4(v + 6u).w, 0x5eedu));
+    const float x = clamp((length((q - center.xyz) / f4(v + 4u).xyz) - 1.0) / (0.45 - 1.0), 0.0, 1.0);
+    return center.w * mix(1.0, puff * x * x * (3.0 - 2.0 * x), noise);
+}
+
+float density_at(uint medium, vec3 p) {
+    if (medium != kFogMedium) return volume_density_at(volume_at(medium), p);
+    const float fog = f4(P.offsets2.z).w, height = f4(P.offsets2.z + 1u).w;
+    return height > 0.0 && p.z > 0.0 ? fog * exp(-p.z / height) : fog;
+}
+
+bool fog_span(vec3 origin, vec3 direction, float reach, out float t0, out float t1) {
+    const vec3 lo = f4(P.offsets2.z + 1u).xyz, hi = f4(P.offsets2.z + 2u).xyz;
+    t0 = 0.0;
+    t1 = reach;
+    for (int k = 0; k < 3; ++k) {
+        if (abs(direction[k]) < 1e-12) {
+            if (origin[k] < lo[k] || origin[k] > hi[k]) return false;
+            continue;
+        }
+        const float inv = 1.0 / direction[k];
+        const float a = (lo[k] - origin[k]) * inv, b = (hi[k] - origin[k]) * inv;
+        t0 = max(t0, min(a, b));
+        t1 = min(t1, max(a, b));
+        if (t0 >= t1) return false;
+    }
+    return true;
+}
+
+// Notes where the ray crosses the volumes' surfaces in g_from (how far along) and g_medium (twice
+// the volume, plus 1 going in), sorted by volume, then distance, from slot `first` on. There is room for
+// more than the CPU found on trial rays; should it run out, the farthest crossings are left out, and
+// `lost` is where that starts.
+uint volume_crossings(uint first, uint room, vec3 origin, vec3 direction, out float lost) {
+    lost = kInfinity;
+    uint count = 0u;
+    const vec3 inv = vec3(1.0 / (abs(direction.x) > 1e-30 ? direction.x : (direction.x < 0.0 ? -1e-30 : 1e-30)),
+                          1.0 / (abs(direction.y) > 1e-30 ? direction.y : (direction.y < 0.0 ? -1e-30 : 1e-30)),
+                          1.0 / (abs(direction.z) > 1e-30 ? direction.z : (direction.z < 0.0 ? -1e-30 : 1e-30)));
+    uint stack[64];
+    int top = 0;
+    stack[top++] = push.volume_root;
+    while (top > 0) {
+        const uint node = stack[--top];
+        const uvec4 n0 = nodes[2u * node], n1 = nodes[2u * node + 1u];
+        const vec3 a = (uintBitsToFloat(n0.xyz) - origin) * inv, b = (uintBitsToFloat(n1.xyz) - origin) * inv;
+        const vec3 lo = min(a, b), hi = max(a, b);
+        if (max(max(lo.x, lo.y), max(lo.z, 0.0)) > min(min(hi.x, hi.y), hi.z)) continue;
+        if (n1.w == 0u) {
+            if (top < 63) {
+                stack[top++] = n0.w;
+                stack[top++] = node + 1u;
+            }
+            continue;
+        }
+        for (uint i = n0.w; i < n0.w + n1.w; ++i) {
+            const uvec4 q0 = tris[6u * i];
+            const vec3 e1 = uintBitsToFloat(tris[6u * i + 1u].xyz), e2 = uintBitsToFloat(tris[6u * i + 2u].xyz);
+            const vec3 p = cross(direction, e2);
+            const float det = dot(e1, p);
+            if (abs(det) < 1e-20) continue;
+            const float inv_det = 1.0 / det;
+            const vec3 s = origin - uintBitsToFloat(q0.xyz);
+            const float u = dot(s, p) * inv_det;
+            if (u < 0.0 || u > 1.0) continue;
+            const vec3 q = cross(s, e1);
+            const float v = dot(direction, q) * inv_det;
+            if (v < 0.0 || u + v > 1.0) continue;
+            const float t = dot(e2, q) * inv_det;
+            if (t <= 0.0) continue;
+            if (count == room) {
+                uint farthest = 0u;
+                for (uint k = 1u; k < count; ++k) if (g_from[first + k] > g_from[first + farthest]) farthest = k;
+                lost = min(lost, max(t, g_from[first + farthest]));
+                if (t >= g_from[first + farthest]) continue;
+                for (uint k = farthest + 1u; k < count; ++k) {
+                    g_from[first + k - 1u] = g_from[first + k];
+                    g_medium[first + k - 1u] = g_medium[first + k];
+                }
+                --count;
+            }
+            const uint key = 2u * q0.w + (dot(cross(e1, e2), direction) < 0.0 ? 1u : 0u);
+            uint k = count++;
+            while (k > 0u && ((g_medium[first + k - 1u] >> 1) > q0.w || ((g_medium[first + k - 1u] >> 1) == q0.w && g_from[first + k - 1u] > t))) {
+                g_from[first + k] = g_from[first + k - 1u];
+                g_medium[first + k] = g_medium[first + k - 1u];
+                --k;
+            }
+            g_from[first + k] = t;
+            g_medium[first + k] = key;
+        }
+    }
+    return count;
+}
+
+// The stretches of the ray from `origin` (0 to `reach`) inside the fog and inside each volume, in the
+// slots from `base` on; returns how many.
+uint media_spans(uint base, vec3 origin, vec3 direction, float reach) {
+    uint spans = 0u;
+    if ((kMedia & 1u) != 0u) {
+        float t0, t1;
+        if (fog_span(origin, direction, reach, t0, t1)) {
+            g_from[base] = t0;
+            g_to[base] = t1;
+            g_medium[base] = kFogMedium;
+            spans = 1u;
+        }
+    }
+    if ((kMedia & 2u) == 0u) return spans;
+    const uint first = base + spans;
+    float lost;
+    const uint count = volume_crossings(first, kSpanSlots / 2u - spans, origin, direction, lost);
+    // A volume left before it is entered: the ray starts inside. Every stretch takes the place of a
+    // crossing already read, so they fit where the crossings are.
+    uint current = kFogMedium;
+    bool within = false;
+    float start = 0.0;
+    for (uint r = 0u; r <= count; ++r) {
+        const uint key = r < count ? g_medium[first + r] : 0u;
+        const float t = r < count ? g_from[first + r] : 0.0;
+        const uint volume = r < count ? key >> 1 : kFogMedium;
+        const bool next = volume != current || r == count, entering = (key & 1u) != 0u;
+        if (within && (next || !entering)) {
+            const float end = min(next ? lost : t, reach);  // never left: an open surface, to the end of the ray
+            if (end > start) {
+                g_from[base + spans] = start;
+                g_to[base + spans] = end;
+                g_medium[base + spans] = current;
+                ++spans;
+            }
+            within = false;
+        }
+        if (r == count) break;
+        if (next) {
+            current = volume;
+            within = !entering;
+            start = 0.0;
+            if (within) {
+                const float end = min(t, reach);
+                if (end > 0.0) {
+                    g_from[base + spans] = 0.0;
+                    g_to[base + spans] = end;
+                    g_medium[base + spans] = current;
+                    ++spans;
+                }
+                within = false;
+                continue;
+            }
+        }
+        if (entering && !within) {
+            within = true;
+            start = t;
+        }
+    }
+    return spans;
+}
+
+// The fog's optical depth between a and b along the ray. The CPU works in doubles; here the forms
+// are chosen to keep their digits: from the lower, denser end, with a series for level rays.
+float fog_piece(float z0, float dz, float len, float fog, float height) {
+    const float z1 = z0 + dz * len;
+    if (z0 <= 0.0 && z1 <= 0.0) return fog * len;
+    const float x = abs(dz) * len / height;
+    return fog * exp(-max(min(z0, z1), 0.0) / height) * len * (x < 0.02 ? 1.0 - x * (0.5 - x / 6.0) : (1.0 - exp(-x)) / x);
+}
+
+float fog_depth(vec3 o, vec3 d, float a, float b) {
+    const float fog = f4(P.offsets2.z).w, height = f4(P.offsets2.z + 1u).w;
+    if (height <= 0.0) return fog * (b - a);
+    const float za = o.z + d.z * a, zb = o.z + d.z * b;
+    if ((za < 0.0) != (zb < 0.0) && abs(d.z) > 0.0) {
+        const float ground = clamp(-o.z / d.z, a, b);
+        return fog_piece(za, d.z, ground - a, fog, height) + fog_piece(0.0, d.z, b - ground, fog, height);
+    }
+    return fog_piece(za, d.z, b - a, fog, height);
+}
+
+// Where between a and b the fog scatters a ray that it will scatter after an optical depth of `tau`,
+// or -1 when it does not there.
+float fog_sample(vec3 o, vec3 d, float a, float b, float tau) {
+    const float fog = f4(P.offsets2.z).w, height = f4(P.offsets2.z + 1u).w;
+    if (height <= 0.0) {
+        const float t = a + tau / fog;
+        return t < b ? t : -1.0;
+    }
+    const float za = o.z + d.z * a, zb = o.z + d.z * b;
+    const bool through_ground = (za < 0.0) != (zb < 0.0) && abs(d.z) > 0.0;
+    const float ground = through_ground ? clamp(-o.z / d.z, a, b) : b;
+    for (int k = 0; k < (through_ground ? 2 : 1); ++k) {
+        const float s0 = k == 0 ? a : ground, s1 = k == 0 ? ground : b;
+        const float z0 = k == 0 ? za : 0.0, z1 = z0 + d.z * (s1 - s0);
+        const float depth = fog_piece(z0, d.z, s1 - s0, fog, height);
+        if (tau < depth) {
+            const float e0 = exp(-max(z0, 0.0) / height), y = tau * d.z / (height * fog * e0);
+            float t;
+            if (z0 <= 0.0 && z1 <= 0.0) t = s0 + tau / fog;
+            else if (abs(y) < 0.02) t = s0 + tau / (fog * e0) * (1.0 + y * (0.5 + y / 3.0));
+            else t = s0 + (-height * log(max(e0 - tau * d.z / (fog * height), 1e-37)) - max(z0, 0.0)) / d.z;
+            return clamp(t, s0, s1);
+        }
+        tau -= depth;
+    }
+    return -1.0;
+}
+
+// Where in stretch `i` its medium first scatters the ray, or -1 when it lets it through.
+float span_sample(uint i, vec3 o, vec3 d) {
+    const float tau = -log(1.0 - uniform_random());
+    if (g_medium[i] == kFogMedium) return fog_sample(o, d, g_from[i], g_to[i], tau);
+    const uint v = volume_at(g_medium[i]);
+    const float density = f4(v + 3u).w, end = g_to[i];
+    float t = g_from[i] + tau / density;
+    if ((kMedia & 4u) == 0u || f4(v + 5u).w <= 0.0) return t < end ? t : -1.0;
+    // Delta tracking: steps as if it were at its thickest, each a real scatter by the density there.
+    for (int k = 0; k < 4096 && t < end; ++k) {
+        if (uniform_random() * density < volume_density_at(v, o + d * t)) return t;
+        t -= log(1.0 - uniform_random()) / density;
+    }
+    return -1.0;
+}
+
+// How much light stretch `i`'s medium lets through between a and b.
+float span_transmittance(uint i, vec3 o, vec3 d, float a, float b) {
+    a = max(a, g_from[i]);
+    b = min(b, g_to[i]);
+    if (!(b > a)) return 1.0;
+    if (g_medium[i] == kFogMedium) return exp(-fog_depth(o, d, a, b));
+    const uint v = volume_at(g_medium[i]);
+    const float density = f4(v + 3u).w;
+    if ((kMedia & 4u) == 0u || f4(v + 5u).w <= 0.0 || b >= 1e30) return exp(-density * (b - a));
+    float through = 1.0;  // ratio tracking
+    float t = a - log(1.0 - uniform_random()) / density;
+    for (int k = 0; k < 4096 && t < b; ++k) {
+        through *= 1.0 - volume_density_at(v, o + d * t) / density;
+        if (through < 0.02) {
+            if (uniform_random() < 0.5) return 0.0;
+            through *= 2.0;
+        }
+        t -= log(1.0 - uniform_random()) / density;
+    }
+    return through;
+}
+
+// How much light the fog and volumes let through to a shadow ray's end. Its random numbers come from
+// the ray, not the path's, as on the CPU.
+float media_transmittance(vec3 origin, vec3 direction, float distance) {
+    const uint base = kSpanSlots / 2u;
+    const uint spans = media_spans(base, origin, direction, distance);
+    const uint state = g_state;
+    const int drawn = g_drawn;
+    g_state = hash32(ray_seed(origin, direction), 0x7f4a7c15u);
+    g_drawn = kSobolNumbers;
+    float through = 1.0;
+    for (uint i = 0u; i < spans && through > 0.0; ++i) through *= span_transmittance(base + i, origin, direction, 0.0, kInfinity);
+    g_state = state;
+    g_drawn = drawn;
+    return through;
+}
+
+// First the surfaces that stop light, any one at all being enough, then glass and see-through
+// surfaces one after the other. Both go through one call: the ray search is a lot of code.
+vec3 surfaces_between(vec3 origin, vec3 direction, float distance) {
+    Hit hit;
+    const bool layered = P.counts.w != 0u;
+    const uint seed = kCutouts != 0u ? ray_seed(origin, direction) : 0u;
+    vec3 through = vec3(1.0);
+    for (int layer = -1; layer <= kMaxGlassLayers; ++layer) {
+        const bool stopping = layer < 0;
+        const bool found = traverse(origin, direction, distance, !layered ? 0u : stopping ? 1u : 2u, stopping, seed, -1.0, !stopping, hit);
+        if (stopping) {
+            if (found) return vec3(0.0);
+            if (!layered) return vec3(1.0);
+            continue;
+        }
+        if (!found) return through;
+        if (layer == kMaxGlassLayers) return vec3(0.0);
+        const uint object = tris[6u * hit.tri].w & 0x7fffffffu;
+        const uint o = P.offsets0.x + kObjectRecords * object;
+        const float transmission = f4(o + 2u).x;
+        if (transmission > 0.0) through *= transmission * sqrt(clamp(f4(o).xyz, 0.0, 1.0));
+        if (kCutouts != 0u && data[o + 2u].z == 2u) through *= 1.0 - hit.alpha;
+        if (through.r + through.g + through.b <= 1e-4) return vec3(0.0);
+        const float step_by = hit.t + 1e-4 * (1.0 + hit.t);
+        origin += direction * step_by;
+        distance -= step_by;
+        if (distance <= 0.0) return through;
+    }
+    return through;
+}
+
+vec3 visibility(vec3 origin, vec3 direction, float distance) {
+    const vec3 seen = surfaces_between(origin, direction, distance);
+    if (kMedia == 0u || seen.r + seen.g + seen.b <= 0.0) return seen;
+    return seen * media_transmittance(origin, direction, distance);
+}
+
+// ---- the BSDF ----
+
+vec3 brdf(Surface s, vec3 wo, vec3 wi) {
+    if (kMedia != 0u && s.medium) return vec3(henyey_greenstein(-dot(wo, wi), s.phase_g));
+    if (kHasSubsurface && s.lambert) return dot(s.normal, wi) > 0.0 ? s.albedo / kPi : vec3(0.0);
+    const float nl = dot(s.normal, wi), nv = dot(s.normal, wo);
+    if (nl <= 0.0 || nv <= 0.0) return vec3(0.0);
+    const vec3 h = normalize(wo + wi);
+    const float nh = max(dot(s.normal, h), 0.0), vh = max(dot(wo, h), 0.0);
+    const float d = ggx_d(nh, s.alpha);
+    const vec3 f0 = mix(vec3(0.04), s.albedo, s.metallic);
+    const vec3 f = f0 + (1.0 - f0) * pow5(1.0 - vh);
+    const vec3 lost = f0 * (1.0 / ggx_albedo(nv, s.alpha) - 1.0);
+    const vec3 specular = f * (1.0 + lost) * (d * smith_g1(nl, s.alpha) * smith_g1(nv, s.alpha) / (4.0 * nl * nv));
+    const vec3 diffuse = (1.0 - f) * s.albedo * ((1.0 - s.metallic) * (kHasSubsurface ? s.diffuse_scale : 1.0) / kPi);
+    return diffuse + specular;
+}
+
+float specular_probability(Surface s, vec3 wo) {
+    if (kHasSubsurface && s.lambert) return 0.0;
+    const float nv = max(dot(s.normal, wo), 0.0);
+    const vec3 f0 = mix(vec3(0.04), s.albedo, s.metallic);
+    const float spec = luminance(f0 + (1.0 - f0) * pow5(1.0 - nv));
+    const float diff = luminance(s.albedo) * (1.0 - s.metallic) * (1.0 - spec) * (kHasSubsurface ? s.diffuse_scale : 1.0);
+    if (diff <= 0.0) return 1.0;
+    return clamp(spec / (spec + diff), 0.1, 0.9);
+}
+
+float bsdf_pdf(Surface s, vec3 wo, vec3 wi) {
+    if (kMedia != 0u && s.medium) return henyey_greenstein(-dot(wo, wi), s.phase_g);
+    if (kHasSubsurface && s.lambert) return max(dot(s.normal, wi), 0.0) / kPi;
+    const float nl = dot(s.normal, wi);
+    if (nl <= 0.0) return 0.0;
+    const float p_spec = specular_probability(s, wo);
+    const vec3 h = normalize(wo + wi);
+    const float nh = max(dot(s.normal, h), 0.0), vh = max(dot(wo, h), 1e-6);
+    return p_spec * ggx_d(nh, s.alpha) * nh / (4.0 * vh) + (1.0 - p_spec) * nl / kPi;
+}
+
+bool finite3(vec3 v) {
+    const float t = v.x + v.y + v.z;
+    return !isnan(t) && !isinf(t);
+}
+
+bool sample_bsdf(Surface s, vec3 wo, out vec3 wi, out vec3 weight, out float p) {
+    const float p_spec = specular_probability(s, wo);
+    const float u1 = uniform_random(), u2 = uniform_random();
+    weight = vec3(0.0);
+    p = 0.0;
+    if (uniform_random() < p_spec) {
+        const vec3 h = sample_ggx(s.normal, s.alpha, u1, u2);
+        wi = 2.0 * dot(wo, h) * h - wo;
+    } else {
+        vec3 t, b;
+        make_frame(s.normal, t, b);
+        const float r = sqrt(u1), phi = 2.0 * kPi * u2;
+        wi = t * (r * cos(phi)) + b * (r * sin(phi)) + s.normal * sqrt(max(0.0, 1.0 - u1));
+    }
+    if (dot(wi, s.geometric_normal) <= 0.0) return false;
+    p = bsdf_pdf(s, wo, wi);
+    if (!(p > 1e-8)) return false;
+    weight = brdf(s, wo, wi) * (dot(s.normal, wi) / p);
+    return weight.r + weight.g + weight.b > 0.0 && finite3(weight);
+}
+
+bool sample_glass(Surface s, vec3 wo, out vec3 wi, out vec3 weight, out bool refracted) {
+    const float eta = s.front ? 1.0 / s.ior : s.ior;
+    vec3 m = s.normal;
+    weight = vec3(0.0);
+    refracted = false;
+    wi = vec3(0.0, 0.0, 1.0);
+    if (!(s.alpha <= kMinAlpha)) {
+        const float u1 = uniform_random();
+        const float u2 = uniform_random();
+        m = sample_ggx(s.normal, s.alpha, u1, u2);
+    }
+    const float cos_o = dot(wo, m);
+    if (cos_o <= 0.0) return false;
+    const float f = fresnel_dielectric(cos_o, eta);
+    if (uniform_random() < f) {
+        wi = 2.0 * cos_o * m - wo;
+        refracted = false;
+        if (dot(wi, s.geometric_normal) <= 0.0) return false;
+        weight = vec3(1.0);
+    } else {
+        const float k = 1.0 - eta * eta * (1.0 - cos_o * cos_o);
+        if (k < 0.0) return false;
+        wi = normalize(-eta * wo + (eta * cos_o - sqrt(k)) * m);
+        refracted = true;
+        if (dot(wi, s.geometric_normal) >= 0.0) return false;
+        weight = sqrt(clamp(s.albedo, 0.0, 1.0));
+    }
+    if (s.alpha > kMinAlpha) {
+        const float nm = max(dot(s.normal, m), 1e-6), nv = max(dot(s.normal, wo), 1e-6);
+        weight *= smith_g1(dot(s.normal, wo), s.alpha) * smith_g1(dot(s.normal, wi), s.alpha) * cos_o / (nv * nm);
+        weight /= glass_albedo(nv, s.alpha, s.ior, s.front);
+    }
+    return finite3(weight) && weight.r + weight.g + weight.b > 0.0;
+}
+
+// ---- lights ----
+
+// An emitter: c0 + area, c1 + power, c2.
+float emitter_pdf(int index, vec3 from, vec3 to) {
+    const float total = push.emitter_total;
+    if (index < 0 || total <= 0.0) return 0.0;
+    const uint e = P.offsets0.y + 3u * uint(index);
+    const vec4 a = f4(e), b = f4(e + 1u), c = f4(e + 2u);
+    const vec3 n = normalize(cross(b.xyz - a.xyz, c.xyz - a.xyz));
+    const vec3 d = to - from;
+    const float distance2 = dot(d, d);
+    const float cos_light = abs(dot(n, d)) / sqrt(max(distance2, 1e-12));
+    if (cos_light <= 1e-6) return 0.0;
+    return (b.w / total) / a.w * distance2 / cos_light;
+}
+
+// Area lamps: center + area, half_x, half_y, normal, radiance.
+struct AreaLamp {
+    vec3 center, half_x, half_y, normal, radiance;
+    float area;
+};
+
+AreaLamp area_lamp(uint i) {
+    const uint o = P.offsets1.x + 5u * i;
+    AreaLamp a;
+    const vec4 c = f4(o);
+    a.center = c.xyz;
+    a.area = c.w;
+    a.half_x = f4(o + 1u).xyz;
+    a.half_y = f4(o + 2u).xyz;
+    a.normal = f4(o + 3u).xyz;
+    a.radiance = f4(o + 4u).xyz;
+    return a;
+}
+
+bool area_hit(AreaLamp a, vec3 origin, vec3 direction, float lim, out float t) {
+    t = 0.0;
+    const float facing = dot(direction, a.normal);
+    if (facing >= 0.0) return false;
+    t = dot(a.center - origin, a.normal) / facing;
+    if (!(t > 1e-4) || t >= lim) return false;
+    const vec3 p = origin + direction * t - a.center;
+    const float x = dot(p, a.half_x) / dot(a.half_x, a.half_x);
+    const float y = dot(p, a.half_y) / dot(a.half_y, a.half_y);
+    return abs(x) <= 1.0 && abs(y) <= 1.0;
+}
+
+struct LampView {
+    bool by_angle;
+    float solid_angle;
+    vec3 origin, x, y, z;
+    float x0, x1, y0, y1, z0, b0, b1, k;
+};
+
+float lamp_angle(vec3 p, vec3 q) { return acos(clamp(-dot(p, q), -1.0, 1.0)); }
+
+LampView view_lamp(AreaLamp a, vec3 from) {
+    LampView v;
+    v.by_angle = false;
+    v.solid_angle = 0.0;
+    const float width = 2.0 * length(a.half_x), height = 2.0 * length(a.half_y);
+    if (!(width > 0.0 && height > 0.0)) return v;
+    v.origin = from;
+    v.x = a.half_x / (0.5 * width);
+    v.y = a.half_y - v.x * dot(a.half_y, v.x);
+    if (dot(v.y, v.y) <= 1e-12) return v;
+    v.y = normalize(v.y);
+    v.z = cross(v.x, v.y);
+    const vec3 d = a.center - a.half_x - a.half_y - from;
+    v.z0 = dot(d, v.z);
+    if (v.z0 > 0.0) {
+        v.z = -v.z;
+        v.z0 = -v.z0;
+    }
+    if (v.z0 > -1e-5) return v;
+    v.x0 = dot(d, v.x);
+    v.y0 = dot(d, v.y);
+    v.x1 = v.x0 + width;
+    v.y1 = v.y0 + height;
+    const vec3 v00 = vec3(v.x0, v.y0, v.z0), v01 = vec3(v.x0, v.y1, v.z0), v10 = vec3(v.x1, v.y0, v.z0), v11 = vec3(v.x1, v.y1, v.z0);
+    const vec3 n0 = normalize(cross(v00, v10)), n1 = normalize(cross(v10, v11));
+    const vec3 n2 = normalize(cross(v11, v01)), n3 = normalize(cross(v01, v00));
+    const float g0 = lamp_angle(n0, n1), g1 = lamp_angle(n1, n2), g2 = lamp_angle(n2, n3), g3 = lamp_angle(n3, n0);
+    v.b0 = n0.z;
+    v.b1 = n2.z;
+    v.k = 2.0 * kPi - g2 - g3;
+    v.solid_angle = g0 + g1 - v.k;
+    v.by_angle = v.solid_angle > 1e-3 && !isnan(v.solid_angle) && !isinf(v.solid_angle);
+    return v;
+}
+
+vec3 sample_lamp_view(LampView v, float u1, float u2) {
+    const float au = u1 * v.solid_angle + v.k;
+    const float fu = (cos(au) * v.b0 - v.b1) / sin(au);
+    float cu = (fu > 0.0 ? 1.0 : -1.0) / sqrt(fu * fu + v.b0 * v.b0);
+    cu = clamp(cu, -0.99999, 0.99999);
+    const float xu = clamp(-(cu * v.z0) / sqrt(1.0 - cu * cu), v.x0, v.x1);
+    const float d = sqrt(xu * xu + v.z0 * v.z0);
+    const float h0 = v.y0 / sqrt(d * d + v.y0 * v.y0), h1 = v.y1 / sqrt(d * d + v.y1 * v.y1);
+    const float hv = h0 + u2 * (h1 - h0), hv2 = hv * hv;
+    const float yv = hv2 < 1.0 - 1e-6 ? clamp(hv * d / sqrt(1.0 - hv2), v.y0, v.y1) : v.y1;
+    return v.origin + v.x * xu + v.y * yv + v.z * v.z0;
+}
+
+// Point and spot lamps: position + spot, axis + cos outer, intensity + cos inner.
+vec3 lamp_seen(vec3 origin, vec3 direction, float lim) {
+    vec3 seen = vec3(0.0);
+    float nearest = lim;
+    for (uint i = 0u; i < P.counts.x; ++i) {
+        const uint o = P.offsets0.w + 3u * i;
+        const vec4 a = f4(o), b = f4(o + 1u), c = f4(o + 2u);
+        const vec3 to_center = a.xyz - origin;
+        const float along = dot(to_center, direction);
+        const float miss2 = dot(to_center, to_center) - along * along;
+        if (miss2 > kLampRadius * kLampRadius) continue;
+        const float t = along - sqrt(kLampRadius * kLampRadius - miss2);
+        if (t <= 1e-4 || t >= nearest) continue;
+        float cone = 1.0;
+        if (a.w > 0.5) cone = smoothstep(b.w, c.w, dot(-direction, b.xyz));
+        nearest = t;
+        seen = c.xyz * (cone / (kPi * kLampRadius * kLampRadius));
+    }
+    return seen;
+}
+
+float g_scale;
+bool worth(vec3 throughput, vec3 unshadowed) {
+    g_scale = 1.0;
+    const float estimate = luminance(throughput * unshadowed);
+    if (estimate >= kShadowWorth) return true;
+    const float p = estimate / kShadowWorth;
+    if (!(p > 0.0) || uniform_random() >= p) return false;
+    g_scale = 1.0 / p;
+    return true;
+}
+
+// One light's share, before asking what is in the way: `i` counts the sun, the lamps, the area lamps,
+// the sky and the glowing surfaces, in that order. False when it gives nothing worth a shadow ray.
+// The ray goes from `origin` along `wi` as far as `reach` (negative: nothing casts a shadow).
+bool light_share(uint i, Surface s, vec3 wo, vec3 throughput, bool sample_lamps, out vec3 unshadowed, out vec3 origin, out vec3 wi, out float reach) {
+    unshadowed = vec3(0.0);
+    origin = vec3(0.0);
+    wi = vec3(0.0, 0.0, 1.0);
+    reach = kInfinity;
+    if (i == 0u) {
+        if (P.sun_dir.w <= 0.5) return false;
+        vec3 t, b;
+        make_frame(P.sun_dir.xyz, t, b);
+        const float u1 = uniform_random();
+        const float u2 = uniform_random();
+        const float r = 0.5 * kSunAngle * sqrt(u1), phi = 2.0 * kPi * u2;
+        wi = normalize(P.sun_dir.xyz + t * (r * cos(phi)) + b * (r * sin(phi)));
+        if (!faces(s, wi)) return false;
+        unshadowed = brdf(s, wo, wi) * P.sun_irr.xyz * cosine(s, wi);
+        origin = shadow_origin(s, wi);
+        reach = P.totals.z > 0.5 ? kInfinity : -1.0;
+        return unshadowed.r + unshadowed.g + unshadowed.b > 0.0 && worth(throughput, unshadowed);
+    }
+    i -= 1u;
+    if (i < P.counts.x) {
+        if (!sample_lamps) return false;
+        const uint o = P.offsets0.w + 3u * i;
+        const vec4 la = f4(o), lb = f4(o + 1u), lc = f4(o + 2u);
+        vec3 jitter;
+        do {
+            const float jx = uniform_random();
+            const float jy = uniform_random();
+            const float jz = uniform_random();
+            jitter = vec3(jx, jy, jz) * 2.0 - 1.0;
+        } while (dot(jitter, jitter) > 1.0);
+        const vec3 on_lamp = la.xyz + jitter * kLampRadius;
+        const vec3 to_light = on_lamp - s.position;
+        const float distance2 = max(dot(to_light, to_light), kLampRadius * kLampRadius);
+        const float distance = sqrt(dot(to_light, to_light));
+        if (distance <= 1e-6) return false;
+        wi = to_light / distance;
+        if (!faces(s, wi)) return false;
+        float cone = 1.0;
+        if (la.w > 0.5) cone = smoothstep(lb.w, lc.w, dot(-wi, lb.xyz));
+        if (cone <= 0.0) return false;
+        unshadowed = brdf(s, wo, wi) * lc.xyz * (cone * cosine(s, wi) / distance2);
+        if (unshadowed.r + unshadowed.g + unshadowed.b <= 0.0 || !worth(throughput, unshadowed)) return false;
+        origin = shadow_origin(s, wi);
+        reach = length(on_lamp - origin) * 0.9999;
+        return true;
+    }
+    i -= P.counts.x;
+    if (i < P.counts.y) {
+        if (!sample_lamps) return false;
+        const AreaLamp a = area_lamp(i);
+        const LampView view = view_lamp(a, s.position);
+        const float u1 = uniform_random(), u2 = uniform_random();
+        const vec3 point = view.by_angle ? sample_lamp_view(view, u1, u2) : a.center + a.half_x * (2.0 * u1 - 1.0) + a.half_y * (2.0 * u2 - 1.0);
+        const vec3 to_light = point - s.position;
+        const float d2 = dot(to_light, to_light);
+        if (d2 <= 1e-12) return false;
+        const float d = sqrt(d2);
+        wi = to_light / d;
+        if (!faces(s, wi)) return false;
+        const float cos_l = -dot(wi, a.normal);
+        if (cos_l <= 0.0) return false;
+        const vec3 f = brdf(s, wo, wi);
+        if (f.r + f.g + f.b <= 0.0) return false;
+        const float light_pdf = view.by_angle ? 1.0 / view.solid_angle : d2 / (cos_l * a.area);
+        const float bp = bsdf_pdf(s, wo, wi);
+        const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bp * bp);
+        unshadowed = f * a.radiance * (cosine(s, wi) * weight / light_pdf);
+        if (!worth(throughput, unshadowed)) return false;
+        origin = shadow_origin(s, wi);
+        reach = length(point - origin) * 0.999;
+        return true;
+    }
+    i -= P.counts.y;
+    if (i == 0u) {
+        if (P.totals.x <= 0.0) return false;
+        float light_pdf = 0.0;
+        vec3 sky_light;
+        wi = sample_sky(light_pdf, sky_light);
+        if (!(light_pdf > 0.0) || !faces(s, wi)) return false;
+        const vec3 f = brdf(s, wo, wi);
+        if (f.r + f.g + f.b <= 0.0) return false;
+        const float bp = bsdf_pdf(s, wo, wi);
+        const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bp * bp);
+        unshadowed = f * sky_light * (cosine(s, wi) * weight / light_pdf);
+        origin = shadow_origin(s, wi);
+        return worth(throughput, unshadowed);
+    }
+    if (push.emitter_total > 0.0) {
+        // One glowing triangle, by the light it gives (upper_bound in the running totals).
+        const float pick = uniform_random() * push.emitter_total;
+        const uint n = push.emitters;
+        uint lo = 0u, hi = n;
+        while (lo < hi) {
+            const uint mid = (lo + hi) / 2u;
+            if (f4(push.first_cdf + mid).x <= pick) lo = mid + 1u; else hi = mid;
+        }
+        const uint index = data[push.first_cdf + min(lo, n - 1u)].y;
+        const uint e = P.offsets0.y + 3u * index;
+        const vec4 ea = f4(e), eb = f4(e + 1u), ec = f4(e + 2u);
+        if (floatBitsToUint(ec.w) == s.tri) return false;
+        float a = uniform_random(), b = uniform_random();
+        if (a + b > 1.0) {
+            a = 1.0 - a;
+            b = 1.0 - b;
+        }
+        const vec3 point = ea.xyz + a * (eb.xyz - ea.xyz) + b * (ec.xyz - ea.xyz);
+        const vec3 to_light = point - s.position;
+        const float distance = length(to_light);
+        if (distance <= 1e-5) return false;
+        wi = to_light / distance;
+        const float light_pdf = emitter_pdf(int(index), s.position, point);
+        const vec3 f = faces(s, wi) ? brdf(s, wo, wi) : vec3(0.0);
+        if (!(light_pdf > 0.0) || f.r + f.g + f.b <= 0.0) return false;
+        const float bp = bsdf_pdf(s, wo, wi);
+        const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bp * bp);
+        const uint tri = floatBitsToUint(ec.w);
+        const uint o = P.offsets0.x + kObjectRecords * (tris[6u * tri].w & 0x7fffffffu);
+        vec3 emission = f4(o + 1u).xyz;
+        // What is cut away gives no light, and a see-through part only its share (Tracer::emission_at).
+        const uint see_through = kCutouts != 0u ? data[o + 2u].z : 0u;
+        const bool alpha_by_graph = see_through != 0u && graph_alpha(o);
+        float alpha = 1.0;
+        if (kHasGraphs && data[o + 3u].w == kGraphLook && (((data[o + 15u].y >> 8) & 255u) != 255u || alpha_by_graph)) {
+            const vec3 n = uintBitsToFloat(tris[6u * tri + 3u].xyz) * (1.0 - a - b) + uintBitsToFloat(tris[6u * tri + 4u].xyz) * a +
+                           uintBitsToFloat(tris[6u * tri + 5u].xyz) * b;
+            const float l = length(n);
+            const GraphShading g = shade_graph(o, tri, a, b, point, l > 0.0 && !isinf(l) ? n / l : vec3(0, 0, 1), false);
+            emission *= g.emission;
+            if (alpha_by_graph) alpha = f4(o + 4u).w * g.alpha;
+        }
+        if (see_through != 0u) {
+            if (!alpha_by_graph) alpha = plain_alpha(o, tri, a, b);
+            emission *= see_through == 2u ? alpha : alpha >= f4(o + 2u).w ? 1.0 : 0.0;
+        }
+        const uint pictures = kHasPictures ? data[o + 15u].w : 0u;
+        if (pictures != 0u && has_picture(pictures, kEmissionMap)) {
+            emission *= sample_picture(pictures, kEmissionMap, texture_uv(pictures, kEmissionMap, tris[6u * tri + 1u].w, a, b), false).rgb;
+        }
+        unshadowed = f * emission * (cosine(s, wi) * weight / light_pdf);
+        origin = shadow_origin(s, wi);
+        reach = length(point - origin) * 0.999;
+        return worth(throughput, unshadowed);
+    }
+    return false;
+}
+
+// Every light goes through one shadow ray call: the ray search, with what it asks of see-through
+// materials, is a lot of code to compile over and over.
+vec3 direct_light(Surface s, vec3 wo, vec3 throughput, bool sample_lamps) {
+    vec3 light = vec3(0.0);
+    for (uint i = 0u; i < P.counts.x + P.counts.y + 3u; ++i) {
+        vec3 unshadowed, origin, wi;
+        float reach;
+        if (!light_share(i, s, wo, throughput, sample_lamps, unshadowed, origin, wi, reach)) continue;
+        light += unshadowed * (reach < 0.0 ? vec3(1.0) : visibility(origin, wi, reach)) * g_scale;
+    }
+    return light;
+}
+
+// Light the lamps scatter toward the ray's start from the fog and volumes it passes (`spans` of
+// them, gathered by media_spans): for each stretch and lamp one point, chosen most often where the
+// ray passes closest to the lamp (Tracer::media_lamp_light).
+vec3 media_lamp_light(uint spans, vec3 origin, vec3 direction) {
+    vec3 total = vec3(0.0);
+    const uint lamps = P.counts.x + P.counts.y;
+    for (uint j = 0u; j < spans * lamps; ++j) {
+        const uint span = j / lamps, i = j % lamps;
+        const float t0 = g_from[span], t1 = g_to[span];
+        const bool point_lamp = i < P.counts.x;
+        const uint o = P.offsets0.w + 3u * i;
+        AreaLamp area;
+        if (!point_lamp) area = area_lamp(i - P.counts.x);
+        const vec3 center = point_lamp ? f4(o).xyz : area.center;
+        const float delta = dot(center - origin, direction);
+        const float d = max(length(origin + direction * delta - center), 1e-4);
+        const float a = atan((t0 - delta) / d), b = atan((t1 - delta) / d);
+        if (!(b > a)) continue;
+        const float t = clamp(delta + d * tan(a + uniform_random() * (b - a)), t0, t1);
+        const float p = d / ((b - a) * (d * d + (t - delta) * (t - delta)));
+        if (!(p > 0.0) || isinf(p)) continue;
+        const vec3 point = origin + direction * t;
+        vec3 wi, light;
+        float reach;
+        if (point_lamp) {
+            const vec4 la = f4(o), lb = f4(o + 1u), lc = f4(o + 2u);
+            vec3 jitter;
+            do {
+                const float jx = uniform_random();
+                const float jy = uniform_random();
+                const float jz = uniform_random();
+                jitter = vec3(jx, jy, jz) * 2.0 - 1.0;
+            } while (dot(jitter, jitter) > 1.0);
+            const vec3 to_light = la.xyz + jitter * kLampRadius - point;
+            const float d2 = dot(to_light, to_light), distance = sqrt(d2);
+            if (distance <= 1e-6) continue;
+            wi = to_light / distance;
+            const float cone = la.w > 0.5 ? smoothstep(lb.w, lc.w, dot(-wi, lb.xyz)) : 1.0;
+            light = lc.xyz * (cone / (max(d2, kLampRadius * kLampRadius) * p));
+            reach = distance * 0.9999;
+        } else {
+            const float u1 = uniform_random(), u2 = uniform_random();
+            const vec3 to_light = area.center + area.half_x * (2.0 * u1 - 1.0) + area.half_y * (2.0 * u2 - 1.0) - point;
+            const float d2 = dot(to_light, to_light);
+            if (d2 <= 1e-12) continue;
+            const float distance = sqrt(d2);
+            wi = to_light / distance;
+            light = area.radiance * (max(-dot(wi, area.normal), 0.0) * area.area / (d2 * p));
+            reach = distance * 0.999;
+        }
+        light *= medium_color(g_medium[span]) * (density_at(g_medium[span], point) * henyey_greenstein(dot(wi, direction), medium_g(g_medium[span])));
+        if (light.r + light.g + light.b <= 0.0) continue;
+        for (uint k = 0u; k < spans; ++k) light *= span_transmittance(k, origin, direction, 0.0, t);
+        if (light.r + light.g + light.b <= 0.0) continue;
+        total += light * visibility(point, wi, reach);
+    }
+    return total;
+}
+
+// ---- a path ----
+
+vec3 f_albedo, f_normal;
+float f_depth;
+bool f_set;
+
+// Light wandering inside a surface (Tracer::subsurface_walk). Its steps go through the loop in trace
+// like any other ray, one each time round: there is one ray search to compile, and paths inside a
+// surface and out in the scene go on side by side.
+struct Walk {
+    int left;       // steps it may still take; 0: not inside
+    float sigma_t;  // one over the mean free path, the same for every color
+    vec3 alpha;     // the color kept at each turn
+    vec3 darken;    // for very dark colors, at the end
+    vec3 weight;
+};
+
+float walk_distance(float sigma_t) {
+    uniform_random();  // the CPU's choice of a color channel, which all travel alike
+    return -log(1.0 - uniform_random()) / sigma_t;
+}
+
+// The light enters refracted through the (rough) surface, as in Blender.
+void walk_in(Surface s, vec3 wo, out Walk walk, out vec3 origin, out vec3 direction) {
+    walk.left = kWalkSteps;
+    walk.sigma_t = 1.0 / max(s.subsurface_radius, 1e-6);
+    walk.weight = vec3(1.0);
+    const vec3 a = clamp(s.albedo, 0.0, 1.0);
+    const vec3 root = 4.20863 * a - sqrt(9.59217 + 41.6808 * a + 17.7126 * a * a) + 4.09712;
+    walk.alpha = clamp(1.0 - root * root, 0.0, 0.999999);
+    walk.darken = min(walk.alpha / 0.2, vec3(1.0));
+    walk.alpha = max(walk.alpha, vec3(0.2));
+    const vec3 inward = -s.geometric_normal;
+    vec3 m = s.normal;
+    if (s.alpha > kMinAlpha) {
+        const float u1 = uniform_random(), u2 = uniform_random();
+        m = sample_ggx(s.normal, s.alpha, u1, u2);
+    }
+    float cos_o = dot(wo, m);
+    if (cos_o <= 0.0) {
+        m = s.normal;
+        cos_o = max(dot(wo, m), 0.0);
+    }
+    const float eta = 1.0 / max(s.ior, 1.01);
+    const float k = 1.0 - eta * eta * (1.0 - cos_o * cos_o);
+    direction = normalize(-eta * wo + (eta * cos_o - sqrt(max(k, 0.0))) * m);
+    if (!(dot(direction, inward) > 1e-4)) direction = inward;
+    origin = s.position + inward * (1e-4 * (1.0 + max3(s.position)));
+}
+
+// The light turns, and loses some of its color; false when nothing is left of it.
+bool walk_on(inout Walk walk, inout vec3 origin, inout vec3 direction, inout float t_max) {
+    walk.weight *= walk.alpha;
+    const float strongest = max3(walk.weight);
+    if (strongest < 0.2) {
+        if (uniform_random() >= strongest / 0.2) return false;
+        walk.weight /= strongest / 0.2;
+    }
+    if (--walk.left == 0) return false;
+    origin += direction * t_max;
+    const float z = 1.0 - 2.0 * uniform_random(), angle = 2.0 * kPi * uniform_random();
+    const float radius = sqrt(max(0.0, 1.0 - z * z));
+    direction = vec3(radius * cos(angle), radius * sin(angle), z);
+    t_max = walk_distance(walk.sigma_t);
+    return true;
+}
+
+// `blend_chance` (0-1), spread evenly over a pixel's samples, decides which see-through surfaces the
+// camera ray meets.
+vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
+    vec3 radiance = vec3(0.0), throughput = vec3(1.0);
+    bool only_through_glass = true;
+    bool diffuse_seen = false;
+    bool specular_before = true;
+    float last_pdf = 0.0;
+    float distance = 0.0;
+    int bounces = 0, glass_surfaces = 0;
+    bool camera_ray = true;
+    bool lamps_visible = false;
+    bool light_sampled = false, lamps_sampled = false;
+    vec3 sampled_from = vec3(0.0);
+    int glass_since_sampled = 0;
+    const int max_bounces = int(P.size.w);
+    Walk walk;
+    walk.left = 0;
+    bool after_fog = false;  // the ray left a point in the fog or a volume
+    for (;;) {
+        Hit hit;
+        const bool inside = kHasSubsurface && walk.left > 0;
+        bool found = false, lost = false;
+        // Light inside a surface takes several steps for one round of shading elsewhere.
+        for (int burst = 0; burst < (kHasSubsurface ? kWalkBurst : 1); ++burst) {
+            found = traverse(origin, direction, t_max, 0u, false, kCutouts != 0u ? ray_seed(origin, direction) : 0u, inside ? -2.0 : camera_ray ? blend_chance : -1.0, false, hit);
+            if (!inside || found) break;
+            lost = !walk_on(walk, origin, direction, t_max);  // no surface within reach
+            if (lost) break;
+        }
+        if (lost) break;
+        if (inside && !found) continue;
+        // Fog and volumes: the ray may scatter on its way; each medium picks where, the nearest does.
+        float scatter_at = -1.0;
+        uint scatter_medium = kFogMedium;
+        if (kMedia != 0u && !inside) {
+            const uint spans = media_spans(0u, origin, direction, found ? hit.t : kInfinity);
+            if (spans > 0u) radiance += limit_light(throughput * media_lamp_light(spans, origin, direction), diffuse_seen);
+            for (uint i = 0u; i < spans; ++i) {
+                const float t = span_sample(i, origin, direction);
+                if (t >= 0.0 && (scatter_at < 0.0 || t < scatter_at)) {
+                    scatter_at = t;
+                    scatter_medium = g_medium[i];
+                }
+            }
+        }
+        const bool scattered = kMedia != 0u && scatter_at >= 0.0;
+        const float segment_end = scattered ? scatter_at : found ? hit.t : kInfinity;
+        if (!inside && lamps_visible && !camera_ray && !lamps_sampled && P.counts.x > 0u) {
+            const vec3 lamp = lamp_seen(origin, direction, segment_end);
+            if (lamp.r + lamp.g + lamp.b > 0.0) {
+                radiance += limit_light(throughput * lamp, diffuse_seen);
+                break;
+            }
+        }
+        if (!inside && !camera_ray && !after_fog && P.counts.y > 0u) {
+            for (uint i = 0u; i < P.counts.y; ++i) {
+                const AreaLamp a = area_lamp(i);
+                float t = 0.0;
+                if (!area_hit(a, origin, direction, segment_end, t)) continue;
+                float weight = 1.0;
+                if (!specular_before || lamps_sampled) {
+                    const vec3 point = origin + direction * t;
+                    const vec3 from = specular_before ? sampled_from : origin;
+                    const vec3 to = point - from;
+                    const float d2 = dot(to, to);
+                    const float cos_l = d2 > 0.0 ? -dot(to, a.normal) / sqrt(d2) : 0.0;
+                    if (cos_l > 0.0) {
+                        const LampView view = view_lamp(a, from);
+                        const float light_pdf = view.by_angle ? 1.0 / view.solid_angle : d2 / (cos_l * a.area);
+                        weight = last_pdf * last_pdf / (last_pdf * last_pdf + light_pdf * light_pdf);
+                    }
+                }
+                radiance += limit_light(throughput * a.radiance * weight, diffuse_seen);
+            }
+        }
+        camera_ray = false;
+        if (!found && !scattered) {
+            vec3 sky;
+            if (only_through_glass) {
+                sky = P.background.w > 0.5 ? surroundings(direction) : P.background.xyz;
+            } else {
+                sky = surroundings(direction);
+                if (P.totals.x > 0.0 && (!specular_before || light_sampled)) {
+                    const float light_pdf = sky_pdf(direction);
+                    sky *= last_pdf * last_pdf / (last_pdf * last_pdf + light_pdf * light_pdf);
+                }
+            }
+            radiance += limit_light(throughput * sky, diffuse_seen);
+            if (!f_set) {
+                f_albedo = clamp(sky, 0.0, 1.0);
+                f_depth = 1e6;
+                f_set = true;
+            }
+            break;
+        }
+        vec3 wo = -direction;
+        Surface s;
+        if (found && !(scattered && f_set)) s = surface_at(origin, direction, hit, wo);
+        bool glass = false;
+        if (scattered) {
+            // The denoiser still learns about the surface behind the fog, the same for every sample.
+            if (!f_set && !found) {
+                f_albedo = vec3(1.0);
+                f_depth = 1e6;
+                f_set = true;
+            } else if (!f_set && s.transmission <= 0.0 && (s.alpha >= kSmoothAlpha || s.metallic < 0.5)) {
+                f_albedo = s.albedo;
+                f_normal = s.normal;
+                f_depth = distance + hit.t;
+                f_set = true;
+            }
+            // Scattered here: light reaching this point, then on in a new direction. A glowing volume
+            // adds its light: on average its glow along the ray.
+            s.medium = true;
+            s.position = origin + direction * scatter_at;
+            s.phase_g = medium_g(scatter_medium);
+            s.has_lifted = false;
+            s.lambert = false;
+            s.tri = 0xffffffffu;
+            s.alpha = 1.0;
+            distance += scatter_at;
+            if (scatter_medium != kFogMedium) {
+                const uint v = volume_at(scatter_medium);
+                radiance += limit_light(throughput * f4(v + 6u).xyz / f4(v + 3u).w, diffuse_seen);
+            }
+            throughput *= medium_color(scatter_medium);
+            if (throughput.r + throughput.g + throughput.b <= 0.0) break;  // all absorbed (soot, ink)
+            after_fog = true;  // lamps seen from fog were counted along the stretch
+        } else {
+            after_fog = false;
+            if (inside) {  // the light comes out here, as from a matte surface
+                walk.left = 0;
+                s.geometric_normal = -s.geometric_normal;  // they faced back inside
+                s.normal = -s.normal;
+                s.albedo = vec3(1.0);
+                s.alpha = 1.0;
+                s.metallic = 0.0;
+                s.transmission = 0.0;
+                s.emission = vec3(0.0);
+                s.has_lifted = false;
+                s.subsurface = 0.0;
+                s.lambert = true;
+                throughput *= walk.weight * walk.darken;
+                if (!finite3(throughput)) break;
+                wo = s.normal;
+            } else {
+                distance += hit.t;
+            }
+
+            if (s.emission.r + s.emission.g + s.emission.b > 0.0) {
+                float weight = 1.0;
+                if (!specular_before || light_sampled) {
+                    const float light_pdf = emitter_pdf(s.emitter, specular_before ? sampled_from : origin, s.position);
+                    weight = last_pdf * last_pdf / (last_pdf * last_pdf + light_pdf * light_pdf);
+                }
+                radiance += limit_light(throughput * s.emission * weight, diffuse_seen);
+            }
+
+            if (diffuse_seen) s.alpha = max(s.alpha, kRegularAlpha);
+            glass = s.transmission > 0.0 && uniform_random() < s.transmission;
+            if (!inside && !f_set && !glass && (s.alpha >= kSmoothAlpha || s.metallic < 0.5)) {
+                f_albedo = s.albedo;
+                f_normal = s.normal;
+                f_depth = distance;
+                f_set = true;
+            }
+            if (kHasSubsurface && !glass && s.subsurface > 0.0 && uniform_random() < s.subsurface) {
+                // The glossy layer on top reflects its share (Fresnel); the rest enters and wanders.
+                const float reflect_share = 0.04 + 0.96 * pow5(1.0 - max(dot(s.normal, wo), 0.0));
+                if (uniform_random() < reflect_share) {
+                    s.diffuse_scale = 0.0;
+                    throughput /= reflect_share;
+                } else {
+                    walk_in(s, wo, walk, origin, direction);
+                    t_max = walk_distance(walk.sigma_t);
+                    continue;
+                }
+            }
+        }
+        if (!glass) radiance += limit_light(throughput * direct_light(s, wo, throughput, !scattered && s.alpha >= kSmoothAlpha), diffuse_seen);
+        if (glass ? ++glass_surfaces > max_bounces + kGlassBounces : bounces++ >= max_bounces) break;
+
+        vec3 wi, weight;
+        if (glass) {
+            bool refracted = false;
+            if (!sample_glass(s, wo, wi, weight, refracted)) break;
+            only_through_glass = only_through_glass && refracted && s.alpha < kSmoothAlpha;
+            if (!refracted || ++glass_since_sampled > kMaxGlassLayers) {
+                light_sampled = false;
+                lamps_sampled = false;
+            }
+            specular_before = true;
+            lamps_visible = true;
+        } else if (scattered) {
+            const float u1 = uniform_random(), u2 = uniform_random();
+            wi = sample_phase(direction, s.phase_g, u1, u2);
+            weight = vec3(1.0);
+            only_through_glass = false;
+            specular_before = false;
+            lamps_visible = false;
+            light_sampled = true;
+            lamps_sampled = true;
+            sampled_from = s.position;
+            glass_since_sampled = 0;
+            last_pdf = henyey_greenstein(dot(wi, direction), s.phase_g);
+            diffuse_seen = true;
+        } else {
+            float p = 0.0;
+            if (!sample_bsdf(s, wo, wi, weight, p)) break;
+            only_through_glass = false;
+            specular_before = false;
+            lamps_visible = s.alpha < kSmoothAlpha;
+            light_sampled = true;
+            lamps_sampled = !lamps_visible;
+            sampled_from = s.position;
+            glass_since_sampled = 0;
+            last_pdf = p;
+            diffuse_seen = diffuse_seen || s.alpha >= kSmoothAlpha || s.metallic < 0.5;
+        }
+        throughput *= weight;
+        if (bounces >= 3) {
+            const float survive = min(0.95, max(max(throughput.r, throughput.g), throughput.b));
+            if (uniform_random() >= survive) break;
+            throughput /= survive;
+        }
+        origin = offset_from(s, wi);
+        direction = wi;
+        t_max = kInfinity;
+    }
+    return radiance;
+}
+
+void main() {
+    const uint width = P.size.x, height = P.size.y;
+    const uint x = gl_GlobalInvocationID.x, y = push.first_row + gl_GlobalInvocationID.y;
+    if (x >= width || y >= height || gl_GlobalInvocationID.y >= push.rows) return;
+    const uint pixel = y * width + x;
+    const uint pixels = width * height;
+    const uint block = (y / uint(kAdaptiveBlock)) * P.size.z + x / uint(kAdaptiveBlock);
+    if (accum[3u * pixels + block].x <= 0.0) return;
+
+    const uint k = push.sample_index;
+    g_state = hash32(pixel * 0x9E3779B9u ^ 0x2545F491u, k);
+    g_state = g_state * 747796405u + 2891336453u;
+    g_pixel_seed = hash32(pixel, 0x5eed1234u);
+    g_sample = k;
+    g_drawn = 0;
+    g_second = 0.0;
+
+    const float tan_half = P.eye_tan.w, aspect = P.basis_x.w, aperture = P.basis_y.w, focus = P.basis_z.w;
+    const vec3 eye = push.eye.xyz;
+    const vec3 bx = push.axis_x.xyz, by = push.axis_y.xyz, bz = push.axis_z.xyz;
+    const float jx = uniform_random();
+    const float jy = uniform_random();
+    const float px = (2.0 * (float(x) + jx) / float(width) - 1.0) * tan_half * aspect;
+    const float py = (1.0 - 2.0 * (float(y) + jy) / float(height)) * tan_half;
+    vec3 direction = normalize(bx * px + by * py - bz);
+    vec3 origin = eye;
+    if (aperture > 0.0) {
+        const float u1 = uniform_random();
+        const float u2 = uniform_random();
+        const float r = aperture * sqrt(u1), phi = 2.0 * kPi * u2;
+        const vec3 sharp = eye + direction * (focus / max(-dot(direction, bz), 1e-6));
+        origin = eye + bx * (r * cos(phi)) + by * (r * sin(phi));
+        direction = normalize(sharp - origin);
+    }
+    const float along = max(-dot(direction, bz), 1e-6);
+    const float clip_start = P.clip.x, clip_end = P.clip.y;
+    f_albedo = vec3(0.0);
+    f_normal = vec3(0.0);
+    f_depth = 0.0;
+    f_set = false;
+    // The golden-ratio sequence from a per-pixel start: evenly spread over any number of samples.
+    const float blend_chance = fract(float(mix32(pixel * 0x9E3779B9u) >> 8) * (1.0 / 16777216.0) + 0.6180339887 * float(k));
+    vec3 c = trace(origin + direction * (clip_start / along), direction, (clip_end - clip_start) / along, blend_chance);
+    if (!finite3(c)) c = vec3(0.0);
+    const float l = luminance(c);
+    accum[3u * pixel] += vec4(c, l * l);
+    accum[3u * pixel + 1u] += vec4(f_albedo, f_depth);
+    accum[3u * pixel + 2u].xyz += f_normal;
+}

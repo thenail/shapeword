@@ -9,6 +9,7 @@
 #include <glm/vec3.hpp>
 
 #include "shapeword/core/animation.hpp"
+#include "shapeword/core/material_graph.hpp"
 #include "shapeword/core/mesh.hpp"
 #include "shapeword/core/modifier.hpp"
 #include "shapeword/core/shape_keys.hpp"
@@ -138,6 +139,10 @@ struct Material {
     bool is_volume() const { return volume_density > 0.0f; }
     // Only the inside shows: the surface is not drawn (glass filled with a volume keeps it).
     bool volume_only() const { return is_volume() && transmission <= 0.0f; }
+
+    // A node material (ops::apply_material_graph): where it drives a channel (base color, roughness,
+    // metallic, relief, emission, alpha) it takes the place of the numbers and pattern above.
+    std::shared_ptr<const MaterialGraph> graph;
 
     bool emits() const { return emission_strength > 0.0f && (emission.r > 0.0f || emission.g > 0.0f || emission.b > 0.0f); }
 };

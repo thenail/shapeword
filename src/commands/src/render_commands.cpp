@@ -142,6 +142,7 @@ void register_render_commands(CommandProcessor& processor) {
             "max_seconds": {"type": "number", "minimum": 1, "maximum": 600, "description": "Stop early, with fewer samples, after this long. Default 60."},
             "time": {"type": "number", "minimum": 0, "description": "Seconds into the animation. Default: the scene's time."},
             "denoise": {"type": "boolean", "description": "Smooth away the remaining noise, keeping edges. Default true; turn off to see the raw samples."},
+            "device": {"type": "string", "enum": ["cpu", "gpu", "auto"], "description": "Where to render: cpu (default), or gpu for the graphics card through Vulkan (any card with a Vulkan driver, built-in graphics too), which leaves the processor free. The card gives the same picture, give or take the grain, for plain and node materials, patterns, pictures and texture maps, see-through and cut-out surfaces, subsurface scattering, glass, fog, volumes, every light, the skies, depth of field and motion blur; what it cannot take (volumes folded very often, very detailed moving meshes) is rendered on the processor, and the result's gpu_note says why. auto: the card when it can."},
             "bounces": {"type": "integer", "minimum": 1, "maximum": 32, "description": "Light bounces after the first surface: more brightens deep interiors and lights things through several glass panes, and takes longer. Default 6."},
             "clamp": {"type": "number", "minimum": 0, "maximum": 1000, "description": "Brightest light one sample may add after bouncing off a rough surface (as Cycles' clamp indirect): lower removes rare bright speckles but dims strongly bounced light. Default 10; 0 for no limit."},
             "path": {"type": "string", "description": "Also save the image here, as a .png file. With frames: the file name pattern, # marking the frame number (\"walk_####.png\"); without #, \"_####\" is added before .png."},
@@ -180,6 +181,12 @@ void register_render_commands(CommandProcessor& processor) {
             settings.denoise = args.at("denoise").get<bool>();
         }
         if (!(settings.time >= 0.0f && settings.time <= 3600.0f)) throw std::invalid_argument("'time' must be between 0 and 3600 seconds");
+        if (auto device = optional_string(args, "device")) {
+            if (*device == "cpu") settings.device = render::RenderDevice::Cpu;
+            else if (*device == "gpu") settings.device = render::RenderDevice::Gpu;
+            else if (*device == "auto") settings.device = render::RenderDevice::Auto;
+            else throw std::invalid_argument("'device' must be cpu, gpu or auto");
+        }
         settings.fps = optional_number(args, "fps").value_or(24.0f);
         if (!(settings.fps >= 1.0f && settings.fps <= 240.0f)) throw std::invalid_argument("'fps' must be between 1 and 240");
         settings.shutter = optional_number(args, "motion_blur").value_or(0.0f);
@@ -276,6 +283,7 @@ void register_render_commands(CommandProcessor& processor) {
             int moments = 0;          // for the motion blur report
             std::size_t moving = 0;   // the most objects moving in one frame
             bool camera_moved = false;
+            std::string device, gpu_note;  // where the frames were rendered; the processor when any were
             for (int k = 0; k < count; ++k) {
                 settings.time = static_cast<float>(first + k) / fps;
                 render::RenderResult image;
@@ -285,6 +293,8 @@ void register_render_commands(CommandProcessor& processor) {
                     image = render::render(scene, settings);
                     write_png(paths[static_cast<std::size_t>(k)], image);
                     ++rendered;
+                    if (device.empty() || image.device == "cpu") device = image.device;
+                    if (gpu_note.empty()) gpu_note = image.gpu_note;
                 }
                 if (gif) gif->add_frame(image.rgb.data());
                 if (video) video->add_frame(image.rgb.data());
@@ -309,6 +319,8 @@ void register_render_commands(CommandProcessor& processor) {
                            {"height", settings.height},
                            {"seconds", std::round(seconds * 10.0) / 10.0},
                            {"files", files}};
+            if (!device.empty()) result["device"] = device;
+            if (!gpu_note.empty()) result["gpu_note"] = gpu_note;
             if (settings.shutter > 0.0f && rendered > 0) result["motion_blur"] = motion_json(settings, moments, moving, camera_moved);
             if (skip_existing) {
                 result["rendered"] = rendered;
@@ -357,7 +369,9 @@ void register_render_commands(CommandProcessor& processor) {
                        {"denoised", image.denoised},
                        {"seconds", std::round(image.seconds * 10.0) / 10.0},
                        {"triangles", image.triangles},
-                       {"time", settings.time}};
+                       {"time", settings.time},
+                       {"device", image.device}};
+        if (!image.gpu_note.empty()) result["gpu_note"] = image.gpu_note;
         if (settings.shutter > 0.0f) result["motion_blur"] = motion_json(settings, image.motion_steps, image.moving_objects, image.camera_moves);
         if (image.focus_distance > 0.0f) result["focus_distance"] = std::round(image.focus_distance * 1000.0f) / 1000.0f;
         if (image.out_of_time) {

@@ -61,6 +61,9 @@ add_executable(shapeword_tests
     test_phase59.cpp
     test_phase60.cpp
     test_phase61.cpp
+    test_phase62.cpp
+    test_phase63.cpp
+    test_phase64.cpp
     test_fuzz.cpp
     fuzz.cpp
     test_mcp.cpp
