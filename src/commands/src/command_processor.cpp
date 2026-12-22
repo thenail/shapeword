@@ -1,6 +1,7 @@
 #include "shapeword/commands/command_processor.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -80,6 +81,15 @@ void add_solved(const detail::SolveReport& report, json& data) {
     }
 }
 
+// Whether something was said of the object itself: with `followed`, being moved along does not count.
+bool object_differs(const Object& a, const Object& b, bool followed) {
+    if (!followed && !(a.transform == b.transform)) return true;
+    return a.name != b.name || a.mesh != b.mesh || a.recipe != b.recipe || a.parent != b.parent || a.relations != b.relations || a.nudge != b.nudge ||
+           a.visible != b.visible || a.collection != b.collection || !(a.material == b.material) || a.modifiers != b.modifiers ||
+           !(a.animation == b.animation) || !(a.light == b.light) || !(a.camera == b.camera) || !(a.bone == b.bone) || a.shapes != b.shapes ||
+           a.shape_values != b.shape_values || a.skin.bones != b.skin.bones;
+}
+
 }  // namespace
 
 CommandResult CommandResult::success(json data) {
@@ -114,6 +124,7 @@ CommandProcessor::CommandProcessor() {
     detail::register_cloth_commands(*this);
     detail::register_recipe_commands(*this);
     detail::register_relation_commands(*this);
+    detail::register_document_commands(*this);
 
     const json steps_schema = json::parse(R"({
         "type": "object",
@@ -204,12 +215,15 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
     if (const std::string problem = prepare_arguments(*spec, arguments); !problem.empty()) {
         return CommandResult::failure(problem);
     }
+    std::optional<std::uint64_t> known;  // an older revision the change was made on: fine if it touches nothing changed since
     if (arguments.contains(kExpectedRevision)) {
         const json& expected = arguments.at(kExpectedRevision);
         if (!expected.is_number_unsigned()) {
             return CommandResult::failure("'expected_revision' must be a whole number from a previous result's 'revision'");
         }
-        if (expected.get<std::uint64_t>() != revision_) {
+        if (expected.get<std::uint64_t>() < revision_ && spec->undoable && !spec->replaces_scene) {
+            known = expected.get<std::uint64_t>();
+        } else if (expected.get<std::uint64_t>() != revision_) {
             CommandResult conflict = CommandResult::failure(
                 "the scene changed since revision " + std::to_string(expected.get<std::uint64_t>()) + " (it is now " +
                 std::to_string(revision_) + "), so nothing was done: call get_scene to see the current state, then "
@@ -231,7 +245,7 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
         detail::set_file_directory(export_directory_);
         result = spec->run(scene_, arguments);
         if (result.ok && spec->makes_object) detail::record_recipe(*spec, scene_, arguments, result.data);
-        if (result.ok && records_history && !spec->replaces_scene) {
+        if (result.ok && records_history && !spec->replaces_scene && !spec->solves) {
             ops::evaluate_modifiers(scene_);
             add_solved(detail::solve_relations(scene_, before), result.data);
         }
@@ -239,8 +253,17 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
         result = CommandResult::failure(e.what());
     }
 
+    if (known && result.ok && records_history && !result.unchanged) {
+        if (const std::string touched = conflict_since(*known, before, result.data); !touched.empty()) {
+            result = CommandResult::failure("the scene changed since revision " + std::to_string(*known) + " (it is now " + std::to_string(revision_) +
+                                            "), and this would change what another has changed: " + touched + ". Nothing was done: look at it again, then "
+                                            "retry with expected_revision " + std::to_string(revision_) + " if your change still makes sense");
+            result.data["revision"] = revision_;
+        }
+    }
+
     if (records_history) {
-        if (!result.ok) {
+        if (!result.ok || result.unchanged) {
             scene_ = std::move(before);  // all or nothing
         } else {
             undo_.push_back(std::move(before));
@@ -249,6 +272,7 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
             }
             redo_.clear();
             ++revision_;
+            stamp_changes(undo_.back());
         }
     } else if (result.ok && !spec->read_only && !spec->composite) {
         ++revision_;  // undo, redo and set_time change the scene without an undo step of their own
@@ -271,6 +295,30 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
         result.data["revision"] = revision_;
     }
     return result;
+}
+
+void CommandProcessor::stamp_changes(const Scene& before) {
+    for (const Object& o : scene_.objects()) {
+        const Object* was = before.find(o.id);
+        if (was == nullptr || object_differs(o, *was, false)) changed_at_[o.id] = revision_;
+    }
+    if (!(scene_.environment() == before.environment())) environment_changed_at_ = revision_;
+}
+
+std::string CommandProcessor::conflict_since(std::uint64_t known, const Scene& before, const json& result) const {
+    const json followed = result.is_object() && result.contains("followed") ? result["followed"] : json::array();
+    std::string names;
+    int count = 0;
+    for (const Object& was : before.objects()) {
+        const auto at = changed_at_.find(was.id);
+        if (at == changed_at_.end() || at->second <= known) continue;
+        const Object* now = scene_.find(was.id);
+        if (now != nullptr && !object_differs(*now, was, std::find(followed.begin(), followed.end(), was.name) != followed.end())) continue;
+        if (++count <= 8) names += (names.empty() ? "'" : ", '") + was.name + "'";
+    }
+    if (count > 8) names += " and " + std::to_string(count - 8) + " more";
+    if (environment_changed_at_ > known && !(scene_.environment() == before.environment())) names += std::string(names.empty() ? "" : ", ") + "the environment";
+    return names;
 }
 
 void CommandProcessor::add_scene_warnings(CommandResult& result) const {
@@ -403,6 +451,7 @@ CommandResult CommandProcessor::step_history(std::vector<Scene>& from, std::vect
     if (steps < 1) {
         return CommandResult::failure("'steps' must be at least 1");
     }
+    const Scene before = scene_;
     int done = 0;
     while (done < steps && !from.empty()) {
         to.push_back(std::move(scene_));
@@ -414,6 +463,9 @@ CommandResult CommandProcessor::step_history(std::vector<Scene>& from, std::vect
         return CommandResult::failure(std::string("nothing to ") + (&from == &undo_ ? "undo" : "redo"));
     }
     ops::evaluate_modifiers(scene_);  // snapshots carry their results; this only fills gaps
+    ++revision_;  // execute counts it once more when it is done
+    stamp_changes(before);
+    --revision_;
     return CommandResult::success({
         {"message", std::string(verb) + " " + std::to_string(done) + " change" + (done == 1 ? "" : "s")},
         {"undo_available", undo_.size()},

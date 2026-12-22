@@ -75,6 +75,43 @@ void write_atomically(const std::filesystem::path& path, const std::vector<std::
     }
 }
 
+constexpr const char* kDescription = "scene.json";
+constexpr std::uintmax_t kMaxDescriptionBytes = 512ull * 1024 * 1024;
+
+bool is_asset_name(const std::string& name) { return name.size() == 32 && name.find_first_not_of("0123456789abcdef") == std::string::npos; }
+
+// A scene as a folder: scene.json and assets/. The assets come first and the text last, so a failed save
+// leaves the scene that was there; then the assets nothing uses any more go. Returns the bytes in all.
+std::size_t save_folder(const std::filesystem::path& path, const Scene& scene) {
+    const io::SceneFolder folder = io::save_scene_folder(scene, "Shapeword");
+    const std::filesystem::path assets = path / "assets";
+    std::error_code error;
+    std::filesystem::create_directories(assets, error);
+    if (error) throw std::runtime_error("could not make the folder '" + utf8(assets) + "': " + error.message());
+    std::size_t bytes = folder.description.size();
+    for (const auto& [name, data] : folder.assets) {
+        bytes += data.size();
+        // Named by its content: one that is there already is the same.
+        if (std::filesystem::is_regular_file(assets / name, error) && std::filesystem::file_size(assets / name, error) == data.size()) continue;
+        write_atomically(assets / name, data);
+    }
+    write_atomically(path / kDescription, {folder.description.begin(), folder.description.end()});
+    std::vector<std::filesystem::path> unused;
+    for (std::filesystem::directory_iterator it(assets, error), end; !error && it != end; it.increment(error)) {
+        const std::string name = utf8(it->path().filename());
+        if (is_asset_name(name) && folder.assets.count(name) == 0) unused.push_back(it->path());
+    }
+    for (const std::filesystem::path& file : unused) std::filesystem::remove(file, error);
+    return bytes;
+}
+
+io::LoadedScene open_folder(const std::filesystem::path& path) {
+    std::error_code error;
+    if (std::filesystem::file_size(path / kDescription, error) > kMaxDescriptionBytes && !error) throw std::invalid_argument("'scene.json' is too large");
+    const std::vector<std::uint8_t> text = read_scene_file(path / kDescription);
+    return io::load_scene_folder(std::string(text.begin(), text.end()), [&](const std::string& name) { return read_scene_file(path / "assets" / name); });
+}
+
 }  // namespace
 
 void register_file_commands(CommandProcessor& processor) {
@@ -86,12 +123,14 @@ void register_file_commands(CommandProcessor& processor) {
             "object with its shape, modifiers, material and images, lights, cameras, environment and animation. "
             "Without 'path' it saves to the file last saved or opened. Saving over another existing file needs "
             "overwrite: true. A relative path is saved in Shapeword's working directory. (For other programs, "
-            "use export_gltf instead.)";
+            "use export_gltf instead.) folder: true saves it as a folder instead, to keep in git: scene.json, text with "
+            "each object apart, and the meshes and pictures as files that change only when they do.";
         c.input_schema = json::parse(R"({
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "File path ending in .shapeword, e.g. \"kitchen.shapeword\". Default: the scene's current file."},
-                "overwrite": {"type": "boolean", "description": "Replace an existing file other than the scene's own. Default false."}
+                "overwrite": {"type": "boolean", "description": "Replace an existing file other than the scene's own. Default false."},
+                "folder": {"type": "boolean", "description": "Save as a folder of that name. Default: as the scene was last saved."}
             },
             "additionalProperties": false
         })");
@@ -117,10 +156,31 @@ void register_file_commands(CommandProcessor& processor) {
             if (!std::filesystem::is_directory(path.parent_path(), error)) {
                 throw std::invalid_argument("the folder '" + utf8(path.parent_path()) + "' does not exist");
             }
-            const std::vector<std::uint8_t> bytes = io::save_scene(scene, "Shapeword");
-            write_atomically(path, bytes);
+            const bool is_folder = std::filesystem::is_directory(path, error);
+            const bool there = std::filesystem::exists(path, error);
+            bool folder = is_folder;
+            if (args.contains("folder")) {
+                if (!args.at("folder").is_boolean()) throw std::invalid_argument("'folder' must be true or false");
+                folder = args.at("folder").get<bool>();
+            }
+            if (there && folder != is_folder) {
+                throw std::invalid_argument("'" + utf8(path) + "' is a " + (is_folder ? "folder" : "file") + ": give another path to save a " + (folder ? "folder" : "file"));
+            }
+            if (is_folder && !std::filesystem::exists(path / kDescription, error) && !std::filesystem::is_empty(path, error)) {
+                throw std::invalid_argument("'" + utf8(path) + "' is a folder with other things in it; give another path");
+            }
+            std::size_t size = 0;
+            if (folder) {
+                size = save_folder(path, scene);
+            } else {
+                const std::vector<std::uint8_t> bytes = io::save_scene(scene, "Shapeword");
+                write_atomically(path, bytes);
+                size = bytes.size();
+            }
             processor.mark_saved(path);
-            return CommandResult::success({{"path", utf8(path)}, {"bytes", bytes.size()}, {"object_count", scene.objects().size()}});
+            json result = {{"path", utf8(path)}, {"bytes", size}, {"object_count", scene.objects().size()}};
+            if (folder) result["folder"] = true;
+            return CommandResult::success(result);
         };
         processor.add(std::move(c));
     }
@@ -134,7 +194,7 @@ void register_file_commands(CommandProcessor& processor) {
         c.input_schema = json::parse(R"({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "File path ending in .shapeword."}
+                "path": {"type": "string", "description": "File path ending in .shapeword (or the folder, if it was saved as one)."}
             },
             "required": ["path"],
             "additionalProperties": false
@@ -143,7 +203,8 @@ void register_file_commands(CommandProcessor& processor) {
         c.destructive = true;
         c.run = [&processor](Scene& scene, const json& args) {
             const std::filesystem::path path = scene_path(processor.export_directory(), required_string(args, "path"));
-            io::LoadedScene loaded = io::load_scene(read_scene_file(path));
+            std::error_code error;
+            io::LoadedScene loaded = std::filesystem::is_directory(path, error) ? open_folder(path) : io::load_scene(read_scene_file(path));
             scene = std::move(loaded.scene);
             processor.mark_saved(path);
             json names = json::array();

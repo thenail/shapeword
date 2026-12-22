@@ -16,7 +16,8 @@ add_library(shapeword_commands
     src/shape_commands.cpp
     src/scene_commands.cpp
     src/recipe_commands.cpp
-    src/relation_commands.cpp)
+    src/relation_commands.cpp
+    src/document_commands.cpp)
 add_library(shapeword::commands ALIAS shapeword_commands)
 
 target_include_directories(shapeword_commands

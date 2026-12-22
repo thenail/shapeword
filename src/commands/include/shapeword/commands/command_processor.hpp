@@ -6,6 +6,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -23,6 +24,7 @@ struct CommandResult {
     bool ok = true;
     nlohmann::json data;  // on success the result, on failure {"error": message}
     std::vector<ImageResult> images;
+    bool unchanged = false;  // the scene is to stay as it was: nothing to undo (a dry run)
 
     static CommandResult success(nlohmann::json data);
     static CommandResult failure(const std::string& message);
@@ -41,6 +43,7 @@ struct CommandSpec {
     bool undoable = true;         // false for commands that manage history themselves
     bool makes_object = false;    // makes the object named in its result: its arguments are kept as the recipe
     bool replaces_scene = false;  // opens another scene: nothing in it follows from what was there before
+    bool solves = false;          // has solved the relations itself
     bool composite = false;       // runs other commands, which count the revision themselves
     // Throwing std::exception (for example std::invalid_argument) counts as a failure.
     std::function<CommandResult(Scene& scene, const nlohmann::json& args)> run;
@@ -93,6 +96,10 @@ private:
     void add_scene_warnings(CommandResult& result) const;
     // run_tools: runs a list of commands in order as one undo step, stopping at the first failure.
     CommandResult run_steps(const nlohmann::json& steps);
+    // Notes at which revision each object last changed, given the scene as it was.
+    void stamp_changes(const Scene& before);
+    // What a change made from `before` touches that has itself changed since revision `known`; "" for nothing.
+    std::string conflict_since(std::uint64_t known, const Scene& before, const nlohmann::json& result) const;
     CommandResult step_history(std::vector<Scene>& from, std::vector<Scene>& to, int steps, const char* verb);
 
     Scene scene_;
@@ -100,6 +107,8 @@ private:
     std::vector<Scene> undo_;
     std::vector<Scene> redo_;
     std::uint64_t revision_ = 0;
+    std::unordered_map<ObjectId, std::uint64_t> changed_at_;  // objects by the revision they last changed at
+    std::uint64_t environment_changed_at_ = 0;
     std::filesystem::path export_directory_;
     std::filesystem::path scene_file_;
     std::uint64_t saved_revision_ = 0;

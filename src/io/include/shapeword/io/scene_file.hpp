@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -29,6 +31,19 @@ struct LoadedScene {
 // Reads a file written by save_scene. The file is untrusted: sizes, ranges, indices and values are
 // all checked, and meshes are validated. Throws std::invalid_argument describing the problem.
 LoadedScene load_scene(const std::vector<std::uint8_t>& file);
+
+// The same scene as a folder to keep in version control: `description` is the JSON as text, laid out one
+// field a line, and each mesh, picture and other block of data is a file of its own under the name of its
+// content, so a change to one object is a small change to the text.
+struct SceneFolder {
+    std::string description;                                  // scene.json
+    std::map<std::string, std::vector<std::uint8_t>> assets;  // assets/<name>
+};
+SceneFolder save_scene_folder(const Scene& scene, const std::string& generator);
+
+// Reads it back. `asset` gives the bytes of an asset by name (32 hexadecimal digits, checked before the
+// call). Everything is as untrusted as a file, and goes through the same checks.
+LoadedScene load_scene_folder(const std::string& description, const std::function<std::vector<std::uint8_t>(const std::string&)>& asset);
 
 // Mirrors a scene to another process, such as the live viewer. Each update describes the scene as
 // shown: modifier results take the place of the meshes and their modifiers. Meshes, images and the

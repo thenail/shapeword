@@ -70,6 +70,8 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [simulate_cloth](#simulate_cloth)
 - [set_recipe](#set_recipe)
 - [set_relations](#set_relations)
+- [apply_scene](#apply_scene)
+- [get_scene_document](#get_scene_document)
 - [undo](#undo)
 - [redo](#redo)
 - [run_tools](#run_tools)
@@ -848,12 +850,13 @@ Move the scene to a moment of its animation, in seconds: the viewer and capture_
 
 ## save_scene
 
-Save the whole scene to a .shapeword file so work can be continued later with open_scene: every object with its shape, modifiers, material and images, lights, cameras, environment and animation. Without 'path' it saves to the file last saved or opened. Saving over another existing file needs overwrite: true. A relative path is saved in Shapeword's working directory. (For other programs, use export_gltf instead.)
+Save the whole scene to a .shapeword file so work can be continued later with open_scene: every object with its shape, modifiers, material and images, lights, cameras, environment and animation. Without 'path' it saves to the file last saved or opened. Saving over another existing file needs overwrite: true. A relative path is saved in Shapeword's working directory. (For other programs, use export_gltf instead.) folder: true saves it as a folder instead, to keep in git: scene.json, text with each object apart, and the meshes and pictures as files that change only when they do.
 
 Read-only: it does not change the scene.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `folder` | boolean |  | Save as a folder of that name. Default: as the scene was last saved. |
 | `overwrite` | boolean |  | Replace an existing file other than the scene's own. Default false. |
 | `path` | string |  | File path ending in .shapeword, e.g. "kitchen.shapeword". Default: the scene's current file. |
 
@@ -864,7 +867,7 @@ Replace the current scene with one saved in a .shapeword file. The current scene
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `expected_revision` | integer (at least 0) |  |  |
-| `path` | string | yes | File path ending in .shapeword. |
+| `path` | string | yes | File path ending in .shapeword (or the folder, if it was saved as one). |
 
 ## render_image
 
@@ -1187,6 +1190,39 @@ Say where objects stand relative to others, instead of giving coordinates, and k
 | `remove` | `on`, `inside`, `against`, `beside`, `between`, `aligned`, `facing`, `all`[] |  | Relations to end; they stay where they are. |
 | `t` | number (0 to 1) |  | With 'between': 0 at the first, 1 at the second. Default 0.5. |
 | `tilt` | boolean |  | Lean with the surface under them (rocks on a slope). Default false. |
+
+## apply_scene
+
+Build or change any part of the scene in one call by describing it: every object by name with how it is made, its material and what it stands on, against or beside. New names are created, existing ones get only the fields you give, null deletes. This is the main tool: put a whole room or product in one call, and later changes too ({"Table": {"make": {"dimensions": [1.6, 0.9, 0.95]}}} makes the table taller and everything on it follows). All or nothing, one undo step. The result gives where each object came to stand, a picture through the scene's camera, and check_scene's warnings: no capture_view or check_scene is needed after it.
+An entry's fields:
+make: the kind and its create tool's arguments: {"shape": "box", "dimensions": [x, y, z], "bevel": 0.01} (create_primitive), {"furniture": "table", ...}, {"extrusion": points, "height": 1}, {"lathe": profile}, {"tube": points, "radius": 0.02}, {"text": "HELLO", "size": 0.3}, {"tree": "pine", "height": 5}, {"rock": size}, {"backdrop": width}, or {"copy": "Chair"} for another like it. On an existing object only the arguments given change, and the kind can be left out.
+light, camera: instead of make, create_light's or create_camera's settings: {"light": {"type": "area", "power": 60}}; aim with look_at.
+material: a preset name, or set_material's fields with 'preset'; only the fields given change.
+on, at, inside, against, beside, between, facing, tilt, gap, nudge: as in set_relations; they give the height, so say "on" for everything that rests on something ("ground" for z = 0) and leave z out of location: [x, y].
+location, rotation, scale: as in set_transform, for what no relation decides; relative to 'parent' if it has one.
+modifiers: the whole list, each with its type and add_modifier's settings. edits: the whole list of edit_faces' arguments, with places as if the object stood unturned at the origin.
+parent, collection, visible; animation: {"keys": [set_keyframe's arguments], "path": follow_path's, "track": name}.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `capture` | boolean or object |  | The picture: capture_view's arguments, e.g. {"view": "perspective", "focus": ["Desk"]}; false for none. Default: the scene's camera, or perspective. |
+| `dry_run` | boolean |  | Work it out and report without changing the scene. Default false. |
+| `environment` | object |  | set_environment's settings to change. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `mode` | `merge`, `replace` |  | merge (default) changes only what is listed. replace makes the scene exactly this document: objects not listed are deleted, fields not given go back to their default. |
+| `objects` | object |  | Entries by name, e.g. {"Floor": {"make": {"shape": "box", "dimensions": [5, 4, 0.1]}, "material": "oak", "location": [0, 0, -0.05]}, "Table": {"make": {"furniture": "table"}, "material": "walnut", "on": "Floor", "location": [0, 1]}, "Vase": {"make": {"lathe": [[0, 0], [0.05, 0], [0.07, 0.1], [0.03, 0.22]]}, "material": {"color": "#2f5d8a", "roughness": 0.2}, "on": "Table", "at": [0.3, 0.5]}, "Old chair": null}. |
+
+## get_scene_document
+
+Read the scene, or some objects, as the document apply_scene takes: how each thing is made, its material and what it stands on. Change what you want and give only that to apply_scene.
+
+Read-only: it does not change the scene.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `collection` | string |  | Only the objects in this collection. |
+| `names` | string[] |  | Only these objects. |
+| `solved` | boolean |  | Also where each came to stand, in the world: location and box (min, max). Default false. |
 
 ## undo
 

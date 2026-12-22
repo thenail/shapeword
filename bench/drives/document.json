@@ -1,0 +1,353 @@
+{
+ "version": "shapeword 1.32.0",
+ "label": "document",
+ "model": "claude-opus-5-6",
+ "effort": "medium",
+ "date": "2026-12-23",
+ "scenes": [
+  {
+   "scene": "living_room",
+   "tools": 73,
+   "model": "claude-opus-5-6",
+   "minutes": 2.5,
+   "cost_usd": 1.26,
+   "build": {
+    "turns": 5,
+    "tool_calls": 6,
+    "steps": 8,
+    "failed_calls": 0,
+    "written_z": 13,
+    "placement_warnings": 0,
+    "input_tokens": 386213,
+    "uncached_input_tokens": 84108,
+    "output_tokens": 11739,
+    "tools": {
+     "apply_scene": 3,
+     "check_scene": 1,
+     "capture_view": 1,
+     "run_tools": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting"
+     ],
+     "messages": [
+      "'Picture' runs into 'Picture frame' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 5,
+    "tool_calls": 9,
+    "steps": 9,
+    "failed_calls": 1,
+    "written_z": 10,
+    "placement_warnings": 0,
+    "input_tokens": 476983,
+    "uncached_input_tokens": 18637,
+    "output_tokens": 2570,
+    "tools": {
+     "apply_scene": 3,
+     "get_scene_document": 3,
+     "check_scene": 2,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting"
+     ],
+     "messages": [
+      "'Picture' runs into 'Picture frame' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "forest",
+   "tools": 73,
+   "model": "claude-opus-5-6",
+   "minutes": 4.0,
+   "cost_usd": 2.21,
+   "build": {
+    "turns": 7,
+    "tool_calls": 19,
+    "steps": 80,
+    "failed_calls": 0,
+    "written_z": 19,
+    "placement_warnings": 34,
+    "input_tokens": 673202,
+    "uncached_input_tokens": 127567,
+    "output_tokens": 11426,
+    "tools": {
+     "run_tools": 5,
+     "get_scene": 4,
+     "check_scene": 4,
+     "capture_view": 3,
+     "undo": 1,
+     "raycast": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 7,
+    "tool_calls": 22,
+    "steps": 94,
+    "failed_calls": 0,
+    "written_z": 3,
+    "placement_warnings": 163,
+    "input_tokens": 1086988,
+    "uncached_input_tokens": 52872,
+    "output_tokens": 11256,
+    "tools": {
+     "capture_view": 5,
+     "run_tools": 4,
+     "raycast": 4,
+     "check_scene": 3,
+     "get_scene": 2,
+     "set_modifier": 1,
+     "get_scene_document": 1,
+     "apply_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  },
+  {
+   "scene": "product",
+   "tools": 73,
+   "model": "claude-opus-5-6",
+   "minutes": 0.9,
+   "cost_usd": 0.34,
+   "build": {
+    "turns": 5,
+    "tool_calls": 6,
+    "steps": 6,
+    "failed_calls": 0,
+    "written_z": 4,
+    "placement_warnings": 0,
+    "input_tokens": 339617,
+    "uncached_input_tokens": 11581,
+    "output_tokens": 4041,
+    "tools": {
+     "apply_scene": 4,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 3,
+    "steps": 3,
+    "failed_calls": 0,
+    "written_z": 2,
+    "placement_warnings": 0,
+    "input_tokens": 222874,
+    "uncached_input_tokens": 3176,
+    "output_tokens": 1500,
+    "tools": {
+     "apply_scene": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  },
+  {
+   "scene": "village",
+   "tools": 73,
+   "model": "claude-opus-5-6",
+   "minutes": 3.9,
+   "cost_usd": 1.4,
+   "build": {
+    "turns": 12,
+    "tool_calls": 36,
+    "steps": 55,
+    "failed_calls": 2,
+    "written_z": 62,
+    "placement_warnings": 0,
+    "input_tokens": 1105201,
+    "uncached_input_tokens": 54630,
+    "output_tokens": 22421,
+    "tools": {
+     "raycast": 12,
+     "run_tools": 9,
+     "capture_view": 6,
+     "apply_scene": 5,
+     "get_scene": 2,
+     "undo": 1,
+     "check_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 5,
+    "tool_calls": 15,
+    "steps": 15,
+    "failed_calls": 1,
+    "written_z": 34,
+    "placement_warnings": 0,
+    "input_tokens": 614518,
+    "uncached_input_tokens": 13623,
+    "output_tokens": 3920,
+    "tools": {
+     "raycast": 5,
+     "capture_view": 4,
+     "apply_scene": 2,
+     "check_scene": 2,
+     "get_scene_document": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  },
+  {
+   "scene": "bathroom",
+   "tools": 73,
+   "model": "claude-opus-5-6",
+   "minutes": 2.0,
+   "cost_usd": 0.58,
+   "build": {
+    "turns": 4,
+    "tool_calls": 5,
+    "steps": 7,
+    "failed_calls": 0,
+    "written_z": 27,
+    "placement_warnings": 0,
+    "input_tokens": 304886,
+    "uncached_input_tokens": 22693,
+    "output_tokens": 12048,
+    "tools": {
+     "apply_scene": 2,
+     "capture_view": 1,
+     "check_scene": 1,
+     "run_tools": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Bath tap' runs into 'Bath tap handle L' (about 32% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap' runs into 'Bath tap handle R' (about 30% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 2,
+    "steps": 2,
+    "failed_calls": 0,
+    "written_z": 6,
+    "placement_warnings": 0,
+    "input_tokens": 256636,
+    "uncached_input_tokens": 3280,
+    "output_tokens": 1157,
+    "tools": {
+     "apply_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Bath tap' runs into 'Bath tap handle L' (about 32% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap' runs into 'Bath tap handle R' (about 30% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "desk",
+   "tools": 73,
+   "model": "claude-opus-5-6",
+   "minutes": 1.5,
+   "cost_usd": 0.46,
+   "build": {
+    "turns": 4,
+    "tool_calls": 4,
+    "steps": 7,
+    "failed_calls": 0,
+    "written_z": 10,
+    "placement_warnings": 0,
+    "input_tokens": 291012,
+    "uncached_input_tokens": 17839,
+    "output_tokens": 8665,
+    "tools": {
+     "apply_scene": 2,
+     "capture_view": 1,
+     "run_tools": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 2,
+    "steps": 5,
+    "failed_calls": 0,
+    "written_z": 0,
+    "placement_warnings": 0,
+    "input_tokens": 240985,
+    "uncached_input_tokens": 2963,
+    "output_tokens": 889,
+    "tools": {
+     "apply_scene": 1,
+     "run_tools": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  }
+ ]
+}

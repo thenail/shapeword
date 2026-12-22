@@ -105,6 +105,7 @@ struct Modifier {
     // actually used when `width` had to be reduced to fit the geometry.
     std::string error;
     float used_width = 0.0f;
+    bool operator==(const Modifier&) const = default;
 };
 
 const char* to_string(ModifierType type);

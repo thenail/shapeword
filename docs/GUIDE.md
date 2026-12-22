@@ -65,6 +65,8 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 
 | Tool | What it does |
 |---|---|
+| `apply_scene` | Builds or changes any part of the scene from one description of its objects: how each is made, its material and what it stands on |
+| `get_scene_document` | Reads the scene, or some objects, as the description `apply_scene` takes |
 | `run_tools` | Runs a list of tool calls in one call and one undo step, stopping at the first failure; the steps before it stay |
 | `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names (which also shows each object's recipe and relations), collection or parent, or `summary` counts |
 | `set_recipe` | Changes the arguments an object was made with and rebuilds it in place, keeping its placement, look, modifiers, animation and children |
@@ -120,7 +122,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `clear_scene` | Deletes everything |
 | `undo` / `redo` | Steps through history (200 steps) |
 | `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `shading` draws it solid, as a wireframe or as x-ray; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
-| `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file and opens it again |
+| `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file, or a folder for version control (`folder: true`), and opens it again |
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
 | `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights (a skeleton without a mesh too), and every animation as a clip (the first one playing); with location and scale; with `rig`, only the animations, for a character already in the scene, retargeted onto other skeletons (`bone_map`, `retarget`) |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
@@ -212,6 +214,35 @@ move it, and the vase comes along, with whatever stands on the vase. The result 
 - Relations hold at rest. To carry something along in an animation, use `set_parent`.
 - Relations that depend on each other in a loop are refused, naming the objects. They are saved in
   `.shapeword` files.
+
+### The scene as a document
+
+`apply_scene` takes a whole scene, or any part of one, as a description in one call and one undo step:
+
+```json
+{"objects": {
+  "Floor": {"make": {"shape": "box", "dimensions": [5, 4, 0.1]}, "material": "oak", "location": [0, 0, -0.05]},
+  "Table": {"make": {"furniture": "table"}, "material": "walnut", "on": "Floor", "location": [0, 1]},
+  "Vase": {"make": {"lathe": [[0, 0], [0.05, 0], [0.07, 0.1], [0.03, 0.22]]}, "on": "Table", "at": [0.3, 0.5]},
+  "Lamp": {"light": {"type": "area", "power": 60}, "location": [1, -1, 2.5], "look_at": "Table"}
+}, "environment": {"sky": "sky"}}
+```
+
+- Names that do not exist are created. Existing objects get only the fields given:
+  `{"Table": {"make": {"dimensions": [1.6, 0.9, 0.95]}}}` makes the table taller, and the vase follows.
+  `null` for an entry deletes the object, `null` for a field puts it back to its default.
+- `make` names a kind (`shape`, `extrusion`, `lathe`, `tube`, `text`, `furniture`, `tree`, `rock`,
+  `backdrop`, or `copy` of another object) with its create tool's arguments. The other fields are
+  `light`, `camera`, `material`, `location`, `rotation`, `scale`, `look_at`, the relations above, `parent`,
+  `collection`, `visible`, `modifiers`, `edits` (of faces) and `animation`.
+- The order of the entries does not matter. If anything in it is wrong, nothing is changed.
+- `mode: "replace"` makes the scene exactly the document: what is not listed is deleted. `dry_run: true`
+  reports what would happen.
+- The result comes with a picture through the scene's camera and what `check_scene` finds, so a change and a look
+  at it are one call; `capture` takes `capture_view`'s arguments for another view, or `false`.
+- `get_scene_document` writes the same description of what is there; applying it again changes nothing.
+  Imported meshes show as `mesh`, which can be read but not written. What the document has no words for
+  (bones, skins, shape keys, clips, `set_ik`, seams) is listed under `not_shown` and has its own tools.
 
 ## Modifiers
 
@@ -709,6 +740,13 @@ Saves write a temporary file first, so a failed save never damages the old one. 
 treated as untrusted and fully checked. `shapeword scene.shapeword` or `shapeword --mcp scene.shapeword`
 starts with a saved scene; the window title marks unsaved changes with `*`.
 
+With `folder: true` the scene is saved as a folder of that name instead, to keep in git. `scene.json` holds
+everything but the bulk data, one field a line; meshes, pictures and other data are files in `assets/`, named
+by their content, so changing a color touches one line and no asset. Files in `assets/` that the scene no longer
+uses are removed when it is saved; other files are left alone. `open_scene` opens the folder as it does a file.
+Objects refer to each other by their number in the list, so adding or deleting one changes more lines than
+its own, and a merge of two such changes needs care. The folder is written file by file, `scene.json` last.
+
 A child's location, rotation and scale are relative to its parent, and it follows the parent's movement
 and animation. `set_parent` keeps children where they are by default. Deleting a parent keeps its
 children in place. Exported glTF files keep the hierarchy; a hidden parent becomes an empty node.
@@ -1011,9 +1049,11 @@ then replaces the mesh, smooth-shaded, with any modifiers applied.
 
 Commands run one at a time, so agents that share a connection (for example Claude Code subagents) never
 interleave half-done changes. Every result reports the scene's `revision`, which goes up with each
-change. A changing command can pass `expected_revision`: if the scene changed since that revision, the
-command does nothing and fails, so the agent can call `get_scene` and decide again instead of overwriting
-another agent's work. Undo history and the animation time are shared by all agents.
+change. A changing command can pass `expected_revision`, the revision its plan is based on. If the command
+would change an object, or the environment, that has changed since then, it does nothing and names it, so
+the agent can look again and decide instead of overwriting another agent's work. Changes to different objects
+go through, and an object that only follows another one (a vase on a table that grows) does not count as
+changed by the command. `run_tools`, `undo`, `redo` and commands that replace the whole scene need the exact revision. Undo history and the animation time are shared by all agents.
 
 Every command checks its arguments and either succeeds completely or changes nothing.
 Error messages are written for the AI: they name the bad argument and what was expected.

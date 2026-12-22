@@ -214,3 +214,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 68. **Relations**: objects stay on, inside, against, beside, between or facing others when those move, turn or
     change size; `set_relations` says so without coordinates, and `place_on`, `align_objects` and
     `distribute_objects` keep what they did *(done)*
+69. **The scene as a document**: `apply_scene` builds or changes any part of a scene from one description and
+    `get_scene_document` reads it back; agents working on different objects no longer refuse each other's
+    changes; `save_scene` can write a folder for version control *(done)*

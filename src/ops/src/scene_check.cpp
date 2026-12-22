@@ -425,6 +425,13 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                 const glm::vec3 p(in.world * glm::vec4(in.mesh->positions[v], 1.0f));
                 all_inside = ck.inside(out, p);
             }
+            // A pane held by its corners in a frame shows between them: the middles of its faces too.
+            const std::size_t faces = in.mesh->indices.size() / 3, face_step = std::max<std::size_t>(1, faces / 24);
+            for (std::size_t f = 0; f < faces && all_inside; f += face_step) {
+                glm::vec3 middle(0.0f);
+                for (std::size_t c = 0; c < 3; ++c) middle += in.mesh->positions[in.mesh->indices[3 * f + c]] / 3.0f;
+                all_inside = ck.inside(out, glm::vec3(in.world * glm::vec4(middle, 1.0f)));
+            }
             if (all_inside && ck.inside(out, in.bounds.center())) {
                 hidden[inner] = true;
                 add("hidden_inside", {in.object->id, out.object->id},

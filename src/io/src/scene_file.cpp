@@ -81,12 +81,15 @@ public:
         const std::size_t offset = bytes_.size();
         const auto* data = reinterpret_cast<const std::uint8_t*>(values.data());
         bytes_.insert(bytes_.end(), data, data + values.size() * sizeof(T));
+        if (!values.empty()) sizes_[offset] = values.size() * sizeof(T);
         return {{"offset", offset}, {"count", values.size()}};
     }
     std::vector<std::uint8_t>& bytes() { return bytes_; }
+    const std::map<std::size_t, std::size_t>& sizes() const { return sizes_; }  // of each block, by its offset
 
 private:
     std::vector<std::uint8_t> bytes_;
+    std::map<std::size_t, std::size_t> sizes_;
 };
 
 json matrix_json(const glm::mat4& m) {
@@ -344,7 +347,36 @@ std::vector<Keyframe> read_keys(const json& list, const char* channel) {
 
 }  // namespace
 
-static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::string& generator, LiveSceneWriter::State* live) {
+// A name from the content: 128 bits of FNV-1a, from two starting points.
+static std::string content_name(const std::uint8_t* data, std::size_t size) {
+    std::string name;
+    for (std::uint64_t hash : {0xcbf29ce484222325ull, 0x9ae16a3b2f90404full}) {
+        for (std::size_t i = 0; i < size; ++i) hash = (hash ^ data[i]) * 0x100000001b3ull;
+        for (int digit = 15; digit >= 0; --digit) name += "0123456789abcdef"[(hash >> (4 * digit)) & 15u];
+    }
+    return name;
+}
+
+// Folder scenes: {"offset", "count"} of the binary part becomes {"asset", "count"}, a file of its own.
+static void blocks_to_assets(json& value, BinaryWriter& binary, std::map<std::string, std::vector<std::uint8_t>>& assets) {
+    if (value.is_object() && value.size() == 2 && value.contains("offset") && value.contains("count") && value["offset"].is_number_unsigned()) {
+        const std::size_t offset = value["offset"].get<std::size_t>();
+        const auto size = value["count"] == 0 ? binary.sizes().end() : binary.sizes().find(offset);
+        std::string name;
+        if (size != binary.sizes().end()) {
+            const std::uint8_t* data = binary.bytes().data() + offset;
+            name = content_name(data, size->second);
+            assets.try_emplace(name, data, data + size->second);
+        }
+        value = {{"asset", name}, {"count", value["count"]}};
+        return;
+    }
+    if (value.is_structured()) {
+        for (json& inner : value) blocks_to_assets(inner, binary, assets);
+    }
+}
+
+static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::string& generator, LiveSceneWriter::State* live, SceneFolder* folder = nullptr) {
     BinaryWriter binary;
     std::map<const Mesh*, std::size_t> mesh_index;
     std::map<const Image*, std::size_t> image_index;
@@ -651,6 +683,13 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         live->used.clear();
     }
 
+    if (folder != nullptr) {
+        for (auto& [key, value] : document.items()) {
+            if (key != "recipes") blocks_to_assets(value, binary, folder->assets);
+        }
+        folder->description = document.dump(1, ' ', false, json::error_handler_t::replace) + "\n";
+        return {};
+    }
     const std::string text = document.dump(-1, ' ', false, json::error_handler_t::replace);
     std::vector<std::uint8_t> out(kMagic, kMagic + 4);
     put_u32(out, kSceneFormatVersion);
@@ -1378,6 +1417,62 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
 
 std::vector<std::uint8_t> save_scene(const Scene& scene, const std::string& generator) {
     return write_scene(scene, generator, nullptr);
+}
+
+SceneFolder save_scene_folder(const Scene& scene, const std::string& generator) {
+    SceneFolder folder;
+    write_scene(scene, generator, nullptr, &folder);
+    return folder;
+}
+
+LoadedScene load_scene_folder(const std::string& description, const std::function<std::vector<std::uint8_t>(const std::string&)>& asset) {
+    // Put together as the one file it would be, which is then read with all the checks of one.
+    if (description.size() > kMaxSceneFileBytes) bad("it is larger than 1 GB");
+    json document;
+    try {
+        document = json::parse(description);
+    } catch (const json::exception&) {
+        throw std::invalid_argument("scene.json is not valid JSON; after a merge, look for conflict markers in it");
+    }
+    if (!document.is_object()) bad("wrong format name");
+    std::vector<std::uint8_t> binary;
+    std::map<std::string, std::size_t> offsets;
+    const std::function<void(json&)> gather = [&](json& value) {
+        if (value.is_object() && value.size() == 2 && value.contains("asset") && value.contains("count")) {
+            if (!value["asset"].is_string()) bad("an asset has no name");
+            const std::string name = value["asset"].get<std::string>();
+            std::size_t offset = 0;
+            if (!name.empty()) {
+                if (name.size() != 32 || name.find_first_not_of("0123456789abcdef") != std::string::npos) bad("an asset has a wrong name");
+                auto it = offsets.find(name);
+                if (it == offsets.end()) {
+                    const std::vector<std::uint8_t> bytes = asset(name);
+                    if (bytes.size() > kMaxSceneFileBytes || binary.size() + bytes.size() > kMaxSceneFileBytes) bad("it is larger than 1 GB");
+                    while (binary.size() % 4 != 0) binary.push_back(0);
+                    it = offsets.emplace(name, binary.size()).first;
+                    binary.insert(binary.end(), bytes.begin(), bytes.end());
+                }
+                offset = it->second;
+            }
+            const json count = value["count"];
+            value = {{"offset", offset}, {"count", count}};
+            return;
+        }
+        if (value.is_structured()) {
+            for (json& inner : value) gather(inner);
+        }
+    };
+    for (auto& [key, value] : document.items()) {
+        if (key != "recipes") gather(value);
+    }
+    const std::string text = document.dump(-1, ' ', false, json::error_handler_t::replace);
+    std::vector<std::uint8_t> file(kMagic, kMagic + 4);
+    put_u32(file, kSceneFormatVersion);
+    put_u64(file, text.size());
+    file.insert(file.end(), text.begin(), text.end());
+    put_u64(file, binary.size());
+    file.insert(file.end(), binary.begin(), binary.end());
+    return load_scene(file);
 }
 
 LoadedScene load_scene(const std::vector<std::uint8_t>& file) {

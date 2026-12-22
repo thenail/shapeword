@@ -42,11 +42,13 @@ Mac or Linux machine to try them on by hand: [reports are very welcome](https://
   about things that are hard to spot in a picture: flickering faces, objects floating or buried, a
   camera stuck behind something, or a roof left hanging above its house. Each warning names the
   objects and the fix.
+- **A whole scene in one call.** `apply_scene` takes a whole room, or a change to it, as one description:
+  what each thing is, what it is made of and what it stands on.
 - **It never works out heights by hand.** `place_on`, `drop_objects` and `scatter_objects` put
   things where they belong. Ready-made trees, rocks and furniture arrive finished.
 - **Nothing is lost.** Modifiers stay adjustable. Undo goes back 200 steps. Several agents can work
   on one scene without overwriting each other.
-- **The tools describe themselves.** Each of the 71 tools carries the description the model reads,
+- **The tools describe themselves.** Each of the 73 tools carries the description the model reads,
   and [docs/TOOLS.md](docs/TOOLS.md) is generated from those descriptions.
 
 ## Quick start
@@ -96,7 +98,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 71 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Made for** | An AI, through 73 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 5 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64 released; Linux and macOS build and pass the tests in CI | Windows, macOS, Linux |
 | **License** | MIT | GPL |

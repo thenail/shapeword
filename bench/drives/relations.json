@@ -1,0 +1,385 @@
+{
+ "version": "shapeword 1.32.0",
+ "label": "relations",
+ "model": "claude-opus-5-6",
+ "effort": "medium",
+ "date": "2026-12-22",
+ "scenes": [
+  {
+   "scene": "living_room",
+   "tools": 71,
+   "model": "claude-opus-5-6",
+   "minutes": 2.1,
+   "cost_usd": 1.33,
+   "build": {
+    "turns": 6,
+    "tool_calls": 16,
+    "steps": 82,
+    "failed_calls": 1,
+    "written_z": 28,
+    "placement_warnings": 1,
+    "input_tokens": 496542,
+    "uncached_input_tokens": 94492,
+    "output_tokens": 11216,
+    "tools": {
+     "run_tools": 4,
+     "raycast": 4,
+     "check_scene": 3,
+     "get_scene": 2,
+     "capture_view": 2,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside"
+     ],
+     "messages": [
+      "'Window glass' is completely inside 'Window frame', so it cannot be seen: move it out, or make 'Window frame' glass (transmission) if it should show through"
+     ]
+    }
+   },
+   "change": {
+    "turns": 4,
+    "tool_calls": 8,
+    "steps": 18,
+    "failed_calls": 0,
+    "written_z": 5,
+    "placement_warnings": 0,
+    "input_tokens": 425456,
+    "uncached_input_tokens": 18133,
+    "output_tokens": 2041,
+    "tools": {
+     "run_tools": 2,
+     "get_scene": 2,
+     "check_scene": 2,
+     "capture_view": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside"
+     ],
+     "messages": [
+      "'Window glass' is completely inside 'Window frame', so it cannot be seen: move it out, or make 'Window frame' glass (transmission) if it should show through"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "forest",
+   "tools": 71,
+   "model": "claude-opus-5-6",
+   "minutes": 2.9,
+   "cost_usd": 1.37,
+   "build": {
+    "turns": 6,
+    "tool_calls": 12,
+    "steps": 51,
+    "failed_calls": 0,
+    "written_z": 9,
+    "placement_warnings": 0,
+    "input_tokens": 455659,
+    "uncached_input_tokens": 85868,
+    "output_tokens": 6471,
+    "tools": {
+     "run_tools": 5,
+     "get_scene": 3,
+     "check_scene": 2,
+     "capture_view": 1,
+     "raycast": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 5,
+    "tool_calls": 17,
+    "steps": 26,
+    "failed_calls": 0,
+    "written_z": 0,
+    "placement_warnings": 11,
+    "input_tokens": 528323,
+    "uncached_input_tokens": 32799,
+    "output_tokens": 5911,
+    "tools": {
+     "capture_view": 4,
+     "check_scene": 3,
+     "run_tools": 3,
+     "get_scene": 2,
+     "raycast": 2,
+     "set_modifier": 1,
+     "delete_objects": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "buried"
+     ],
+     "messages": [
+      "'OakB crown.015' is about 28% buried under 'OakA crown.008': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'OakA crown.008' and add a conform modifier with object 'OakA crown.008'; otherwise move it up"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "product",
+   "tools": 71,
+   "model": "claude-opus-5-6",
+   "minutes": 1.0,
+   "cost_usd": 0.42,
+   "build": {
+    "turns": 6,
+    "tool_calls": 8,
+    "steps": 37,
+    "failed_calls": 0,
+    "written_z": 5,
+    "placement_warnings": 0,
+    "input_tokens": 429532,
+    "uncached_input_tokens": 18743,
+    "output_tokens": 4316,
+    "tools": {
+     "run_tools": 4,
+     "get_scene": 1,
+     "capture_view": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 2,
+    "steps": 7,
+    "failed_calls": 0,
+    "written_z": 2,
+    "placement_warnings": 0,
+    "input_tokens": 242002,
+    "uncached_input_tokens": 4548,
+    "output_tokens": 950,
+    "tools": {
+     "run_tools": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  },
+  {
+   "scene": "village",
+   "tools": 71,
+   "model": "claude-opus-5-6",
+   "minutes": 2.8,
+   "cost_usd": 1.1,
+   "build": {
+    "turns": 7,
+    "tool_calls": 12,
+    "steps": 110,
+    "failed_calls": 0,
+    "written_z": 41,
+    "placement_warnings": 2,
+    "input_tokens": 618157,
+    "uncached_input_tokens": 45390,
+    "output_tokens": 15979,
+    "tools": {
+     "run_tools": 8,
+     "capture_view": 4
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside",
+      "hidden_inside",
+      "hidden_inside",
+      "hidden_inside",
+      "hidden_inside",
+      "hidden_inside",
+      "hidden_inside"
+     ],
+     "messages": [
+      "'Window Pane A' is completely inside 'Window Frame A', so it cannot be seen: move it out, or make 'Window Frame A' glass (transmission) if it should show through",
+      "'Window Pane B' is completely inside 'Window Frame B', so it cannot be seen: move it out, or make 'Window Frame B' glass (transmission) if it should show through",
+      "'Window Pane C' is completely inside 'Window Frame C', so it cannot be seen: move it out, or make 'Window Frame C' glass (transmission) if it should show through",
+      "'Window Pane E' is completely inside 'Window Frame E', so it cannot be seen: move it out, or make 'Window Frame E' glass (transmission) if it should show through",
+      "'Window Pane D' is completely inside 'Window Frame D', so it cannot be seen: move it out, or make 'Window Frame D' glass (transmission) if it should show through",
+      "'Window Pane F' is completely inside 'Window Frame F', so it cannot be seen: move it out, or make 'Window Frame F' glass (transmission) if it should show through",
+      "'Window Pane G' is completely inside 'Window Frame G', so it cannot be seen: move it out, or make 'Window Frame G' glass (transmission) if it should show through"
+     ]
+    }
+   },
+   "change": {
+    "turns": 4,
+    "tool_calls": 6,
+    "steps": 34,
+    "failed_calls": 0,
+    "written_z": 18,
+    "placement_warnings": 0,
+    "input_tokens": 470060,
+    "uncached_input_tokens": 18953,
+    "output_tokens": 3234,
+    "tools": {
+     "capture_view": 3,
+     "run_tools": 2,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside",
+      "hidden_inside",
+      "hidden_inside",
+      "hidden_inside",
+      "hidden_inside",
+      "hidden_inside",
+      "hidden_inside"
+     ],
+     "messages": [
+      "'Window Pane A' is completely inside 'Window Frame A', so it cannot be seen: move it out, or make 'Window Frame A' glass (transmission) if it should show through",
+      "'Window Pane B' is completely inside 'Window Frame B', so it cannot be seen: move it out, or make 'Window Frame B' glass (transmission) if it should show through",
+      "'Window Pane C' is completely inside 'Window Frame C', so it cannot be seen: move it out, or make 'Window Frame C' glass (transmission) if it should show through",
+      "'Window Pane E' is completely inside 'Window Frame E', so it cannot be seen: move it out, or make 'Window Frame E' glass (transmission) if it should show through",
+      "'Window Pane D' is completely inside 'Window Frame D', so it cannot be seen: move it out, or make 'Window Frame D' glass (transmission) if it should show through",
+      "'Window Pane F' is completely inside 'Window Frame F', so it cannot be seen: move it out, or make 'Window Frame F' glass (transmission) if it should show through",
+      "'Window Pane G' is completely inside 'Window Frame G', so it cannot be seen: move it out, or make 'Window Frame G' glass (transmission) if it should show through"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "bathroom",
+   "tools": 71,
+   "model": "claude-opus-5-6",
+   "minutes": 2.3,
+   "cost_usd": 0.77,
+   "build": {
+    "turns": 5,
+    "tool_calls": 5,
+    "steps": 84,
+    "failed_calls": 0,
+    "written_z": 29,
+    "placement_warnings": 0,
+    "input_tokens": 396945,
+    "uncached_input_tokens": 28358,
+    "output_tokens": 13883,
+    "tools": {
+     "run_tools": 3,
+     "capture_view": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside",
+      "tips_over"
+     ],
+     "messages": [
+      "'Window pane' is completely inside 'Window frame', so it cannot be seen: move it out, or make 'Window frame' glass (transmission) if it should show through",
+      "'Basin tap' would tip over: its middle is 1.8 cm beyond what it stands on. Stand it upright, give it a wider base, or let drop_objects settle it; if something beside it holds it up, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 3,
+    "steps": 17,
+    "failed_calls": 0,
+    "written_z": 1,
+    "placement_warnings": 0,
+    "input_tokens": 287168,
+    "uncached_input_tokens": 12653,
+    "output_tokens": 1874,
+    "tools": {
+     "run_tools": 1,
+     "capture_view": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "hidden_inside",
+      "tips_over"
+     ],
+     "messages": [
+      "'Window pane' is completely inside 'Window frame', so it cannot be seen: move it out, or make 'Window frame' glass (transmission) if it should show through",
+      "'Basin tap' would tip over: its middle is 1.8 cm beyond what it stands on. Stand it upright, give it a wider base, or let drop_objects settle it; if something beside it holds it up, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "desk",
+   "tools": 71,
+   "model": "claude-opus-5-6",
+   "minutes": 1.7,
+   "cost_usd": 0.68,
+   "build": {
+    "turns": 5,
+    "tool_calls": 7,
+    "steps": 81,
+    "failed_calls": 0,
+    "written_z": 30,
+    "placement_warnings": 0,
+    "input_tokens": 380259,
+    "uncached_input_tokens": 25798,
+    "output_tokens": 10700,
+    "tools": {
+     "run_tools": 3,
+     "get_scene": 2,
+     "capture_view": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 4,
+    "steps": 11,
+    "failed_calls": 0,
+    "written_z": 0,
+    "placement_warnings": 0,
+    "input_tokens": 281714,
+    "uncached_input_tokens": 13810,
+    "output_tokens": 1166,
+    "tools": {
+     "run_tools": 1,
+     "get_scene": 1,
+     "capture_view": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  }
+ ]
+}

@@ -506,6 +506,41 @@ void check_round_trip(const shapeword::CommandProcessor& p) {
     if (loaded.scene.objects().size() != p.scene().objects().size()) throw std::logic_error("a saved scene lost objects");
 }
 
+// Entries for apply_scene: the scene's own, with some fields swapped, broken, taken away or made up.
+json document_entries(shapeword::CommandProcessor& p, Random& r) {
+    const std::vector<std::string> names = object_names(p.scene());
+    if (names.empty()) return {{"Box", {{"make", {{"shape", "box"}}}, {"on", "ground"}}}};
+    const json all = p.execute("get_scene_document", json::object()).data.value("objects", json::object());
+    static const std::vector<json> makes = {{{"shape", "box"}, {"dimensions", {1, 0.5, 0.2}}}, {{"furniture", "table"}}, {{"furniture", "floor_lamp"}}, {{"text", "Ab"}},
+                                            {{"lathe", {{0, 0}, {0.3, 0}, {0.2, 0.5}}}}, {{"rock", 0.5}}, {{"shape", "sphere"}, {"text", "x"}}, json::object()};
+    static const std::vector<std::string> places = {"on", "inside", "against", "beside", "between", "facing", "parent", "look_at"};
+    json out = json::object();
+    const std::size_t count = 1 + r.below(5);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::string name = r.chance(0.7) ? r.pick(names) : r.pick(std::vector<std::string>{"N1", "N2", "N3", ""});
+        if (r.chance(0.08)) {
+            out[name] = nullptr;
+            continue;
+        }
+        json entry = r.chance(0.6) ? all.value(name, json::object()) : json::object();
+        if (entry.empty() || r.chance(0.2)) entry["make"] = r.chance(0.2) ? json{{"copy", r.pick(names)}} : r.pick(makes);
+        if (!entry.is_object()) entry = json::object();
+        for (std::size_t change = r.below(4); change > 0; --change) {
+            const std::string to = r.chance(0.7) ? r.pick(names) : r.pick(std::vector<std::string>{"ground", "N1", "N2"});
+            switch (r.below(6)) {
+                case 0: entry[r.pick(places)] = to; break;
+                case 1: entry["location"] = {number_for(json::object(), "x", r, false), 0.5}; break;
+                case 2: entry[r.pick(places)] = {{"object", to}, {"side", r.pick(std::vector<std::string>{"left", "front", "top"})}, {"gap", 0.1}}; break;
+                case 3: entry[r.pick(std::vector<std::string>{"at", "tilt", "nudge", "scale", "material", "modifiers", "edits", "animation", "light", "camera", "visible"})] = random_value(r, 3); break;
+                case 4: if (!entry.empty()) entry[std::next(entry.begin(), static_cast<std::ptrdiff_t>(r.below(entry.size()))).key()] = r.chance(0.5) ? json() : random_value(r, 2); break;
+                default: entry["material"] = r.pick(std::vector<std::string>{"oak", "glass", "none"}); break;
+            }
+        }
+        out[name] = std::move(entry);
+    }
+    return out;
+}
+
 Stats run_commands(std::uint64_t seed, std::size_t first, std::size_t count, const std::filesystem::path& work) {
     Stats stats;
     (void)seeds(work);  // seed files in the folder
@@ -529,6 +564,7 @@ Stats run_commands(std::uint64_t seed, std::size_t first, std::size_t count, con
             const shapeword::CommandSpec& spec = *specs[r.below(specs.size())];
             json args = from_schema(spec.input_schema, "", r, object_names(p->scene()), 0);
             if (!args.is_object()) args = json::object();  // what a non-object becomes anyway
+            if (spec.name == "apply_scene" && r.chance(0.9)) args["objects"] = document_entries(*p, r);
             if (spec.name == "simulate_cloth") {
                 // Kept short and coarse: a long fine simulation is valid but takes seconds.
                 args["time"] = 0.1;

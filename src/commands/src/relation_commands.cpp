@@ -220,9 +220,18 @@ void place(Scene& scene, ObjectId id, const Scene* was, bool carry, bool turned_
     if (carry && !several && rest != nullptr && rest->kind == Kind::On && rest->at != At::Edge && rest->target != 0 && was != nullptr &&
         was->find(id) != nullptr && was->find(rest->target) != nullptr) {
         const std::vector<ObjectId> body = ops::with_descendants(scene, id);
-        const bool same_shape = std::all_of(body.begin(), body.end(), [&](ObjectId part) {
-            const Object* then = was->find(part);
-            return then != nullptr && then->shown_mesh() == scene.find(part)->shown_mesh() && then->visible == scene.find(part)->visible;
+        // Its parts as they were, where they were on it.
+        const glm::mat4 to_own = glm::inverse(scene.world_matrix(o)), to_own_then = glm::inverse(was->world_matrix(*was->find(id)));
+        const bool same_shape = body.size() == ops::with_descendants(*was, id).size() && std::all_of(body.begin(), body.end(), [&](ObjectId part) {
+            const Object *then = was->find(part), *now = scene.find(part);
+            if (then == nullptr || then->shown_mesh() != now->shown_mesh() || then->visible != now->visible) return false;
+            if (part == id) return true;
+            const glm::mat4 at = to_own * scene.world_matrix(*now), at_then = to_own_then * was->world_matrix(*then);
+            const float rounding = tolerance(world_location(scene, o)) / std::max(1e-3f, std::cbrt(std::abs(glm::determinant(glm::mat3(scene.world_matrix(o))))));
+            for (int c = 0; c < 4; ++c) {
+                if (glm::length(glm::vec3(at[c] - at_then[c])) > rounding) return false;
+            }
+            return true;
         });
         if (const auto motion = same_shape ? level_motion(scene, *was, rest->target) : std::nullopt) {
             const glm::vec3 from = world_location(scene, o);
@@ -510,6 +519,11 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
     if (order.empty()) return report;
 
     std::unordered_set<ObjectId> changed = changed_objects(scene, before);
+    // What lost a part it may have stood on is set down anew.
+    for (const Object& was : before.objects()) {
+        if (was.parent == 0 || scene.find(was.id) != nullptr) continue;
+        for (const Object* o = scene.find(was.parent); o != nullptr && changed.insert(o->id).second;) o = scene.find(o->parent);
+    }
     const auto touched = [&](ObjectId id) {
         const Object& o = *scene.find(id);
         return changed.count(id) != 0 || std::any_of(o.relations.begin(), o.relations.end(), [&](const Relation& r) {

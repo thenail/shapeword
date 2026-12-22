@@ -58,8 +58,7 @@ const Object* part_of(const Scene& scene, ObjectId root, const std::string& part
     return nullptr;
 }
 
-CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const json& args) {
-    const ObjectId id = require_object(scene, required_string(args, "name")).id;
+void require_recipe(const Scene& scene, ObjectId id) {
     {
         const Object& object = *scene.find(id);
         const std::string name = "'" + object.name + "'";
@@ -74,10 +73,12 @@ CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const 
             throw std::invalid_argument(name + " no longer has the shape its recipe made: a command such as boolean or apply_modifiers "
                                                "has replaced it. Undo that, or make the object anew");
         }
-        if (object.shapes || object.skin.bound()) {
-            throw std::invalid_argument(name + " has shape keys or bones fitted to its present shape, which a rebuilt one would not match");
-        }
     }
+}
+
+CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const json& args) {
+    const ObjectId id = require_object(scene, required_string(args, "name")).id;
+    require_recipe(scene, id);
     const Recipe old = *scene.find(id)->recipe;
     const CommandSpec* maker = processor.find(old.tool);
     // A recipe can come from a scene file: only tools that make objects are ever run from one.
@@ -100,21 +101,65 @@ CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const 
         }
     }
 
+    return rebuild_object(processor, scene, id, old.tool, arguments, nullptr);
+}
+
+}  // namespace
+
+CommandResult rebuild_object(const CommandProcessor& processor, Scene& scene, ObjectId id, const std::string& tool, const json& arguments, const json* edits) {
+    const CommandSpec* maker = processor.find(tool);
+    if (maker == nullptr || !maker->makes_object) throw std::invalid_argument("'" + tool + "' does not make objects");
+    Recipe old;  // empty when it was made another way, or not by a recipe
+    {
+        const Object& object = *scene.find(id);
+        if (object.shapes || object.skin.bound()) {
+            throw std::invalid_argument("'" + object.name + "' has shape keys or bones fitted to its present shape, which a rebuilt one would not match");
+        }
+        if (object.recipe_holds()) old = *object.recipe;
+    }
+    const bool same_tool = old.tool == tool;
+    json changes = json::object();
+    if (same_tool) {
+        const json was = json::parse(old.arguments);
+        for (const auto& [key, value] : arguments.items()) {
+            if (!was.contains(key) || was[key] != value) changes[key] = value;
+        }
+        for (const auto& [key, value] : was.items()) {
+            if (!arguments.contains(key)) changes[key] = nullptr;
+        }
+    } else {
+        old = {};
+        // Another kind of thing: the parts of the old one go.
+        for (const ObjectId child : scene.children(id)) {
+            if (!scene.find(child)->recipe_part.empty()) scene.remove(child);
+        }
+    }
+
     Built built = build(*maker, arguments);
     json warnings = built.data.value("warnings", json::array());
     Recipe recipe;
-    recipe.tool = old.tool;
-    recipe.arguments = arguments.dump();
+    recipe.tool = tool;
+    recipe.arguments = arguments.dump(-1, ' ', false, json::error_handler_t::replace);
     {
         const Object& root = *built.scene.find(built.root);
         if (root.recipe) recipe.origin = root.recipe->origin;
     }
 
     // The face edits again, in the order they were made, where the object stood when each was made.
-    const glm::vec3 shift = recipe.origin - old.origin;
+    const glm::vec3 shift = same_tool ? recipe.origin - old.origin : glm::vec3(0.0f);
+    if (edits != nullptr) {
+        old.edits.clear();
+        for (const json& given : *edits) {
+            Recipe::Edit edit;
+            json call = given;
+            edit.placement = edit_placement(call, scene.find(id)->transform.scale);
+            edit.arguments = call.dump(-1, ' ', false, json::error_handler_t::replace);
+            old.edits.push_back(std::move(edit));
+        }
+    }
     for (std::size_t i = 0; i < old.edits.size(); ++i) {
         Recipe::Edit edit = old.edits[i];
-        edit.placement = glm::translate(edit.placement, shift);
+        if (edits == nullptr) edit.placement = glm::translate(edit.placement, shift);
         json call = json::parse(edit.arguments);
         call["name"] = built.scene.find(built.root)->name;
         const std::string which = "face edit " + std::to_string(i + 1) + " of " + std::to_string(old.edits.size()) + " (" + edit.arguments + ")";
@@ -125,7 +170,9 @@ CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const 
             throw std::invalid_argument(which + " no longer works on the new shape, so nothing was changed: " + e.what());
         }
         const std::size_t faces = result.data.at("picked").at("faces").get<std::size_t>();
-        if (faces != edit.faces) {
+        if (edits != nullptr) {
+            for (const json& w : result.data.value("warnings", json::array())) warnings.push_back(w);
+        } else if (faces != edit.faces) {
             warnings.push_back(which + " picked " + std::to_string(faces) + " faces, not " + std::to_string(edit.faces) + " as before: look at the result");
         }
         edit.faces = faces;
@@ -135,12 +182,12 @@ CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const 
     // What the old recipe made, to tell what was changed by hand since: parts deleted or moved stay so.
     std::vector<ObjectId> new_parts = built.scene.children(built.root);
     json changed_parts = json::array();
-    const bool look = !look_is_material(*maker) && changes_look(changes);
+    const bool look = !look_is_material(*maker) && (!same_tool || changes_look(changes));
     const Bounds before = scene.world_bounds(*scene.find(id));
     if (!new_parts.empty() || !scene.children(id).empty()) {
         Built original;
         try {
-            original = build(*maker, json::parse(old.arguments));
+            if (same_tool) original = build(*maker, json::parse(old.arguments));
         } catch (const std::exception&) {
             original = {};
         }
@@ -206,7 +253,25 @@ CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const 
     return CommandResult::success(result);
 }
 
-}  // namespace
+glm::mat4 edit_placement(json& edit, const glm::vec3& scale) {
+    Transform from;
+    from.scale = scale;
+    if (edit.contains("from")) {
+        const json& place = edit.at("from");
+        if (!place.is_object()) throw std::invalid_argument("an edit's 'from' must be {\"location\", \"rotation\", \"scale\"}");
+        apply_transform_args(from, place);
+        edit.erase("from");
+    }
+    return from.matrix();
+}
+
+Scene fresh_build(const CommandProcessor& processor, const Recipe& recipe, ObjectId& root) {
+    const CommandSpec* maker = processor.find(recipe.tool);
+    if (maker == nullptr || !maker->makes_object) throw std::invalid_argument("its recipe names '" + recipe.tool + "', which does not make objects");
+    Built built = build(*maker, json::parse(recipe.arguments));
+    root = built.root;
+    return std::move(built.scene);
+}
 
 void record_recipe(const CommandSpec& spec, Scene& scene, const json& arguments, const json& result) {
     if (!result.contains("created") || !result["created"].is_object()) return;

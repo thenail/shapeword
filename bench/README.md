@@ -171,3 +171,24 @@ Shapeword 1.32.0, one run per scene, Claude Opus 5.6 at medium effort, 2026-12-2
   changes. 97 of those came from the forest, where each plant put back on the higher hills named its neighbors
   as left behind. Compare the other scenes separately.
 - One run of a scene differs from the next, so compare sums, and rerun a scene before reading much into it.
+
+The same six scenes since then, building and changing together, again one run each (2026-12-22): with
+`run_tools`, recipes and relations (`drives/relations.json`), and with `apply_scene` as well
+(`drives/document.json`):
+
+| Scene | Calls: 1.32 | Relations | `apply_scene` | Input tokens: 1.32 | Relations | `apply_scene` |
+|---|---|---|---|---|---|---|
+| Living room | 100 | 24 | 15 | 1,287k | 922k | 863k |
+| Forest | 100 | 29 | 41 | 1,762k | 984k | 1,760k |
+| Product shot | 40 | 10 | 9 | 982k | 672k | 562k |
+| Village | 138 | 18 | 51 | 2,105k | 1,088k | 1,720k |
+| Bathroom | 72 | 8 | 7 | 920k | 684k | 562k |
+| Desk | 90 | 11 | 6 | 1,136k | 662k | 532k |
+| **Sum** | **540** | **100** | **129** | **8,193k** | **5,012k** | **5,999k** |
+
+- Typed heights were 204, 168 and 190; turns 67, 57 and 63; the cost at API prices $7.15, $5.67 and $6.25.
+- `apply_scene` did not save tokens over the build before it: the four smaller scenes took 14% fewer,
+  the forest and the village 68% more. Most of the cost is the tool list, read again each turn, so what counts is the number of turns.
+- In the forest, `scatter_objects` sets no relations, so raising the hills means placing every tree again.
+- Between the two runs `drive.py` learned to count heights inside `apply_scene`. After the last run one more
+  fix went in (naming an object's kind again keeps its other arguments), which these numbers do not include.

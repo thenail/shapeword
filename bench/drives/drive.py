@@ -43,6 +43,14 @@ def written_z(tool, args):
     return isinstance(at, list) and len(at) == 3 and isinstance(at[2], (int, float)) and abs(at[2]) > 1e-6
 
 
+def written_z_of(tool, args):
+    """The heights typed in a call: one for a create or move, any number in apply_scene."""
+    if tool != "apply_scene":
+        return int(written_z(tool, args))
+    objects = args.get("objects") if isinstance(args.get("objects"), dict) else {}
+    return sum(written_z("set_transform", e) for e in objects.values() if isinstance(e, dict) and "light" not in e and "camera" not in e)
+
+
 def written_so_far(events):
     """Output tokens of the whole session up to here. The events of single messages only carry a partial figure."""
     result = next((e for e in reversed(events) if e.get("type") == "result"), {})
@@ -63,7 +71,7 @@ def count(events):
                 tools[name] = tools.get(name, 0) + 1
                 for tool, args in steps_of(name, block.get("input") or {}):
                     steps += 1
-                    z += written_z(tool, args)
+                    z += written_z_of(tool, args)
         elif e.get("type") == "user" and isinstance(message.get("content"), list):
             for block in message["content"]:
                 if block.get("type") != "tool_result":

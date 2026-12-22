@@ -142,6 +142,7 @@ struct Material {
     bool volume_only() const { return is_volume() && transmission <= 0.0f; }
 
     bool emits() const { return emission_strength > 0.0f && (emission.r > 0.0f || emission.g > 0.0f || emission.b > 0.0f); }
+    bool operator==(const Material&) const = default;
 };
 
 enum class ObjectType { Mesh, Light, Camera, Bone };
@@ -162,6 +163,7 @@ struct Light {
     float spot_blend = 0.15f;  // 0 = hard edge, 1 = fades all the way from the center
     float size_x = 1.0f;       // area: meters
     float size_y = 1.0f;
+    bool operator==(const Light&) const = default;
 };
 
 // A camera looks along its local -Z axis with local +Y up, as in Blender and glTF.
@@ -175,6 +177,7 @@ struct Camera {
     float fstop = 0.0f;
     float focus_distance = 0.0f;
     ObjectId focus_object = 0;
+    bool operator==(const Camera&) const = default;
 };
 
 // Vertical field of view in radians for an image with the given width / height.
@@ -230,6 +233,7 @@ struct Environment {
     // the view transform from light to screen colors.
     float exposure = 0.0f;
     ViewTransform view_transform = ViewTransform::Standard;
+    bool operator==(const Environment&) const = default;
 };
 
 // How an object's own mesh was made: the create tool and the arguments that shaped it (JSON, without

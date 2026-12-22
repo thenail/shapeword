@@ -31,8 +31,14 @@ constexpr const char* kInstructions =
     "Conventions: units are meters, Z is up, "
     "and the ground is the XY plane at z = 0. Rotations are XYZ Euler angles in degrees, as in Blender. "
     "Primitives are centered on their location and use Blender's default sizes (a default cube spans -1..1). "
-    "Do not work out heights: create things anywhere, then say what they stand on (set_relations 'on' an object or "
-    "\"ground\", or place_on). Objects are referenced by "
+    "Work with apply_scene: plan the whole scene, then describe all of it, with floor, walls, furniture, materials, "
+    "lights and camera, in one call. The result has the picture and the scene check's warnings; correct everything you see "
+    "in the next call. Turns cost far more than calls: give calls that do not wait for each other in one turn. "
+    "Later changes go the same way, with only the fields that change. Its entries use the other tools' "
+    "arguments; those tools are for what has no words there. "
+    "Do not work out heights: give a location as [x, y] and say what the thing stands on (\"on\": an object or "
+    "\"ground\"); build something of several parts around a main part, the others with it as 'parent' and a "
+    "location relative to it. Objects are referenced by "
     "their unique names. Colors are sRGB hex strings such as \"#ff8800\"; set_material lists every "
     "material setting, and the create tools take the same ones as an object in 'material'.\n"
     "Ready-made things: create_tree (round, pine, low_poly, bush), create_rock, create_furniture (table, "
@@ -168,7 +174,7 @@ constexpr const char* kInstructions =
     "Structure: set_parent attaches objects to a parent so they move, turn and animate with it (wheels on a "
     "car, things on a table, a camera on a rig); a child's location is then relative to its parent. Parent a "
     "roof, door or lid to its main object before you place_on or move that object, or they stay behind.\n"
-    "Saving: save_scene keeps the whole scene in a .shapeword file and open_scene loads one; get_scene shows "
+    "Saving: save_scene keeps the whole scene in a .shapeword file (folder true: a folder for git) and open_scene loads one; get_scene shows "
     "the file and whether there are unsaved changes. Save when a piece of work is done; export_gltf is for "
     "other programs.\n"
     "Final images: render_image path-traces the view through a camera (soft shadows from every light, "
@@ -184,21 +190,21 @@ constexpr const char* kInstructions =
     "Large scenes: group objects with set_collection (furniture, walls, trees) and hide, delete or export a "
     "collection at once; get_scene with 'summary', 'collection' or 'parent' keeps listings short.\n"
     "Several agents: every result reports the scene's 'revision'. When other agents may edit the same "
-    "scene, pass expected_revision (the revision your plan is based on) to changing commands; if the scene "
-    "changed meanwhile the command does nothing and fails, so call get_scene and decide again. Undo is "
-    "shared by everyone.\n"
-    "Changing something you made: set_recipe with only the arguments to change (a longer table, other text) "
+    "scene, pass expected_revision (the revision your plan is based on) to changing commands; if it would "
+    "change an object that another changed meanwhile, the command does nothing and names it, so look again and decide. "
+    "Undo is shared by everyone.\n"
+    "Changing something you made: change its 'make' (a longer table, other text) "
     "instead of scaling it or making it again.\n"
-    "Fewer calls: put steps you already know into one run_tools call instead of calling tools one by one, and "
-    "end it with a capture_view.\n"
-    "Workflow: call get_scene to see what exists. After building or changing something, call capture_view "
+    "Fewer calls: put steps you already know into one run_tools call, such as apply_scene and then save_scene, "
+    "instead of calling tools one by one.\n"
+    "Workflow: call get_scene_document to see what exists. After building or changing something with other tools, call capture_view "
     "(shading wireframe or xray shows hidden parts and topology) "
     "to look at the result and fix what looks wrong; use several views (front, right, top) when alignment "
     "matters, and focus on an object for a close look at details. Renders include sun shadows on the "
     "ground, which show whether things rest on it or float. Every change can be reverted with undo.";
 
 std::string dump(const json& value) {
-    return value.dump(2, ' ', false, json::error_handler_t::replace);
+    return value.dump(-1, ' ', false, json::error_handler_t::replace);  // compact: whitespace costs the model tokens
 }
 
 std::string utf8(const std::filesystem::path& path) {
