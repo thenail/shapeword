@@ -46,7 +46,7 @@ Mac or Linux machine to try them on by hand: [reports are very welcome](https://
   things where they belong. Ready-made trees, rocks and furniture arrive finished.
 - **Nothing is lost.** Modifiers stay adjustable. Undo goes back 200 steps. Several agents can work
   on one scene without overwriting each other.
-- **The tools describe themselves.** Each of the 69 tools carries the description the model reads,
+- **The tools describe themselves.** Each of the 70 tools carries the description the model reads,
   and [docs/TOOLS.md](docs/TOOLS.md) is generated from those descriptions.
 
 ## Quick start
@@ -96,7 +96,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 69 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Made for** | An AI, through 70 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 5 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64 released; Linux and macOS build and pass the tests in CI | Windows, macOS, Linux |
 | **License** | MIT | GPL |

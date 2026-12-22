@@ -209,3 +209,5 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 66. **Fewer turns, a shorter tool list**: `run_tools` runs many tool calls in one call and one undo step;
     the create tools take every `set_material` setting as one `material` object instead of listing
     each, and arguments that many tools share are explained once *(done)*
+67. **Recipes**: objects remember the tool call that made them, face edits included, also in scene files;
+    `set_recipe` changes its arguments and rebuilds the object in place *(done)*

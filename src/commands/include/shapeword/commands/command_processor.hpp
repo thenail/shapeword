@@ -39,6 +39,7 @@ struct CommandSpec {
     bool read_only = false;       // never changes the scene
     bool destructive = false;     // removes things (still undoable)
     bool undoable = true;         // false for commands that manage history themselves
+    bool makes_object = false;    // makes the object named in its result: its arguments are kept as the recipe
     bool composite = false;       // runs other commands, which count the revision themselves
     // Throwing std::exception (for example std::invalid_argument) counts as a failure.
     std::function<CommandResult(Scene& scene, const nlohmann::json& args)> run;

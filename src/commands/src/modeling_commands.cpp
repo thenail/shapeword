@@ -20,6 +20,7 @@
 #include <glm/vec4.hpp>
 
 #include "args.hpp"
+#include "recipes.hpp"
 #include "scene_commands.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/io/fonts.hpp"
@@ -69,6 +70,11 @@ CommandResult add_created(Scene& scene, Mesh mesh, const std::string& kind, cons
     }
     Object object;
     object.mesh = std::make_shared<const Mesh>(std::move(mesh));
+    if (centered) {
+        Recipe recipe;
+        recipe.origin = center;
+        object.recipe = std::make_shared<const Recipe>(std::move(recipe));
+    }
     object.kind = kind;
     object.name = optional_string(args, "name").value_or(fallback_name);
     if (object.name.empty()) {
@@ -345,6 +351,185 @@ void note_bevel(CommandResult& result, float asked, float used) {
     }
 }
 
+CommandResult edit_faces(Scene& scene, const json& args, const glm::mat4* placement) {
+    Object& object = require_object(scene, required_string(args, "name"));
+    if (object.type != ObjectType::Mesh || !object.mesh || object.mesh->triangle_count() == 0) {
+        throw std::invalid_argument("'" + object.name + "' has no faces to edit");
+    }
+    const auto round3 = [](float v) { return std::round(v * 1000.0f) / 1000.0f; };
+    const auto direction_word = [](const glm::vec3& n) -> json {
+        static const std::pair<glm::vec3, const char*> words[] = {
+            {{0, 0, 1}, "up"}, {{0, 0, -1}, "down"}, {{1, 0, 0}, "+x"}, {{-1, 0, 0}, "-x"}, {{0, 1, 0}, "+y"}, {{0, -1, 0}, "-y"}};
+        for (const auto& [axis, word] : words) {
+            if (glm::dot(n, axis) > 0.9998f) return word;
+        }
+        return to_json(n);
+    };
+
+    // Query
+    ops::FaceQuery query;
+    if (args.contains("facing")) {
+        const json& facing = args.at("facing");
+        if (facing.is_string()) {
+            static const std::pair<const char*, glm::vec3> names[] = {
+                {"up", {0, 0, 1}}, {"down", {0, 0, -1}}, {"+z", {0, 0, 1}}, {"-z", {0, 0, -1}}, {"+x", {1, 0, 0}},
+                {"-x", {-1, 0, 0}}, {"+y", {0, 1, 0}}, {"-y", {0, -1, 0}}, {"front", {0, -1, 0}}, {"back", {0, 1, 0}},
+                {"left", {-1, 0, 0}}, {"right", {1, 0, 0}}};
+            const std::string word = facing.get<std::string>();
+            for (const auto& [n, v] : names) {
+                if (word == n) query.facing = v;
+            }
+            if (!query.facing) throw std::invalid_argument("'facing' must be up, down, +x, -x, +y, -y, front, back, left, right or [x, y, z]");
+        } else {
+            query.facing = optional_vec3(args, "facing");
+            if (glm::length(*query.facing) < 1e-6f) throw std::invalid_argument("'facing' must not be [0, 0, 0]");
+        }
+    }
+    if (auto angle = optional_number(args, "angle")) {
+        if (!query.facing) throw std::invalid_argument("'angle' goes with 'facing'");
+        if (!(*angle >= 0.0f && *angle <= 180.0f)) throw std::invalid_argument("'angle' must be between 0 and 180");
+        query.angle = *angle;
+    }
+    query.outermost = optional_bool(args, "outermost").value_or(false);
+    if (query.outermost && !query.facing) throw std::invalid_argument("'outermost' goes with 'facing': farthest out which way?");
+    if (args.contains("within")) {
+        const json& box = args.at("within");
+        if (!box.is_object() || !box.contains("min") || !box.contains("max")) {
+            throw std::invalid_argument("'within' must be {\"min\": [x, y, z], \"max\": [x, y, z]}");
+        }
+        Bounds b;
+        b.min = *optional_vec3(box, "min");
+        b.max = *optional_vec3(box, "max");
+        b.empty = false;
+        for (int k = 0; k < 3; ++k) {
+            if (b.min[k] > b.max[k]) throw std::invalid_argument("'within' min must not be above max");
+        }
+        query.within = b;
+    }
+    query.at = optional_vec3(args, "at");
+    const bool all = optional_bool(args, "all").value_or(false);
+    if (!all && !query.facing && !query.within && !query.at) {
+        throw std::invalid_argument("say which faces: 'facing', 'within', 'at' or 'all'");
+    }
+    if (all && (query.facing || query.within || query.at)) throw std::invalid_argument("'all' picks every face; leave out 'facing', 'within' and 'at'");
+
+    ops::FaceEdit edit;
+    edit.individual = optional_bool(args, "individual").value_or(false);
+    if (auto inset = optional_number(args, "inset")) {
+        if (!(*inset >= 0.0f) || !std::isfinite(*inset)) throw std::invalid_argument("'inset' must be 0 or more");
+        edit.inset = *inset;
+    }
+    if (auto extrude = optional_number(args, "extrude")) {
+        if (!std::isfinite(*extrude)) throw std::invalid_argument("'extrude' must be a number");
+        edit.extrude = *extrude;
+    }
+    if (args.contains("scale")) {
+        if (args.at("scale").is_number()) {
+            edit.scale = glm::vec3(*optional_number(args, "scale"));
+        } else {
+            edit.scale = *optional_vec3(args, "scale");
+        }
+        for (int k = 0; k < 3; ++k) {
+            if (!(edit.scale[k] >= 0.0f) || !std::isfinite(edit.scale[k])) throw std::invalid_argument("'scale' must be 0 or more");
+        }
+    }
+    if (auto move = optional_vec3(args, "move")) edit.move = *move;
+    if (args.contains("grid")) {
+        const json& grid = args.at("grid");
+        if (!grid.is_array() || grid.size() != 2 || !grid[0].is_number_integer() || !grid[1].is_number_integer() ||
+            grid[0].get<long long>() < 1 || grid[1].get<long long>() < 1 || grid[0].get<long long>() * grid[1].get<long long>() > 10000) {
+            throw std::invalid_argument("'grid' must be [columns, rows], whole numbers from 1, at most 10000 cells");
+        }
+        edit.columns = grid[0].get<int>();
+        edit.rows = grid[1].get<int>();
+        if (edit.extrude == 0.0f && edit.move == glm::vec3(0.0f)) {
+            throw std::invalid_argument("a grid alone changes nothing you can see: give 'inset' and 'extrude' with it (windows, drawers, tiles)");
+        }
+    }
+    const bool changes = edit.inset > 0.0f || edit.extrude != 0.0f || edit.scale != glm::vec3(1.0f) || edit.move != glm::vec3(0.0f);
+    if (edit.inset > 0.0f && edit.extrude == 0.0f && edit.move == glm::vec3(0.0f)) {
+        throw std::invalid_argument("an inset alone changes nothing you can see (the inner faces stay in the plane of their border): "
+                                    "give 'extrude' in the same call to raise or sink them, or 'move'");
+    }
+
+    // The shape in world space, so distances and directions are the world's.
+    const glm::mat4 world = placement ? *placement : scene.world_matrix(object);
+    if (std::abs(glm::determinant(glm::mat3(world))) < 1e-12f) throw std::invalid_argument("'" + object.name + "' is scaled flat to nothing");
+    const bool mirrored = glm::determinant(glm::mat3(world)) < 0.0f;
+    ops::SharedVertexMesh geometry = ops::weld(*object.mesh);
+    for (glm::vec3& p : geometry.positions) p = glm::vec3(world * glm::vec4(p, 1.0f));
+    if (mirrored) {
+        for (std::size_t t = 0; t + 2 < geometry.indices.size(); t += 3) std::swap(geometry.indices[t + 1], geometry.indices[t + 2]);
+    }
+    const ops::FaceMesh faces = ops::flat_faces(std::move(geometry));
+    const std::vector<bool> picked = all ? std::vector<bool>(faces.face_count(), true) : ops::select_faces(faces, query);
+    const std::size_t picked_count = static_cast<std::size_t>(std::count(picked.begin(), picked.end(), true));
+    if (picked_count == 0) {
+        // Show the largest faces so the next try can aim at one.
+        std::vector<std::size_t> order(faces.face_count());
+        for (std::size_t f = 0; f < order.size(); ++f) order[f] = f;
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return faces.area[a] > faces.area[b]; });
+        std::string list;
+        for (std::size_t i = 0; i < std::min<std::size_t>(order.size(), 8); ++i) {
+            const std::size_t f = order[i];
+            list += (i ? "; " : "") + direction_word(faces.normal[f]).dump() + " at " + to_json(faces.center[f]).dump();
+        }
+        throw std::invalid_argument("no face of '" + object.name + "' matches; it has " + std::to_string(faces.face_count()) +
+                                    " flat faces, the largest facing " + list);
+    }
+
+    json picked_json;
+    if (!changes) {
+        glm::vec3 normal(0.0f), center(0.0f);
+        float area = 0.0f;
+        for (std::size_t f = 0; f < faces.face_count(); ++f) {
+            if (!picked[f]) continue;
+            normal += faces.normal[f] * faces.area[f];
+            center += faces.center[f] * faces.area[f];
+            area += faces.area[f];
+        }
+        picked_json = {{"faces", picked_count}, {"area", round3(area)}, {"center", to_json(area > 0.0f ? center / area : center)}};
+        picked_json["facing"] = area > 0.0f && glm::length(normal) > 0.98f * area ? direction_word(glm::normalize(normal)) : json("mixed");
+        return CommandResult::success({{"picked", picked_json}, {"changed", false}});
+    }
+
+    ops::FaceEditResult edited = ops::edit_faces(faces, picked, edit);
+    if (edited.geometry.positions.size() > kMaxVertices) throw std::invalid_argument("the result would have too many vertices");
+    const glm::mat4 local = glm::inverse(world);
+    for (glm::vec3& p : edited.geometry.positions) p = glm::vec3(local * glm::vec4(p, 1.0f));
+    if (mirrored) {
+        for (std::size_t t = 0; t + 2 < edited.geometry.indices.size(); t += 3) {
+            std::swap(edited.geometry.indices[t + 1], edited.geometry.indices[t + 2]);
+        }
+    }
+    json warnings = edited.warnings;
+    if (!object.mesh->uvs.empty()) warnings.push_back("the shape's texture coordinates are dropped; images now lie as 'fit' would place them");
+    const bool was_closed = faces.closed;
+    const bool recipe_held = object.recipe_holds();
+    object.mesh = std::make_shared<const Mesh>(ops::with_auto_smooth_normals(edited.geometry));
+    if (recipe_held) {
+        Recipe recipe = *object.recipe;
+        json kept = args;
+        kept.erase("name");
+        recipe.edits.push_back({kept.dump(-1, ' ', false, json::error_handler_t::replace), world, picked_count});
+        object.recipe = std::make_shared<const Recipe>(std::move(recipe));
+        object.recipe_mesh = object.mesh;
+    }
+    if (was_closed && !edited.closed) warnings.push_back("the shape is no longer closed; booleans and bevels may refuse it");
+    object.kind = "mesh";
+
+    picked_json = {{"faces", picked_count}, {"area", round3(edited.area)}, {"center", to_json(edited.center)}};
+    picked_json["facing"] = glm::length(edited.normal) > 0.0f ? direction_word(edited.normal) : json("mixed");
+    if (edit.columns * edit.rows > 1) picked_json["cells"] = picked_count * static_cast<std::size_t>(edit.columns * edit.rows);
+    json result = {{"updated", describe(scene, object)}, {"picked", picked_json}};
+    if (!object.modifiers.empty()) {
+        result["note"] = "its " + std::to_string(object.modifiers.size()) + (object.modifiers.size() == 1 ? " modifier applies" : " modifiers apply") +
+                         " on top of the edited shape";
+    }
+    if (!warnings.empty()) result["warnings"] = warnings;
+    return CommandResult::success(result);
+}
+
 void register_modeling_commands(CommandProcessor& processor) {
     {
         CommandSpec c;
@@ -373,6 +558,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             "additionalProperties": false
         })");
         c.quiet_properties = material_quiet_properties();
+        c.makes_object = true;
         c.run = [](Scene& scene, const json& args) {
             const std::vector<glm::vec2> points = required_points(args, "points", 3);
             const float height = *optional_number(args, "height");
@@ -416,6 +602,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             "additionalProperties": false
         })");
         c.quiet_properties = material_quiet_properties();
+        c.makes_object = true;
         c.run = [](Scene& scene, const json& args) {
             const std::vector<glm::vec2> profile = required_points(args, "profile", 2);
             const int segments = optional_integer(args, "segments").value_or(48);
@@ -460,6 +647,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             "additionalProperties": false
         })");
         c.quiet_properties = material_quiet_properties();
+        c.makes_object = true;
         c.run = [](Scene& scene, const json& args) {
             const std::vector<glm::vec3> points = required_points3(args, "points", 2);
             std::vector<float> radii;
@@ -522,6 +710,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             "additionalProperties": false
         })");
         c.quiet_properties = material_quiet_properties();
+        c.makes_object = true;
         c.run = [](Scene& scene, const json& args) {
             ops::TextOptions options;
             options.text = required_string(args, "text");
@@ -1265,175 +1454,7 @@ void register_modeling_commands(CommandProcessor& processor) {
             "required": ["name"],
             "additionalProperties": false
         })");
-        c.run = [](Scene& scene, const json& args) {
-            Object& object = require_object(scene, required_string(args, "name"));
-            if (object.type != ObjectType::Mesh || !object.mesh || object.mesh->triangle_count() == 0) {
-                throw std::invalid_argument("'" + object.name + "' has no faces to edit");
-            }
-            const auto round3 = [](float v) { return std::round(v * 1000.0f) / 1000.0f; };
-            const auto direction_word = [](const glm::vec3& n) -> json {
-                static const std::pair<glm::vec3, const char*> words[] = {
-                    {{0, 0, 1}, "up"}, {{0, 0, -1}, "down"}, {{1, 0, 0}, "+x"}, {{-1, 0, 0}, "-x"}, {{0, 1, 0}, "+y"}, {{0, -1, 0}, "-y"}};
-                for (const auto& [axis, word] : words) {
-                    if (glm::dot(n, axis) > 0.9998f) return word;
-                }
-                return to_json(n);
-            };
-
-            // Query
-            ops::FaceQuery query;
-            if (args.contains("facing")) {
-                const json& facing = args.at("facing");
-                if (facing.is_string()) {
-                    static const std::pair<const char*, glm::vec3> names[] = {
-                        {"up", {0, 0, 1}}, {"down", {0, 0, -1}}, {"+z", {0, 0, 1}}, {"-z", {0, 0, -1}}, {"+x", {1, 0, 0}},
-                        {"-x", {-1, 0, 0}}, {"+y", {0, 1, 0}}, {"-y", {0, -1, 0}}, {"front", {0, -1, 0}}, {"back", {0, 1, 0}},
-                        {"left", {-1, 0, 0}}, {"right", {1, 0, 0}}};
-                    const std::string word = facing.get<std::string>();
-                    for (const auto& [n, v] : names) {
-                        if (word == n) query.facing = v;
-                    }
-                    if (!query.facing) throw std::invalid_argument("'facing' must be up, down, +x, -x, +y, -y, front, back, left, right or [x, y, z]");
-                } else {
-                    query.facing = optional_vec3(args, "facing");
-                    if (glm::length(*query.facing) < 1e-6f) throw std::invalid_argument("'facing' must not be [0, 0, 0]");
-                }
-            }
-            if (auto angle = optional_number(args, "angle")) {
-                if (!query.facing) throw std::invalid_argument("'angle' goes with 'facing'");
-                if (!(*angle >= 0.0f && *angle <= 180.0f)) throw std::invalid_argument("'angle' must be between 0 and 180");
-                query.angle = *angle;
-            }
-            query.outermost = optional_bool(args, "outermost").value_or(false);
-            if (query.outermost && !query.facing) throw std::invalid_argument("'outermost' goes with 'facing': farthest out which way?");
-            if (args.contains("within")) {
-                const json& box = args.at("within");
-                if (!box.is_object() || !box.contains("min") || !box.contains("max")) {
-                    throw std::invalid_argument("'within' must be {\"min\": [x, y, z], \"max\": [x, y, z]}");
-                }
-                Bounds b;
-                b.min = *optional_vec3(box, "min");
-                b.max = *optional_vec3(box, "max");
-                b.empty = false;
-                for (int k = 0; k < 3; ++k) {
-                    if (b.min[k] > b.max[k]) throw std::invalid_argument("'within' min must not be above max");
-                }
-                query.within = b;
-            }
-            query.at = optional_vec3(args, "at");
-            const bool all = optional_bool(args, "all").value_or(false);
-            if (!all && !query.facing && !query.within && !query.at) {
-                throw std::invalid_argument("say which faces: 'facing', 'within', 'at' or 'all'");
-            }
-            if (all && (query.facing || query.within || query.at)) throw std::invalid_argument("'all' picks every face; leave out 'facing', 'within' and 'at'");
-
-            ops::FaceEdit edit;
-            edit.individual = optional_bool(args, "individual").value_or(false);
-            if (auto inset = optional_number(args, "inset")) {
-                if (!(*inset >= 0.0f) || !std::isfinite(*inset)) throw std::invalid_argument("'inset' must be 0 or more");
-                edit.inset = *inset;
-            }
-            if (auto extrude = optional_number(args, "extrude")) {
-                if (!std::isfinite(*extrude)) throw std::invalid_argument("'extrude' must be a number");
-                edit.extrude = *extrude;
-            }
-            if (args.contains("scale")) {
-                if (args.at("scale").is_number()) {
-                    edit.scale = glm::vec3(*optional_number(args, "scale"));
-                } else {
-                    edit.scale = *optional_vec3(args, "scale");
-                }
-                for (int k = 0; k < 3; ++k) {
-                    if (!(edit.scale[k] >= 0.0f) || !std::isfinite(edit.scale[k])) throw std::invalid_argument("'scale' must be 0 or more");
-                }
-            }
-            if (auto move = optional_vec3(args, "move")) edit.move = *move;
-            if (args.contains("grid")) {
-                const json& grid = args.at("grid");
-                if (!grid.is_array() || grid.size() != 2 || !grid[0].is_number_integer() || !grid[1].is_number_integer() ||
-                    grid[0].get<long long>() < 1 || grid[1].get<long long>() < 1 || grid[0].get<long long>() * grid[1].get<long long>() > 10000) {
-                    throw std::invalid_argument("'grid' must be [columns, rows], whole numbers from 1, at most 10000 cells");
-                }
-                edit.columns = grid[0].get<int>();
-                edit.rows = grid[1].get<int>();
-                if (edit.extrude == 0.0f && edit.move == glm::vec3(0.0f)) {
-                    throw std::invalid_argument("a grid alone changes nothing you can see: give 'inset' and 'extrude' with it (windows, drawers, tiles)");
-                }
-            }
-            const bool changes = edit.inset > 0.0f || edit.extrude != 0.0f || edit.scale != glm::vec3(1.0f) || edit.move != glm::vec3(0.0f);
-            if (edit.inset > 0.0f && edit.extrude == 0.0f && edit.move == glm::vec3(0.0f)) {
-                throw std::invalid_argument("an inset alone changes nothing you can see (the inner faces stay in the plane of their border): "
-                                            "give 'extrude' in the same call to raise or sink them, or 'move'");
-            }
-
-            // The shape in world space, so distances and directions are the world's.
-            const glm::mat4 world = scene.world_matrix(object);
-            if (std::abs(glm::determinant(glm::mat3(world))) < 1e-12f) throw std::invalid_argument("'" + object.name + "' is scaled flat to nothing");
-            const bool mirrored = glm::determinant(glm::mat3(world)) < 0.0f;
-            ops::SharedVertexMesh geometry = ops::weld(*object.mesh);
-            for (glm::vec3& p : geometry.positions) p = glm::vec3(world * glm::vec4(p, 1.0f));
-            if (mirrored) {
-                for (std::size_t t = 0; t + 2 < geometry.indices.size(); t += 3) std::swap(geometry.indices[t + 1], geometry.indices[t + 2]);
-            }
-            const ops::FaceMesh faces = ops::flat_faces(std::move(geometry));
-            const std::vector<bool> picked = all ? std::vector<bool>(faces.face_count(), true) : ops::select_faces(faces, query);
-            const std::size_t picked_count = static_cast<std::size_t>(std::count(picked.begin(), picked.end(), true));
-            if (picked_count == 0) {
-                // Show the largest faces so the next try can aim at one.
-                std::vector<std::size_t> order(faces.face_count());
-                for (std::size_t f = 0; f < order.size(); ++f) order[f] = f;
-                std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return faces.area[a] > faces.area[b]; });
-                std::string list;
-                for (std::size_t i = 0; i < std::min<std::size_t>(order.size(), 8); ++i) {
-                    const std::size_t f = order[i];
-                    list += (i ? "; " : "") + direction_word(faces.normal[f]).dump() + " at " + to_json(faces.center[f]).dump();
-                }
-                throw std::invalid_argument("no face of '" + object.name + "' matches; it has " + std::to_string(faces.face_count()) +
-                                            " flat faces, the largest facing " + list);
-            }
-
-            json picked_json;
-            if (!changes) {
-                glm::vec3 normal(0.0f), center(0.0f);
-                float area = 0.0f;
-                for (std::size_t f = 0; f < faces.face_count(); ++f) {
-                    if (!picked[f]) continue;
-                    normal += faces.normal[f] * faces.area[f];
-                    center += faces.center[f] * faces.area[f];
-                    area += faces.area[f];
-                }
-                picked_json = {{"faces", picked_count}, {"area", round3(area)}, {"center", to_json(area > 0.0f ? center / area : center)}};
-                picked_json["facing"] = area > 0.0f && glm::length(normal) > 0.98f * area ? direction_word(glm::normalize(normal)) : json("mixed");
-                return CommandResult::success({{"picked", picked_json}, {"changed", false}});
-            }
-
-            ops::FaceEditResult edited = ops::edit_faces(faces, picked, edit);
-            if (edited.geometry.positions.size() > kMaxVertices) throw std::invalid_argument("the result would have too many vertices");
-            const glm::mat4 local = glm::inverse(world);
-            for (glm::vec3& p : edited.geometry.positions) p = glm::vec3(local * glm::vec4(p, 1.0f));
-            if (mirrored) {
-                for (std::size_t t = 0; t + 2 < edited.geometry.indices.size(); t += 3) {
-                    std::swap(edited.geometry.indices[t + 1], edited.geometry.indices[t + 2]);
-                }
-            }
-            json warnings = edited.warnings;
-            if (!object.mesh->uvs.empty()) warnings.push_back("the shape's texture coordinates are dropped; images now lie as 'fit' would place them");
-            const bool was_closed = faces.closed;
-            object.mesh = std::make_shared<const Mesh>(ops::with_auto_smooth_normals(edited.geometry));
-            if (was_closed && !edited.closed) warnings.push_back("the shape is no longer closed; booleans and bevels may refuse it");
-            object.kind = "mesh";
-
-            picked_json = {{"faces", picked_count}, {"area", round3(edited.area)}, {"center", to_json(edited.center)}};
-            picked_json["facing"] = glm::length(edited.normal) > 0.0f ? direction_word(edited.normal) : json("mixed");
-            if (edit.columns * edit.rows > 1) picked_json["cells"] = picked_count * static_cast<std::size_t>(edit.columns * edit.rows);
-            json result = {{"updated", describe(scene, object)}, {"picked", picked_json}};
-            if (!object.modifiers.empty()) {
-                result["note"] = "its " + std::to_string(object.modifiers.size()) + (object.modifiers.size() == 1 ? " modifier applies" : " modifiers apply") +
-                                 " on top of the edited shape";
-            }
-            if (!warnings.empty()) result["warnings"] = warnings;
-            return CommandResult::success(result);
-        };
+        c.run = [](Scene& scene, const json& args) { return edit_faces(scene, args, nullptr); };
         processor.add(std::move(c));
     }
 }

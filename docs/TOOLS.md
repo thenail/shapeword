@@ -68,6 +68,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [create_shape_key](#create_shape_key)
 - [set_shape_key](#set_shape_key)
 - [simulate_cloth](#simulate_cloth)
+- [set_recipe](#set_recipe)
 - [undo](#undo)
 - [redo](#redo)
 - [run_tools](#run_tools)
@@ -90,7 +91,7 @@ Read-only: it does not change the scene.
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `collection` | string |  | List only the objects in this collection. |
-| `names` | string[] |  | List only these objects. |
+| `names` | string[] |  | List only these objects, each with the recipe that made it (see set_recipe). |
 | `parent` | string |  | List only this object's children. |
 | `summary` | boolean |  | Counts only, no object details. Default false. |
 
@@ -1151,6 +1152,16 @@ Make objects cloth and let them fall, drape and fold over everything else: a tab
 | `thickness` | number (0.001 to 0.1) |  | How far it stays from what it lies on, in meters. Default 0.008. |
 | `time` | number (0.1 to 30) |  | Seconds simulated at most; without wind it stops sooner once the cloth is still. Default 8. |
 | `wind` | number[3] |  | Wind in meters per second, with gusts, e.g. [6, 0, 0]: a flag streams and ripples in 4-10. |
+
+## set_recipe
+
+Change how an object was made and rebuild it in place: a table's dimensions, a box's bevel, a text's words, a tree's seed, a vase's profile. Use this instead of scaling (which stretches details) or deleting and making it again: its name, placement, material, modifiers, animation and children stay, and edit_faces changes are made again on the new shape. Works on anything a create tool made; get_scene with 'names' shows each object's recipe. Shapes centered on their location grow both ways, so place_on them again after changing their height.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `arguments` | object | yes | Only the arguments to change, as its create tool takes them, e.g. {"dimensions": [1.6, 0.9, 0.95]}; null puts one back to its default. Not placement (set_transform) or, for shapes, material (set_material). |
+| `expected_revision` | integer (at least 0) |  |  |
+| `name` | string | yes | Object to rebuild. |
 
 ## undo
 

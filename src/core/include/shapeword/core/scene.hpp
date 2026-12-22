@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 
 #include "shapeword/core/animation.hpp"
@@ -230,12 +231,34 @@ struct Environment {
     ViewTransform view_transform = ViewTransform::Standard;
 };
 
+// How an object's own mesh was made: the create tool and the arguments that shaped it (JSON, without
+// name, placement and, for plain shapes, material), then the face edits made since, in order.
+struct Recipe {
+    struct Edit {
+        std::string arguments;           // edit_faces' arguments, without the name
+        glm::mat4 placement{1.0f};       // the object's world matrix then: edits speak of world places
+        std::size_t faces = 0;           // how many faces it picked
+    };
+    std::string tool;
+    std::string arguments = "{}";
+    glm::vec3 origin{0.0f};  // where the tool put the object's origin, in the coordinates of its points (a tube's middle)
+    std::vector<Edit> edits;
+};
+
 struct Object {
     ObjectId id = 0;
     std::string name;
     std::string kind;                  // what made it, e.g. "cube" or "torus"
     ObjectType type = ObjectType::Mesh;
     std::shared_ptr<const Mesh> mesh;  // the object's own geometry (meshes only); shared and immutable, replace it to change
+    // The recipe of `mesh`, kept while the object still has the very mesh it made: whatever else
+    // replaces the mesh ends it, with no need to say so. The parts of a generated thing (a tree's
+    // crown) are made by their parent's recipe; `recipe_part` says which part this is.
+    std::shared_ptr<const Recipe> recipe;
+    std::string recipe_part;
+    std::weak_ptr<const Mesh> recipe_mesh;
+    bool part_holds() const { return mesh && recipe_mesh.lock() == mesh; }
+    bool recipe_holds() const { return recipe && part_holds(); }
     Light light;                       // used when type is Light
     Camera camera;                     // used when type is Camera
     Bone bone;                         // used when type is Bone

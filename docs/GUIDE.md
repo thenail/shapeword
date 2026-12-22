@@ -66,7 +66,8 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | Tool | What it does |
 |---|---|
 | `run_tools` | Runs a list of tool calls in one call and one undo step, stopping at the first failure; the steps before it stay |
-| `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names, collection or parent, or `summary` counts |
+| `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names (which also shows each object's recipe), collection or parent, or `summary` counts |
+| `set_recipe` | Changes the arguments an object was made with and rebuilds it in place, keeping its placement, look, modifiers, animation and children |
 | `create_primitive` | Adds a box (with optional rounded edges), cube, plane, uv_sphere, cylinder, cone or torus |
 | `create_extrusion` | Extrudes a flat `[x, y]` outline along Z, with optional `holes` through it (L-shapes, brackets, floor plans, washers, frames) and a rounded `bevel` on its top and bottom edges |
 | `create_lathe` | Spins a `[radius, z]` profile around Z, cornered or `smooth` through its points (vases, bottles, cups, columns) |
@@ -157,6 +158,25 @@ already knows its next ten steps then needs one turn instead of ten:
 `color`, `roughness` and `metallic`, which keeps the tool list short. `material` is a
 [preset](#material-presets) or an object of any `set_material` arguments, with the preset under `preset`:
 `{"preset": "oak", "pattern_scale": 2}`. The other arguments also still work beside it, as in older scripts.
+
+### Changing how something was made
+
+Objects remember the create tool and arguments that made them: their recipe. `set_recipe` changes only the
+arguments given and rebuilds the object, so a table gets longer without its legs getting thicker:
+
+```json
+{"name": "Desk", "arguments": {"dimensions": [1.6, 0.8, 0.75]}}
+```
+
+- Name, placement, material, modifiers, animation, parent and children stay. `null` puts an argument back to
+  its default. A shape's place and material are not in its recipe; use `set_transform` and `set_material`.
+- `edit_faces` changes are part of the recipe and are made again on the new shape. If one of them finds no faces
+  there, nothing changes and the error says which.
+- Parts of ready-made things (a lamp's shade and light) are rebuilt with the whole. Parts that were moved,
+  restyled or deleted by hand stay that way.
+- A recipe ends when something else changes the mesh itself: `boolean`, `array_object`, applying modifiers,
+  cloth and the like. Modifiers keep it, since they stay editable.
+- Recipes are saved in `.shapeword` files. Older files open as before; their objects have no recipe.
 
 ## Modifiers
 

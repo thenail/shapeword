@@ -185,6 +185,8 @@ constexpr const char* kInstructions =
     "scene, pass expected_revision (the revision your plan is based on) to changing commands; if the scene "
     "changed meanwhile the command does nothing and fails, so call get_scene and decide again. Undo is "
     "shared by everyone.\n"
+    "Changing something you made: set_recipe with only the arguments to change (a longer table, other text) "
+    "instead of scaling it or making it again.\n"
     "Fewer calls: put steps you already know into one run_tools call instead of calling tools one by one, and "
     "end it with a capture_view.\n"
     "Workflow: call get_scene to see what exists. After building or changing something, call capture_view "

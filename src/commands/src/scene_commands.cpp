@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "args.hpp"
+#include "recipes.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
@@ -206,7 +207,7 @@ void register_scene_commands(CommandProcessor& processor) {
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "List only these objects."},
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "List only these objects, each with the recipe that made it (see set_recipe)."},
                 "collection": {"type": "string", "description": "List only the objects in this collection."},
                 "parent": {"type": "string", "description": "List only this object's children."},
                 "summary": {"type": "boolean", "description": "Counts only, no object details. Default false."}
@@ -233,6 +234,12 @@ void register_scene_commands(CommandProcessor& processor) {
                 brief = args.at("summary").get<bool>();
             }
             json summary = scene_summary(scene, filtered ? &only : nullptr, brief);
+            if (args.contains("names") && summary.contains("objects") && summary["objects"].is_array()) {
+                for (json& listed : summary["objects"]) {
+                    const Object* object = scene.find_by_name(listed.value("name", ""));
+                    if (object != nullptr && object->recipe_holds()) listed["recipe"] = recipe_to_json(*object);
+                }
+            }
             if (!processor.scene_file().empty()) {
                 const std::u8string file = processor.scene_file().u8string();
                 summary["file"] = std::string(file.begin(), file.end());
@@ -280,6 +287,7 @@ void register_scene_commands(CommandProcessor& processor) {
         })")
                                     .c_str());
         c.quiet_properties = material_quiet_properties();
+        c.makes_object = true;
         c.run = [](Scene& scene, const json& args) {
             const std::string shape = required_string(args, "shape");
             Object object;

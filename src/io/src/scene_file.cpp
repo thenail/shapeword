@@ -61,6 +61,7 @@ constexpr std::size_t kMaxKeys = 1'000'000;  // per channel: imported motion cap
 constexpr std::size_t kMaxPathPoints = 10'000;
 constexpr std::size_t kMaxShapeKeys = 1'000;  // per object
 constexpr std::size_t kMaxNameLength = 1024;
+constexpr std::size_t kMaxFaceEdits = 10'000;  // per recipe
 
 // ---- writing ----
 
@@ -347,6 +348,8 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
     json meshes = json::array();
     json images = json::array();
     json objects = json::array();
+    json recipes = json::array();  // shared by copies of an object
+    std::map<const Recipe*, std::size_t> recipe_index;
 
     for (std::size_t i = 0; i < scene.objects().size(); ++i) object_index.emplace(scene.objects()[i].id, i);
 
@@ -384,6 +387,23 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                 it = mesh_index.emplace(stored.get(), meshes.size() - 1).first;
             }
             object["mesh"] = it->second;
+        }
+        if (!live && o.recipe_holds()) {
+            auto it = recipe_index.find(o.recipe.get());
+            if (it == recipe_index.end()) {
+                json edits = json::array();
+                for (const Recipe::Edit& e : o.recipe->edits) {
+                    edits.push_back({{"arguments", json::parse(e.arguments)}, {"placement", matrix_json(e.placement)}, {"faces", e.faces}});
+                }
+                recipes.push_back({{"tool", o.recipe->tool}, {"arguments", json::parse(o.recipe->arguments)},
+                                   {"origin", vec3_json(o.recipe->origin)}, {"edits", std::move(edits)}});
+                it = recipe_index.emplace(o.recipe.get(), recipes.size() - 1).first;
+            }
+            object["recipe"] = it->second;
+        }
+        if (!live && !o.recipe_part.empty()) {
+            object["recipe_part"] = o.recipe_part;
+            object["recipe_part_holds"] = o.part_holds();
         }
         const Material& m = o.material;
         json material = {{"base_color", vec3_json(m.base_color)},
@@ -607,6 +627,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         if (!known) sky["file"] = binary.add(e.sky_image->encoded);
         document["environment"]["sky_image"] = std::move(sky);
     }
+    if (!recipes.empty()) document["recipes"] = std::move(recipes);
     if (live) {
         live->sent = std::move(live->used);
         live->used.clear();
@@ -733,6 +754,28 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         if (live) next.images.emplace(id, images.back());
     }
 
+    // Recipes (added later: optional). They are only read here; set_recipe checks the tool and arguments.
+    std::vector<std::shared_ptr<const Recipe>> recipes;
+    if (document.contains("recipes")) {
+        const json& list = document.at("recipes");
+        if (!list.is_array() || list.size() > kMaxObjects) bad("'recipes' must be a list");
+        for (const json& j : list) {
+            Recipe recipe;
+            recipe.tool = string_field(j, "tool");
+            if (!field(j, "arguments").is_object()) bad("a recipe's 'arguments' must be an object");
+            recipe.arguments = j.at("arguments").dump();
+            recipe.origin = vec3_field(j, "origin");
+            const json& edits = field(j, "edits");
+            if (!edits.is_array() || edits.size() > kMaxFaceEdits) bad("a recipe's 'edits' must be a list");
+            for (const json& e : edits) {
+                if (!field(e, "arguments").is_object()) bad("a face edit's 'arguments' must be an object");
+                recipe.edits.push_back({e.at("arguments").dump(), matrix_field(field(e, "placement"), "a face edit's placement"),
+                                        static_cast<std::size_t>(integer_field(e, "faces", 0, 2'000'000'000))});
+            }
+            recipes.push_back(std::make_shared<const Recipe>(std::move(recipe)));
+        }
+    }
+
     // Objects.
     const json& object_list = field(document, "objects");
     if (!object_list.is_array()) bad("'objects' must be a list");
@@ -769,6 +812,14 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         o.transform.scale = vec3_field(j, "scale");
         if (j.contains("mesh")) o.mesh = meshes[index_field(j.at("mesh"), meshes.size(), "mesh")];
         // A mesh object without a mesh is an empty that groups others (a scatter group).
+        if (j.contains("recipe")) {
+            o.recipe = recipes[index_field(j.at("recipe"), recipes.size(), "recipe")];
+            o.recipe_mesh = o.mesh;
+        }
+        if (j.contains("recipe_part")) {
+            o.recipe_part = string_field(j, "recipe_part");
+            if (bool_field(j, "recipe_part_holds")) o.recipe_mesh = o.mesh;
+        }
 
         const json& m = field(j, "material");
         o.material.base_color = vec3_field(m, "base_color");

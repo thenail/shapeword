@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "args.hpp"
+#include "recipes.hpp"
 #include "shapeword/ops/modifiers.hpp"
 #include "shapeword/ops/scene_check.hpp"
 #include "scene_commands.hpp"
@@ -89,6 +90,7 @@ CommandProcessor::CommandProcessor() {
     detail::register_clip_commands(*this);
     detail::register_shape_commands(*this);
     detail::register_cloth_commands(*this);
+    detail::register_recipe_commands(*this);
 
     const json steps_schema = json::parse(R"({
         "type": "object",
@@ -205,6 +207,7 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
     try {
         detail::set_file_directory(export_directory_);
         result = spec->run(scene_, arguments);
+        if (result.ok && spec->makes_object) detail::record_recipe(*spec, scene_, arguments, result.data);
     } catch (const std::exception& e) {
         result = CommandResult::failure(e.what());
     }
