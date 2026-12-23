@@ -55,7 +55,8 @@ def main() -> None:
 
     for name in ("server.mjs", "engine.mjs"):
         shutil.copyfile(HERE / name, server / name)
-    shutil.copyfile(dist / "shapeword-core.js", server / "shapeword-core.js")
+    # .mjs: as .js, a package.json in any folder above the installed plugin could make Node read it as CommonJS.
+    shutil.copyfile(dist / "shapeword-core.js", server / "shapeword-core.mjs")
     wasm = server / "shapeword-core.wasm"
     shutil.copyfile(dist / "shapeword-core.wasm", wasm)
     font = next(p for p in (dist.parent / "_deps", ROOT / "build" / "wasm" / "_deps") if (p / "dejavu-src").exists()) / "dejavu-src"

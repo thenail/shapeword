@@ -17,6 +17,9 @@ claude plugin validate --profile directory --strict build/plugin
 
 Try it in Claude Code with `claude --plugin-dir build/plugin`.
 
+To publish a new version, commit what changed in `build/plugin` (a clone of `thenail/shapeword-plugin`), tag it `v<version>` and
+push both.
+
 What differs from the desktop program: `capture_view` and the picture `apply_scene` returns are small, quick renders (there
 is no viewer), rendering uses one core, there is no .mp4, and files stay inside one folder.
 

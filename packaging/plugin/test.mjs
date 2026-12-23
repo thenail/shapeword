@@ -8,7 +8,12 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
-const plugin = path.resolve(process.argv[2]);
+// Installed somewhere below a CommonJS package.json, as in many a home folder, the server must start all the same.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "shapeword-installed-"));
+process.on("exit", () => fs.rmSync(home, { recursive: true, force: true }));
+fs.writeFileSync(path.join(home, "package.json"), '{ "type": "commonjs" }');
+const plugin = path.join(home, "plugins", "shapeword");
+fs.cpSync(path.resolve(process.argv[2]), plugin, { recursive: true, filter: (from) => path.basename(from) !== ".git" });
 
 async function withServer(test) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "shapeword-plugin-"));

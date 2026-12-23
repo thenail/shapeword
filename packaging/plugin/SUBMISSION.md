@@ -34,14 +34,13 @@ If the reviewer asks:
 
 ## Gemini CLI (extension gallery)
 
-No form. The gallery finds public repositories with `gemini-extension.json` in the root, the topic `gemini-cli-extension` and a tag:
+Listed since 2026-12-23. There is no form: the gallery looks daily for public repositories with `gemini-extension.json` in the root, the
+topic `gemini-cli-extension` and a tag. Tested with Gemini CLI 0.74.1: installing, connecting, building a scene and rendering it,
+with a stand-in for Google's model.
 
-```
-gh repo edit thenail/shapeword-plugin --add-topic gemini-cli-extension
-```
-
-Google replaced Gemini CLI with Antigravity CLI for free and Google One users in June 2026. Whether that reads this
-format has not been checked.
+Google replaced Gemini CLI with Antigravity CLI for free and Google One users in June 2026. Its documentation says that
+`agy plugin install https://github.com/<owner>/<repo>` installs plugins and `agy plugin import gemini` takes over
+installed extensions. Neither has been tried.
 
 ## VS Code
 
