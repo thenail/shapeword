@@ -68,7 +68,8 @@ No submission. VS Code installs plugins in Claude's format from a Git address, f
 
 ## OpenAI (ChatGPT and Codex)
 
-A **local** server like this one is accepted from approved partners only. The public directory needs a server on the web, with:
+Not submitted. A **local** server like this one is accepted from [approved partners](https://developers.openai.com/plugins/deploy/desktop-only)
+only, who ask their OpenAI representative; there is no form. Anyone else needs a server on the web, with:
 
 - a public HTTPS address, and OAuth if there are accounts
 - a verified identity (person or business) at platform.openai.com
@@ -76,7 +77,15 @@ A **local** server like this one is accepted from approved partners only. The pu
 - five test cases that should work and three that should not, and a demo video
 
 It also forbids selling digital goods or subscriptions in the app. Until there is a web version, people can add the
-repository themselves: `codex plugin marketplace add thenail/shapeword-plugin`. That has not been tried.
+repository themselves: `codex plugin marketplace add thenail/shapeword-plugin`, then `codex plugin add shapeword@shapeword`.
+
+Tested in Codex CLI 0.180.0 on Windows on 2026-12-23, with a stand-in for OpenAI's model. What it needs from us:
+
+- `$schema` in `mcp.json`, without which it installs the plugin but gives it no tools, and says so only in its log
+- short instructions: it repeats them with every tool, and leaves out the tools past 60,000 characters in all
+- the project folder, which it names in each call to a server that asks for `codex/sandbox-state-meta`
+
+Codex asks the user before each tool that changes something. `codex exec` cannot ask, and refuses those.
 
 ## Cursor
 

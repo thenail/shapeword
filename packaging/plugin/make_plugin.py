@@ -104,7 +104,7 @@ def main() -> None:
     }}})
     # The open format, which ChatGPT's desktop app and Codex read.
     write_json(out / "plugin.json", {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", **common})
-    write_json(out / "mcp.json", {"mcpServers": {"shapeword": {
+    write_json(out / "mcp.json", {"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"shapeword": {
         "type": "stdio", "command": "node", "args": ["${PLUGIN_ROOT}/server/server.mjs"],
     }}})
     # Antigravity: it takes this manifest before the open one, and MCP servers from mcp_config.json only.

@@ -1,5 +1,5 @@
 // Talks to the packaged server as an AI client would: node packaging/plugin/test.mjs <plugin folder> [group]
-// Groups: protocol, scenes, files, pictures, roots. Without one, all of them, each with a server of its own, at the same time.
+// Groups: protocol, scenes, files, pictures, codex, roots. Without one, all of them, each with a server of its own, at the same time.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -83,6 +83,26 @@ const groups = {
         const failed = await tool("create_primitive", { shape: "blob" });
         assert.ok(failed.error && failed.data.error && failed.data.help);
         assert.ok((await tool("tool_help", { tools: ["edit_faces"] })).data.tools.edit_faces);
+    },
+    codex: ({ raw, folder }) => async () => {
+        const elsewhere = path.join(folder, "project");
+        fs.mkdirSync(elsewhere);
+        const _meta = { "codex/sandbox-state-meta": { sandboxCwd: pathToFileURL(elsewhere).href } };
+        const started = (await raw("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "codex-mcp-client" } })).result;
+        assert.ok(started.capabilities.experimental["codex/sandbox-state-meta"]);
+        const { tools } = (await raw("tools/list")).result;
+        assert.ok(tools.find((t) => t.name === "tool_help").inputSchema.properties.topics.items.enum.includes("start"));
+        const help = async (args) => JSON.parse((await raw("tools/call", { name: "tool_help", arguments: args, _meta })).result.content[0].text);
+        assert.match((await help({ topics: ["start"] })).start, /Before you finish/);
+        const both = await help({ topics: ["start", "materials"], tools: ["edit_faces"] });
+        assert.ok(both.start && both.apply_scene && both.topics.materials && both.tools.edit_faces, Object.keys(both).join(" "));
+        // At most what Codex 0.180 makes of each: 260 characters around it, and the instructions' first 1000. It stops at 60000.
+        const shown = tools.reduce((sum, t) => sum + t.description.length + JSON.stringify(t.inputSchema).length + 260 + Math.min(1000, started.instructions.length), 0);
+        assert.ok(shown < 60000, `Codex would show ${shown} characters`);
+        await raw("tools/call", { name: "create_primitive", arguments: { shape: "box" }, _meta });
+        const saved = (await raw("tools/call", { name: "save_scene", arguments: { path: "a.shapeword" }, _meta })).result;
+        assert.equal(saved.isError, false, saved.content[0].text);
+        assert.ok(fs.existsSync(path.join(elsewhere, "a.shapeword")), "saved in the folder Codex works in");
     },
     scenes: ({ ok, tool }) => async () => {
         const built = await ok("apply_scene", { objects: TABLE });
@@ -180,7 +200,7 @@ const roots = async () => {
 const chosen = process.argv[3] ? [process.argv[3]] : [...Object.keys(groups), "roots"];
 const results = await Promise.allSettled(chosen.map(async (name) => {
     const start = performance.now();
-    await (name === "roots" ? roots() : withServer((client) => groups[name](client)()));
+    await (name === "roots" ? roots() : withServer((client) => groups[name](client)(), name === "codex" ? () => ({ result: { roots: [] } }) : undefined));
     console.log(`ok  ${name} (${Math.round(performance.now() - start)} ms)`);
 }));
 results.forEach((r, i) => r.status === "rejected" && console.error(`FAILED  ${chosen[i]}: ${r.reason.stack}`));
