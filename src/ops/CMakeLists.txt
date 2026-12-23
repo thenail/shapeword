@@ -6,6 +6,7 @@ add_library(shapeword_ops
     src/explode.cpp
     src/face_edit.cpp
     src/generators.cpp
+    src/loft.cpp
     src/sparse_cholesky.cpp
     src/hair.cpp
     src/boolean.cpp
@@ -27,6 +28,7 @@ add_library(shapeword_ops
     src/subdivide.cpp
     src/tangents.cpp
     src/sweep.cpp
+    src/terrain.cpp
     src/text.cpp
     src/uv_project.cpp)
 add_library(shapeword::ops ALIAS shapeword_ops)

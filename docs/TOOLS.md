@@ -345,6 +345,14 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `sides` | integer |  | Divisions around a round tube. Default 16. |
 | `smooth` | boolean |  | Curve through the points. Default true. |
 
+## create_loft
+
+Create a smooth body through cross-sections.
+
+## create_terrain
+
+Create natural ground.
+
 ## create_text
 
 Create solid 3D text in an installed font: signs, labels, logos, house numbers, engraved or raised lettering (combine with a boolean). The text lies flat in the XY plane reading along +X, extruded upward by 'depth', like Blender's text. To stand it up facing the front view, use rotation [90, 0, 0]; its baseline then runs along X at the location's height. Use list_fonts to see which fonts are installed.

@@ -29,12 +29,14 @@
 #include "shapeword/io/mesh_files.hpp"
 #include "shapeword/ops/boolean.hpp"
 #include "shapeword/ops/face_edit.hpp"
+#include "shapeword/ops/loft.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
 #include "shapeword/ops/print_check.hpp"
 #include "shapeword/ops/remesh.hpp"
 #include "shapeword/ops/sculpt.hpp"
 #include "shapeword/ops/sweep.hpp"
+#include "shapeword/ops/terrain.hpp"
 #include "shapeword/ops/text.hpp"
 
 namespace shapeword::detail {
@@ -681,6 +683,142 @@ void register_modeling_commands(CommandProcessor& processor) {
             };
             Mesh mesh = ops::make_sweep(points, profile, flag("smooth", true), flag("closed", false), radii);
             return add_created(scene, std::move(mesh), "tube", args, "Tube", true);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "create_loft";
+        c.description =
+            "Create a smooth body through cross-sections: car bodies, boat hulls, fuselages, bottles with a square foot and a round neck, "
+            "shoes, vases, handles, limbs. Give 'sections' from one end to the other, each with its place 'at' and either a 'size' "
+            "[width, height] with 'round' (1 an ellipse, 0.3 a box with soft corners, 0 a rectangle), or its own outline in 'points'. "
+            "The surface curves through all of them. Each stands across the line through their places: along a level line x of a section "
+            "points right, seen from the first toward the last, and y up; along an upright one they are the world's x and y. A size of "
+            "[0, 0] ends in a point. Six to ten sections shape a car: change size, height of 'at' and round from one to the next. Leave "
+            "location out and 'at' are world positions.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "sections": {"type": "array", "minItems": 2, "maxItems": 256, "description": "The cross-sections in order.", "items": {"type": "object", "properties": {
+                    "at": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "The section's middle [x, y, z]."},
+                    "size": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "[width, height] in meters."},
+                    "round": {"type": "number", "minimum": 0, "maximum": 1, "description": "1 (default) ellipse to 0 rectangle."},
+                    "points": {"type": "array", "minItems": 3, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "description": "Instead of size and round: an outline [[x, y], ...] around 'at'."}
+                }, "required": ["at"], "additionalProperties": false}},
+                "smooth": {"type": "boolean", "description": "Curve through the sections (default) or run straight from one to the next."},
+                "ends": {"type": "string", "enum": ["flat", "round", "open"], "description": "How the first and last section are closed. Default flat."},
+                "sides": {"type": "integer", "minimum": 8, "maximum": 512, "description": "Divisions around. Default 48."},)" +
+                                creation_properties() + R"(
+            },
+            "required": ["sections"],
+            "additionalProperties": false
+        })");
+        c.quiet_properties = material_quiet_properties();
+        c.makes_object = true;
+        c.run = [](Scene& scene, const json& args) {
+            std::vector<ops::LoftSection> sections;
+            if (!args.contains("sections") || !args["sections"].is_array()) throw std::invalid_argument("'sections' must be a list of cross-sections");
+            for (const json& given : args["sections"]) {
+                const std::string which = "section " + std::to_string(sections.size() + 1);
+                if (!given.is_object()) throw std::invalid_argument(which + " must be an object with 'at' and 'size' or 'points'");
+                ops::LoftSection section;
+                const auto at = optional_vec3(given, "at");
+                if (!at) throw std::invalid_argument(which + " needs 'at': [x, y, z]");
+                section.at = *at;
+                if (given.contains("points") == given.contains("size")) throw std::invalid_argument(which + " needs either 'size' or 'points'");
+                if (given.contains("points")) {
+                    if (given.contains("round")) throw std::invalid_argument(which + ": 'round' goes with 'size'");
+                    section.outline = required_points(given, "points", 3);
+                } else {
+                    const json& size = given["size"];
+                    if (!size.is_array() || size.size() != 2 || !size[0].is_number() || !size[1].is_number()) throw std::invalid_argument(which + ": 'size' must be [width, height]");
+                    section.size = {size[0].get<float>(), size[1].get<float>()};
+                    section.round = optional_number(given, "round").value_or(1.0f);
+                    if (!(section.round >= 0.0f && section.round <= 1.0f)) throw std::invalid_argument(which + ": 'round' must be from 0 to 1");
+                }
+                sections.push_back(std::move(section));
+            }
+            const std::string ends = optional_string(args, "ends").value_or("flat");
+            if (ends != "flat" && ends != "round" && ends != "open") throw std::invalid_argument("'ends' must be flat, round or open");
+            Mesh mesh = ops::make_loft(sections, optional_bool(args, "smooth").value_or(true),
+                                       ends == "flat" ? ops::LoftEnds::Flat : ends == "round" ? ops::LoftEnds::Round : ops::LoftEnds::Open,
+                                       optional_integer(args, "sides").value_or(48));
+            return add_created(scene, std::move(mesh), "loft", args, "Loft", true);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "create_terrain";
+        c.description =
+            "Create natural ground: hills, mountains, dunes, a canyon or an island, worn by running water (erosion), with valleys, ridges and "
+            "washed-out feet. 'peaks' put hills (or hollows, with a negative height) where they are wanted, and 'flats' level the ground "
+            "for a house, a clearing or a lake. Another seed gives other ground. Its lowest place is at the location's height, except with a "
+            "flat's own height, which is kept. Then scatter_objects plants trees over it (max_slope keeps them off the cliffs), and place_on "
+            "sets things on it. For rock on steep and grass on level ground give it a node material that mixes by the normal's z.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "size": {"description": "Meters: [x, y], or one number for a square. Default 100."},
+                "height": {"type": "number", "minimum": 0, "description": "Meters from the lowest place to the highest, about. Default a fifth of the size."},
+                "style": {"type": "string", "enum": ["hills", "mountains", "dunes", "canyon", "island"], "description": "Default hills."},
+                "seed": {"type": "integer", "minimum": 0, "description": "Default 1."},
+                "feature": {"type": "number", "description": "Meters from one hill or ridge to the next, about. Default a third of the size."},
+                "erosion": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 as formed, 0.5 (default), 1 deeply worn."},
+                "detail": {"type": "integer", "minimum": 8, "maximum": 1000, "description": "Cells along the longer side. Default 200 (80,000 triangles)."},
+                "peaks": {"type": "array", "maxItems": 200, "items": {"type": "object", "properties": {
+                    "at": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "radius": {"type": "number"}, "height": {"type": "number"}
+                }, "required": ["at", "radius", "height"], "additionalProperties": false}, "description": "[{at: [x, y], radius, height}] from the terrain's middle, added to the ground."},
+                "flats": {"type": "array", "maxItems": 200, "items": {"type": "object", "properties": {
+                    "at": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "radius": {"type": "number"}, "height": {"type": "number"}
+                }, "required": ["at", "radius"], "additionalProperties": false}, "description": "[{at: [x, y], radius, height}]: level ground there; without a height at that of the ground around."},
+                "base": {"type": "number", "minimum": 0, "description": "Make it a closed block this many meters thick below the lowest place, for 3D printing or a diorama. Default 0: a surface."},)" +
+                                creation_properties() + R"(
+            },
+            "additionalProperties": false
+        })");
+        c.quiet_properties = material_quiet_properties();
+        c.makes_object = true;
+        c.run = [](Scene& scene, const json& args) {
+            ops::TerrainSettings s;
+            const auto pair = [](const json& from, const char* key) {
+                const json& v = from.at(key);
+                if (!v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number()) throw std::invalid_argument(std::string("'") + key + "' must be [x, y]");
+                return glm::vec2(v[0].get<float>(), v[1].get<float>());
+            };
+            if (args.contains("size")) s.size = args["size"].is_number() ? glm::vec2(args["size"].get<float>()) : pair(args, "size");
+            s.height = optional_number(args, "height").value_or(0.2f * std::max(s.size.x, s.size.y));
+            const std::string style = optional_string(args, "style").value_or("hills");
+            const std::map<std::string, ops::TerrainStyle> styles = {{"hills", ops::TerrainStyle::Hills}, {"mountains", ops::TerrainStyle::Mountains},
+                {"dunes", ops::TerrainStyle::Dunes}, {"canyon", ops::TerrainStyle::Canyon}, {"island", ops::TerrainStyle::Island}};
+            const auto found = styles.find(style);
+            if (found == styles.end()) throw std::invalid_argument("'style' must be hills, mountains, dunes, canyon or island");
+            s.style = found->second;
+            s.seed = static_cast<std::uint32_t>(optional_integer(args, "seed").value_or(1));
+            if (const auto feature = optional_number(args, "feature")) {
+                if (!(*feature > 0.0f)) throw std::invalid_argument("'feature' must be greater than 0");
+                s.feature = *feature;
+            }
+            s.erosion = optional_number(args, "erosion").value_or(0.5f);
+            s.detail = optional_integer(args, "detail").value_or(200);
+            s.base = optional_number(args, "base").value_or(0.0f);
+            const auto places = [&](const char* key, std::vector<ops::TerrainSettings::Place>& out) {
+                if (!args.contains(key)) return;
+                if (!args[key].is_array()) throw std::invalid_argument(std::string("'") + key + "' must be a list of places");
+                for (const json& given : args[key]) {
+                    if (!given.is_object() || !given.contains("at")) throw std::invalid_argument(std::string("'") + key + "' needs places as {at: [x, y], radius}");
+                    ops::TerrainSettings::Place p;
+                    p.at = pair(given, "at");
+                    p.radius = optional_number(given, "radius").value_or(0.0f);
+                    p.level = given.contains("height");
+                    p.height = optional_number(given, "height").value_or(0.0f);
+                    out.push_back(p);
+                }
+            };
+            places("peaks", s.peaks);
+            places("flats", s.flats);
+            return add_created(scene, ops::make_terrain(s), "terrain", args, "Terrain");
         };
         processor.add(std::move(c));
     }
