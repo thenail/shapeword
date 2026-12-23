@@ -485,9 +485,9 @@ private:
     Scene& scene_;
 };
 
-// An entry as given, put into the one form the rest reads.
-void tidy(json& entry) {
-    if (!entry.is_object()) throw std::invalid_argument("an entry must be an object of fields, or null to delete the object");
+// Puts each thing an entry says in its one place: looks in 'material', where a camera or light stands beside its
+// settings. `known`: what makes the object if the entry does not say.
+void gather(json& entry, const Maker* known = nullptr) {
     json look = json::object();
     const auto take_look = [&](json& from) {
         std::vector<std::string> found;
@@ -508,8 +508,9 @@ void tidy(json& entry) {
         }
         if (make.contains("shape") && make["shape"] == json("sphere")) make["shape"] = "uv_sphere";
         const Maker* maker = maker_in(make);
+        if (maker == nullptr) maker = known;
         for (const Maker& m : makers()) {
-            if (&m == maker && make[m.key] == json(true) && !m.fallback.is_null()) make[m.key] = m.fallback;
+            if (&m == maker && make.contains(m.key) && make[m.key] == json(true) && !m.fallback.is_null()) make[m.key] = m.fallback;
         }
         if (maker != nullptr && maker->look_is_material) {
             if (make.contains("material") && !entry.contains("material")) entry["material"] = make["material"];
@@ -534,6 +535,12 @@ void tidy(json& entry) {
             if (!material.contains(key)) material[key] = value;
         }
     }
+}
+
+// An entry as given, put into the one form the rest reads.
+void tidy(json& entry) {
+    if (!entry.is_object()) throw std::invalid_argument("an entry must be an object of fields, or null to delete the object");
+    gather(entry);
     for (const auto& [key, unused] : entry.items()) {
         if (entry_fields().count(key) != 0) continue;
         std::string hint;
@@ -546,6 +553,76 @@ void tidy(json& entry) {
     }
     if (entry.contains("settle") && entry["settle"] == json(false)) entry["settle"] = nullptr;
     if (entry.contains("at") && entry["at"].is_object() && entry["at"].contains("edge")) entry["at"] = json(entry["at"]["edge"]);
+}
+
+// ---- Correcting a description that was not applied ----
+
+// The fields of `given` take the place of those in `kept`; null takes one out, or stays null if there was none.
+void correct_fields(json& kept, const json& given) {
+    for (const auto& [key, value] : given.items()) {
+        if (value.is_null() && kept.contains(key)) kept.erase(key);
+        else kept[key] = value;
+    }
+}
+
+// What an object is made by: a maker's key, "copy" or "scatter"; "" if 'make' does not say, or says two.
+std::string kind_of(const json& make) {
+    std::string kind;
+    for (const Maker& m : makers()) {
+        if (!make.contains(m.key)) continue;
+        if (!kind.empty()) return {};
+        kind = m.key;
+    }
+    for (const char* other : {"copy", "scatter"}) {
+        if (kind.empty() && make.contains(other)) kind = other;
+    }
+    return kind;
+}
+
+void correct_entry(json& kept, json given) {
+    if (!kept.is_object() || !given.is_object()) {
+        kept = std::move(given);
+        return;
+    }
+    // Both are brought into the same form first, so that a correction finds what it corrects. What cannot be is
+    // left as it is: the mistake may be just that.
+    const auto try_gather = [](json& entry, const Maker* known) {
+        json tidied = entry;
+        try {
+            gather(tidied, known);
+            entry = std::move(tidied);
+        } catch (const std::exception&) {
+        }
+    };
+    try_gather(kept, nullptr);
+    const Maker* known = nullptr;
+    if (kept.contains("make") && kept["make"].is_object()) {
+        const std::string kind = kind_of(kept["make"]);
+        for (const Maker& m : makers()) {
+            if (kind == m.key) known = &m;
+        }
+    }
+    try_gather(given, known);
+    for (const char* part : {"make", "material", "light", "camera"}) {
+        if (!given.contains(part) || !kept.contains(part)) continue;
+        json &from = kept[part], &to = given[part];
+        if (std::string(part) == "material") {
+            for (json* m : {&from, &to}) {
+                if (!m->is_string()) continue;
+                json fields = json::object();
+                fields["preset"] = *m;
+                *m = std::move(fields);
+            }
+        }
+        if (!from.is_object() || !to.is_object()) continue;
+        if (std::string(part) == "make") {
+            const std::string kind = kind_of(to);
+            if (!kind.empty() && !to[kind].is_null() && kind != kind_of(from) && !kind_of(from).empty()) continue;  // made another way: nothing of the old one holds
+        }
+        correct_fields(from, to);
+        given.erase(part);
+    }
+    correct_fields(kept, given);
 }
 
 // The entries another needs in place before it: what it stands by and what carries it.
@@ -591,7 +668,7 @@ public:
         for (const auto& [name, unused] : entries_.items()) {
             if (name.empty()) throw std::invalid_argument("an entry needs a name");
         }
-        each([&](const std::string&, json& entry) { tidy(entry); });
+        each_apart([&](const std::string&, json& entry) { tidy(entry); });
         resolve_copies();
         each([&](const std::string& name, json& entry) { take_scatter(name, entry); });
         remove();
@@ -601,7 +678,7 @@ public:
         each([&](const std::string& name, json& entry) { shape(name, entry); });
         order();
         each([&](const std::string& name, json& entry) { place(name, entry); });
-        each([&](const std::string& name, json& entry) { look(name, entry); });
+        each_apart([&](const std::string& name, json& entry) { look(name, entry); });
         ops::evaluate_modifiers(scene_);
         each([&](const std::string& name, json& entry) { relate(name, entry); });
         for (const std::string& name : to_hide_) scene_.find_by_name(name)->visible = false;
@@ -625,6 +702,22 @@ public:
 
 private:
     Object& object(const std::string& name) { return require_object(scene_, name); }
+
+    // As each(), for work in which entries do not depend on each other: goes on after a problem, to name them all in one go.
+    void each_apart(const std::function<void(const std::string&, json&)>& work) {
+        constexpr std::size_t kNamed = 6;
+        std::string problems;
+        std::size_t count = 0;
+        each([&](const std::string& name, json& entry) {
+            try {
+                work(name, entry);
+            } catch (const std::exception& e) {
+                if (++count <= kNamed) problems += "'" + name + "': " + e.what() + "; ";
+            }
+        });
+        if (count > kNamed) problems += "and " + std::to_string(count - kNamed) + " more like these; ";
+        if (count > 0) throw std::invalid_argument(problems + "nothing was changed");
+    }
 
     // Every entry in order, a problem named with the entry it is in.
     void each(const std::function<void(const std::string&, json&)>& work) {
@@ -1485,6 +1578,25 @@ void add_picture(const CommandProcessor& processor, Scene& scene, const json& ca
 
 }  // namespace
 
+json corrected_document(json kept, json given) {
+    if (given.contains("objects") && given["objects"].is_object() && kept.contains("objects") && kept["objects"].is_object()) {
+        json& entries = kept["objects"];
+        for (auto& [name, entry] : given["objects"].items()) {
+            if (!entries.contains(name)) entries[name] = std::move(entry);
+            else if (entry.is_null()) entries.erase(name);
+            else correct_entry(entries[name], std::move(entry));
+        }
+        given.erase("objects");
+    }
+    for (const char* part : {"environment", "clips"}) {
+        if (!given.contains(part) || !given[part].is_object() || !kept.contains(part) || !kept[part].is_object()) continue;
+        correct_fields(kept[part], given[part]);
+        given.erase(part);
+    }
+    correct_fields(kept, given);
+    return kept;
+}
+
 json scene_document(const CommandProcessor& processor, Scene& scene, const std::vector<ObjectId>* only, bool solved, json* beyond) {
     ops::evaluate_modifiers(scene);
     FreshBuilds fresh(processor);
@@ -1565,7 +1677,8 @@ void register_document_commands(CommandProcessor& processor) {
                 "clips": {"type": "object", "description": "Animation clips by name: {\"Wave\": {\"length\": 1, \"tracks\": {\"Arm\": [{\"time\": 0, \"rotation\": [0, 0, 0]}, {\"time\": 0.5, \"rotation\": [0, 40, 0]}]}, \"plays\": [{\"start\": 0, \"repeat\": 4}]}}. A key takes time (from the clip's start), location, rotation, scale, shapes and interpolation. null deletes a clip."},
                 "mode": {"type": "string", "enum": ["merge", "replace"], "description": "merge (default) changes only what is listed. replace makes the scene exactly this document: objects not listed are deleted, fields not given go back to their default."},
                 "capture": {"type": ["boolean", "object"], "description": "The picture: capture_view's arguments, e.g. {\"view\": \"perspective\", \"focus\": [\"Desk\"]}; false for none. Default: the scene's camera, or perspective."},
-                "dry_run": {"type": "boolean", "description": "Work it out and report without changing the scene. Default false."}
+                "dry_run": {"type": "boolean", "description": "Work it out and report without changing the scene. Default false."},
+                "again": {"type": "integer", "minimum": 1, "description": "After a rejected call: the number its description was kept as. Then give only what to correct in it; null takes a field or object out."}
             },
             "additionalProperties": false
         })");

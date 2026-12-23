@@ -631,9 +631,89 @@ void test_folder_names() {
     std::filesystem::remove_all(work);
 }
 
+// A description that was not applied is kept, and only what was wrong in it is sent again.
+void test_again() {
+    test::context = "correcting a rejected description";
+    CommandProcessor p;
+    const auto apply = [&](json args) {
+        args["capture"] = false;
+        return p.execute("apply_scene", args);
+    };
+    const auto kept_as = [](const CommandResult& r) {
+        const std::string text = r.data.value("kept", std::string());
+        const std::size_t at = text.find("number ");
+        CHECK(at != std::string::npos);
+        return at == std::string::npos ? 0 : std::stoi(text.substr(at + 7));
+    };
+    const json room = {{"Floor", {{"make", {{"shape", "box"}, {"dimensions", {4, 4, 0.1}}}}, {"location", {0, 0, -0.05}}}},
+                       {"Roof", {{"make", {{"shape", "box"}, {"dimensions", {1, 1, 0.2}}, {"color", "#aa3322"}}}, {"material", {{"bump", 0.5}, {"roughness", 0.8}}}, {"on", "Floor"}}}};
+    CommandResult r = apply({{"objects", room}, {"environment", {{"sky", "sky"}}}});
+    CHECK(!r.ok && contains(r.data["error"], "'bump'") && p.scene().objects().empty());
+    const int first = kept_as(r);
+    // Another agent's description is kept beside it.
+    r = apply({{"objects", {{"Ball", {{"make", {{"shape", "uv_sphere"}, {"radius", 0.2}}}, {"on", "Flor"}}}}}});
+    const int other = kept_as(r);
+    CHECK(!r.ok && other != first);
+    // A correction that is wrong too keeps its number, and a slip in its arguments does not get into what is kept.
+    r = apply({{"again", first}, {"objects", {{"Roof", {{"material", {{"bump", 0.3}}}}}}}});
+    CHECK(!r.ok && kept_as(r) == first);
+    r = apply({{"again", first}, {"objekts", json::object()}});
+    CHECK(!r.ok && kept_as(r) == first);
+    // Written beside 'material' instead of in it, it means the same.
+    r = apply({{"again", first}, {"objects", {{"Roof", {{"bump", 0.02}}}}}});
+    CHECK(r.ok && !r.data.contains("kept") && p.undo_depth() == 1);
+    const Object& roof = get(p, "Roof");
+    CHECK(near(roof.material.bump, 0.02f) && near(roof.material.roughness, 0.8f) && near(roof.material.base_color.r, get(p, "Roof").material.base_color.r) && near(at(p, "Roof").z, 0.1f));
+    CHECK(roof.material.base_color.r > roof.material.base_color.g && get(p, "Floor").mesh != nullptr && whole(p)["environment"]["sky"] == "sky");
+    // Applied: it cannot be applied twice.
+    r = apply({{"again", first}});
+    CHECK(!r.ok && contains(r.data["error"], "no description is kept") && p.undo_depth() == 1);
+    CHECK(apply({{"again", other}, {"objects", {{"Ball", {{"on", "Floor"}}}}}}).ok && near(at(p, "Ball").z, 0.2f));
+    for (const json& bad : {json("x"), json(0), json(-3), json(1.5), json(999)}) CHECK(!apply({{"again", bad}}).ok);
+
+    test::context = "taking things out, and other ways to make it";
+    r = apply({{"objects", {{"Box", {{"make", {{"shape", "box"}, {"text", "x"}}}, {"colour", "red"}}}, {"Gone", nullptr}, {"Lamp", {{"light", {{"type", "area"}, {"powr", 5}, {"look_at", "Roof"}}}, {"location", {0, 0, 3}}}},
+                            {"Stone", {{"make", {{"rock", 0.3}, {"faceted", "no"}}}, {"material", "granit"}, {"location", {1, 1}}}}}}, {"lights", 3}});
+    CHECK(!r.ok);
+    const int many = kept_as(r);
+    r = apply({{"again", many}, {"lights", nullptr}, {"objects", {{"Box", {{"make", {{"text", nullptr}}}, {"colour", nullptr}}}, {"Gone", nullptr}, {"Lamp", {{"light", {{"powr", nullptr}, {"power", 40}}}, {"look_at", "Ball"}}},
+                                               {"Stone", {{"make", {{"shape", "cone"}, {"radius", 0.1}, {"depth", 0.3}}}, {"material", "stone"}}}}}});
+    if (!r.ok) std::fprintf(stderr, "    %s\n", r.data.dump().c_str());
+    CHECK(r.ok && near(get(p, "Lamp").light.power, 40.0f) && p.scene().find_by_name("Gone") == nullptr && p.scene().find_by_name("Box") != nullptr);
+    CHECK(entry(p, "Stone")["make"].value("shape", "") == "cone");
+
+    test::context = "after a dry run, and inside run_tools";
+    r = apply({{"objects", {{"Ball", {{"location", {1, 0}}}}}}, {"dry_run", true}});
+    CHECK(r.ok && near(at(p, "Ball").x, 0.0f));
+    CHECK(apply({{"again", kept_as(r)}, {"dry_run", false}}).ok && near(at(p, "Ball").x, 1.0f));
+    CHECK(!apply({{"objects", {{"Ball", {{"location", {1, 0}}}}}}}).data.contains("kept"));  // nothing to change is no mistake
+    const auto step = [](const json& args) { return json{{"steps", json::array({json{{"tool", "apply_scene"}, {"arguments", args}}})}}; };
+    r = p.execute("run_tools", step({{"objects", {{"Ball", {{"material", {{"bump", 7}}}}}}}, {"capture", false}}));
+    CHECK(!r.ok);
+    CHECK(run(p, "run_tools", step({{"again", kept_as(r)}, {"objects", {{"Ball", {{"material", {{"bump", 0.01}}}}}}}})).ok && near(get(p, "Ball").material.bump, 0.01f));
+    r = p.execute("run_tools", step({{"objects", {{"Ball", {{"location", {0, 1}}}}}}, {"light", 1}, {"capture", false}}));
+    CHECK(!r.ok && contains(r.data["error"], "nothing was run"));
+    CHECK(apply({{"again", kept_as(r)}, {"light", nullptr}}).ok && near(at(p, "Ball").y, 1.0f));
+
+    test::context = "every wrong material and field is named at once";
+    json many_wrong = json::object();
+    for (int i = 0; i < 8; ++i) many_wrong["B" + std::to_string(i)] = {{"make", {{"shape", "cube"}}}, {"location", {i, 9, 1}}, {"material", {{"bump", 3}}}};
+    std::string error = apply({{"objects", many_wrong}}).data["error"];
+    CHECK(contains(error, "'B0': 'bump'") && contains(error, "'B5': 'bump'") && !contains(error, "'B6'") && contains(error, "and 2 more") && p.scene().find_by_name("B0") == nullptr);
+    error = apply({{"objects", {{"Ball", {{"colour", 1}}}, {"Box", {{"material", "oak"}}}, {"Roof", {{"sise", 1}}}}}}).data["error"];
+    CHECK(contains(error, "'colour'") && contains(error, "'sise'") && !contains(error, "'Box'") && error.find("nothing was changed") == error.rfind("nothing was changed"));
+
+    test::context = "only the last few are kept";
+    const int old = kept_as(apply({{"objects", {{"Ball", 5}}}}));
+    for (int i = 0; i < 8; ++i) CHECK(!apply({{"objects", {{"Ball", 5}}}}).ok);
+    CHECK(contains(apply({{"again", old}}).data["error"], "no description is kept"));
+    CHECK(kept_as(apply({{"again", old + 8}})) == old + 8);
+}
+
 }  // namespace
 
 void run_kept_tests() {
+    test_again();
     test_frames();
     test_settle();
     test_scatter_entry();

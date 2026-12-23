@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -99,6 +100,11 @@ public:
     static constexpr std::size_t kMaxSteps = 500;  // of one run_tools call
 
 private:
+    CommandResult execute_whole(std::string_view name, const nlohmann::json& args);
+    // apply_scene: a description that was not applied is kept, so that a correction is all that must be sent.
+    CommandResult execute_document(const nlohmann::json& args);
+    // Keeps it under `number`, or a new one for 0, and says so in the result.
+    void keep_document(std::uint64_t number, nlohmann::json document, CommandResult& result);
     void add_modifier_warnings(CommandResult& result) const;
     // What the scene check finds: each problem in full the first time, afterwards only how many are still there.
     void add_scene_warnings(CommandResult& result);
@@ -118,6 +124,8 @@ private:
     std::unordered_map<ObjectId, std::uint64_t> changed_at_;  // objects by the revision they last changed at
     std::uint64_t environment_changed_at_ = 0;
     std::set<std::string> told_;  // the scene check's problems already told of, by kind and objects
+    std::map<std::uint64_t, nlohmann::json> kept_documents_;  // apply_scene's arguments that were not applied, by number
+    std::uint64_t last_kept_ = 0;
     std::filesystem::path export_directory_;
     std::filesystem::path scene_file_;
     std::uint64_t saved_revision_ = 0;

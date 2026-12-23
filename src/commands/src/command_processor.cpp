@@ -19,6 +19,9 @@ using nlohmann::json;
 namespace {
 
 constexpr const char* kExpectedRevision = "expected_revision";
+constexpr const char* kDocumentTool = "apply_scene";
+constexpr const char* kAgain = "again";
+constexpr std::size_t kKeptDocuments = 8;  // several agents may each be correcting one
 
 // The types of value a property takes, as far as its schema says.
 std::vector<std::string> types_of(const json& schema) {
@@ -245,6 +248,56 @@ const CommandSpec* CommandProcessor::find(std::string_view name) const {
 }
 
 CommandResult CommandProcessor::execute(std::string_view name, const json& args) {
+    return name == kDocumentTool ? execute_document(args) : execute_whole(name, args);
+}
+
+void CommandProcessor::keep_document(std::uint64_t number, json document, CommandResult& result) {
+    if (!document.is_object() || document.empty()) return;
+    if (number == 0) number = ++last_kept_;
+    kept_documents_[number] = std::move(document);
+    while (kept_documents_.size() > kKeptDocuments) kept_documents_.erase(kept_documents_.begin());
+    const std::string n = std::to_string(number);
+    result.data["kept"] = result.ok ? "as number " + n + ": {\"again\": " + n + ", \"dry_run\": false} applies it"
+                                    : "the whole description is kept as number " + n + ": send only what to correct, e.g. {\"again\": " + n +
+                                          ", \"objects\": {\"Table\": {\"material\": {\"roughness\": 0.5}}}}; null takes a field or object out";
+}
+
+CommandResult CommandProcessor::execute_document(const json& args) {
+    const CommandSpec* spec = find(kDocumentTool);
+    json document = args.is_null() ? json::object() : args;
+    if (spec == nullptr || !document.is_object()) return execute_whole(kDocumentTool, args);
+    read_text_values(spec->input_schema.value("properties", json::object()), document);
+    std::uint64_t number = 0;
+    if (document.contains(kAgain)) {
+        const json again = document[kAgain];
+        document.erase(kAgain);
+        if (!again.is_number_integer() || again.get<std::int64_t>() < 1) {
+            return CommandResult::failure("'again' must be the number a rejected description was kept as");
+        }
+        number = again.get<std::uint64_t>();
+        const auto kept = kept_documents_.find(number);
+        if (kept == kept_documents_.end()) {
+            return CommandResult::failure("no description is kept as number " + std::to_string(number) + " (it was applied, or is too old): give the whole description, without 'again'");
+        }
+        // A slip in the correction itself must not get into what is kept.
+        json checked = document;
+        for (const auto& [key, value] : document.items()) {
+            if (value.is_null()) checked.erase(key);
+        }
+        if (const std::string problem = detail::check_arguments(spec->input_schema, checked, spec->quiet_properties); !problem.empty()) {
+            CommandResult result = CommandResult::failure(problem);
+            keep_document(number, kept->second, result);
+            return result;
+        }
+        document = detail::corrected_document(kept->second, std::move(document));
+    }
+    CommandResult result = execute_whole(kDocumentTool, document);
+    if (result.ok && !result.data.contains("dry_run")) kept_documents_.erase(number);
+    else keep_document(number, std::move(document), result);
+    return result;
+}
+
+CommandResult CommandProcessor::execute_whole(std::string_view name, const json& args) {
     const CommandSpec* spec = find(name);
     if (spec == nullptr) {
         return CommandResult::failure("unknown command '" + std::string(name) + "'");
@@ -469,7 +522,9 @@ CommandResult CommandProcessor::run_steps(const json& steps) {
         json arguments = step.contains("arguments") && !step["arguments"].is_null() ? step["arguments"] : json::object();
         if (!arguments.is_object()) return CommandResult::failure(where + ": 'arguments' must be an object" + nothing);
         if (const std::string problem = prepare_arguments(*spec, arguments); !problem.empty()) {
-            return CommandResult::failure(where + " (" + tool + "): " + problem + nothing);
+            CommandResult result = CommandResult::failure(where + " (" + tool + "): " + problem + nothing);
+            if (tool == kDocumentTool && !arguments.contains(kAgain)) keep_document(0, std::move(arguments), result);
+            return result;
         }
         calls.emplace_back(tool, std::move(arguments));
     }
@@ -483,11 +538,13 @@ CommandResult CommandProcessor::run_steps(const json& steps) {
     json warnings = json::array();
     std::vector<ImageResult> images;
     std::string failure;
+    json kept;  // what a failed apply_scene says of its description
     for (std::size_t i = 0; i < calls.size(); ++i) {
         const auto& [tool, arguments] = calls[i];
         CommandResult result = execute(tool, arguments);
         if (!result.ok) {
             failure = "step " + std::to_string(i + 1) + " (" + tool + ") failed: " + result.data.value("error", "failed");
+            kept = result.data.value("kept", json());
             break;
         }
         if (result.data.contains("warnings") && result.data["warnings"].is_array()) {
@@ -520,6 +577,7 @@ CommandResult CommandProcessor::run_steps(const json& steps) {
         result.data["note"] = "steps done and kept: " + std::to_string(done.size()) + "; not run: " +
                               std::to_string(calls.size() - done.size() - 1);
         result.data["revision"] = revision_;
+        if (!kept.is_null()) result.data["kept"] = std::move(kept);
     }
     result.data["steps"] = std::move(done);
     if (!warnings.empty()) result.data["warnings"] = std::move(warnings);

@@ -272,6 +272,10 @@ move it, and the vase comes along, with whatever stands on the vase. The result 
   plays only.
 - An object that was told to `settle` has the place it falls from as its `location`.
 - The order of the entries does not matter. If anything in it is wrong, nothing is changed.
+- A rejected description is kept, and the result gives its number. Send that as `again` with only what to correct:
+  `{"again": 3, "objects": {"Roof": {"material": {"bump": 0.05}}}}`. `null` takes a field or an object out of the
+  description. The last 8 are kept until they are applied or Shapeword closes. The same goes for a `dry_run`:
+  `{"again": 3, "dry_run": false}` applies it.
 - `mode: "replace"` makes the scene exactly the document: what is not listed is deleted. `dry_run: true`
   reports what would happen.
 - The result comes with a picture through the scene's camera and what `check_scene` finds, so a change and a look

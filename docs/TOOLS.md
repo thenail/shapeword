@@ -1260,6 +1260,7 @@ parent, collection, visible; animation: {"keys": [set_keyframe's arguments], "pa
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `again` | integer (at least 1) |  | After a rejected call: the number its description was kept as. Then give only what to correct in it; null takes a field or object out. |
 | `capture` | boolean or object |  | The picture: capture_view's arguments, e.g. {"view": "perspective", "focus": ["Desk"]}; false for none. Default: the scene's camera, or perspective. |
 | `clips` | object |  | Animation clips by name: {"Wave": {"length": 1, "tracks": {"Arm": [{"time": 0, "rotation": [0, 0, 0]}, {"time": 0.5, "rotation": [0, 40, 0]}]}, "plays": [{"start": 0, "repeat": 4}]}}. A key takes time (from the clip's start), location, rotation, scale, shapes and interpolation. null deletes a clip. |
 | `dry_run` | boolean |  | Work it out and report without changing the scene. Default false. |

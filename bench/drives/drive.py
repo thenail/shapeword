@@ -6,7 +6,11 @@ one follow-up change, and every call is counted.
 It needs Claude Code (claude) signed in, and uses its quota: a scene is a whole session. The model has only the
 Shapeword tools, all listed from the start, and none of the user's settings, memory or other servers. Runs
 differ from one another, so compare sums over the scenes, not single ones. The results go to
-<out>/<label>.json; the logs beside it hold everything that was said and called."""
+<out>/<label>.json; the logs beside it hold everything that was said and called.
+
+    python drive.py --recount <results.json> --label 1.32 --out <folder for logs>
+
+counts the typed heights of an earlier run again from its logs, and changes only those in the file."""
 
 import argparse
 import base64
@@ -35,20 +39,59 @@ def steps_of(name, args):
     return [(s.get("tool", "?"), s.get("arguments") or {}) for s in steps if isinstance(s, dict)]
 
 
-def written_z(tool, args):
-    """Whether the call places an object (not a camera or lamp, which have no surface to rest on) at a height other than 0."""
-    if not (tool.startswith("create_") or tool in ("set_transform", "duplicate_object")) or tool in ("create_camera", "create_light", "create_bones"):
-        return False
-    at = args.get("location")
-    return isinstance(at, list) and len(at) == 3 and isinstance(at[2], (int, float)) and abs(at[2]) > 1e-6
+class Heights:
+    """The heights typed for objects (not cameras or lamps, which have no surface to rest on), other than 0, in calls
+    that were carried out: `free` ones, and those of `parts`, which are relative to the parent and stay right when it
+    moves. A description that was rejected counts once it is applied, as corrected. One is kept over a whole session."""
 
+    def __init__(self):
+        self.parents, self.rejected = {}, {}
+        self.free = self.parts = 0
 
-def written_z_of(tool, args):
-    """The heights typed in a call: one for a create or move, any number in apply_scene."""
-    if tool != "apply_scene":
-        return int(written_z(tool, args))
-    objects = args.get("objects") if isinstance(args.get("objects"), dict) else {}
-    return sum(written_z("set_transform", e) for e in objects.values() if isinstance(e, dict) and "light" not in e and "camera" not in e)
+    def place(self, name, args):
+        if "parent" in args:
+            self.parents[name] = args["parent"]
+        at = args.get("location")
+        if isinstance(at, list) and len(at) == 3 and isinstance(at[2], (int, float)) and abs(at[2]) > 1e-6:
+            if self.parents.get(name):
+                self.parts += 1
+            else:
+                self.free += 1
+
+    def described(self, args):
+        """apply_scene's entries, with a correction put into what it corrects."""
+        given = args.get("objects") if isinstance(args.get("objects"), dict) else {}
+        entries = dict(self.rejected.get(str(args.get("again")), {}))
+        for name, entry in given.items():
+            if name not in entries or not isinstance(entry, dict) or not isinstance(entries[name], dict):
+                if entry is None and name in entries:
+                    del entries[name]
+                else:
+                    entries[name] = entry
+            else:
+                entries[name] = {**entries[name], **entry}
+        return entries
+
+    def call(self, tool, args, done, kept=""):
+        """One call, or step of run_tools. `kept`: what the result says of a description that was not applied."""
+        if tool == "apply_scene":
+            entries = self.described(args)
+            number = re.search(r"number (\d+)", kept)
+            if number:
+                self.rejected[number.group(1)] = entries
+            elif done and args.get("dry_run") is not True:
+                for name, e in entries.items():
+                    if e is None:
+                        self.parents.pop(name, None)
+                    elif isinstance(e, dict) and "light" not in e and "camera" not in e:
+                        self.place(name, e)
+        elif not done:
+            return
+        elif tool == "set_parent":
+            for name in args.get("names") or [args.get("name")]:
+                self.parents[name] = args.get("parent")
+        elif (tool.startswith("create_") or tool in ("set_transform", "duplicate_object")) and tool not in ("create_camera", "create_light", "create_bones"):
+            self.place(args.get("new_name") or args.get("name"), args)
 
 
 def written_so_far(events):
@@ -57,9 +100,50 @@ def written_so_far(events):
     return sum(int(u.get("outputTokens") or 0) for u in (result.get("modelUsage") or {}).values())
 
 
-def count(events):
-    """What one part of a session took, from its stream of events."""
-    usage, tools, texts, z, steps, errors = {}, {}, [], 0, 0, 0
+def text_of(block):
+    """The texts of a tool's result."""
+    content = block.get("content")
+    return [content] if isinstance(content, str) else [c.get("text", "") for c in content or [] if c.get("type") == "text"]
+
+
+def data_of(block):
+    for text in text_of(block):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def count_heights(events, heights):
+    """The heights typed in one part of a session: (free, of parts)."""
+    before = heights.free, heights.parts
+    results = {}
+    for e in events:
+        message = e.get("message") or {}
+        if e.get("type") == "user" and isinstance(message.get("content"), list):
+            results.update({b.get("tool_use_id"): b for b in message["content"] if b.get("type") == "tool_result"})
+    for e in events:
+        if e.get("type") != "assistant":
+            continue
+        for block in (e.get("message") or {}).get("content") or []:
+            if block.get("type") != "tool_use" or block.get("id") not in results:
+                continue
+            result = results[block["id"]]
+            data, name = data_of(result), block["name"].split("__")[-1]
+            calls = steps_of(name, block.get("input") or {})
+            done = len(calls) if not result.get("is_error") else len(data.get("steps") or []) if name == "run_tools" else 0
+            for i, (tool, args) in enumerate(calls):
+                # Only the step that failed can have left a description.
+                heights.call(tool, args, i < done, str(data.get("kept") or "") if i == done or name != "run_tools" else "")
+    return heights.free - before[0], heights.parts - before[1]
+
+
+def count(events, heights):
+    """What one part of a session took, from its stream of events. `heights`: those of the session so far."""
+    usage, tools, texts, steps, errors = {}, {}, [], 0, 0
     for e in events:
         message = e.get("message") or {}
         if e.get("type") == "assistant":
@@ -69,16 +153,13 @@ def count(events):
                     continue
                 name = block["name"].split("__")[-1]
                 tools[name] = tools.get(name, 0) + 1
-                for tool, args in steps_of(name, block.get("input") or {}):
-                    steps += 1
-                    z += written_z_of(tool, args)
+                steps += len(steps_of(name, block.get("input") or {}))
         elif e.get("type") == "user" and isinstance(message.get("content"), list):
             for block in message["content"]:
                 if block.get("type") != "tool_result":
                     continue
                 errors += bool(block.get("is_error"))
-                content = block.get("content")
-                texts += [content] if isinstance(content, str) else [c.get("text", "") for c in content or [] if c.get("type") == "text"]
+                texts += text_of(block)
     warnings = 0
     for text in texts:
         try:
@@ -87,10 +168,11 @@ def count(events):
             continue
         found = data.get("warnings") if isinstance(data, dict) else None
         warnings += sum(1 for w in found or [] if isinstance(w, str) and PLACING.search(w))
+    free, parts = count_heights(events, heights)
     total = lambda key: sum(int(u.get(key) or 0) for u in usage.values())
     result = next((e for e in reversed(events) if e.get("type") == "result"), {})
-    return {"turns": len(usage), "tool_calls": sum(tools.values()), "steps": steps, "failed_calls": errors, "written_z": z,
-            "placement_warnings": warnings,
+    return {"turns": len(usage), "tool_calls": sum(tools.values()), "steps": steps, "failed_calls": errors, "written_z": free,
+            "written_z_parts": parts, "placement_warnings": warnings,
             "input_tokens": total("input_tokens") + total("cache_read_input_tokens") + total("cache_creation_input_tokens"),
             "uncached_input_tokens": total("input_tokens") + total("cache_creation_input_tokens"),
             "output_tokens": written_so_far(events), "tools": dict(sorted(tools.items(), key=lambda t: -t[1])),
@@ -117,6 +199,36 @@ def inspect(exe, folder, name):
     return {"saved": True, "issues": [i.get("kind") for i in check.get("issues", [])], "messages": [i.get("message") for i in check.get("issues", [])]}
 
 
+def recount(options):
+    """The typed heights of a run counted again from its logs, in its results."""
+    with open(options.recount, encoding="utf-8") as f:
+        results = json.load(f)
+    for row in results["scenes"]:
+        heights, events, parts = Heights(), [], [p for p in ("build", "change") if p in row]
+        with open(os.path.join(options.out, options.label, row["scene"], "session.jsonl"), encoding="utf-8") as log:
+            for line in log:
+                try:
+                    events.append(json.loads(line))
+                except ValueError:
+                    continue
+                if events[-1].get("type") == "result" and parts:
+                    part, new = row[parts.pop(0)], {}
+                    free, of_parts = count_heights(events, heights)
+                    for key, value in part.items():
+                        if key != "written_z_parts":
+                            new[key] = free if key == "written_z" else value
+                        if key == "written_z":
+                            new["written_z_parts"] = of_parts
+                    part.clear()
+                    part.update(new)
+                    events = []
+    with open(options.recount, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(results, f, indent=1)
+        f.write("\n")
+    every = [row[p] for row in results["scenes"] for p in ("build", "change") if p in row]
+    print(f"{options.label}: {sum(p['written_z'] for p in every)} free, {sum(p['written_z_parts'] for p in every)} of parts")
+
+
 def drive(options, scene, brief):
     folder = os.path.join(options.out, options.label, scene)
     os.makedirs(folder, exist_ok=True)
@@ -130,7 +242,7 @@ def drive(options, scene, brief):
                "--no-session-persistence", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--max-budget-usd", str(options.budget)]
     started = time.time()
-    parts, cost, seen = {}, 0.0, {}
+    parts, cost, seen, heights = {}, 0.0, {}, Heights()
     with open(os.path.join(folder, "errors.txt"), "w", encoding="utf-8") as errors, open(os.path.join(folder, "session.jsonl"), "w", encoding="utf-8") as log:
         p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, cwd=folder, env=env, text=True, encoding="utf-8")
         stop = threading.Timer(options.minutes * 60, p.kill)
@@ -150,7 +262,7 @@ def drive(options, scene, brief):
                         seen = {"tools": len(events[-1].get("tools", [])), "model": events[-1].get("model")}
                     if events[-1].get("type") == "result":
                         break
-                parts[part] = count(events)
+                parts[part] = count(events, heights)
                 cost = max([cost] + [e.get("total_cost_usd") or 0.0 for e in events if e.get("type") == "result"])
                 if parts[part]["ended"] != "success":
                     break
@@ -172,14 +284,15 @@ def drive(options, scene, brief):
         parts[part]["check"] = inspect(options.exe, folder, part)
     row = {"scene": scene, **seen, "minutes": round((time.time() - started) / 60, 1), "cost_usd": round(cost, 2), **parts}
     line = " | ".join(f"{k}: {v['turns']} turns, {v['tool_calls']} calls, {v['input_tokens'] / 1000:.0f}k in, {v['output_tokens'] / 1000:.1f}k out, "
-                      f"{v['written_z']} z, {v['ended']}" for k, v in parts.items())
+                      f"{v['written_z']} z + {v['written_z_parts']} of parts, {v['ended']}" for k, v in parts.items())
     print(f"{scene}: {row['minutes']} min, ${row['cost_usd']}, {line}", flush=True)
     return row
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--exe", required=True)
+    parser.add_argument("--exe")
+    parser.add_argument("--recount", default="")
     parser.add_argument("--label", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--scenes", default="")
@@ -189,6 +302,10 @@ def main():
     parser.add_argument("--budget", type=float, default=5.0, help="most a scene may cost, in dollars at API prices")
     parser.add_argument("--minutes", type=float, default=25.0, help="most a scene may take")
     options = parser.parse_args()
+    if options.recount:
+        return recount(options)
+    if not options.exe:
+        parser.error("--exe is needed")
     options.exe, options.out = os.path.abspath(options.exe), os.path.abspath(options.out)
     with open(os.path.join(HERE, "scenes.json"), encoding="utf-8") as f:
         scenes = json.load(f)

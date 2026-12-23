@@ -171,7 +171,8 @@ Shapeword 1.32.0, one run per scene, Claude Opus 5.6 at medium effort, 2026-12-2
 - Input tokens count everything the model reads again each turn; 407k of the sum were new, the rest came from
   the prompt cache. The first turn alone is about 82k, nearly all of it the tool list and instructions.
 - Typed heights are places given with a z other than 0, cameras and lamps left out. They include things that
-  hang on a wall and parts of one object, not only things that rest on something.
+  hang on a wall and parts of one object, not only things that rest on something. The tables here count every call,
+  also rejected ones; they are counted again, more fairly, [at the end](#typed-heights-counted-again).
 - Placement warnings (buried, or left behind when their support changed): 4 while building, 99 in the
   changes. 97 of those came from the forest, where each plant put back on the higher hills named its neighbors
   as left behind. Compare the other scenes separately.
@@ -294,3 +295,26 @@ With scattered copies that may touch what they were scattered on (`drives/leaves
 - Forest, product shot and living room were run again: their first sessions got no tools. The first start of a newly
   copied program took 46 s here, later ones 0.3 s, and a session waits 60 s. Start a new build once by hand before
   the drives.
+
+### Typed heights, counted again
+
+The counts above include calls that were rejected, so a description sent twice counted twice, and places relative to
+a parent, which stay right when the parent moves. `drive.py` now counts only what was carried out, and parts with a
+parent by themselves. The same logs counted this way (`drive.py --recount`; the result files hold these numbers as
+`written_z` and `written_z_parts`):
+
+| Run | As counted above | Free heights | Parts, relative to their parent |
+|---|---|---|---|
+| `baseline-1.32.json` | 204 | 195 | 9 |
+| `relations.json` | 168 | 150 | 18 |
+| `document.json` | 190 | 77 | 63 |
+| `kept.json` | 181 | 38 | 96 |
+| `fixed.json` | 156 | 69 | 82 |
+| `once.json` | 163 | 45 | 94 |
+| `crowns.json` | 165 | 83 | 82 |
+| `leaves.json` | 203 | 73 | 98 |
+
+- Free heights are down from 195 to between 38 and 83 since `apply_scene`. The runs since then differ by chance more
+  than by what was changed between them.
+- The rise from 165 to 203 was not one: 32 of the 203 were in rejected calls. Without them it is 171 against 165.
+- Things on a wall, placed with `against` and a height, count as free.

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -555,6 +556,7 @@ Stats run_commands(std::uint64_t seed, std::size_t first, std::size_t count, con
     const std::size_t batch = batch_size("commands");
     for (std::size_t group = first / batch; group * batch < first + count; ++group) {
         auto p = rich_scene(work);
+        int kept = 0;  // the number of the last description that was not applied
         Random r(iteration_seed(seed, group));
         for (std::size_t i = group * batch; i < group * batch + batch; ++i) {
             if (i < first || i >= first + count) {
@@ -569,6 +571,10 @@ Stats run_commands(std::uint64_t seed, std::size_t first, std::size_t count, con
                 json track = json::object();
                 track[r.pick(object_names(p->scene()))] = r.chance(0.5) ? json::array({{{"time", 0}, {"location", {0, 0, 0}}}, {{"time", 1}, {"rotation", {0, 9, 0}}}}) : random_value(r, 3);
                 args["clips"] = {{r.pick(std::vector<std::string>{"C1", "C2"}), r.chance(0.2) ? json() : json{{"length", 1}, {"tracks", track}, {"plays", r.chance(0.7) ? json::array({{{"start", 0}}}) : random_value(r, 2)}}}};
+            }
+            if (spec.name == "apply_scene") {  // correct one that was rejected, or give a new one
+                if (kept > 0 && r.chance(0.5)) args["again"] = kept;
+                else args.erase("again");
             }
             if (spec.name == "simulate_cloth") {
                 // Kept short and coarse: a long fine simulation is valid but takes seconds.
@@ -592,6 +598,9 @@ Stats run_commands(std::uint64_t seed, std::size_t first, std::size_t count, con
                 result = p->execute(spec.name, args);
             } catch (const std::exception& e) {
                 throw std::logic_error(std::string(e.what()) + " in " + spec.name + " " + args.dump());
+            }
+            if (const std::string said = result.data.is_object() && result.data.contains("kept") ? result.data["kept"].dump() : std::string(); said.find("number ") != std::string::npos) {
+                kept = std::atoi(said.c_str() + said.find("number ") + 7);
             }
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             if (seconds >= stats.slowest[spec.name]) {

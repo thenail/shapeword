@@ -1,5 +1,7 @@
 #pragma once
 
+#include <nlohmann/json.hpp>
+
 namespace shapeword {
 class CommandProcessor;
 }
@@ -47,5 +49,8 @@ void register_shape_commands(CommandProcessor& processor);
 
 // Cloth: simulate_cloth.
 void register_cloth_commands(CommandProcessor& processor);
+
+// apply_scene's arguments with a correction worked into them: what is given takes its place, null takes a thing out.
+nlohmann::json corrected_document(nlohmann::json kept, nlohmann::json given);
 
 }  // namespace shapeword::detail
