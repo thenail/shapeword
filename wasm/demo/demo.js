@@ -113,27 +113,32 @@ function linkedExample() {
 }
 
 // Shows an example, with its rendered picture in front until the scene is ready.
-async function showExample(id) {
+async function showExample(id, loading = loadExample(id)) {
     for (const button of $("examples").children) button.setAttribute("aria-pressed", button.dataset.id === id);
     $("poster").src = `pictures/${id}.jpg`;
     $("poster").hidden = false;
     try {
-        return await buildExample(id);
+        return await buildExample(id, await loading);
     } finally {
         $("poster").hidden = true;
     }
 }
 
-async function buildExample(id) {
+// An example's steps, and the pictures and meshes they use, all fetched at the same time.
+async function loadExample(id) {
+    const get = async (name) => {
+        const response = await fetch(`scenes/${name}`);
+        if (!response.ok) throw new Error("the example could not be loaded");
+        return response;
+    };
+    const example = await (await get(`${id}.json`)).json();
+    const files = await Promise.all((example.files ?? []).map(async (name) => [name, await (await get(name)).arrayBuffer()]));
+    return { ...example, files };
+}
+
+async function buildExample(id, { steps, files, sky, view: light }) {
     const { title, note } = EXAMPLES[id];
-    const response = await fetch(`scenes/${id}.json`);
-    if (!response.ok) throw new Error("the example could not be loaded");
-    const { steps, files = [], sky, view: light } = await response.json();
-    for (const name of files) {  // the pictures and meshes it uses
-        const picture = await fetch(`scenes/${name}`);
-        if (!picture.ok) throw new Error("the example could not be loaded");
-        await sw.writeFile(name, await picture.arrayBuffer());
-    }
+    for (const [name, data] of files) await sw.writeFile(name, data);
     closePicture();
     view.moved = false;
     await must("clear_scene");
@@ -334,7 +339,10 @@ async function start() {
         });
         $("examples").append(button);
     }
-    if (linkedExample()) $("poster").src = `pictures/${linkedExample()}.jpg`;
+    const first = linkedExample() ?? Object.keys(EXAMPLES)[0];
+    $("poster").src = `pictures/${first}.jpg`;
+    const loading = loadExample(first);  // while Shapeword itself loads
+    loading.catch(() => {});  // showExample tells about it
     connectPage();
     setBusy(true);
     try {
@@ -353,7 +361,8 @@ async function start() {
     }
     setBusy(false);
     addEventListener("hashchange", () => linkedExample() && task(() => showExample(linkedExample())));
-    task(() => showExample(linkedExample() ?? Object.keys(EXAMPLES)[0]));
+    const id = linkedExample() ?? first;  // the address may have changed meanwhile
+    task(() => (id === first ? showExample(id, loading) : showExample(id)));
 
     const none = "This browser has no WebMCP, the experimental API that lets an AI agent in the browser use a page's tools. Everything else here works without it.";
     try {
