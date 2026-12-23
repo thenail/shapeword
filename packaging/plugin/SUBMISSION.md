@@ -38,9 +38,28 @@ Tagged for it on 2026-12-23 (not seen in the gallery yet). There is no form: the
 topic `gemini-cli-extension` and a tag. Tested with Gemini CLI 0.74.1: installing, connecting, building a scene and rendering it,
 with a stand-in for Google's model.
 
-Google replaced Gemini CLI with Antigravity CLI for free and Google One users in June 2026. Its documentation says that
-`agy plugin install https://github.com/<owner>/<repo>` installs plugins and `agy plugin import gemini` takes over
-installed extensions. Neither has been tried.
+Google replaced Gemini CLI with Antigravity CLI for free and Google One users in June 2026.
+
+## Antigravity (Google)
+
+Anyone can install it from GitHub: `agy plugin install https://github.com/thenail/shapeword-plugin`. Tested with version 1.6.3 on
+Windows in the same way as Gemini CLI. `agy plugin validate` passes, with warnings (errors with `--strict`) that the files
+for the other apps are not used.
+
+The Marketplace holds plugins from Google and its partners. The way in is the
+[interest form](https://forms.gle/2EX5RFYPoJe1UgxR9), linked from its documentation:
+
+| Question | Answer |
+|---|---|
+| Email, contact name and contact email | Yours |
+| Company name | **Required.** They use it to verify your organization |
+| Company website (domain) | https://shapeword.app |
+| Public support address | https://github.com/thenail/shapeword/issues |
+| Plugin description | Build, light, animate and render 3D scenes by describing them. Runs on your computer; no account or API key. |
+| Documentation URL | https://github.com/thenail/shapeword/blob/main/docs/GUIDE.md |
+| Commitments | On behalf of your company: no sending of data without asking, no remote instructions that override the user's settings, no hidden behavior. The plugin does none of these |
+
+It does not say whether a person without a company is accepted, or how long an answer takes.
 
 ## VS Code
 

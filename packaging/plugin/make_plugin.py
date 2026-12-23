@@ -2,8 +2,8 @@
 
 Usage: python packaging/plugin/make_plugin.py <build>/dist <output folder>
 
-The folder is what the plugin directories take: manifests for Claude, Codex, Gemini CLI and the open Agent Plugins
-format, the MCP server (server.mjs, readable JavaScript) and the engine it runs (shapeword-core.wasm). Claude's
+The folder is what the plugin directories take: manifests for Claude, Antigravity, Gemini CLI and the open Agent
+Plugins format, the MCP server (server.mjs, readable JavaScript) and the engine it runs (shapeword-core.wasm). Claude's
 directory refuses files of 5 MiB and more, so the module is built smaller than usual (see README.md here).
 """
 import json
@@ -106,6 +106,18 @@ def main() -> None:
     write_json(out / "plugin.json", {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", **common})
     write_json(out / "mcp.json", {"mcpServers": {"shapeword": {
         "type": "stdio", "command": "node", "args": ["${PLUGIN_ROOT}/server/server.mjs"],
+    }}})
+    # Antigravity: it takes this manifest before the open one, and MCP servers from mcp_config.json only.
+    write_json(out / ".antigravity-plugin" / "plugin.json", {
+        "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+        **common, "displayName": "Shapeword", **about, "logo": "icon.png",
+        "suggestedPrompts": [
+            "Build a cozy reading corner with an armchair, a floor lamp and a bookcase, and render it.",
+            "Make a low-poly island with pine trees at sunset and export it as a .glb for my game.",
+        ],
+    })
+    write_json(out / "mcp_config.json", {"mcpServers": {"shapeword": {
+        "command": "node", "args": ["${PLUGIN_ROOT}/server/server.mjs"],
     }}})
     # Gemini CLI.
     write_json(out / "gemini-extension.json", {**common, "mcpServers": {"shapeword": {

@@ -1,5 +1,5 @@
 // Talks to the packaged server as an AI client would: node packaging/plugin/test.mjs <plugin folder> [group]
-// Groups: protocol, scenes, files, pictures. Without one, all of them, each with a server of its own, at the same time.
+// Groups: protocol, scenes, files, pictures, roots. Without one, all of them, each with a server of its own, at the same time.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 
 // Installed somewhere below a CommonJS package.json, as in many a home folder, the server must start all the same.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "shapeword-installed-"));
@@ -15,15 +16,20 @@ fs.writeFileSync(path.join(home, "package.json"), '{ "type": "commonjs" }');
 const plugin = path.join(home, "plugins", "shapeword");
 fs.cpSync(path.resolve(process.argv[2]), plugin, { recursive: true, filter: (from) => path.basename(from) !== ".git" });
 
-async function withServer(test) {
+async function withServer(test, asked) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "shapeword-plugin-"));
-    const server = spawn(process.execPath, [path.join(plugin, "server", "server.mjs")], { env: { ...process.env, SHAPEWORD_FOLDER: folder }, stdio: ["pipe", "pipe", "pipe"] });
+    const server = spawn(process.execPath, [path.join(plugin, "server", "server.mjs")], { env: { ...process.env, SHAPEWORD_FOLDER: asked ? "" : folder, CLAUDE_PROJECT_DIR: "", HOME: home, USERPROFILE: home }, cwd: asked ? plugin : folder, stdio: ["pipe", "pipe", "pipe"] });
     const waiting = new Map();
     let id = 0, log = "";
     server.stderr.on("data", (d) => (log += d));
     server.on("exit", () => { for (const { reject } of waiting.values()) reject(new Error(`the server stopped: ${log}`)); });
     createInterface({ input: server.stdout }).on("line", (line) => {
         const message = JSON.parse(line);  // fails if anything else is printed
+        if (message.method === "roots/list") {
+            const answer = asked(folder);
+            if (answer) server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, ...answer })}\n`);
+            return;
+        }
         waiting.get(message.id)?.resolve(message);
         waiting.delete(message.id);
     });
@@ -42,7 +48,8 @@ async function withServer(test) {
         return result;
     };
     try {
-        await raw("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+        await raw("initialize", { protocolVersion: "2025-06-18", capabilities: asked ? { roots: {} } : {}, clientInfo: { name: "test", version: "1" } });
+        server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
         await test({ raw, tool, ok, folder, log: () => log });
         assert.equal(log, "", "nothing is logged when all goes well");
     } finally {
@@ -150,10 +157,30 @@ const groups = {
     },
 };
 
-const chosen = process.argv[3] ? [process.argv[3]] : Object.keys(groups);
+// Apps that tell the project's folder when asked, not at the start; and that do not answer, or without a folder.
+const written = async (asked) => {
+    let file;
+    await withServer(async ({ ok, folder }) => {
+        const { data } = await ok("save_scene", { path: "a.shapeword" });
+        [file] = data.written;
+        assert.ok(fs.existsSync(file));
+        file = path.relative(fs.realpathSync(folder), file);
+    }, asked);
+    return file;
+};
+const inHome = (file) => file.endsWith(path.join("Shapeword", "a.shapeword"));
+const roots = async () => {
+    assert.equal(await written((folder) => ({ result: { roots: [{ uri: "https://example.com/" }, { uri: pathToFileURL(folder).href }] } })), "a.shapeword");
+    assert.ok(!fs.existsSync(path.join(home, "Shapeword")), "no folder is made in the home folder without need");
+    assert.ok(inHome(await written(() => ({ error: { code: -32601, message: "no" } }))));
+    fs.rmSync(path.join(home, "Shapeword"), { recursive: true });
+    assert.ok(inHome(await written(() => null)));
+};
+
+const chosen = process.argv[3] ? [process.argv[3]] : [...Object.keys(groups), "roots"];
 const results = await Promise.allSettled(chosen.map(async (name) => {
     const start = performance.now();
-    await withServer((client) => groups[name](client)());
+    await (name === "roots" ? roots() : withServer((client) => groups[name](client)()));
     console.log(`ok  ${name} (${Math.round(performance.now() - start)} ms)`);
 }));
 results.forEach((r, i) => r.status === "rejected" && console.error(`FAILED  ${chosen[i]}: ${r.reason.stack}`));
