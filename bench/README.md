@@ -274,3 +274,23 @@ With crowns that may grow into each other, and `main` merged in (`drives/crowns.
   plant: they were scattered over a crown that was not itself scattered or made by `create_tree`.
 - Fewer warnings did not make the scenes cheaper: tokens and cost are the same within what one run differs from the next.
 - The merge brought node materials and sculpting. The village opened one material as a graph; nothing was sculpted.
+
+With scattered copies that may touch what they were scattered on (`drives/leaves.json`, 2026-12-23, one run each):
+
+| | `crowns.json` | `leaves.json` |
+|---|---|---|
+| Calls (failed) | 100 (0) | 102 (5) |
+| Turns | 63 | 64 |
+| Input tokens | 2,957k | 2,818k |
+| Output tokens | 87.5k | 93.7k |
+| Cost at API prices | $4.96 | $4.78 |
+| Typed heights | 165 | 203 |
+| Placement warnings | 19 | 5 |
+
+- 4 of the 5 warnings left are the bathroom's: a lamp in its base, a band on a towel, knobs on a tap. The desk's plant had no scattered leaves
+  this time; the living room's had, and none was named.
+- The failed calls are five different slips (a bevel too wide for its edges, a preset and a bump out of range, two
+  names that were not there).
+- Forest, product shot and living room were run again: their first sessions got no tools. The first start of a newly
+  copied program took 46 s here, later ones 0.3 s, and a session waits 60 s. Start a new build once by hand before
+  the drives.
