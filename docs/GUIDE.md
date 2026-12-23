@@ -1026,6 +1026,8 @@ which of these to change.
   the viewer they glow but do not light other objects.
 - **Glass** (`transmission` 1, `ior` 1.0-3.0, 1.45 by default) refracts and reflects by its Fresnel
   term; `color` tints the light passing through and `roughness` frosts it (a GGX microfacet model).
+  What the camera sees through the first two surfaces of glass (a window pane) and what they mirror are
+  both followed and weighed, so panes and what is behind them render without grain on the processor.
   Shadows of glass are lighter and tinted. The viewer draws glass see-through and tinted, without
   refraction.
 - **Denoising** (`denoise`, on by default) filters the remaining grain with an edge-aware a-trous

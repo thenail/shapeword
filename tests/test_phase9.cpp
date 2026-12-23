@@ -1,9 +1,11 @@
 // Phase 9: glowing and glass materials, and the denoiser.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <glm/geometric.hpp>
@@ -234,6 +236,47 @@ void test_nested_glass() {
     CHECK(red_block < 0.8f * solid && std::abs(red_filled - red_block) < 0.15f * red_block);
 }
 
+void test_pane_reflection() {
+    test::context = "pane reflection";
+    // A pane in front of black, under an even bright sky: every pixel shows the same faint
+    // reflection. It is weighed, not left to chance, so few samples show it without grain, and as
+    // bright as many do.
+    Scene scene = dark_floor();
+    scene.find_by_name("Floor")->material.base_color = glm::vec3(0.0f);
+    scene.environment().sun_strength = 0.0f;
+    scene.environment().ambient = 4.0f;
+    Material glass;
+    glass.transmission = 1.0f;
+    glass.roughness = 0.0f;
+    glass.ior = 1.5f;
+    glass.base_color = glm::vec3(1.0f);
+    scene.add("Pane", std::make_shared<const Mesh>(ops::make_cube(1.0f)), {glm::vec3(0, 0, 1), {}, glm::vec3(3.0f, 3.0f, 0.02f)}, glass);
+    render::RenderSettings settings;
+    settings.width = 48;
+    settings.height = 32;
+    settings.denoise = false;
+    settings.adaptive = false;
+    const auto middle = [&](int samples) {
+        settings.samples = samples;
+        const render::RenderResult r = render::render(scene, settings);
+        double sum = 0.0, squares = 0.0;
+        for (int y = 12; y < 20; ++y) {
+            for (int x = 20; x < 28; ++x) {
+                const double v = mean(r, x, y, x + 1, y + 1);
+                sum += v;
+                squares += v * v;
+            }
+        }
+        const double m = sum / 64.0;
+        return std::pair<double, double>(m, std::sqrt(std::max(0.0, squares / 64.0 - m * m)));
+    };
+    const auto [few, grain] = middle(4);
+    const auto [many, rest] = middle(256);
+    CHECK(many > 0.1);
+    CHECK(std::abs(few - many) < 0.05 * many);
+    CHECK(grain < 0.15 * many);
+}
+
 float rms(const std::vector<glm::vec3>& a, const std::vector<glm::vec3>& b) {
     double sum = 0.0;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -369,6 +412,7 @@ void run_phase9_tests() {
     test_emission();
     test_glass();
     test_nested_glass();
+    test_pane_reflection();
     test_denoiser();
     test_denoise_through_glass();
     test_render_options();

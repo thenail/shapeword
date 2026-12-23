@@ -1214,8 +1214,18 @@ public:
     // mirror nor glass, for the denoiser. `blend_chance` (0-1), spread evenly over a pixel's samples,
     // decides which see-through surfaces the camera ray meets, so a pixel sees each surface for its
     // exact share of the samples instead of a random one: far less grain.
-    glm::vec3 trace(Ray ray, Random& random, Feature& feature, float blend_chance = -1.0f) const {
+    //
+    // `branch` says what the first two glass surfaces do that the camera sees straight through: both
+    // let the path on (Through), the first reflects it, or the second does. The three together are the
+    // pixel, each weighed by the Fresnel share it stands for, so that a pane's reflection is not left to
+    // chance: picking one at random gave windows a grain that stayed along every edge behind them.
+    enum class Branch { Random, Through, FirstReflects, SecondReflects };
+    glm::vec3 trace(Ray ray, Random& random, Feature& feature, float blend_chance = -1.0f, Branch branch = Branch::Random,
+                    int* panes = nullptr) const {
         glm::vec3 radiance(0.0f), throughput(1.0f);
+        int pane = 0;  // glass surfaces met straight from the camera
+        // A path that stands for a reflection counts from there on: what came before is in Through.
+        bool counts = branch == Branch::Random || branch == Branch::Through;
         bool only_through_glass = true;  // so far the path went only straight through glass: shows the background
         bool diffuse_seen = false;       // a rough bounce happened: clamp what follows
         bool specular_before = true;     // the last bounce was a mirror or glass (no light sampling there)
@@ -1455,7 +1465,17 @@ public:
                     // Each side tints the light by its own color once per surface crossed.
                     s.albedo = glm::clamp(s.albedo, 0.0f, 1.0f) * glm::clamp(other->color, 0.0f, 1.0f);
                 }
-                if (!sample_glass(s, wo, random, wi, weight, refracted)) break;
+                int choice = -1;  // by chance
+                if (branch != Branch::Random && only_through_glass && pane < 2) {
+                    ++pane;
+                    if (panes != nullptr) *panes = pane;
+                    choice = (branch == Branch::FirstReflects && pane == 1) || (branch == Branch::SecondReflects && pane == 2) ? 1 : 0;
+                    if (choice == 1) {
+                        radiance = glm::vec3(0.0f);
+                        counts = true;
+                    }
+                }
+                if (!sample_glass(s, wo, random, wi, weight, refracted, choice)) break;
                 if (refracted) {
                     if (entering && k < 0 && inside_count < kMaxNestedGlass) {
                         inside[static_cast<std::size_t>(inside_count++)] = {s.instance, own_ior, own_color};
@@ -1490,7 +1510,7 @@ public:
             }
             ray = {offset(s, wi), wi, kInfinity};
         }
-        return radiance;
+        return counts ? radiance : glm::vec3(0.0f);
     }
 
 private:
@@ -2306,13 +2326,18 @@ private:
 
     // Rough or smooth glass (Walter et al. 2007): reflects or refracts through a GGX microfacet,
     // choosing by its Fresnel reflectance. Light passing through is tinted by the base color.
-    static bool sample_glass(const Surface& s, const glm::vec3& wo, Random& random, glm::vec3& wi, glm::vec3& weight, bool& refracted) {
+    // `choice` 1 always reflects and 0 always refracts, weighed by the share of the light that does.
+    static bool sample_glass(const Surface& s, const glm::vec3& wo, Random& random, glm::vec3& wi, glm::vec3& weight, bool& refracted,
+                             int choice = -1) {
         const float eta = s.front ? 1.0f / s.ior : s.ior;  // incident index / transmitted index
         const glm::vec3 m = s.alpha <= kMinAlpha ? s.normal : sample_ggx(s.normal, s.alpha, random.uniform(), random.uniform());
         const float cos_o = glm::dot(wo, m);
         if (cos_o <= 0.0f) return false;
         const float f = fresnel_dielectric(cos_o, eta);
-        if (random.uniform() < f) {
+        const bool by_chance = random.uniform() < f;
+        const float share = choice < 0 ? 1.0f : choice == 1 ? f : 1.0f - f;
+        if (share <= 0.0f) return false;
+        if (choice < 0 ? by_chance : choice == 1) {
             wi = 2.0f * cos_o * m - wo;
             refracted = false;
             if (glm::dot(wi, s.geometric_normal) <= 0.0f) return false;
@@ -2334,6 +2359,7 @@ private:
             // no more light than it receives.
             weight /= glass_albedo(nv, s.alpha, s.ior, s.front);
         }
+        weight *= share;
         return std::isfinite(weight.r + weight.g + weight.b) && weight.r + weight.g + weight.b > 0.0f;
     }
 
@@ -2897,7 +2923,19 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
                             // The golden-ratio sequence from a per-pixel start: evenly spread over any number of samples.
                             const float start = static_cast<float>(mix32(static_cast<std::uint32_t>(pixel) * 0x9E3779B9u) >> 8) * (1.0f / 16777216.0f);
                             const float spread = start + 0.6180339887f * static_cast<float>(k);
-                            glm::vec3 c = tracer.trace(ray, random, feature, spread - std::floor(spread));
+                            const float chance = spread - std::floor(spread);
+                            const Random same = random;
+                            int panes = 0;
+                            glm::vec3 c = tracer.trace(ray, random, feature, chance, Tracer::Branch::Through, &panes);
+                            for (int pane = 0; pane < panes; ++pane) {
+                                Random again = same;
+                                Feature mirrored;
+                                c += tracer.trace(ray, again, mirrored, chance, pane == 0 ? Tracer::Branch::FirstReflects : Tracer::Branch::SecondReflects);
+                                if (!feature.set && mirrored.set) {
+                                    feature = mirrored;
+                                    feature.reflected = true;
+                                }
+                            }
                             if (!std::isfinite(c.r + c.g + c.b)) c = glm::vec3(0.0f);
                             sum[pixel] += c;
                             const float l = luminance(c);
