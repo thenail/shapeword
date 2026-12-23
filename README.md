@@ -85,7 +85,8 @@ project, not part of Claude.
    and adds it to the Start menu.
 3. Open **Shapeword** from the Start menu so you can watch. Then ask your AI:
 
-   > *Build a cozy reading corner with an armchair, a floor lamp and a bookcase, and render it.*
+   > *Build a breakfast table by a window: a coffee cup, a stack of pancakes and a vase of flowers in the morning
+   > sun. Build it piece by piece so I can watch it come together, then render it.*
 
 On Linux and macOS, unpack the `.tar.gz` and run `./shapeword --setup` in its folder; a Mac first has to be told to
 trust it (see [Install](docs/GUIDE.md#linux-and-macos)).
