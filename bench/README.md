@@ -239,4 +239,21 @@ The same day again with those causes fixed (`drives/fixed.json`, one run each):
   0.21 m deep at most, 0.08 m typically.
 - 41 of the warnings are the forest's and 35 the living room's. Each picture repeats them, and many are about things set
   into each other on purpose, such as a window frame in its wall. Since this run each problem is written out once
-  and then only counted; the scenes have not been run again.
+  and then only counted.
+
+And with those two changed (`drives/once.json`, 2026-12-23, one run each, before node materials, the graphics card and
+sculpting were merged in):
+
+| | `fixed.json` | `once.json` |
+|---|---|---|
+| Calls (failed) | 115 (3) | 105 (1) |
+| Turns | 66 | 65 |
+| Input tokens | 3,195k | 2,954k |
+| Output tokens | 88.4k | 86.2k |
+| Cost at API prices | $5.18 | $4.75 |
+| Typed heights | 156 | 163 |
+| Placement warnings | 91 | 88 |
+
+- The forest change took 12 calls against 27: no tree had to be set down again.
+- 77 of the warnings are the forest's, nearly all of them crowns that grow into each other, each named once. The other
+  five scenes gave 11, against 50.
