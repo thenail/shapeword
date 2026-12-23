@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image
 ARGS=sys.argv[1:]; sys.argv=sys.argv[:1]   # the models read sys.argv too
 from kit import EXE,HERE,OUT
-DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","lander","watch","camera"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
+DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","seascape","lander","watch","camera"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
 
 def setting(o): return {k:v for k,v in o.items() if "light" in v or "camera" in v or k in SETTING}
 def height(o,k):
@@ -19,7 +19,15 @@ def height(o,k):
 def split(k,n): size=-(-len(k)//n); return [k[i:i+size] for i in range(0,len(k),size)]
 def apply(o,names=(),**more): return {"tool":"apply_scene","arguments":{"objects":{**more.pop("first",{}),**{x:o[x] for x in names}},**more,"capture":False}}
 
+def write(n,d):
+    t=json.dumps(d,separators=(",",":")); assert ":/" not in t, "a path of this computer is in the scene"
+    (DEMO/"scenes"/f"{n}.json").write_text(t,encoding="utf-8")
+    im=Image.open(HERE/"renders"/f"{n}.jpg"); w,h=im.size; e=(h-w*140/224)/2; x=max(0,-e*224/140/2); e=max(0,e)   # a wide picture loses its sides instead
+    im.resize((1024,1024*h//w),Image.LANCZOS).save(DEMO/"pictures"/f"{n}.jpg",quality=84)
+    im.crop((int(x),int(e),int(w-x),int(h-e))).resize((224,140),Image.LANCZOS).save(DEMO/"pictures"/f"{n}_small.jpg",quality=84)
+
 def steps(n):
+    if n=="seascape": return write(n,__import__(n).demo(DEMO/"scenes"))   # python seascape.py first
     s=__import__(n).s; o=json.loads(json.dumps(s.o)); first=setting(o); k=[x for x in o if x not in first]; files={}
     if n=="robot": k.sort(key=lambda x:height(o,x))
     o["Camera"]["camera"]["lens"]*={"robot":.8,"lander":.92}.get(n,.88)   # the demo's view is wider than the picture
@@ -31,11 +39,7 @@ def steps(n):
     for a,b in files.items(): Image.open(a).convert("RGB").save(DEMO/"scenes"/b,quality=88)
     g=split(k,9); d={"steps":[apply(o,g[0],first=first,environment=s.env)]+[apply(o,x) for x in g[1:]]}
     if files: d["files"]=sorted(files.values())
-    t=json.dumps(d,separators=(",",":")); assert ":/" not in t, "a path of this computer is in the scene"
-    (DEMO/"scenes"/f"{n}.json").write_text(t,encoding="utf-8")
-    im=Image.open(HERE/"renders"/f"{n}.jpg"); w,h=im.size; e=(h-w*140/224)/2
-    im.resize((1024,1024*h//w),Image.LANCZOS).save(DEMO/"pictures"/f"{n}.jpg",quality=84)
-    im.crop((0,int(e),w,int(h-e))).resize((224,140),Image.LANCZOS).save(DEMO/"pictures"/f"{n}_small.jpg",quality=84)
+    write(n,d)
 
 def animation():
     import robot; o=robot.s.o; first=setting(o); st=[apply(o,first=first,environment=robot.s.env)]; A=OUT/"frames"; A.mkdir(parents=True,exist_ok=True)

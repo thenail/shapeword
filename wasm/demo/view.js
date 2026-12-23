@@ -13,6 +13,8 @@ export class SceneView {
     #controls;
     #sun = new THREE.DirectionalLight(0xffffff, 2.2);
     #loader = new GLTFLoader();
+    #studio;  // { background, environment }: what surrounds scenes without a sky picture
+    #sky = null;
     #model = null;
     #mixer = null;
     #last = 0;
@@ -32,6 +34,7 @@ export class SceneView {
         const environment = new THREE.PMREMGenerator(this.#renderer);
         this.#scene.environment = environment.fromScene(new RoomEnvironment(), 0.04).texture;
         this.#scene.environmentIntensity = 0.6;
+        this.#studio = { background: this.#scene.background, environment: this.#scene.environment };
         environment.dispose();
         this.#sun.castShadow = true;
         this.#sun.shadow.mapSize.set(2048, 2048);
@@ -95,6 +98,20 @@ export class SceneView {
         this.#camera.aspect = width / height;
         this.#camera.updateProjectionMatrix();
         this.#stale = true;
+    }
+
+    // Surrounds the scene with a panorama, which three.js turns the same way as Shapeword; null for the studio.
+    async setSky(url) {
+        const sky = url ? await new THREE.TextureLoader().loadAsync(url) : null;
+        this.#sky?.dispose();
+        this.#sky = sky;
+        if (sky) {
+            sky.mapping = THREE.EquirectangularReflectionMapping;
+            sky.colorSpace = THREE.SRGBColorSpace;
+        }
+        this.#scene.background = sky ?? this.#studio.background;
+        this.#scene.environment = sky ?? this.#studio.environment;
+        this.#sceneChanged();
     }
 
     // `glb`: Uint8Array, or null for an empty scene.
