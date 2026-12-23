@@ -32,11 +32,10 @@ Linux machine to try them on by hand: [reports are very welcome](https://github.
 | ![A ramen bar at night with paper lanterns and blue neon signs](docs/images/noodlebar.jpg) | **Watch them being built.** The browser demo puts these models together step by step: the [noodle bar](https://demo.shapeword.app/#noodlebar), [lander](https://demo.shapeword.app/#lander), [robot](https://demo.shapeword.app/#robot), [watch](https://demo.shapeword.app/#watch) and [camera](https://demo.shapeword.app/#camera). |
 | ![A tin robot with glowing valves under a glass dome](docs/images/robot.jpg) | ![The robot being put together from the feet up](docs/images/robot-build.gif) |
 | ![A watch movement with brass gears, steel bridges and ruby jewels](docs/images/watch.jpg) | ![A chrome rangefinder camera with a brass lens](docs/images/camera.jpg) |
-| ![A figure on a skeleton of 13 bones walking](docs/images/walk.gif) | ![A car lapping a track while a camera tracks it](docs/images/race.gif) |
 | ![A hexagonal planter and saucer turning on a turntable, loaded from a 3MF print file](docs/images/print_turntable.gif) | **From a 3D print file to a turntable.** A planter and saucer checked with `check_print`, saved as 3MF and loaded back as a design from Claude's 3D Builds or a slicer would be, then rendered turning. Swap in your own 3MF to show off a print. |
 
 *An AI built and rendered every image here with Shapeword. The lander, noodle bar, robot, watch and camera come from the
-scripts in [showpieces/](showpieces/); the walk, the race and the print turntable are [example scripts](examples/)
+scripts in [showpieces/](showpieces/); the print turntable is an [example script](examples/print_turntable.json)
 you can run yourself.*
 
 ## Why it suits an AI
