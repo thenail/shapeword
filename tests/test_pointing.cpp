@@ -197,7 +197,7 @@ void test_click_motions() {
     r = p.execute("set_on_click", {{"names", {"Knob"}}, {"turn", {{"angle", 360}}}});
     CHECK(r.ok && comes_around(*p.scene().find_clip(r.data["clip"].get<std::string>())));
     r = p.execute("set_on_click", {{"names", {"Box"}}, {"slide", {0, -1, 0}}, {"clicked", {"Knob"}}});
-    CHECK(r.ok && p.scene().find_by_name("Knob")->on_click == r.data["clip"] && p.scene().find_by_name("Box")->on_click.empty());
+    CHECK(r.ok && p.scene().find_by_name("Knob")->on_click == r.data["clip"].get<std::string>() && p.scene().find_by_name("Box")->on_click.empty());
 
     // It is saved with the scene, goes with its clip, and can be taken away.
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "shapeword_pointing_tests";
