@@ -322,6 +322,7 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
         ops::evaluate_modifiers(scene_);
         add_modifier_warnings(result);
     }
+    if (result.ok && spec->replaces_scene) told_.clear();
     if (pending_saved_) {
         pending_saved_ = false;
         if (result.ok) {
@@ -329,7 +330,7 @@ CommandResult CommandProcessor::execute(std::string_view name, const json& args)
             saved_revision_ = revision_;
         }
     }
-    if (result.ok && result.data.is_object() && (name == "capture_view" || name == "render_image" || name == "export_gltf")) {
+    if (result.ok && result.data.is_object() && (name == "capture_view" || name == "render_image" || name == "export_gltf" || result.data.contains("picture"))) {
         add_scene_warnings(result);
     }
     if (result.ok && result.data.is_object()) {
@@ -369,28 +370,59 @@ std::string CommandProcessor::conflict_since(std::uint64_t known, const Scene& b
     return names;
 }
 
-void CommandProcessor::add_scene_warnings(CommandResult& result) const {
+void CommandProcessor::add_scene_warnings(CommandResult& result) {
     // Looking at or exporting the scene is when mistakes that are hard to see matter: say what the
-    // scene check finds (check_scene gives the full list).
-    ops::SceneCheck check = ops::check_scene(scene_, 8);
+    // scene check finds (check_scene gives the full list). What was said before is only counted: some of it is
+    // meant (a window set into its wall), and repeating it with every picture buries what is new.
+    constexpr std::size_t kChecked = 50, kListed = 8;
+    const ops::SceneCheck check = ops::check_scene(scene_, kChecked);
     // Through a camera: also whether something right in front of it hides the view.
     const json& data = result.data;
+    const std::string view = data.value(data.contains("picture") ? "picture" : "view", json()).is_string()
+                                 ? data[data.contains("picture") ? "picture" : "view"].get<std::string>() : std::string();
     const Object* camera = nullptr;
     if (data.contains("camera") && data["camera"].is_string()) {
         camera = scene_.find_by_name(data["camera"].get<std::string>());
-    } else if (data.contains("view") && data["view"].is_string() && data["view"].get<std::string>().rfind("camera ", 0) == 0) {
-        camera = scene_.find_by_name(data["view"].get<std::string>().substr(7));
+    } else if (view.rfind("camera ", 0) == 0) {
+        camera = scene_.find_by_name(view.substr(7));
     }
-    if (camera != nullptr && data.contains("width") && data.contains("height") && data["width"].is_number() && data["height"].is_number()) {
-        const float height = data["height"].get<float>();
-        if (height > 0.0f) {
-            if (auto issue = ops::check_view(scene_, *camera, data["width"].get<float>() / height)) check.issues.push_back(std::move(*issue));
+    float aspect = data.contains("picture") ? 4.0f / 3.0f : 0.0f;
+    if (data.contains("width") && data.contains("height") && data["width"].is_number() && data["height"].is_number() && data["height"].get<float>() > 0.0f) {
+        aspect = data["width"].get<float>() / data["height"].get<float>();
+    }
+    std::set<std::string> found;
+    std::size_t known = 0, more = 0;
+    json fresh = json::array();
+    const auto tell = [&](const ops::SceneIssue& issue, std::string key) {
+        for (const ObjectId id : issue.objects) key += " " + std::to_string(id);
+        if (!found.insert(key).second) return;
+        if (told_.count(key) != 0) {
+            ++known;
+        } else if (fresh.size() < kListed) {
+            fresh.push_back(issue.message);
+            told_.insert(std::move(key));
+        } else {
+            ++more;
         }
+    };
+    for (const ops::SceneIssue& issue : check.issues) tell(issue, issue.kind);
+    const std::string blocked = "view_blocked";
+    const std::string here = camera != nullptr && aspect > 0.0f ? blocked + " from " + std::to_string(camera->id) + ":" : std::string();
+    if (!here.empty()) {
+        if (const auto issue = ops::check_view(scene_, *camera, aspect)) tell(*issue, here);
     }
-    if (check.issues.empty()) return;
+    // What is gone is told again if it comes back; what could not be seen this time is kept.
+    std::erase_if(told_, [&](const std::string& key) {
+        if (found.count(key) != 0) return false;
+        if (key.rfind(blocked, 0) == 0) return !here.empty() && key.rfind(here, 0) == 0;
+        return check.issues.size() < kChecked;
+    });
+    if (known > 0) result.data["known_problems"] = std::to_string(known) + " named before " + (known == 1 ? "is" : "are") + " still there: check_scene lists all";
+    if (more > 0) fresh.push_back("and " + std::to_string(more) + " more: check_scene lists them");
+    if (fresh.empty()) return;
     json& list = result.data["warnings"];
     if (!list.is_array()) list = json::array();
-    for (const ops::SceneIssue& issue : check.issues) list.push_back(issue.message);
+    for (json& message : fresh) list.push_back(std::move(message));
 }
 
 void CommandProcessor::add_modifier_warnings(CommandResult& result) const {

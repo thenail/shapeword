@@ -360,8 +360,7 @@ void seat(Scene& scene, Object& o, Relation& r, const glm::vec3& base, Supports&
     }
     const glm::mat4 world = scene.world_matrix(o);
     const Footing footing = footing_of(shape, world, up, r.tilt);
-    float sink = 0.0f;
-    if (!r.tilt) sink = std::min(drop_under(*surface, footing, best->point, false).value_or(0.0f), 0.5f * footing.extent.z);
+    const float sink = r.tilt ? 0.0f : sink_under(*surface, footing, best->point);
     move_world(scene, o, best->point - up * (footing.bottom + sink) - glm::vec3(world[3]));
 }
 

@@ -215,3 +215,24 @@ With the short tool list and `tool_help`, scattered copies that follow the groun
 - 16 calls failed, against 4. Nine were tools listed without their arguments, called with lists and numbers written as
   text; four gave `look_at` inside `light` or `camera`; two put a camera on the ground; one gave no pattern as null. All of these are accepted now, after
   this run, so its numbers include the failures.
+
+The same day again with those causes fixed (`drives/fixed.json`, one run each):
+
+| | Before the fixes | After |
+|---|---|---|
+| Calls (failed) | 117 (16) | 115 (3) |
+| Turns | 74 | 66 |
+| Input tokens | 3,325k | 3,195k |
+| Output tokens | 82.6k | 88.4k |
+| Cost at API prices | $4.81 | $5.18 |
+| Typed heights | 181 | 156 |
+| Placement warnings | 18 | 91 |
+
+- None of the three failures left is of the kinds that were fixed.
+- The forest change took 27 calls against 11. The trees followed the hills, but stood up to 1.3 m too deep in the
+  slopes, and the AI checked and corrected them. `scatter_objects` works out how far to sink a copy from the width of
+  the whole tree, crown included, not of the trunk. Fixed after this run: the same change now puts them
+  0.21 m deep at most, 0.08 m typically.
+- 41 of the warnings are the forest's and 35 the living room's. Each picture repeats them, and many are about things set
+  into each other on purpose, such as a window frame in its wall. Since this run each problem is written out once
+  and then only counted; the scenes have not been run again.

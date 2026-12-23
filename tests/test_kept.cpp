@@ -390,6 +390,82 @@ void test_meant() {
     CHECK(get(p, "Plain").material.pattern == Pattern::None);
 }
 
+// Copies sink into a slope as far as what stands on it asks for, however wide they are above.
+void test_sink() {
+    test::context = "trees on a slope";
+    CommandProcessor p;
+    run(p, "create_primitive", {{"shape", "plane"}, {"size", 60}, {"name", "Hill"}, {"rotation", {0, 20, 0}}});
+    run(p, "create_primitive", {{"shape", "cylinder"}, {"radius", 0.2}, {"depth", 4}, {"name", "Tree"}, {"location", {90, 0, 2}}});
+    run(p, "create_primitive", {{"shape", "uv_sphere"}, {"radius", 2.5}, {"name", "Crown"}, {"location", {90, 0, 5}}});
+    run(p, "set_parent", {{"names", {"Crown"}}, {"parent", "Tree"}});
+    run(p, "create_primitive", {{"shape", "box"}, {"dimensions", {2, 2, 2}}, {"name", "Block"}, {"location", {80, 0, 1}}});
+    run(p, "scatter_objects", {{"source", "Tree"}, {"target", "Hill"}, {"count", 12}, {"scale_range", {1, 1}}, {"seed", 3}});
+    run(p, "scatter_objects", {{"source", "Block"}, {"target", "Hill"}, {"count", 6}, {"scale_range", {1, 1}}, {"seed", 4}, {"rotation_random", 0}});
+    // Its foot's middle below the slope, straight down.
+    const auto depth = [&](const Object& o, float half, float degrees) {
+        const glm::vec3 at(p.scene().world_matrix(o)[3]);
+        return -at.x * std::tan(glm::radians(degrees)) - (at.z - half);
+    };
+    const auto check = [&](float degrees) {
+        int trees = 0, blocks = 0;
+        const float slope = std::tan(glm::radians(degrees));
+        for (const Object& o : p.scene().objects()) {
+            if (o.name.rfind("Tree.", 0) == 0) {
+                ++trees;
+                const float d = depth(o, 2.0f, degrees);
+                CHECK(d > 0.02f && d < 0.2f * slope + 0.01f);  // the trunk's radius, not the crown's
+            } else if (o.name.rfind("Block.", 0) == 0) {
+                ++blocks;
+                CHECK(near(depth(o, 1.0f, degrees), 0.7f * slope, 0.02f));  // as before
+            }
+        }
+        CHECK(trees > 5 && blocks > 2);
+    };
+    check(20.0f);
+    run(p, "set_transform", {{"name", "Hill"}, {"rotation", {0, 30, 0}}});
+    run(p, "add_modifier", {{"name", "Hill"}, {"type", "subdivision"}, {"levels", 1}, {"simple", true}});  // stands them anew
+    check(30.0f);
+}
+
+// A problem is written out once, then counted, and told again if it comes back.
+void test_told_once() {
+    test::context = "problems told once";
+    CommandProcessor p;
+    const json view = {{"view", "perspective"}, {"width", 64}, {"height", 48}};
+    const auto said = [](const CommandResult& r, const char* text) { return contains(r.data.value("warnings", json::array()).dump(), text); };
+    p.add([] {  // stands in for the program's own, which draws
+        CommandSpec c;
+        c.name = "capture_view";
+        c.input_schema = json::parse(R"({"type": "object", "properties": {"view": {"type": "string"}, "width": {"type": "integer"}, "height": {"type": "integer"}}})");
+        c.read_only = true;
+        c.run = [](Scene&, const json& args) { return CommandResult::success({{"view", args.value("view", "current")}, {"width", 64}, {"height", 48}}); };
+        return c;
+    }());
+    run(p, "create_primitive", {{"shape", "box"}, {"dimensions", {2, 2, 2}}, {"name", "Crate"}, {"location", {0, 0, 1}}});
+    run(p, "create_primitive", {{"shape", "cube"}, {"size", 0.2}, {"name", "Lost"}, {"location", {0, 0, 1}}});
+    CommandResult r = run(p, "capture_view", view);
+    CHECK(said(r, "'Lost' is completely inside") && !r.data.contains("known_problems"));
+    r = run(p, "capture_view", view);
+    CHECK(!r.data.contains("warnings") && contains(r.data.value("known_problems", ""), "1 named before is still there"));
+    CHECK(run(p, "check_scene", json::object()).data["count"] == 1);  // still the whole list
+    // A new one beside it is told, also with apply_scene's picture.
+    r = run(p, "apply_scene", {{"objects", {{"Hidden", {{"make", {{"shape", "cube"}, {"size", 0.1}}}, {"location", {0.5, 0.5, 1.5}}}}}}});
+    CHECK(said(r, "'Hidden' is completely inside") && !said(r, "'Lost'") && r.data.contains("known_problems"));
+    // Mended, it is forgotten; back again, it is told again.
+    run(p, "set_transform", {{"name", "Lost"}, {"location", {5, 0, 0.1}}});
+    r = run(p, "capture_view", view);
+    CHECK(!r.data.contains("warnings"));
+    run(p, "undo", json::object());
+    CHECK(said(run(p, "capture_view", view), "'Lost' is completely inside"));
+    // Many known ones do not hide a new one.
+    for (int i = 0; i < 12; ++i) run(p, "create_primitive", {{"shape", "cube"}, {"size", 0.05}, {"name", "Bit " + std::to_string(i)}, {"location", {-0.8 + 0.13 * i, -0.5, 0.5}}});
+    r = run(p, "capture_view", view);
+    CHECK(r.data["warnings"].size() == 9 && said(r, "and 4 more"));
+    r = run(p, "capture_view", view);
+    CHECK(r.data["warnings"].size() == 4);
+    CHECK(!run(p, "capture_view", view).data.contains("warnings"));
+}
+
 void test_folder_names() {
     test::context = "a folder scene refers by name";
     const std::filesystem::path work = std::filesystem::temp_directory_path() / "shapeword_kept_test";
@@ -454,5 +530,7 @@ void run_kept_tests() {
     test_check();
     test_help();
     test_meant();
+    test_sink();
+    test_told_once();
     test_folder_names();
 }

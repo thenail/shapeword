@@ -80,7 +80,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 
 ## check_scene
 
-Look for mistakes that are hard to see: faces of two objects in the same plane (they flicker, 'z-fighting', in viewers and in Blender), objects floating a little above what they should stand on, objects hidden completely inside others or partly buried under terrain, lights and cameras inside objects (a lamp inside an opaque shade or bulb gives no light), glass without thickness, two objects that run deep into each other ('intersecting'), something standing on legs or a base that would tip over ('tips_over'), and an active camera whose view is mostly filled by one object right in front of it. Each issue names the objects and how to fix it. capture_view, render_image and export_gltf report these as warnings too; call this after building a scene, or to see the full list.
+Look for mistakes that are hard to see: faces of two objects in the same plane (they flicker, 'z-fighting', in viewers and in Blender), objects floating a little above what they should stand on, objects hidden completely inside others or partly buried under terrain, lights and cameras inside objects (a lamp inside an opaque shade or bulb gives no light), glass without thickness, two objects that run deep into each other ('intersecting'), something standing on legs or a base that would tip over ('tips_over'), and an active camera whose view is mostly filled by one object right in front of it. Each issue names the objects and how to fix it. apply_scene (with its picture), capture_view, render_image and export_gltf report these as warnings too, each the first time only; call this after building a scene, or to see the full list.
 
 Read-only: it does not change the scene.
 

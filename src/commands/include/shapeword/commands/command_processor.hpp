@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -99,7 +100,8 @@ public:
 
 private:
     void add_modifier_warnings(CommandResult& result) const;
-    void add_scene_warnings(CommandResult& result) const;
+    // What the scene check finds: each problem in full the first time, afterwards only how many are still there.
+    void add_scene_warnings(CommandResult& result);
     // run_tools: runs a list of commands in order as one undo step, stopping at the first failure.
     CommandResult run_steps(const nlohmann::json& steps);
     // Notes at which revision each object last changed, given the scene as it was.
@@ -115,6 +117,7 @@ private:
     std::uint64_t revision_ = 0;
     std::unordered_map<ObjectId, std::uint64_t> changed_at_;  // objects by the revision they last changed at
     std::uint64_t environment_changed_at_ = 0;
+    std::set<std::string> told_;  // the scene check's problems already told of, by kind and objects
     std::filesystem::path export_directory_;
     std::filesystem::path scene_file_;
     std::uint64_t saved_revision_ = 0;

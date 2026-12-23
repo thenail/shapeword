@@ -223,3 +223,5 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 71. **What was left of the scene document**: cameras that keep objects framed, piles that settle again, scatters as one
     entry that can be scattered again, clips as text, scene folders that refer by name, relations in the scene check, and
     a short tool list with `tool_help` for the rest *(done)*
+72. **Trees stand on their trunks, problems are told once**: scattered copies sink into a slope by what touches it, not by
+    the width of their crown; pictures name a problem of the scene check the first time only *(done)*

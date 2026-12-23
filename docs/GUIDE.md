@@ -273,7 +273,8 @@ move it, and the vase comes along, with whatever stands on the vase. The result 
 - `mode: "replace"` makes the scene exactly the document: what is not listed is deleted. `dry_run: true`
   reports what would happen.
 - The result comes with a picture through the scene's camera and what `check_scene` finds, so a change and a look
-  at it are one call; `capture` takes `capture_view`'s arguments for another view, or `false`.
+  at it are one call; `capture` takes `capture_view`'s arguments for another view, or `false`. Each problem is
+  written out the first time only; after that `known_problems` says how many are still there.
 - `get_scene_document` writes the same description of what is there; applying it again changes nothing.
   Imported meshes show as `mesh`, which can be read but not written. What the document has no words for
   (bones, skins, shape keys, `set_ik`, seams) is listed under `not_shown` and has its own tools.

@@ -78,9 +78,12 @@ struct Footing {
     glm::vec3 extent{0.0f};
     float reach = 0.0f;                   // how far above and below the point the surface under it is looked for
     std::array<glm::vec3, 4> corners{};  // of its footprint, from the point
+    std::array<glm::vec3, 4> contact{};  // of what touches the surface: a tree's trunk, not its crown
 };
 Footing footing_of(const BodyShape& shape, const glm::mat4& turned, const glm::vec3& up, bool leans);
-// How far the surface drops below `point` under the footprint; nothing where one corner has no surface.
-std::optional<float> drop_under(const ops::SceneGeometry& surface, const Footing& footing, const glm::vec3& point, bool all_corners);
+// Whether there is a surface under every corner of its footprint.
+bool held_up(const ops::SceneGeometry& surface, const Footing& footing, const glm::vec3& point);
+// How far one standing upright on a slope sinks in, so that the low side of what touches the surface does not float.
+float sink_under(const ops::SceneGeometry& surface, const Footing& footing, const glm::vec3& point);
 
 }  // namespace shapeword::detail

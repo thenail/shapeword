@@ -189,17 +189,37 @@ Footing footing_of(const BodyShape& shape, const glm::mat4& turned, const glm::v
         along = glm::cross(up, glm::normalize(across)) * (2.0f * f.reach);
     }
     f.corners = {-0.35f * across - 0.35f * along, 0.35f * across - 0.35f * along, -0.35f * across + 0.35f * along, 0.35f * across + 0.35f * along};
+    f.contact = f.corners;
+    if (!leans) {
+        // Its lowest twentieth is what meets the surface. As much of that as of the footprint.
+        const float band = f.bottom + 0.05f * f.extent.z;
+        Bounds low;
+        for (const glm::vec3& p : shape.points) {
+            if (const glm::vec3 q = turn * p; glm::dot(q, up) <= band) low.expand(q);
+        }
+        if (!low.empty) {
+            for (int k = 0; k < 4; ++k) {
+                f.contact[static_cast<std::size_t>(k)] = {low.center().x + ((k & 1) ? 0.35f : -0.35f) * low.size().x, low.center().y + ((k & 2) ? 0.35f : -0.35f) * low.size().y, 0.0f};
+            }
+        }
+    }
     return f;
 }
 
-std::optional<float> drop_under(const ops::SceneGeometry& surface, const Footing& footing, const glm::vec3& point, bool all_corners) {
+static std::optional<ops::SceneHit> under_corner(const ops::SceneGeometry& surface, const Footing& footing, const glm::vec3& at) {
+    return surface.cast(at + footing.up * footing.reach, -footing.up, 2.0f * footing.reach);
+}
+
+bool held_up(const ops::SceneGeometry& surface, const Footing& footing, const glm::vec3& point) {
+    return std::all_of(footing.corners.begin(), footing.corners.end(), [&](const glm::vec3& corner) { return under_corner(surface, footing, point + corner).has_value(); });
+}
+
+float sink_under(const ops::SceneGeometry& surface, const Footing& footing, const glm::vec3& point) {
     float lowest = 0.0f;
-    for (const glm::vec3& corner : footing.corners) {
-        const std::optional<ops::SceneHit> under = surface.cast(point + corner + footing.up * footing.reach, -footing.up, 2.0f * footing.reach);
-        if (under) lowest = std::max(lowest, under->distance - footing.reach);
-        else if (all_corners) return std::nullopt;
+    for (const glm::vec3& corner : footing.contact) {
+        if (const auto under = under_corner(surface, footing, point + corner)) lowest = std::max(lowest, under->distance - footing.reach);
     }
-    return lowest;
+    return std::min(lowest, 0.5f * footing.extent.z);
 }
 
 // How far the object and everything attached to it can move along `direction` before touching
@@ -948,14 +968,14 @@ CommandResult scatter_one(Scene& scene, const json& args) {
         }
         // Held up under its footprint, not hanging over an edge or perched on a rim: the
         // surface under points around it must lie near the spot's height.
-        if (!drop_under(everything, footing, point, true)) {
+        if (!held_up(everything, footing, point)) {
             ++unsupported;
             continue;
         }
-        // Upright on a slope: down to where the surface falls away under its footprint,
+        // Upright on a slope: down to where the surface falls away under what it stands with,
         // so its low side does not float (the high side sinks into the slope instead).
         if (!align) {
-            const glm::vec3 sink = up * std::min(*drop_under(standing, footing, point, false), 0.5f * footing.extent.z);
+            const glm::vec3 sink = up * sink_under(standing, footing, point);
             world = glm::translate(glm::mat4(1.0f), -sink) * world;
             box.min -= sink;
             box.max -= sink;
