@@ -3,13 +3,12 @@ import { SceneView } from "./view.js";
 import { offerTools } from "./webmcp.js";
 
 const $ = (id) => document.getElementById(id);
-// The page starts with the first. Those with `file` are finished scenes in scenes/; the others are built
-// step by step from examples/. Each has a rendered picture in pictures/.
+// The page starts with the first. All are built step by step: those with `steps` from scenes/, the others from
+// examples/, Shapeword's own example scripts.
 const EXAMPLES = {
-    village: { title: "Village", file: true }, desk: { title: "Studio desk", file: true },
-    bathroom: { title: "Bathroom", file: true }, sign: { title: "Neon sign" }, pile: { title: "Falling things" },
-    walk: { title: "Walking figure" }, race: { title: "Race track" }, still_life: { title: "Still life" },
-    forest: { title: "Forest" }, street: { title: "Street" }, turntable: { title: "Turntable" },
+    robot: { title: "Tin robot", steps: true }, lander: { title: "Moon lander", steps: true },
+    watch: { title: "Watch movement", steps: true }, camera: { title: "Camera", steps: true },
+    walk: { title: "Walking figure" }, race: { title: "Race track" }, pile: { title: "Falling things" },
 };
 // What the examples do with files and pictures is the desktop's business; here the page shows them.
 const SKIPPED = new Set(["render_image", "capture_view", "save_scene", "export_gltf"]);
@@ -116,26 +115,23 @@ async function showExample(id) {
     $("poster").src = `pictures/${id}.jpg`;
     $("poster").hidden = false;
     try {
-        return await (EXAMPLES[id].file ? openExample(id) : buildExample(id));
+        return await buildExample(id);
     } finally {
         $("poster").hidden = true;
     }
 }
 
-async function openExample(id) {
-    const { title } = EXAMPLES[id];
-    status(`Opening ${title}`);
-    const response = await fetch(`scenes/${id}.shapeword`);
-    if (!response.ok) throw new Error("the example could not be loaded");
-    await openFile(new File([await response.arrayBuffer()], `${id}.shapeword`));
-    return `${title}: made by an AI with Shapeword's tools. Drag to look around, or press Render`;
-}
-
 async function buildExample(id) {
-    const { title } = EXAMPLES[id];
-    const response = await fetch(`examples/${id}.json`);
+    const { title, steps: own } = EXAMPLES[id];
+    const response = await fetch(`${own ? "scenes" : "examples"}/${id}.json`);
     if (!response.ok) throw new Error("the example could not be loaded");
-    const steps = (await response.json()).steps.filter((s) => !SKIPPED.has(s.tool));
+    const { steps: all, files = [] } = await response.json();
+    const steps = all.filter((s) => !SKIPPED.has(s.tool));
+    for (const name of files) {  // the pictures its materials use
+        const picture = await fetch(`scenes/${name}`);
+        if (!picture.ok) throw new Error("the example could not be loaded");
+        await sw.writeFile(name, await picture.arrayBuffer());
+    }
     closePicture();
     view.moved = false;
     await must("clear_scene");

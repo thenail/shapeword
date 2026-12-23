@@ -19,7 +19,9 @@ One small executable written in C++20, for Windows, Linux and macOS. No Python, 
 *There are downloads for all three. The Linux and macOS ones pass the full test suite in CI, but I have no Mac or
 Linux machine to try them on by hand: [reports are very welcome](https://github.com/thenail/shapeword/issues).*
 
-![An AI building a desk scene step by step, ending in the final render](docs/images/build.gif)
+**[Try it in your browser](https://demo.shapeword.app)** · [shapeword.app](https://shapeword.app)
+
+![A lunar lander with glowing panels, copper pipes and engine bells, standing on a lit landing pad](docs/images/lander.jpg)
 
 </div>
 
@@ -27,13 +29,14 @@ Linux machine to try them on by hand: [reports are very welcome](https://github.
 
 | | |
 |---|---|
-| ![Desk with a neon sign, lamp and potted tree](docs/images/desk.jpg) | ![Glass bottle and ceramic jar on a marble plinth](docs/images/product.jpg) |
-| ![Living room at dusk lit by two lamps](docs/images/evening.jpg) | ![Village at sunset with houses, a road over hills and trees](docs/images/village.jpg) |
+| ![A tin robot with glowing valves under a glass dome](docs/images/robot.jpg) | ![The robot being put together from the feet up](docs/images/robot-build.gif) |
+| ![A watch movement with brass gears, steel bridges and ruby jewels](docs/images/watch.jpg) | ![A chrome rangefinder camera with a brass lens](docs/images/camera.jpg) |
 | ![A figure on a skeleton of 13 bones walking](docs/images/walk.gif) | ![A car lapping a track while a camera tracks it](docs/images/race.gif) |
 | ![A hexagonal planter and saucer turning on a turntable, loaded from a 3MF print file](docs/images/print_turntable.gif) | **From a 3D print file to a turntable.** A planter and saucer checked with `check_print`, saved as 3MF and loaded back as a design from Claude's 3D Builds or a slicer would be, then rendered turning. Swap in your own 3MF to show off a print. |
 
-*An AI built and rendered every image above through Shapeword's MCP tools. The walk, the race and the
-print turntable are [example scripts](examples/) you can run yourself.*
+*An AI built and rendered every image here with Shapeword. The lander, robot, watch and camera come from the
+scripts in [showpieces/](showpieces/); the walk, the race and the print turntable are [example scripts](examples/)
+you can run yourself.*
 
 ## Why it suits an AI
 
