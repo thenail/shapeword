@@ -185,6 +185,36 @@ jobs:
           SHAPEWORD_REQUIRE_OIDN=1 SHAPEWORD_OIDN="$RUNNER_TEMP/oidn" build/${{ matrix.preset }}/tests/shapeword_tests denoiser
           SHAPEWORD_OIDN="$RUNNER_TEMP/nowhere" build/${{ matrix.preset }}/tests/shapeword_tests denoiser
 
+      # With Apple's certificate, once there is one (packaging/macos/README.md). Never for pull requests.
+      - name: Sign and notarize
+        if: matrix.preset == 'macos-release' && github.event_name != 'pull_request'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then echo "No certificate: the package stays unsigned."; exit 0; fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          trap 'security delete-keychain "$keychain" || true; rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8"' EXIT
+          printf '%s' "$CERTIFICATE" | base64 -d > "$RUNNER_TEMP/certificate.p12"
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ {print $2; exit}')"
+          program=build/macos-release/app/shapeword
+          codesign --force --timestamp --options runtime --entitlements packaging/macos/entitlements.plist --sign "$identity" "$program"
+          codesign --verify --strict --verbose=2 "$program"
+          ditto -c -k "$program" "$RUNNER_TEMP/shapeword.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/shapeword.zip" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --timeout 30m | tee "$RUNNER_TEMP/notary.txt"
+          grep -q "status: Accepted" "$RUNNER_TEMP/notary.txt"
+
       - name: Package
         if: matrix.preset == 'macos-release'
         run: cpack --config build/${{ matrix.preset }}/CPackConfig.cmake -B build/${{ matrix.preset }}/package
