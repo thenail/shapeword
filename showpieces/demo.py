@@ -1,12 +1,12 @@
-"""Writes the four models into the browser demo as build steps (wasm/demo/scenes), and the demo's pictures from renders/.
-python demo.py              needs Pillow
+"""Writes the models into the browser demo as build steps (wasm/demo/scenes), and the demo's pictures from renders/.
+python demo.py [model ...]  needs Pillow
 python demo.py animation    makes out/robot-build.gif and .webp instead: the robot from the feet up"""
 import json,subprocess,sys
 from pathlib import Path
 from PIL import Image
-ANIMATION="animation" in sys.argv; sys.argv=sys.argv[:1]
+ARGS=sys.argv[1:]; sys.argv=sys.argv[:1]   # the models read sys.argv too
 from kit import EXE,HERE,OUT
-DEMO=HERE.parent/"wasm/demo"; SETTING=("Backdrop","Surroundings","Backdrop glow")
+DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","lander","watch","camera"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
 
 def setting(o): return {k:v for k,v in o.items() if "light" in v or "camera" in v or k in SETTING}
 def height(o,k):
@@ -23,6 +23,7 @@ def steps(n):
     s=__import__(n).s; o=json.loads(json.dumps(s.o)); first=setting(o); k=[x for x in o if x not in first]; files={}
     if n=="robot": k.sort(key=lambda x:height(o,x))
     o["Camera"]["camera"]["lens"]*={"robot":.8,"lander":.92}.get(n,.88)   # the demo's view is wider than the picture
+    if n=="noodlebar": o["Roof"]["material"]["color"]="#3e4149"   # its light is brighter than the night, and the sign must stand out
     for v in o.values():
         t=v.get("material") or {}
         for f in("image","emission_map"):
@@ -46,6 +47,6 @@ def animation():
     P=F[-1].quantize(255); G=[f.quantize(palette=P,dither=Image.Dither.FLOYDSTEINBERG) for f in F]; G[0].save(OUT/"robot-build.gif",append_images=G[1:],**k)
 
 if __name__=="__main__":
-    if ANIMATION: animation()
+    if ARGS==["animation"]: animation()
     else:
-        for n in("robot","lander","watch","camera"): steps(n)
+        for n in ARGS or MODELS: steps(n)
