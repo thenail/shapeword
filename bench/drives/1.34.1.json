@@ -1,0 +1,551 @@
+{
+ "version": "shapeword 1.34.1",
+ "label": "1.34.1",
+ "model": "claude-opus-5-6",
+ "effort": "medium",
+ "date": "2026-12-23",
+ "scenes": [
+  {
+   "scene": "living_room",
+   "tools": 77,
+   "model": "claude-opus-5-6",
+   "minutes": 4.1,
+   "cost_usd": 1.17,
+   "build": {
+    "turns": 7,
+    "tool_calls": 11,
+    "steps": 16,
+    "failed_calls": 0,
+    "written_z": 13,
+    "written_z_parts": 31,
+    "placement_warnings": 23,
+    "input_tokens": 330614,
+    "uncached_input_tokens": 59835,
+    "output_tokens": 18910,
+    "tools": {
+     "apply_scene": 3,
+     "tool_help": 2,
+     "capture_view": 2,
+     "get_scene_document": 1,
+     "run_tools": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "coplanar_faces",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Leaf B.428' and 'Leaf B.097' are copies of one shape that overlap with faces in the same plane (about 15 cm\u00b2): they flicker there (z-fighting). If they come from scatter_objects, scatter again with a larger min_distance or another seed; otherwise move 'Leaf B.428' about 6.8 mm along (-0.67, 0.73, 0.10)",
+      "'Leaf A.002' is about 51% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.009' is about 47% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.019' is about 54% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.023' is about 43% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.038' is about 52% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.082' is about 40% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.089' is about 54% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.108' is about 43% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.168' is about 45% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.199' is about 54% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.225' is about 54% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.281' is about 42% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.292' is about 52% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.313' is about 43% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.321' is about 26% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.345' is about 39% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.370' is about 54% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.385' is about 36% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.391' is about 30% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.417' is about 51% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.422' is about 57% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.440' is about 55% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf B.009' is about 31% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf B.232' is about 50% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf B.239' is about 49% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf B.305' is about 47% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Window frame' runs into 'Side wall' (about 25% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Plant pot' runs into 'Plant' (about 38% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.422' runs into 'Plant pot' (about 83% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.292' runs into 'Plant pot' (about 55% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.440' runs into 'Plant pot' (about 66% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.313' runs into 'Plant pot' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.199' runs into 'Plant pot' (about 83% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.335' runs into 'Plant pot' (about 33% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 4,
+    "tool_calls": 6,
+    "steps": 6,
+    "failed_calls": 0,
+    "written_z": 7,
+    "written_z_parts": 0,
+    "placement_warnings": 4,
+    "input_tokens": 330322,
+    "uncached_input_tokens": 18275,
+    "output_tokens": 2545,
+    "tools": {
+     "apply_scene": 2,
+     "get_scene_document": 1,
+     "capture_view": 1,
+     "run_tools": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "coplanar_faces",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "buried",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Leaf B.428' and 'Leaf B.097' are copies of one shape that overlap with faces in the same plane (about 15 cm\u00b2): they flicker there (z-fighting). If they come from scatter_objects, scatter again with a larger min_distance or another seed; otherwise move 'Leaf B.428' about 6.8 mm along (-0.67, 0.73, 0.10)",
+      "'Leaf A.002' is about 51% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.009' is about 47% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.019' is about 54% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.023' is about 43% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.038' is about 52% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.082' is about 40% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.089' is about 54% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.108' is about 43% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.168' is about 45% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.199' is about 54% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.225' is about 54% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.281' is about 42% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.292' is about 52% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.313' is about 43% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.321' is about 26% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.345' is about 39% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.370' is about 54% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.385' is about 36% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.391' is about 30% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.417' is about 51% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.422' is about 57% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf A.440' is about 55% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf B.009' is about 31% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf B.232' is about 50% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf B.239' is about 49% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Leaf B.305' is about 47% buried under 'Plant pot': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Plant pot' and add a conform modifier with object 'Plant pot'; otherwise move it up",
+      "'Window frame' runs into 'Side wall' (about 25% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Plant pot' runs into 'Plant' (about 38% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.422' runs into 'Plant pot' (about 83% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.292' runs into 'Plant pot' (about 55% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.440' runs into 'Plant pot' (about 66% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.313' runs into 'Plant pot' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.199' runs into 'Plant pot' (about 83% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Leaf A.335' runs into 'Plant pot' (about 33% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "forest",
+   "tools": 77,
+   "model": "claude-opus-5-6",
+   "minutes": 4.8,
+   "cost_usd": 1.15,
+   "build": {
+    "turns": 11,
+    "tool_calls": 32,
+    "steps": 44,
+    "failed_calls": 0,
+    "written_z": 3,
+    "written_z_parts": 0,
+    "placement_warnings": 0,
+    "input_tokens": 663488,
+    "uncached_input_tokens": 81930,
+    "output_tokens": 11449,
+    "tools": {
+     "capture_view": 12,
+     "apply_scene": 10,
+     "run_tools": 4,
+     "get_scene": 2,
+     "tool_help": 1,
+     "get_scene_document": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 6,
+    "steps": 11,
+    "failed_calls": 0,
+    "written_z": 0,
+    "written_z_parts": 0,
+    "placement_warnings": 0,
+    "input_tokens": 292779,
+    "uncached_input_tokens": 7125,
+    "output_tokens": 1594,
+    "tools": {
+     "run_tools": 1,
+     "get_scene_document": 1,
+     "capture_view": 1,
+     "raycast": 1,
+     "get_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting"
+     ],
+     "messages": [
+      "'Turf' runs into 'Ground' (about 38% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "product",
+   "tools": 77,
+   "model": "claude-opus-5-6",
+   "minutes": 1.0,
+   "cost_usd": 0.35,
+   "build": {
+    "turns": 6,
+    "tool_calls": 6,
+    "steps": 6,
+    "failed_calls": 0,
+    "written_z": 0,
+    "written_z_parts": 2,
+    "placement_warnings": 0,
+    "input_tokens": 162252,
+    "uncached_input_tokens": 23280,
+    "output_tokens": 4627,
+    "tools": {
+     "apply_scene": 4,
+     "tool_help": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 2,
+    "tool_calls": 2,
+    "steps": 2,
+    "failed_calls": 0,
+    "written_z": 0,
+    "written_z_parts": 1,
+    "placement_warnings": 0,
+    "input_tokens": 71052,
+    "uncached_input_tokens": 2381,
+    "output_tokens": 703,
+    "tools": {
+     "apply_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  },
+  {
+   "scene": "village",
+   "tools": 77,
+   "model": "claude-opus-5-6",
+   "minutes": 4.0,
+   "cost_usd": 1.16,
+   "build": {
+    "turns": 13,
+    "tool_calls": 49,
+    "steps": 62,
+    "failed_calls": 2,
+    "written_z": 6,
+    "written_z_parts": 42,
+    "placement_warnings": 0,
+    "input_tokens": 543547,
+    "uncached_input_tokens": 57382,
+    "output_tokens": 20496,
+    "tools": {
+     "raycast": 25,
+     "apply_scene": 6,
+     "run_tools": 6,
+     "tool_help": 5,
+     "capture_view": 3,
+     "PowerShell": 2,
+     "check_scene": 1,
+     "get_material": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting"
+     ],
+     "messages": [
+      "'Verge' runs into 'Road' (about 28% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 4,
+    "tool_calls": 12,
+    "steps": 12,
+    "failed_calls": 0,
+    "written_z": 1,
+    "written_z_parts": 21,
+    "placement_warnings": 0,
+    "input_tokens": 293735,
+    "uncached_input_tokens": 9472,
+    "output_tokens": 2875,
+    "tools": {
+     "raycast": 6,
+     "apply_scene": 2,
+     "get_scene_document": 1,
+     "capture_view": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting"
+     ],
+     "messages": [
+      "'Verge' runs into 'Road' (about 28% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "bathroom",
+   "tools": 77,
+   "model": "claude-opus-5-6",
+   "minutes": 2.8,
+   "cost_usd": 0.77,
+   "build": {
+    "turns": 6,
+    "tool_calls": 8,
+    "steps": 8,
+    "failed_calls": 0,
+    "written_z": 26,
+    "written_z_parts": 2,
+    "placement_warnings": 2,
+    "input_tokens": 244947,
+    "uncached_input_tokens": 43465,
+    "output_tokens": 13182,
+    "tools": {
+     "apply_scene": 4,
+     "capture_view": 2,
+     "tool_help": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "buried",
+      "buried",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Window frame' is about 51% buried under 'Left wall': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Left wall' and add a conform modifier with object 'Left wall'; otherwise move it up",
+      "'Towel band' is about 55% buried under 'Towel': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Towel' and add a conform modifier with object 'Towel'; otherwise move it up",
+      "'Left wall' runs into 'Window frame' (about 25% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Window glass' runs into 'Window frame' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Mirror' runs into 'Mirror frame' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Ceiling lamp' runs into 'Lamp base' (about 32% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap' runs into 'Bath tap knob L' (about 74% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap inlet L' runs into 'Bath tap' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap inlet R' runs into 'Bath tap' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap' runs into 'Bath tap knob R' (about 25% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 4,
+    "steps": 4,
+    "failed_calls": 0,
+    "written_z": 9,
+    "written_z_parts": 0,
+    "placement_warnings": 0,
+    "input_tokens": 176818,
+    "uncached_input_tokens": 6724,
+    "output_tokens": 1634,
+    "tools": {
+     "apply_scene": 1,
+     "capture_view": 1,
+     "get_scene_document": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "buried",
+      "buried",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Window frame' is about 51% buried under 'Left wall': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Left wall' and add a conform modifier with object 'Left wall'; otherwise move it up",
+      "'Towel band' is about 55% buried under 'Towel': its top lies below that surface there, so it shows only in patches. To lay something flat on uneven ground, raise it above 'Towel' and add a conform modifier with object 'Towel'; otherwise move it up",
+      "'Left wall' runs into 'Window frame' (about 25% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Window glass' runs into 'Window frame' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Mirror' runs into 'Mirror frame' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Ceiling lamp' runs into 'Lamp base' (about 32% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap' runs into 'Bath tap knob L' (about 74% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap inlet L' runs into 'Bath tap' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap inlet R' runs into 'Bath tap' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Bath tap' runs into 'Bath tap knob R' (about 25% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "desk",
+   "tools": 77,
+   "model": "claude-opus-5-6",
+   "minutes": 1.9,
+   "cost_usd": 0.49,
+   "build": {
+    "turns": 6,
+    "tool_calls": 6,
+    "steps": 6,
+    "failed_calls": 0,
+    "written_z": 2,
+    "written_z_parts": 23,
+    "placement_warnings": 0,
+    "input_tokens": 166564,
+    "uncached_input_tokens": 25265,
+    "output_tokens": 10352,
+    "tools": {
+     "apply_scene": 3,
+     "tool_help": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 3,
+    "steps": 3,
+    "failed_calls": 0,
+    "written_z": 0,
+    "written_z_parts": 0,
+    "placement_warnings": 0,
+    "input_tokens": 113776,
+    "uncached_input_tokens": 2530,
+    "output_tokens": 699,
+    "tools": {
+     "apply_scene": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  }
+ ]
+}

@@ -327,6 +327,23 @@ Version 1.34.0 (`drives/1.34.json`, 2026-12-23, one run each), with 77 tools:
 - Four of the seven warnings are the bathroom's (the taps' and shower's parts run into each other), two the living
   room's and one the village's.
 
+Version 1.34.1 (`drives/1.34.1.json`, 2026-12-23, one run each), which changes only the viewer window: the tools are
+those of 1.34.0, so the difference shows how much one run differs from the next.
+
+| | `1.34.json` | `1.34.1.json` |
+|---|---|---|
+| Calls (failed) | 86 (3) | 145 (2) |
+| Turns | 63 | 68 |
+| Input tokens | 2,637k | 3,390k |
+| Output tokens | 77.7k | 89.1k |
+| Cost at API prices | $4.42 | $5.09 |
+| Placement warnings | 7 | 29 |
+
+- 27 of the 29 warnings are one thing: leaves scattered low in the living room's plant pot, each reported by itself.
+- The village took 61 calls instead of 19, 31 of them `raycast` to measure the ground.
+- Both failed calls were the village's AI trying a shell, which it does not have, to read a `tool_help` answer that
+  Claude Code had saved to a file. No scene description was rejected.
+
 ### Typed heights, counted again
 
 The counts above include calls that were rejected, so a description sent twice counted twice, and places relative to
@@ -346,6 +363,7 @@ parent by themselves. The same logs counted this way (`drive.py --recount`; the 
 | `leaves.json` | 203 | 73 | 98 |
 | `again.json` | | 73 | 90 |
 | `1.34.json` | | 56 | 74 |
+| `1.34.1.json` | | 67 | 122 |
 
 - Free heights are down from 195 to between 38 and 83 since `apply_scene`. The runs since then differ by chance more
   than by what was changed between them.
