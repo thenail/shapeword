@@ -223,7 +223,8 @@ int run_watch_app() {
     const Scene waiting = waiting_scene();
     std::optional<Scene> shown;
     std::uint64_t version = 0;  // counts the scenes shown
-    std::string picked;  // chosen with Tab; empty: follow the latest change
+    std::string picked;  // chosen with Tab or held; empty: follow the latest change
+    bool held = false;   // picked by clicking something in it, not with Tab
     std::string title;
     while (!viewer.should_close()) {
         watcher.poll();
@@ -231,13 +232,26 @@ int run_watch_app() {
         const auto running = [&](const std::string& id) {
             return std::any_of(sessions.begin(), sessions.end(), [&](const auto& s) { return s.id == id && !s.ended; });
         };
-        if (!picked.empty() && !running(picked)) picked.clear();
+        // While something in the scene is marked or taken apart, the user is busy with it: no other session
+        // takes its place, however much it changes.
+        if (viewer.engaged() && picked.empty() && running(watcher.watching())) {
+            picked = watcher.watching();
+            held = true;
+        } else if (held && !viewer.engaged()) {
+            picked.clear();
+            held = false;
+        }
+        if (!picked.empty() && !running(picked)) {
+            picked.clear();
+            held = false;
+        }
         if (viewer.take_switch_request()) {
             // Tab: the next running session, and after the last one back to following the latest.
             std::vector<std::string> ids;
             for (const auto& s : sessions) {
                 if (!s.ended) ids.push_back(s.id);
             }
+            held = false;
             const std::string& from = picked.empty() ? watcher.watching() : picked;
             const auto at = std::find(ids.begin(), ids.end(), from);
             if (ids.size() > 1) {

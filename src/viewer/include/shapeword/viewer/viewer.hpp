@@ -69,6 +69,8 @@ public:
     // What the user points at has changed since the last call: a click chooses one thing, Shift+click adds
     // one, and a click on nothing clears it. The things pointed at stay marked in the window.
     std::optional<std::vector<PointedAt>> take_pointed();
+    // Something is pointed at or taken apart: the user is busy with this scene.
+    bool engaged() const;
     // Forgets them: another scene is shown.
     void clear_pointed();
 

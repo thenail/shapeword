@@ -605,8 +605,8 @@ the clips and their plays, and the viewer plays them.
 ### Things that move when clicked
 
 `set_on_click` gives an object something to do when it is clicked in Shapeword's window: `turn` it (a door by
--100 degrees around its hinge), `slide` it (a drawer) or play a `clip`. `clicked` names other objects that set
-it off too, such as the door's handle. The first click plays the movement and stops at its end, the second plays it
+-100 degrees around its hinge), `slide` it (a drawer) or play a `clip`. `clicked` names what to click when it is not
+the object itself: the door and its handle, or a light switch. The first click plays the movement and stops at its end, the second plays it
 back; one that ends where it began (a wheel turning once) plays again. The movement is an ordinary clip, saved with
 the scene, so `play_clip` can put it on the timeline for a render.
 
@@ -1298,7 +1298,7 @@ AI starts; close and reopen it at any time, the session goes on without it.
   as in any viewer, while the AI's commands stay the only changes.
 - **Pointing**: click something, or several things with Shift held, and tell the AI "make this one red" or "a
   window here". `get_pointed` gives it the objects and the exact places, which stay marked in the window. A click
-  on nothing takes the marks away.
+  on nothing takes the marks away. While something is marked or taken apart, the window stays with its session.
 - A click also plays what `set_on_click` gave the object (a door opens), and **E** takes the clicked model apart, or
   the one with the most parts when nothing is marked, and puts it back together. Both only show in the window.
 - Opening it a second time brings the open window to the front.

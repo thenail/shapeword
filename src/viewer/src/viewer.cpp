@@ -545,6 +545,10 @@ std::optional<std::vector<PointedAt>> Viewer::take_pointed() {
     return impl_->pointed;
 }
 
+bool Viewer::engaged() const {
+    return !impl_->pointed.empty() || !impl_->exploded.empty();
+}
+
 void Viewer::clear_pointed() {
     impl_->motions.clear();
     impl_->exploded.clear();
