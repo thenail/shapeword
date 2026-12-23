@@ -123,6 +123,21 @@ bool grown(const Scene& scene, const Object& object) {
     return whole != nullptr && (whole->scattered_from != 0 || (whole->recipe && whole->recipe->tool == "create_tree"));
 }
 
+// Whether it is a scattered copy (or part of one) that stands on the other thing: rooted there, it is as deep in the
+// surface as its slope and curve ask for (leaves on a crown, stones on a hill).
+bool rooted_on(const Scene& scene, const Object& copy, const Object& other) {
+    const Object* o = &copy;
+    for (int depth = 0; depth < 64 && o != nullptr; ++depth) {
+        for (const Relation& r : o->relations) {
+            if (!r.rooted) continue;
+            const Object* surface = scene.find(r.target);
+            return surface != nullptr && family_of(scene, *surface) == family_of(scene, other);
+        }
+        o = o->parent != 0 ? scene.find(o->parent) : nullptr;
+    }
+    return false;
+}
+
 bool overlap(const Bounds& a, const Bounds& b, float margin) {
     return !a.empty && !b.empty && a.min.x <= b.max.x + margin && b.min.x <= a.max.x + margin &&
            a.min.y <= b.max.y + margin && b.min.y <= a.max.y + margin && a.min.z <= b.max.z + margin &&
@@ -559,7 +574,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         const ObjectId family = family_of(scene, *a.object);
         const bool among = grown(scene, *a.object);
         // Neighbors that could cover it: not glass (water over a riverbed is fine), not part of the
-        // same thing (a trunk in its own crown) nor another tree of the forest, over its footprint and reaching above its lowest
+        // same thing (a trunk in its own crown) nor another tree of the forest, not what it was scattered on, over its footprint and reaching above its lowest
         // top face by more than the depth.
         std::vector<const Shape*> covers;
         for (const Shape* other : neighbors[i]) {
@@ -569,7 +584,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                 other->bounds.max.y < a.bounds.min.y - ck.tol || other->bounds.min.y > a.bounds.max.y + ck.tol) {
                 continue;
             }
-            if (family_of(scene, *other->object) == family || (among && grown(scene, *other->object))) continue;
+            if (family_of(scene, *other->object) == family || (among && grown(scene, *other->object)) || rooted_on(scene, *a.object, *other->object)) continue;
             covers.push_back(other);
         }
         if (covers.empty()) continue;
@@ -671,6 +686,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         if (p.object->material.transmission > 0.5f || q.object->material.transmission > 0.5f) continue;
         if (family_of(scene, *p.object) == family_of(scene, *q.object)) continue;
         if (grown(scene, *p.object) && grown(scene, *q.object)) continue;
+        if (rooted_on(scene, *p.object, *q.object) || rooted_on(scene, *q.object, *p.object)) continue;
         const glm::vec3 sp = p.bounds.size(), sq = q.bounds.size();
         const float vp = std::max(sp.x * sp.y * sp.z, 1e-12f), vq = std::max(sq.x * sq.y * sq.z, 1e-12f);
         if (std::max(vp, vq) > 50.0f * std::min(vp, vq)) continue;

@@ -544,6 +544,39 @@ void test_forest_check() {
     CHECK(said(q, "'Hut'") > 0);
 }
 
+// Leaves lie against the crown they were scattered on; one that no longer belongs there is told.
+void test_leaves_check() {
+    test::context = "leaves on a crown";
+    CommandProcessor p;
+    const auto said = [&](const std::string& name) {
+        int count = 0;
+        for (const ops::SceneIssue& issue : ops::check_scene(p.scene(), 100).issues) {
+            if (issue.kind == "buried" || issue.kind == "intersecting") count += contains(issue.message, name) ? 1 : 0;
+        }
+        return count;
+    };
+    // A crown the AI made itself: no tree by its recipe, with a dented surface.
+    put(p, {{"Plant", {{"make", {{"shape", "cylinder"}, {"radius", 0.03}, {"depth", 0.8}}}, {"location", {0, 0, 0.4}}}},
+            {"Crown", {{"make", {{"shape", "uv_sphere"}, {"radius", 0.3}}}, {"location", {0, 0, 0.9}}, {"parent", "Plant"},
+                       {"modifiers", {{{"type", "displace"}, {"strength", 0.12}, {"size", 0.12}}}}}},
+            {"Leaf", {{"make", {{"shape", "box"}, {"dimensions", {0.1, 0.16, 0.004}}}}, {"location", {4, 0, 0.5}}}}});
+    run(p, "scatter_objects", {{"source", "Leaf"}, {"target", "Crown"}, {"count", 150}, {"max_slope", 180}, {"align_to_normal", true}, {"keep_apart", false}, {"seed", 3}});
+    CHECK(said("'Leaf") == 0);
+    // Without the link to their surface the same leaves are reported: it is not that none touch.
+    Scene loose = p.scene();
+    for (Object& o : loose.objects_for_update()) o.relations.clear();
+    int found = 0;
+    for (const ops::SceneIssue& issue : ops::check_scene(loose, 100).issues) {
+        if (issue.kind != "buried" && issue.kind != "intersecting") continue;
+        ++found;
+    }
+    std::printf("    leaves on a crown: 0 problems, %d if they were not rooted there\n", found);
+    CHECK(found > 3);
+    // Something else that runs into the crown still is.
+    put(p, {{"Box", {{"make", {{"shape", "box"}, {"dimensions", {0.3, 0.3, 0.3}}}}, {"location", {0.2, 0, 0.9}}}}});
+    CHECK(said("'Box'") > 0);
+}
+
 void test_folder_names() {
     test::context = "a folder scene refers by name";
     const std::filesystem::path work = std::filesystem::temp_directory_path() / "shapeword_kept_test";
@@ -612,5 +645,6 @@ void run_kept_tests() {
     test_told_once();
     test_graphs_and_sculpting();
     test_forest_check();
+    test_leaves_check();
     test_folder_names();
 }
