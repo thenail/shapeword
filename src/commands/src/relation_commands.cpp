@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -178,7 +179,13 @@ std::optional<glm::mat4> level_motion(const Scene& scene, const Scene& was, Obje
     return motion;
 }
 
-// The triangles of what objects stand on, indexed once for all that do.
+// Nothing of the target is under a scattered copy any more.
+struct NoGround : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
+};
+
+// What many objects placed in one pass share: the triangles of what they stand on, who is attached to
+// whom, and what the thing they stand on did since the scene they are compared with.
 class Supports {
 public:
     const ops::SceneGeometry* of(const Scene& scene, ObjectId target, ObjectId mover) {
@@ -188,21 +195,200 @@ public:
         return made.get();
     }
     void moved(const Scene& scene, ObjectId id) {  // it, and so whatever it or what is attached to it is part of
-        for (const ObjectId d : ops::with_descendants(scene, id)) made_.erase(d);
-        for (const Object* o = scene.find(id); o != nullptr; o = scene.find(o->parent)) made_.erase(o->id);
+        const auto forget = [&](ObjectId gone) {
+            made_.erase(gone);
+            was_.erase(gone);
+        };
+        for (const ObjectId d : body(scene, id)) forget(d);
+        for (const Object* o = scene.find(id); o != nullptr; o = scene.find(o->parent)) forget(o->id);
     }
-    void clear() { made_.clear(); }
+    // The object and all attached to it, the object first: as ops::with_descendants, without looking through the
+    // whole scene each time. Nothing changes its parent while relations are solved.
+    std::vector<ObjectId> body(const Scene& scene, ObjectId id) {
+        if (!indexed_) {
+            for (const Object& o : scene.objects()) {
+                if (o.parent != 0) children_[o.parent].push_back(o.id);
+            }
+            indexed_ = true;
+        }
+        std::vector<ObjectId> out{id};
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            if (const auto it = children_.find(out[i]); it != children_.end()) out.insert(out.end(), it->second.begin(), it->second.end());
+        }
+        return out;
+    }
+    // The shape of a body, found once for all that look the same.
+    const BodyShape& shape(const Scene& scene, const std::vector<ObjectId>& body) {
+        std::string key;
+        const auto add = [&](const auto& value) { key.append(reinterpret_cast<const char*>(&value), sizeof value); };
+        std::unordered_map<ObjectId, std::size_t> place;
+        for (std::size_t i = 0; i < body.size(); ++i) {
+            const Object& o = *scene.find(body[i]);
+            place.emplace(o.id, i);
+            add(o.shown_mesh().get());
+            if (i == 0) continue;
+            add(place.at(o.parent));
+            for (const glm::vec3& v : {o.transform.translation, o.transform.rotation, o.transform.scale}) {
+                for (int a = 0; a < 3; ++a) add(v[a]);
+            }
+        }
+        const auto [it, fresh] = shapes_.try_emplace(std::move(key));
+        if (fresh) it->second = body_shape(scene, body);
+        return it->second;
+    }
+    // What `target` did since `was`.
+    struct Since {
+        const Scene* was = nullptr;
+        std::optional<glm::mat4> level;  // it only moved and turned about Z
+        std::optional<glm::mat4> placed;  // how its own frame moved, however its shape changed
+        Bounds before, now;
+    };
+    const Since& since(const Scene& scene, const Scene& was, ObjectId target) {
+        std::vector<Since>& known = was_[target];
+        for (const Since& s : known) {
+            if (s.was == &was) return s;
+        }
+        Since s;
+        s.was = &was;
+        s.level = level_motion(scene, was, target);
+        const glm::mat4 m0 = was.world_matrix(*was.find(target));
+        if (std::abs(glm::determinant(glm::mat3(m0))) > 1e-12f) s.placed = scene.world_matrix(*scene.find(target)) * glm::inverse(m0);
+        s.before = parts(was, target);
+        s.now = parts(scene, target);
+        known.push_back(s);
+        return known.back();
+    }
 
 private:
+    static Bounds parts(const Scene& scene, ObjectId target) {
+        std::vector<ObjectId> ids = ops::with_descendants(scene, target);
+        std::erase_if(ids, [&](ObjectId id) { return !is_part_of(scene, *scene.find(id), target); });
+        return exact_bounds(scene, ids);
+    }
+
     std::unordered_map<ObjectId, std::unique_ptr<ops::SceneGeometry>> made_;
+    std::unordered_map<ObjectId, std::vector<Since>> was_;
+    std::unordered_map<ObjectId, std::vector<ObjectId>> children_;
+    std::unordered_map<std::string, BodyShape> shapes_;
+    bool indexed_ = false;
 };
+
+// ---- Scattered copies ----
+
+const glm::vec3 kUp{0.0f, 0.0f, 1.0f};
+
+Relation* rooted_relation(Object& o) {
+    for (Relation& r : o.relations) {
+        if (r.rooted) return &r;
+    }
+    return nullptr;
+}
+
+glm::vec3 up_of(const Relation& r) { return r.tilt ? glm::normalize(r.turn * kUp) : kUp; }
+
+// The point of the surface a scattered copy stands on, where it is now.
+glm::vec3 base_of(const Scene& scene, const Object& o, const Relation& r, Supports& supports) {
+    const glm::vec3 up = up_of(r);
+    const glm::mat4 world = scene.world_matrix(o);
+    return glm::vec3(world[3]) + up * footing_of(supports.shape(scene, supports.body(scene, o.id)), world, up, r.tilt).bottom;
+}
+
+// Stands it on the surface nearest to `base`, straight above or below it (or along its lean, on a wall),
+// the way scatter_objects does.
+void seat(Scene& scene, Object& o, Relation& r, const glm::vec3& base, Supports& supports) {
+    const ops::SceneGeometry* surface = supports.of(scene, r.target, o.id);
+    const BodyShape& shape = supports.shape(scene, supports.body(scene, o.id));
+    if (shape.points.empty()) throw std::invalid_argument("it has no shape left");
+    glm::vec3 up = up_of(r);
+    const glm::vec3 along = up.z > 0.5f ? kUp : up;
+    std::optional<ops::SceneHit> best;
+    if (surface != nullptr && !surface->empty()) {
+        const Bounds b = surface->bounds();
+        const float far = 1.0f + glm::length(b.size()) + glm::distance(b.center(), base);
+        const float step = 1e-5f * (1.0f + far + glm::length(base));
+        float gone = 0.0f, nearest = std::numeric_limits<float>::infinity();
+        for (int layer = 0; layer < 64; ++layer) {
+            const auto hit = surface->cast(base + along * (far - gone), -along, 2.0f * far - gone, true);
+            if (!hit) break;
+            gone += hit->distance + step;
+            const float off = glm::distance(hit->point, base);
+            if (off >= nearest) break;  // they only get further away from here
+            nearest = off;
+            best = hit;
+        }
+    }
+    if (!best) throw NoGround("there is nothing of " + quoted_name(scene, r.target) + " under it");
+    if (r.tilt) {
+        const glm::mat4 lean = rotation_between(up, best->normal);
+        turn_about_origin(scene, o, lean);
+        r.turn = glm::normalize(glm::quat_cast(glm::mat3(lean)) * r.turn);
+        up = best->normal;
+    }
+    const glm::mat4 world = scene.world_matrix(o);
+    const Footing footing = footing_of(shape, world, up, r.tilt);
+    float sink = 0.0f;
+    if (!r.tilt) sink = std::min(drop_under(*surface, footing, best->point, false).value_or(0.0f), 0.5f * footing.extent.z);
+    move_world(scene, o, best->point - up * (footing.bottom + sink) - glm::vec3(world[3]));
+}
+
+// Its parts as they were, where they were on it.
+bool same_body(const Scene& scene, const Scene& was, ObjectId id, Supports& supports) {
+    const std::vector<ObjectId> body = supports.body(scene, id);
+    return std::all_of(body.begin(), body.end(), [&](ObjectId part) {
+        const Object *then = was.find(part), *now = scene.find(part);
+        return then != nullptr && then->shown_mesh() == now->shown_mesh() && (part == id || (then->transform == now->transform && then->parent == now->parent));
+    });
+}
+
+// Takes a scattered copy along with what its surface did, and stands it on that again.
+void root(Scene& scene, Object& o, Relation& r, const Scene* was, bool carry, Supports& supports) {
+    if (!carry || was == nullptr || was->find(o.id) == nullptr || was->find(r.target) == nullptr) {
+        seat(scene, o, r, base_of(scene, o, r, supports), supports);
+        return;
+    }
+    const Supports::Since since = supports.since(scene, *was, r.target);
+    glm::vec3 base = base_of(scene, *was->find(o.id), r, supports);
+    base += world_location(scene, o) - world_location(scene, *was->find(o.id));
+    const glm::mat4 motion = since.level ? *since.level : since.placed.value_or(glm::mat4(1.0f));
+    const glm::mat3 turn = rotation_of(motion);
+    const glm::vec3 from = world_location(scene, o);
+    move_world(scene, o, glm::vec3(motion * glm::vec4(from, 1.0f)) - from);
+    if (r.tilt) {
+        turn_about_origin(scene, o, glm::mat4(turn));
+        r.turn = glm::normalize(glm::quat_cast(turn) * r.turn);
+    } else {
+        turn_about_z(scene, o, std::atan2(turn[0].y, turn[0].x));
+    }
+    if (since.level && same_body(scene, *was, o.id, supports)) return;  // exactly as it stood
+    // The same share of the height as before: on its own shelf, of several.
+    const float height = since.before.size().z;
+    const float share = height > 1e-4f ? (base.z - since.before.min.z) / height : 1.0f;
+    base = glm::vec3(motion * glm::vec4(base, 1.0f));
+    if (!r.tilt && !since.before.empty && !since.now.empty) base.z = since.now.min.z + share * since.now.size().z;
+    // Leaves on a crown, not stones on the ground: remade larger, it has them where they were on it.
+    const glm::vec3 size = since.before.size();
+    if (r.tilt && since.placed && same_matrix(*since.placed, glm::mat4(1.0f)) && size.z > 0.5f * std::max(size.x, size.y)) {
+        for (int a = 0; a < 3; ++a) {
+            if (size[a] > 1e-4f) base[a] = since.now.min[a] + (base[a] - since.before.min[a]) / size[a] * since.now.size()[a];
+        }
+    }
+    seat(scene, o, r, base, supports);
+}
 
 // Places one object where its relations say. With `was`, the scene before the change that made this
 // necessary, it keeps its place on its support as that moves (`carry`), turns and changes size;
 // without, it comes from above. Throws if a relation cannot be met.
 void place(Scene& scene, ObjectId id, const Scene* was, bool carry, bool turned_by_hand, Supports& supports) {
     Object& o = *scene.find(id);  // nothing is added or removed here, so this stays valid
-    if (!o.visible) return;
+    Relation* const scattered = rooted_relation(o);
+    if (!o.visible && scattered == nullptr) return;
+    if (scattered != nullptr && o.relations.size() == 1) {
+        if (!usable(scene, *scattered)) return;
+        move_world(scene, o, -o.nudge);
+        root(scene, o, *scattered, was, carry, supports);
+        move_world(scene, o, o.nudge);
+        return;
+    }
     json unused = json::array();
     move_world(scene, o, -o.nudge);
 
@@ -262,8 +448,8 @@ void place(Scene& scene, ObjectId id, const Scene* was, bool carry, bool turned_
             resized = std::abs(height - b1.size().z) > 1e-5f;
         }
     }
-    if (rest != nullptr && rest->tilt && !turned_by_hand) turn_about_origin(scene, o, glm::mat4_cast(glm::conjugate(rest->turn)));
-    if (rest != nullptr) rest->turn = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    if (rest != nullptr && rest->tilt && !rest->rooted && !turned_by_hand) turn_about_origin(scene, o, glm::mat4_cast(glm::conjugate(rest->turn)));
+    if (rest != nullptr && !rest->rooted) rest->turn = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
     if (carry && share && target_was != nullptr) {
         const glm::mat4 m0 = was->world_matrix(*target_was), m1 = scene.world_matrix(*scene.find(rest->target));
         const glm::mat3 turn = rotation_of(m1) * glm::transpose(rotation_of(m0));
@@ -294,7 +480,7 @@ void place(Scene& scene, ObjectId id, const Scene* was, bool carry, bool turned_
         const int axis = r.axis;
         switch (r.kind) {
             case Kind::On: {
-                if (r.target == 0) break;
+                if (r.target == 0 || r.rooted) break;
                 if (r.at == At::Spot) {
                     const Object& t = *scene.find(r.target);
                     glm::vec3 point = target.min + r.spot * target.size();
@@ -360,6 +546,10 @@ void place(Scene& scene, ObjectId id, const Scene* was, bool carry, bool turned_
         Bounds own = own_bounds(scene, o);
         if (r.target == 0) {
             shift(2, r.gap - own.min.z);
+            return;
+        }
+        if (r.rooted) {
+            seat(scene, o, r, base_of(scene, o, r, supports), supports);
             return;
         }
         const Bounds target = target_bounds(scene, r.target, id, true);
@@ -429,8 +619,8 @@ std::unordered_set<ObjectId> changed_objects(const Scene& scene, const Scene& be
     return changed;
 }
 
-void mark_changed(const Scene& scene, ObjectId id, std::unordered_set<ObjectId>& changed) {
-    for (const ObjectId d : ops::with_descendants(scene, id)) changed.insert(d);
+void mark_changed(const Scene& scene, ObjectId id, std::unordered_set<ObjectId>& changed, Supports& supports) {
+    for (const ObjectId d : supports.body(scene, id)) changed.insert(d);
     for (const Object* up = scene.find(scene.find(id)->parent); up != nullptr && changed.insert(up->id).second;) up = scene.find(up->parent);
 }
 
@@ -456,7 +646,7 @@ void release_moved(const Scene& scene, const Scene& before, Object& o, const Obj
             return true;
         }
         if (by_hand && r.kind == Kind::Beside && r.axis < 2 && (moved & (1u << (1 - r.axis))) != 0) r.centered = false;
-        if (r.kind == Kind::On && r.at == At::Anywhere && r.target != 0 && scene.find(r.target) != nullptr &&
+        if (r.kind == Kind::On && !r.rooted && r.at == At::Anywhere && r.target != 0 && scene.find(r.target) != nullptr &&
             !over(target_bounds(scene, r.target, o.id, true), own_bounds(scene, o).center())) {
             notes.push_back(name + " was moved off " + quoted_name(scene, r.target) + ": it is no longer kept on it");
             return true;
@@ -468,6 +658,26 @@ void release_moved(const Scene& scene, const Scene& before, Object& o, const Obj
 
 }  // namespace
 
+void settle_scattered(Scene& scene, const std::vector<ObjectId>& copies) {
+    ops::evaluate_modifiers(scene);
+    Supports supports;
+    for (const ObjectId id : copies) {
+        Object& o = *scene.find(id);
+        Relation* r = rooted_relation(o);
+        if (r == nullptr) continue;
+        const Transform transform = o.transform;
+        const Relation relation = *r;
+        const glm::vec3 at = world_location(scene, o);
+        try {
+            seat(scene, o, *r, base_of(scene, o, *r, supports), supports);
+            if (glm::distance(world_location(scene, o), at) > tolerance(at)) continue;
+        } catch (const std::invalid_argument&) {
+        }
+        o.transform = transform;  // as it was, not even rounding
+        *r = relation;
+    }
+}
+
 SolveReport solve_relations(Scene& scene, const Scene& before) {
     SolveReport report;
     if (std::none_of(scene.objects().begin(), scene.objects().end(), [](const Object& o) { return !o.relations.empty(); })) return report;
@@ -477,8 +687,28 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
     for (Object& o : scene.objects_for_update()) {
         if (!o.relations.empty() && before.find(o.id) == nullptr) fresh.push_back(o.id);
     }
-    for (std::size_t i = 0; i < fresh.size(); ++i) {
-        Object& o = *scene.find(fresh[i]);
+    Supports standing;
+    std::size_t looked_at = 0;
+    for (const ObjectId fresh_id : fresh) {
+        Object& o = *scene.find(fresh_id);
+        if (Relation* r = rooted_relation(o); r != nullptr) {  // scattered just now, or a copy of one that was
+            const Transform transform = o.transform;
+            Relation kept_rooted = *r;
+            const glm::vec3 at = world_location(scene, o);
+            bool stands = usable(scene, *r);
+            try {
+                if (stands) seat(scene, o, *r, base_of(scene, o, *r, standing), standing);
+                stands = stands && glm::distance(world_location(scene, o), at) < 2e-3f + tolerance(at);
+            } catch (const std::exception&) {
+                stands = false;
+            }
+            o.transform = transform;
+            o.relations.clear();
+            if (stands) o.relations.push_back(kept_rooted);
+            o.nudge = glm::vec3(0.0f);
+            continue;
+        }
+        const std::size_t i = looked_at++;
         std::vector<Relation> kept;
         for (Relation r : o.relations) {
             if (i >= kMaxNewRelated || r.kind != Kind::On || !o.visible || !usable(scene, r) || o.type != ObjectType::Mesh) continue;
@@ -492,19 +722,32 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
         o.nudge = glm::vec3(0.0f);
     }
 
+    // Scattered copies are told of together, not one by one.
+    std::map<ObjectId, int> gone, followed, off;  // by what they stood on, by their group, by what they stand on
+    const auto copies = [](int count) { return std::to_string(count) + (count == 1 ? " scattered copy" : " scattered copies"); };
+
     // Relations to what was deleted end.
     for (Object& o : scene.objects_for_update()) {
         std::erase_if(o.relations, [&](const Relation& r) {
             for (const ObjectId id : {r.target, r.second}) {
                 if (id == 0 || scene.find(id) != nullptr) continue;
-                const Object* gone = before.find(id);
-                report.notes.push_back("'" + o.name + "' was " + name_of(r.kind) + " '" + (gone != nullptr ? gone->name : std::string("?")) +
+                if (r.rooted) {
+                    ++gone[id];
+                    return true;
+                }
+                const Object* deleted = before.find(id);
+                report.notes.push_back("'" + o.name + "' was " + name_of(r.kind) + " '" + (deleted != nullptr ? deleted->name : std::string("?")) +
                                        "', which is gone: it stays where it is");
                 return true;
             }
             return false;
         });
         if (o.relations.empty()) o.nudge = glm::vec3(0.0f);
+    }
+
+    for (const auto& [id, count] : gone) {
+        const Object* deleted = before.find(id);
+        report.notes.push_back(copies(count) + " stood on '" + (deleted != nullptr ? deleted->name : std::string("?")) + "', which is gone: they stay where they are");
     }
 
     std::vector<ObjectId> loop;
@@ -533,6 +776,7 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
     if (std::none_of(order.begin(), order.end(), touched)) return report;  // most changes: nothing to copy or solve
     const Scene start = scene;  // as the command left it
     Scene last = before;        // what the current pass compares with
+    std::unordered_set<ObjectId> told;
     for (int pass = 0; pass < kMaxPasses && !changed.empty(); ++pass) {
         Supports supports;
         std::unordered_set<ObjectId> solved;  // moved in this pass, with what is attached to them
@@ -546,6 +790,10 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
             for (const Relation& r : o.relations) dirty = dirty || dirt.count(r.target) != 0 || dirt.count(r.second) != 0;
             if (!dirty) continue;
 
+            const Relation* scattered = rooted_relation(o);
+            if (scattered != nullptr && (o.animation.has_path() || !o.animation.location.empty())) continue;  // its keys decide where it is
+            const ObjectId ground = scattered != nullptr ? scattered->target : 0;
+            bool put = false;  // moved by hand, or with its group
             const Scene& reference = set_now ? start : last;
             bool carry = pass == 0, turned = false;
             if (pass == 0 && !set_now) {
@@ -554,7 +802,8 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
                                      o.transform.scale != was->transform.scale;
                 const bool with_parent = !reparented && o.parent != 0 && !same_matrix(scene.parent_matrix(o), before.parent_matrix(*was));
                 carry = !by_hand && !with_parent;
-                if (by_hand || with_parent) release_moved(scene, before, o, *was, by_hand, turned, report.notes);
+                put = by_hand || with_parent;
+                if (put) release_moved(scene, before, o, *was, by_hand, turned, report.notes);
                 if (o.relations.empty()) continue;
             }
             const Transform transform = o.transform;
@@ -562,6 +811,16 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
             const glm::mat4 world = scene.world_matrix(o);
             try {
                 place(scene, id, &reference, carry, turned, supports);
+            } catch (const NoGround&) {
+                o.transform = transform;
+                o.relations = relations;
+                if (put) {
+                    std::erase_if(o.relations, [](const Relation& r) { return r.rooted; });
+                    report.notes.push_back("'" + o.name + "' was moved off " + quoted_name(scene, ground) + ": it is no longer kept on it");
+                } else {
+                    ++off[ground];
+                }
+                continue;
             } catch (const std::exception& e) {
                 o.transform = transform;
                 o.relations = relations;
@@ -574,9 +833,11 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
                 continue;
             }
             supports.moved(scene, id);
-            mark_changed(scene, id, solved);
-            mark_changed(scene, id, changed);
-            if (std::find(report.followed.begin(), report.followed.end(), o.name) == report.followed.end()) report.followed.push_back(o.name);
+            mark_changed(scene, id, solved, supports);
+            mark_changed(scene, id, changed, supports);
+            if (!told.insert(id).second) continue;
+            if (ground != 0 && o.parent != 0) ++followed[o.parent];
+            else report.followed.push_back(o.name);
         }
         if (solved.empty()) break;
         // Moving them may have changed shapes cut by or fitted to them, which others stand on in turn.
@@ -584,6 +845,11 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
         ops::evaluate_modifiers(scene);
         changed = changed_objects(scene, last);
         if (pass + 1 == kMaxPasses && !changed.empty()) report.warnings.push_back("some objects keep moving each other through their modifiers; check where they stand");
+    }
+    for (const auto& [id, count] : followed) report.followed.push_back(copies(count) + " in " + quoted_name(scene, id));
+    for (const auto& [id, count] : off) {
+        report.warnings.push_back(copies(count) + (count == 1 ? " has" : " have") + " nothing of " + quoted_name(scene, id) +
+                                  " under them any more and stay where they were: delete them, or scatter again");
     }
     return report;
 }
@@ -620,6 +886,11 @@ json relations_to_json(const Scene& scene, const Object& object) {
         switch (r.kind) {
             case Kind::On:
             case Kind::Inside:
+                if (r.rooted) {
+                    out["rooted"] = name(r.target);
+                    if (r.tilt) out["rooted"] = {{"object", name(r.target)}, {"up", to_json(up_of(r))}};
+                    break;
+                }
                 out[name_of(r.kind)] = name(r.target);
                 if (r.kind == Kind::Inside) out["at"] = {rounded(r.spot.x), rounded(r.spot.y), rounded(r.spot.z)};
                 else if (r.at == At::Spot) out["at"] = {rounded(r.spot.x), rounded(r.spot.y)};
@@ -746,6 +1017,28 @@ void read_spot(const json& at, Relation& r) {
     r.at = At::Spot;
 }
 
+}  // namespace
+
+Relation read_rooted(const Scene& scene, const json& value) {
+    Relation r;
+    r.rooted = true;
+    if (!value.is_object()) {
+        r.target = read_target(scene, value, "rooted");
+        return r;
+    }
+    if (!value.contains("object") || value.size() != (value.contains("up") ? 2u : 1u)) throw std::invalid_argument("'rooted' must be a name or {\"object\", \"up\"}");
+    r.target = read_target(scene, value.at("object"), "rooted");
+    if (const auto up = optional_vec3(value, "up")) {
+        const float length = glm::length(*up);
+        if (!(length > 1e-3f) || !std::isfinite(length)) throw std::invalid_argument("'up' must point somewhere");
+        r.tilt = true;
+        r.turn = glm::normalize(glm::quat_cast(glm::mat3(rotation_between(kUp, *up / length))));
+    }
+    return r;
+}
+
+namespace {
+
 CommandResult set_relations(Scene& scene, const json& args) {
     const std::vector<std::string> names = required_names(args, "names");
     ops::evaluate_modifiers(scene);
@@ -785,6 +1078,7 @@ CommandResult set_relations(Scene& scene, const json& args) {
                 if (args.contains(key) && rest == nullptr) throw std::invalid_argument(std::string("'") + key + "' goes with 'on' or 'inside', and '" + name + "' has neither");
             }
             if (rest != nullptr) {
+                if (args.contains("at") || args.contains("gap") || args.contains("tilt")) rest->rooted = false;  // set down like anything else
                 if (args.contains("at")) {
                     if (rest->target == 0) throw std::invalid_argument("'at' needs an object to be on, not the ground");
                     read_spot(args.at("at"), *rest);

@@ -26,7 +26,15 @@ SolveReport solve_relations(Scene& scene, const Scene& before);
 // Returns false, with a note, if the target already depends on the object.
 bool keep_relation(Scene& scene, ObjectId object, const Relation& relation, nlohmann::json& notes);
 
-// In set_relations' words; null without any.
+// Stands scattered copies on their surface by their own shapes, which modifiers may have made different
+// from the source's (a displacement is in meters, whatever the size of the copy). Updates the modifiers.
+void settle_scattered(Scene& scene, const std::vector<ObjectId>& copies);
+
+// The relation of a scattered copy to the surface it stands on, from its words in the document: a name, or
+// {"object", "up"} for one that leans with it. Throws if it is neither.
+Relation read_rooted(const Scene& scene, const nlohmann::json& value);
+
+// In set_relations' words (and "rooted" for scattered copies); null without any.
 nlohmann::json relations_to_json(const Scene& scene, const Object& object);
 
 }  // namespace shapeword::detail

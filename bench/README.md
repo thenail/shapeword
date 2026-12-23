@@ -189,6 +189,7 @@ The same six scenes since then, building and changing together, again one run ea
 - Typed heights were 204, 168 and 190; turns 67, 57 and 63; the cost at API prices $7.15, $5.67 and $6.25.
 - `apply_scene` did not save tokens over the build before it: the four smaller scenes took 14% fewer,
   the forest and the village 68% more. Most of the cost is the tool list, read again each turn, so what counts is the number of turns.
-- In the forest, `scatter_objects` sets no relations, so raising the hills means placing every tree again.
+- In the forest, `scatter_objects` set no relations, so raising the hills meant placing every tree again. Since
+  then scattered copies follow the ground; the scenes have not been run again.
 - Between the two runs `drive.py` learned to count heights inside `apply_scene`. After the last run one more
   fix went in (naming an object's kind again keeps its other arguments), which these numbers do not include.

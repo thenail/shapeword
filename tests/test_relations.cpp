@@ -8,9 +8,11 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include "check.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/ops/scene_query.hpp"
 
 using namespace shapeword;
 using nlohmann::json;
@@ -305,6 +307,294 @@ void test_files_and_speed() {
 #endif
 }
 
+// ---- Scattered copies ----
+
+std::vector<const Object*> copies_in(const CommandProcessor& p, const char* group) {
+    std::vector<const Object*> out;
+    const ObjectId id = get(p, group).id;
+    for (const Object& o : p.scene().objects()) {
+        if (o.parent == id) out.push_back(&o);
+    }
+    return out;
+}
+glm::vec3 at(const CommandProcessor& p, const Object& o) { return glm::vec3(p.scene().world_matrix(o)[3]); }
+
+// How many copies do not stand on the ground as they should: their lowest point at its height below their
+// origin, or sunk in (on a slope) by less than half their height.
+int out_of_place(CommandProcessor& p, const char* group, const char* ground) {
+    int wrong = 0;
+    const ops::SceneGeometry surface(p.scene(), [&](const Object& o) { return o.name == ground; });
+    for (const Object* o : copies_in(p, group)) {
+        const glm::vec3 where = at(p, *o);
+        const Bounds b = p.scene().world_bounds(*o);
+        const auto hit = surface.cast({where.x, where.y, 1000.0f}, {0, 0, -1}, 2000.0f);
+        if (!hit || b.min.z > hit->point.z + 2e-3f || b.min.z < hit->point.z - 0.5f * b.size().z - 2e-3f) ++wrong;
+    }
+    return wrong;
+}
+
+void hills(CommandProcessor& p, float strength = 1.2f) {
+    CHECK(p.execute("create_primitive", {{"shape", "plane"}, {"name", "Hills"}, {"size", 40}}).ok);
+    CHECK(p.execute("add_modifier", {{"name", "Hills"}, {"type", "subdivision"}, {"levels", 5}}).ok);
+    CHECK(p.execute("add_modifier", {{"name", "Hills"}, {"type", "displace"}, {"strength", strength}, {"size", 8}, {"seed", 3}}).ok);
+}
+CommandResult raise(CommandProcessor& p, float strength) {
+    const std::string name = get(p, "Hills").modifiers.back().name;
+    CommandResult r = p.execute("set_modifier", {{"name", "Hills"}, {"modifier", name}, {"strength", strength}});
+    if (!r.ok) std::printf("    set_modifier: %s\n", error_of(r).c_str());
+    return r;
+}
+void trunk_and_crown(CommandProcessor& p) {
+    CHECK(p.execute("create_primitive", {{"shape", "cylinder"}, {"name", "Pine"}, {"radius", 0.15}, {"depth", 1}, {"location", {0, 0, 50.5}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "cone"}, {"name", "Needles"}, {"radius", 0.6}, {"depth", 2}, {"location", {0, 0, 52}}}).ok);
+    CHECK(p.execute("set_parent", {{"names", {"Needles"}}, {"parent", "Pine"}}).ok);
+}
+
+void test_scattered() {
+    test::context = "scattered copies follow the hills";
+    CommandProcessor p;
+    hills(p);
+    trunk_and_crown(p);
+    CommandResult r = p.execute("scatter_objects", {{"source", "Pine"}, {"target", "Hills"}, {"count", 100}, {"scale_range", {0.6, 1.4}}, {"hide_source", true}, {"group", "Forest"}});
+    CHECK(r.ok && r.data["placed"] == 100 && !r.data.contains("followed"));
+    const std::vector<const Object*> before = copies_in(p, "Forest");
+    CHECK(before.size() == 100 && out_of_place(p, "Forest", "Hills") == 0);
+    CHECK(std::all_of(before.begin(), before.end(), [](const Object* o) { return o->relations.size() == 1 && o->relations[0].rooted; }));
+    std::vector<glm::vec3> was;
+    for (const Object* o : before) was.push_back(at(p, *o));
+
+    // The gate: higher hills are one call, and every tree stands on them at its own spot.
+    r = raise(p, 3.0f);
+    CHECK(r.ok && r.data["followed"] == json::array({"100 scattered copies in 'Forest'"}) && !r.data.contains("relations_ended"));
+    CHECK(out_of_place(p, "Forest", "Hills") == 0);
+    std::vector<const Object*> now = copies_in(p, "Forest");
+    bool same_spot = true, crown = true;
+    float highest = 0.0f;
+    for (std::size_t i = 0; i < now.size(); ++i) {
+        const glm::vec3 here = at(p, *now[i]);
+        same_spot = same_spot && near(here.x, was[i].x) && near(here.y, was[i].y);
+        highest = std::max(highest, std::abs(here.z - was[i].z));
+    }
+    for (const Object& o : p.scene().objects()) {
+        if (o.name.rfind("Needles.", 0) == 0) crown = crown && near(glm::length(at(p, o) - at(p, *p.scene().find(o.parent))), 1.5f * p.scene().find(o.parent)->transform.scale.x);
+    }
+    CHECK(same_spot && crown && highest > 0.3f);
+    CHECK(p.execute("undo").ok && near(at(p, *copies_in(p, "Forest")[7]).z, was[7].z, 1e-5f));
+
+    // There and back: they stand as they stood, so nothing creeps.
+    CHECK(raise(p, 3.0f).ok && raise(p, 1.2f).ok);
+    now = copies_in(p, "Forest");
+    float crept = 0.0f;
+    for (std::size_t i = 0; i < now.size(); ++i) crept = std::max(crept, glm::distance(at(p, *now[i]), was[i]));
+    std::printf("    crept %.5f m after raising and lowering the hills\n", crept);
+    CHECK(crept < 1e-3f);
+
+    // Something else changes: nothing to say about them.
+    CHECK(!move(p, "Pine", {{"location", {5, 5, 70}}}).data.contains("followed"));
+
+    test::context = "scattered copies follow a moved, turned and resized ground";
+    const glm::vec3 first = at(p, *copies_in(p, "Forest")[0]);
+    CHECK(move(p, "Hills", {{"location", {10, 0, 2}}, {"rotation", {0, 0, 90}}}).ok);
+    glm::vec3 here = at(p, *copies_in(p, "Forest")[0]);
+    CHECK(near(here.x, 10.0f - first.y) && near(here.y, first.x) && near(here.z, first.z + 2.0f) && out_of_place(p, "Forest", "Hills") == 0);
+    CHECK(move(p, "Hills", {{"location", {0, 0, 0}}, {"rotation", {0, 0, 0}}, {"scale", {2, 2, 1}}}).ok);
+    here = at(p, *copies_in(p, "Forest")[0]);
+    CHECK(near(here.x, 2.0f * first.x, 5e-3f) && near(here.y, 2.0f * first.y, 5e-3f) && out_of_place(p, "Forest", "Hills") == 0);
+    CHECK(p.execute("undo").ok && p.execute("undo").ok);
+
+    test::context = "scattered copies moved by hand";
+    std::string name = copies_in(p, "Forest")[3]->name;
+    glm::vec3 spot = at(p, get(p, name.c_str()));
+    // Beside where it was: it stands on the ground there. Off it, or up in the air: its own again.
+    r = move(p, name.c_str(), {{"location", {spot.x * 0.5, spot.y * 0.5, spot.z}}});
+    CHECK(r.ok && out_of_place(p, "Forest", "Hills") == 0 && get(p, name.c_str()).relations.size() == 1);
+    r = move(p, name.c_str(), {{"location", {100, 0, get(p, name.c_str()).transform.translation.z}}});
+    CHECK(r.ok && listed(r, "relations_ended", "moved off 'Hills'") && get(p, name.c_str()).relations.empty());
+    name = copies_in(p, "Forest")[4]->name;
+    spot = at(p, get(p, name.c_str()));
+    r = move(p, name.c_str(), {{"location", {spot.x, spot.y, spot.z + 4}}});
+    CHECK(r.ok && listed(r, "relations_ended", "was moved") && near(at(p, get(p, name.c_str())).z, spot.z + 4));
+    CHECK(p.execute("undo").ok && p.execute("undo").ok && p.execute("undo").ok);
+    // The whole forest aside: over the hills there.
+    CHECK(move(p, "Forest", {{"location", {0.7, 0.4, 0}}}).ok);
+    CHECK(copies_in(p, "Forest").size() == 100);
+    int off = 0;
+    for (const Object* o : copies_in(p, "Forest")) off += o->relations.empty() ? 1 : 0;
+    CHECK(out_of_place(p, "Forest", "Hills") <= off && off < 15);
+    CHECK(p.execute("undo").ok);
+
+    test::context = "ground smaller than the scatter, or gone";
+    r = p.execute("set_recipe", {{"name", "Hills"}, {"arguments", {{"size", 30}}}});
+    if (!r.ok) std::printf("    set_recipe: %s\n", error_of(r).c_str());
+    CHECK(r.ok && listed(r, "warnings", "nothing of 'Hills' under them"));
+    CHECK(p.execute("undo").ok);
+    r = p.execute("delete_objects", {{"names", {"Hills"}}});
+    CHECK(r.ok && r.data["relations_ended"] == json::array({"100 scattered copies stood on 'Hills', which is gone: they stay where they are"}));
+    CHECK(near(glm::distance(at(p, *copies_in(p, "Forest")[0]), was[0]), 0.0f));
+    CHECK(p.execute("undo").ok);
+
+    test::context = "two agents and a forest";
+    const auto known = p.revision();
+    CHECK(p.execute("scatter_objects", {{"source", "Pine"}, {"target", "Hills"}, {"count", 40}, {"avoid_objects", false}, {"group", "More"}}).ok);
+    const std::string modifier = get(p, "Hills").modifiers.back().name;
+    r = p.execute("set_modifier", {{"name", "Hills"}, {"modifier", modifier}, {"strength", 2}, {"expected_revision", known}});
+    CHECK(r.ok && out_of_place(p, "More", "Hills") == 0 && r.data["followed"].size() == 2);
+}
+
+void test_scattered_displaced() {
+    test::context = "rough rocks of many sizes";
+    // Displacement is in meters whatever a copy's size, so each has its own shape and its own bottom.
+    for (const bool lean : {false, true}) {
+        CommandProcessor p;
+        hills(p);
+        box(p, "Rock", {0.8, 0.6, 0.45}, {0, 0, 50});
+        CHECK(p.execute("add_modifier", {{"name", "Rock"}, {"type", "subdivision"}, {"levels", 2}}).ok);
+        CHECK(p.execute("add_modifier", {{"name", "Rock"}, {"type", "displace"}, {"strength", 0.08}, {"size", 0.3}}).ok);
+        CHECK(p.execute("scatter_objects", {{"source", "Rock"}, {"target", "Hills"}, {"count", 60}, {"align_to_normal", lean}, {"scale_range", {0.4, 1.6}}, {"group", "Rocks"}}).ok);
+        const std::vector<const Object*> rocks = copies_in(p, "Rocks");
+        CHECK(rocks.size() == 60 && std::none_of(rocks.begin(), rocks.end(), [](const Object* o) { return o->relations.empty(); }));
+        const CommandResult r = raise(p, 3.0f);
+        CHECK(r.ok && r.data["followed"] == json::array({"60 scattered copies in 'Rocks'"}));
+        if (!lean) CHECK(out_of_place(p, "Rocks", "Hills") == 0);
+    }
+}
+
+void test_scattered_leaning() {
+    test::context = "leaves all around a ball";
+    CommandProcessor p;
+    CHECK(p.execute("create_primitive", {{"shape", "uv_sphere"}, {"name", "Crown"}, {"radius", 1}, {"location", {0, 0, 3}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "plane"}, {"name", "Leaf"}, {"size", 0.05}, {"location", {0, 0, -5}}}).ok);
+    CHECK(p.execute("scatter_objects", {{"source", "Leaf"}, {"target", "Crown"}, {"count", 300}, {"max_slope", 180}, {"align_to_normal", true},
+                                        {"uncovered_only", false}, {"avoid_objects", false}, {"keep_apart", false}, {"group", "Leaves"}}).ok);
+    // On a ball twice the size each is where it was, seen from the middle, under it and on its sides too.
+    std::vector<glm::vec3> was;
+    int below = 0, kept = 0;
+    for (const Object* o : copies_in(p, "Leaves")) {
+        was.push_back(at(p, *o) - glm::vec3(0, 0, 3));
+        below += was.back().z < -0.3f ? 1 : 0;
+        kept += o->relations.empty() ? 0 : 1;
+    }
+    CHECK(below > 60 && kept == 300);
+    const auto wrong = [&](float radius) {
+        int count = 0;
+        const std::vector<const Object*> leaves = copies_in(p, "Leaves");
+        for (std::size_t i = 0; i < leaves.size(); ++i) {
+            const glm::vec3 out = at(p, *leaves[i]) - glm::vec3(0, 0, 3);
+            const glm::vec3 up = glm::normalize(glm::vec3(p.scene().world_matrix(*leaves[i])[2]));
+            const bool there = glm::dot(glm::normalize(out), glm::normalize(was[i])) > 0.98f && std::abs(glm::length(out) - radius) < 0.02f * radius;
+            if (!there || glm::dot(up, glm::normalize(out)) < 0.97f) ++count;
+        }
+        return count;
+    };
+    CHECK(wrong(1.0f) == 0);
+    CHECK(p.execute("set_recipe", {{"name", "Crown"}, {"arguments", {{"radius", 2}}}}).ok);
+    std::printf("    %d of 300 leaves off a ball twice the size\n", wrong(2.0f));
+    CHECK(wrong(2.0f) == 0);
+    CHECK(p.execute("undo").ok && wrong(1.0f) == 0);
+    CHECK(move(p, "Crown", {{"location", {4, 0, 3}}, {"rotation", {90, 0, 0}}}).ok);
+    const std::vector<const Object*> leaves = copies_in(p, "Leaves");
+    int astray = 0;
+    for (std::size_t i = 0; i < leaves.size(); ++i) {  // tipped over with it: y to z, z to -y
+        if (glm::distance(at(p, *leaves[i]) - glm::vec3(4, 0, 3), glm::vec3(was[i].x, -was[i].z, was[i].y)) > 5e-3f) ++astray;
+    }
+    CHECK(astray == 0);
+
+    test::context = "on the lower shelf of two";
+    CommandProcessor q;
+    CHECK(q.execute("create_furniture", {{"kind", "bookcase"}, {"name", "Case"}}).ok);
+    box(q, "Marble", {0.02, 0.02, 0.02}, {5, 5, 5});
+    const CommandResult r = q.execute("scatter_objects", {{"source", "Marble"}, {"target", "Case"}, {"count", 40}, {"uncovered_only", false}, {"group", "Marbles"}});
+    CHECK(r.ok);
+    const Bounds small = bounds(q, "Case");
+    std::vector<float> share;
+    for (const Object* o : copies_in(q, "Marbles")) share.push_back(at(q, *o).z / small.max.z);
+    CHECK(move(q, "Case", {{"scale", {1, 1, 1.5}}}).ok);
+    const std::vector<const Object*> marbles = copies_in(q, "Marbles");
+    int shelf_lost = 0;
+    for (std::size_t i = 0; i < marbles.size(); ++i) shelf_lost += std::abs(at(q, *marbles[i]).z / (1.5f * small.max.z) - share[i]) > 0.02f ? 1 : 0;
+    CHECK(shelf_lost == 0 && *std::max_element(share.begin(), share.end()) - *std::min_element(share.begin(), share.end()) > 0.3f);
+}
+
+void test_scattered_kept() {
+    test::context = "scattered copies in files and documents";
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "shapeword_scattered.shapeword";
+    CommandProcessor p;
+    hills(p);
+    box(p, "Stone", {0.4, 0.3, 0.2}, {0, 0, 50});
+    CHECK(p.execute("scatter_objects", {{"source", "Stone"}, {"target", "Hills"}, {"count", 30}, {"align_to_normal", true}, {"group", "Stones"}}).ok);
+    CHECK(p.execute("scatter_objects", {{"source", "Stone"}, {"target", "Hills"}, {"count", 30}, {"seed", 5}, {"group", "Blocks"}}).ok);
+    CHECK(p.execute("save_scene", {{"path", path.string()}, {"overwrite", true}}).ok);
+    CommandProcessor q;
+    CHECK(q.execute("open_scene", {{"path", path.string()}}).ok);
+    CHECK(raise(p, 2.5f).ok && raise(q, 2.5f).ok);
+    int differ = 0;
+    for (const char* group : {"Stones", "Blocks"}) {
+        const std::vector<const Object*> a = copies_in(p, group), b = copies_in(q, group);
+        CHECK(a.size() == 30 && b.size() == 30);
+        for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) differ += glm::distance(at(p, *a[i]), at(q, *b[i])) > 1e-4f ? 1 : 0;
+    }
+    CHECK(differ == 0);
+
+    // The document says it, and saying it again changes nothing.
+    const std::string stone = copies_in(p, "Stones")[2]->name, block = copies_in(p, "Blocks")[2]->name;
+    const CommandResult document = p.execute("get_scene_document", {{"names", {stone, block}}});
+    CHECK(document.ok);
+    json entries = document.data["objects"];
+    CHECK(entries[block]["rooted"] == "Hills" && entries[stone]["rooted"]["object"] == "Hills" && !entries[stone].contains("on"));
+    CommandResult r = p.execute("apply_scene", {{"objects", entries}, {"capture", false}});
+    CHECK(r.ok && !r.data.contains("changed") && !r.data.contains("followed"));
+    // Elsewhere, in words: it stands there, and stays rooted.
+    r = p.execute("apply_scene", {{"objects", {{block, {{"location", {1, 1}}}}}}, {"capture", false}});
+    if (!r.ok) std::printf("    apply_scene: %s\n", error_of(r).c_str());
+    CHECK(r.ok && near(at(p, get(p, block.c_str())).x, 1.0f) && out_of_place(p, "Blocks", "Hills") == 0);
+    // Let go, and told again.
+    CHECK(p.execute("apply_scene", {{"objects", {{stone, {{"rooted", nullptr}}}}}, {"capture", false}}).ok && get(p, stone.c_str()).relations.empty());
+    CHECK(p.execute("apply_scene", {{"objects", {{stone, {{"rooted", entries[stone]["rooted"]}}}}}, {"capture", false}}).ok);
+    CHECK(get(p, stone.c_str()).relations.size() == 1 && raise(p, 1.0f).ok && listed(raise(p, 2.0f), "followed", "30 scattered copies in 'Stones'"));
+    CHECK(!p.execute("apply_scene", {{"objects", {{stone, {{"rooted", "Nowhere"}}}}}, {"capture", false}}).ok);
+    CHECK(!p.execute("apply_scene", {{"objects", {{stone, {{"rooted", {{"object", "Hills"}, {"up", {0, 0, 0}}}}}}}}, {"capture", false}}).ok);
+
+    // Damaged files are refused.
+    std::string bytes;
+    {
+        std::ifstream in(path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    const auto found = bytes.find("\"rooted\":true");
+    CHECK(found != std::string::npos);
+    if (found != std::string::npos) {
+        bytes.replace(found, 13, "\"rooted\":\"no\"");
+        std::ofstream(path, std::ios::binary | std::ios::trunc).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        CommandProcessor d;
+        CHECK(!d.execute("open_scene", {{"path", path.string()}}).ok);
+    }
+    std::error_code error;
+    std::filesystem::remove(path, error);
+
+    test::context = "5,000 stones";
+#ifdef NDEBUG
+    const int count = 5000;
+#else
+    const int count = 500;  // the speed is the release build's to show
+#endif
+    CommandProcessor many;
+    hills(many);
+    box(many, "Stone", {0.2, 0.15, 0.1}, {0, 0, 50});
+    const auto timed = [](const auto& run) {
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(run().ok);
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+    const double scatter = timed([&] { return many.execute("scatter_objects", {{"source", "Stone"}, {"target", "Hills"}, {"count", count}, {"keep_apart", false}, {"group", "Stones"}}); });
+    const double raised = timed([&] { return raise(many, 2.0f); });
+    const double other = timed([&] { return move(many, "Stone", {{"location", {1, 0, 50}}}); });
+    std::printf("    %d stones: scattered in %.0f ms, hills raised in %.0f ms, something else moved in %.0f ms\n", count, scatter, raised, other);
+    CHECK(out_of_place(many, "Stones", "Hills") == 0);
+#ifdef NDEBUG
+    CHECK(raised < 1500.0);
+#endif
+}
+
 }  // namespace
 
 void run_relation_tests() {
@@ -314,4 +604,8 @@ void run_relation_tests() {
     test_inside_and_tilt();
     test_other_tools();
     test_files_and_speed();
+    test_scattered();
+    test_scattered_displaced();
+    test_scattered_leaning();
+    test_scattered_kept();
 }

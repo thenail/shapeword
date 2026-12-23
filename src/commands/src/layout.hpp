@@ -2,6 +2,7 @@
 
 // Placement helpers shared by the layout tools and the relation solver.
 
+#include <array>
 #include <limits>
 #include <optional>
 #include <string>
@@ -45,5 +46,27 @@ Contact find_contact(const Scene& scene, const Object& object, const glm::vec3& 
 // Returns the turn it made about the object's origin.
 glm::mat4 tilt_to_surface(Scene& scene, Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground,
                           nlohmann::json& warnings);
+
+// The turn that takes unit vector `from` onto unit vector `to`.
+glm::mat4 rotation_between(const glm::vec3& from, const glm::vec3& to);
+
+// The shapes of an object and what is attached to it, in the object's own frame.
+struct BodyShape {
+    Bounds box;
+    std::vector<glm::vec3> points;  // some of the vertices, to find its bottom once turned
+};
+BodyShape body_shape(const Scene& scene, const std::vector<ObjectId>& body);
+
+// How a scattered copy stands at a point of a surface.
+struct Footing {
+    glm::vec3 up;
+    float bottom = 0.0f;  // from its origin along `up`
+    glm::vec3 extent{0.0f};
+    float reach = 0.0f;                   // how far above and below the point the surface under it is looked for
+    std::array<glm::vec3, 4> corners{};  // of its footprint, from the point
+};
+Footing footing_of(const BodyShape& shape, const glm::mat4& turned, const glm::vec3& up, bool leans);
+// How far the surface drops below `point` under the footprint; nothing where one corner has no surface.
+std::optional<float> drop_under(const ops::SceneGeometry& surface, const Footing& footing, const glm::vec3& point, bool all_corners);
 
 }  // namespace shapeword::detail

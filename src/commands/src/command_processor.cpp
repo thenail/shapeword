@@ -313,7 +313,14 @@ std::string CommandProcessor::conflict_since(std::uint64_t known, const Scene& b
         const auto at = changed_at_.find(was.id);
         if (at == changed_at_.end() || at->second <= known) continue;
         const Object* now = scene_.find(was.id);
-        if (now != nullptr && !object_differs(*now, was, std::find(followed.begin(), followed.end(), was.name) != followed.end())) continue;
+        bool along = std::find(followed.begin(), followed.end(), was.name) != followed.end();
+        if (now != nullptr && !along) {  // scattered copies are not listed one by one: they followed if their surface changed
+            along = std::any_of(now->relations.begin(), now->relations.end(), [&](const Relation& r) {
+                const Object *on = scene_.find(r.target), *on_was = before.find(r.target);
+                return r.rooted && on != nullptr && on_was != nullptr && (on->shown_mesh() != on_was->shown_mesh() || !(on->transform == on_was->transform));
+            });
+        }
+        if (now != nullptr && !object_differs(*now, was, along)) continue;
         if (++count <= 8) names += (names.empty() ? "'" : ", '") + was.name + "'";
     }
     if (count > 8) names += " and " + std::to_string(count - 8) + " more";

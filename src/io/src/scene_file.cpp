@@ -440,6 +440,13 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         if (!live && !o.relations.empty()) {
             json relations = json::array();
             for (const Relation& r : o.relations) {
+                if (r.rooted) {  // thousands of scattered copies: only what it says
+                    json entry = {{"kind", "on"}, {"rooted", true}};
+                    if (r.tilt) entry["turn"] = {r.turn.x, r.turn.y, r.turn.z, r.turn.w};
+                    if (const auto it = object_index.find(r.target); it != object_index.end()) entry["target"] = it->second;
+                    relations.push_back(std::move(entry));
+                    continue;
+                }
                 json entry = {{"kind", kRelationKinds[static_cast<std::size_t>(r.kind)]}, {"at", static_cast<int>(r.at)}, {"spot", vec3_json(r.spot)},
                               {"axis", r.axis}, {"positive", r.positive}, {"centered", r.centered}, {"axes", r.axes}, {"side", r.side}, {"t", r.t},
                               {"gap", r.gap}, {"tilt", r.tilt}, {"turn", {r.turn.x, r.turn.y, r.turn.z, r.turn.w}}};
@@ -885,6 +892,24 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                 const auto it = std::find(std::begin(kRelationKinds), std::end(kRelationKinds), kind);
                 if (it == std::end(kRelationKinds)) bad("unknown relation '" + kind + "'");
                 r.kind = static_cast<Relation::Kind>(it - std::begin(kRelationKinds));
+                const auto read_turn = [&] {
+                    const json& turn = field(rj, "turn");
+                    if (!turn.is_array() || turn.size() != 4) bad("a relation's 'turn' must be 4 numbers");
+                    glm::vec4 q(0.0f);
+                    for (int c = 0; c < 4; ++c) q[c] = number(turn[static_cast<std::size_t>(c)], "a relation's 'turn'", -1.01f, 1.01f);
+                    if (std::abs(glm::length(q) - 1.0f) > 1e-2f) bad("a relation's 'turn' must be a rotation");
+                    q = glm::normalize(q);
+                    r.turn = glm::quat(q.w, q.x, q.y, q.z);
+                };
+                if (rj.contains("rooted") && bool_field(rj, "rooted")) {
+                    if (r.kind != Relation::Kind::On || !rj.contains("target")) bad("only an object on another can be rooted");
+                    r.rooted = true;
+                    r.tilt = rj.contains("turn");
+                    if (r.tilt) read_turn();
+                    o.relations.push_back(r);
+                    relation_targets.emplace_back(index_field(rj.at("target"), object_list.size(), "relation's target"), SIZE_MAX);
+                    continue;
+                }
                 r.at = static_cast<Relation::At>(static_cast<int>(index_field(field(rj, "at"), 3, "relation's place")));
                 r.spot = vec3_field(rj, "spot");
                 if (glm::any(glm::lessThan(r.spot, glm::vec3(0.0f))) || glm::any(glm::greaterThan(r.spot, glm::vec3(1.0f)))) bad("a relation's 'spot' must be within 0 to 1");
@@ -896,13 +921,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                 r.t = number_field(rj, "t", 0.0f, 1.0f);
                 r.gap = number_field(rj, "gap", -1000.0f, 1000.0f);
                 r.tilt = bool_field(rj, "tilt");
-                const json& turn = field(rj, "turn");
-                if (!turn.is_array() || turn.size() != 4) bad("a relation's 'turn' must be 4 numbers");
-                glm::vec4 q(0.0f);
-                for (int c = 0; c < 4; ++c) q[c] = number(turn[static_cast<std::size_t>(c)], "a relation's 'turn'", -1.01f, 1.01f);
-                if (std::abs(glm::length(q) - 1.0f) > 1e-2f) bad("a relation's 'turn' must be a rotation");
-                q = glm::normalize(q);
-                r.turn = glm::quat(q.w, q.x, q.y, q.z);
+                read_turn();
                 const std::size_t target = rj.contains("target") ? index_field(rj.at("target"), object_list.size(), "relation's target") : SIZE_MAX;
                 const std::size_t second = rj.contains("second") ? index_field(rj.at("second"), object_list.size(), "relation's target") : SIZE_MAX;
                 if (target == SIZE_MAX && r.kind != Relation::Kind::On) bad("a relation has no target");

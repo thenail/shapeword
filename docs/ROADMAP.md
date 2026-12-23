@@ -217,3 +217,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 69. **The scene as a document**: `apply_scene` builds or changes any part of a scene from one description and
     `get_scene_document` reads it back; agents working on different objects no longer refuse each other's
     changes; `save_scene` can write a folder for version control *(done)*
+70. **Scattered copies stay on their ground**: copies placed by `scatter_objects` are rooted on the surface and
+    follow it when it is reshaped, moved or resized, also around a ball or crown; 5,000 stones in about 0.1 s
+    *(done)*

@@ -210,6 +210,12 @@ move it, and the vase comes along, with whatever stands on the vase. The result 
   slid across the table stays on the table; lifted, it is free.
 - Without `at`, an object on a support keeps its place as the support moves and turns, and is brought in from
   the edge when the support shrinks. A book stays on its shelf when the bookcase grows.
+- Copies placed by `scatter_objects` stay rooted: raise the hills under a forest and every tree stands on them
+  again at its own spot, sunk in on a slope as when it was scattered. They move, turn and grow with the ground,
+  and leaves scattered all around a crown stay on their side of it. A copy moved sideways stands on the ground
+  there; lifted, it is free. Moving the group sets its copies down on the ground at their new spots, so to lift them
+  all, move the ground. Copies whose ground is gone stay where
+  they are, and the result says how many. Copies made by `place_along_path` follow nothing.
 - Deleting what an object relates to ends the relation; the object stays where it is.
 - Relations hold at rest. To carry something along in an animation, use `set_parent`.
 - Relations that depend on each other in a loop are refused, naming the objects. They are saved in
@@ -233,7 +239,8 @@ move it, and the vase comes along, with whatever stands on the vase. The result 
   `null` for an entry deletes the object, `null` for a field puts it back to its default.
 - `make` names a kind (`shape`, `extrusion`, `lathe`, `tube`, `text`, `furniture`, `tree`, `rock`,
   `backdrop`, or `copy` of another object) with its create tool's arguments. The other fields are
-  `light`, `camera`, `material`, `location`, `rotation`, `scale`, `look_at`, the relations above, `parent`,
+  `light`, `camera`, `material`, `location`, `rotation`, `scale`, `look_at`, the relations above (`rooted` for
+  scattered copies), `parent`,
   `collection`, `visible`, `modifiers`, `edits` (of faces) and `animation`.
 - The order of the entries does not matter. If anything in it is wrong, nothing is changed.
 - `mode: "replace"` makes the scene exactly the document: what is not listed is deleted. `dry_run: true`
@@ -939,7 +946,8 @@ Agents place things best when they do not have to compute heights and spacings t
   by area, at least `min_distance` apart, not under other objects (`uncovered_only`) and not into
   them (`avoid_objects`: every object, or only the ones named, such as a path or a house), and only where the surface holds them up, not over an edge or on a rim (fruit lands in a crate, not on its walls). When copies do not fit, the warning names what covered or blocked the spots. Objects attached to the source (its children) are copied with it, so a tree
   built from a trunk and a crown scatters whole. The copies share the original's meshes and hang from
-  one group object, so a thousand trees are cheap and move as one. The same `seed` always gives the same layout.
+  one group object, so a thousand trees are cheap and move as one. They follow the surface when it changes
+  (see `set_relations` above). The same `seed` always gives the same layout.
   `source` may be a list (three different trees, two rocks): the count is shared between them, they keep
   apart from each other too, all hang from one group, and the result says how many of each were placed.
 - `place_along_path` places copies at even steps along a path through `points`: smooth by default,

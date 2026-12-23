@@ -41,6 +41,9 @@ struct Relation {
     float gap = 0.0f;       // meters kept clear
     bool tilt = false;      // On: leans with the surface
     glm::quat turn{1.0f, 0.0f, 0.0f, 0.0f};  // the lean it was given, to take back before leaning anew
+    // On, for scattered copies: the point under its origin is on the target's surface, on whichever side of
+    // it, and it is sunk in until its low side touches (a tree on a slope); with `tilt`, leaning with it.
+    bool rooted = false;
 
     unsigned owns() const {
         switch (kind) {

@@ -108,7 +108,7 @@ bool set_world_matrix(Scene& scene, Object& object, const glm::mat4& world) {
 }
 
 // The turn that takes unit vector `from` onto unit vector `to`.
-static glm::mat4 rotation_between(const glm::vec3& from, const glm::vec3& to) {
+glm::mat4 rotation_between(const glm::vec3& from, const glm::vec3& to) {
     const float c = std::clamp(glm::dot(from, to), -1.0f, 1.0f);
     glm::vec3 axis = glm::cross(from, to);
     if (glm::length(axis) < 1e-6f) {
@@ -145,6 +145,61 @@ bool is_part_of(const Scene& scene, const Object& object, ObjectId target) {
         if (o == nullptr) return false;
     }
     return true;
+}
+
+BodyShape body_shape(const Scene& scene, const std::vector<ObjectId>& body) {
+    BodyShape shape;
+    const glm::mat4 inverse = glm::inverse(scene.world_matrix(*scene.find(body.front())));
+    for (const ObjectId id : body) {
+        const Object& part = *scene.find(id);
+        if (part.type != ObjectType::Mesh || !part.shown_mesh()) continue;
+        const Bounds b = part.shown_mesh()->bounds();
+        if (b.empty) continue;
+        const glm::mat4 to_own = id == body.front() ? glm::mat4(1.0f) : inverse * scene.world_matrix(part);
+        for (int k = 0; k < 8; ++k) {
+            const glm::vec3 corner((k & 1) ? b.max.x : b.min.x, (k & 2) ? b.max.y : b.min.y, (k & 4) ? b.max.z : b.min.z);
+            shape.box.expand(glm::vec3(to_own * glm::vec4(corner, 1.0f)));
+        }
+        const std::vector<glm::vec3>& vertices = part.shown_mesh()->positions;
+        const std::size_t step = std::max<std::size_t>(1, vertices.size() / 512);
+        for (std::size_t v = 0; v < vertices.size(); v += step) shape.points.push_back(glm::vec3(to_own * glm::vec4(vertices[v], 1.0f)));
+    }
+    return shape;
+}
+
+Footing footing_of(const BodyShape& shape, const glm::mat4& turned, const glm::vec3& up, bool leans) {
+    Footing f;
+    f.up = up;
+    f.bottom = kInfinity;
+    const glm::mat3 turn(turned);
+    for (const glm::vec3& p : shape.points) f.bottom = std::min(f.bottom, glm::dot(turn * p, up));
+    Bounds box;
+    for (int k = 0; k < 8; ++k) {
+        const glm::vec3 corner((k & 1) ? shape.box.max.x : shape.box.min.x, (k & 2) ? shape.box.max.y : shape.box.min.y, (k & 4) ? shape.box.max.z : shape.box.min.z);
+        box.expand(turn * corner);
+    }
+    f.extent = box.size();
+    f.reach = 0.5f * std::max({f.extent.x, f.extent.y, f.extent.z});
+    glm::vec3 across(f.extent.x, 0.0f, 0.0f), along(0.0f, f.extent.y, 0.0f);
+    if (leans) {
+        // "Under" is along its own up, so copies tilted to a slope or a ball are tested against it, not
+        // against what lies straight below.
+        const glm::vec3 side = std::abs(up.z) < 0.9f ? glm::vec3(0, 0, 1) : glm::vec3(1, 0, 0);
+        across = glm::normalize(glm::cross(up, side)) * (2.0f * f.reach);
+        along = glm::cross(up, glm::normalize(across)) * (2.0f * f.reach);
+    }
+    f.corners = {-0.35f * across - 0.35f * along, 0.35f * across - 0.35f * along, -0.35f * across + 0.35f * along, 0.35f * across + 0.35f * along};
+    return f;
+}
+
+std::optional<float> drop_under(const ops::SceneGeometry& surface, const Footing& footing, const glm::vec3& point, bool all_corners) {
+    float lowest = 0.0f;
+    for (const glm::vec3& corner : footing.corners) {
+        const std::optional<ops::SceneHit> under = surface.cast(point + corner + footing.up * footing.reach, -footing.up, 2.0f * footing.reach);
+        if (under) lowest = std::max(lowest, under->distance - footing.reach);
+        else if (all_corners) return std::nullopt;
+    }
+    return lowest;
 }
 
 // How far the object and everything attached to it can move along `direction` before touching
@@ -990,7 +1045,8 @@ void register_layout_commands(CommandProcessor& processor) {
             "The same 'seed' gives the same result. Objects attached to the source (set_parent: a crown on a "
             "trunk, a shade on a lamp) are copied with it, so build multi-part things as a parent with children "
             "and scatter the parent. Copies share the original's meshes and are attached to a "
-            "group object ('group'), which you can move or hide (set_visibility) as one. The original stays "
+            "group object ('group'), which you can move or hide (set_visibility) as one, and stay on the surface when "
+            "it is reshaped, moved or resized: no need to scatter again. The original stays "
             "where it is (hide it and its parts with 'hide_source').";
         c.input_schema = schema(R"({
             "type": "object",
@@ -1020,23 +1076,8 @@ void register_layout_commands(CommandProcessor& processor) {
             if (source_object.id == target_object.id) throw std::invalid_argument("'source' and 'target' must be different objects");
             // The source with everything attached to it (a trunk with its crown, a chair with its legs).
             const std::vector<ObjectId> source_body = ops::with_descendants(scene, source_object.id);
-            const glm::mat4 source_inverse = glm::inverse(scene.world_matrix(source_object));
-            Bounds local;  // the whole body in the source's own frame
-            std::vector<glm::vec3> local_points;  // some of its vertices, to find its bottom once turned
-            for (const ObjectId part_id : source_body) {
-                const Object& part = *scene.find(part_id);
-                if (part.type != ObjectType::Mesh || !part.shown_mesh()) continue;
-                const Bounds b = part.shown_mesh()->bounds();
-                if (b.empty) continue;
-                const glm::mat4 to_source = part_id == source_object.id ? glm::mat4(1.0f) : source_inverse * scene.world_matrix(part);
-                for (int k = 0; k < 8; ++k) {
-                    const glm::vec3 corner((k & 1) ? b.max.x : b.min.x, (k & 2) ? b.max.y : b.min.y, (k & 4) ? b.max.z : b.min.z);
-                    local.expand(glm::vec3(to_source * glm::vec4(corner, 1.0f)));
-                }
-                const std::vector<glm::vec3>& vertices = part.shown_mesh()->positions;
-                const std::size_t step = std::max<std::size_t>(1, vertices.size() / 512);
-                for (std::size_t v = 0; v < vertices.size(); v += step) local_points.push_back(glm::vec3(to_source * glm::vec4(vertices[v], 1.0f)));
-            }
+            const BodyShape form = body_shape(scene, source_body);
+            const Bounds& local = form.box;
             if (source_object.type != ObjectType::Mesh || local.empty) {
                 throw std::invalid_argument("'" + source_object.name + "' has no shape to copy (nor do the objects attached to it)");
             }
@@ -1123,6 +1164,11 @@ void register_layout_commands(CommandProcessor& processor) {
             const std::unordered_set<ObjectId> obstacle_set(obstacle_ids.begin(), obstacle_ids.end());
             const ops::SceneGeometry obstacle_shapes(scene, [&](const Object& o) { return obstacle_set.count(o.id) != 0; });
             const float tolerance = 1e-4f * (1.0f + glm::length(everything.bounds().size()));
+            // What the copies stay on when it changes: the whole thing, if the target is a part of it.
+            const Object* whole = &target_object;
+            while (!whole->recipe_part.empty() && scene.find(whole->parent) != nullptr) whole = scene.find(whole->parent);
+            const ObjectId whole_id = whole->id;
+            const ops::SceneGeometry standing(scene, [&](const Object& o) { return skip.count(o.id) == 0 && is_part_of(scene, o, whole_id); });
             // What turned spots away, to say so when copies do not fit.
             std::map<ObjectId, int> covered_by, blocked_by;
             int unsupported = 0;
@@ -1182,6 +1228,7 @@ void register_layout_commands(CommandProcessor& processor) {
                 return false;
             };
             int crowded_out = 0;
+            std::vector<ObjectId> copies;
             json created = json::array();
             const int attempts = count * 30 + 100;
             for (int attempt = 0; attempt < attempts && static_cast<int>(spots.size()) < count; ++attempt) {
@@ -1211,52 +1258,28 @@ void register_layout_commands(CommandProcessor& processor) {
                 shape.rotation = source.transform.rotation;
                 shape.scale = source.transform.scale * size;
                 const glm::mat4 turned = glm::rotate(glm::mat4(1.0f), glm::radians(yaw), glm::vec3(0, 0, 1)) * shape.matrix();
-                // Its lowest point as turned (a tilted source's box reaches lower than its shape).
-                float bottom = kInfinity;
-                for (const glm::vec3& p : local_points) bottom = std::min(bottom, glm::vec3(turned * glm::vec4(p, 1.0f)).z);
                 const glm::vec3 up = align ? normal : glm::vec3(0, 0, 1);
-                glm::mat4 world = glm::translate(glm::mat4(1.0f), point - up * bottom) *
-                                  (align ? rotation_between(glm::vec3(0, 0, 1), normal) : glm::mat4(1.0f)) * turned;
+                const glm::mat4 lean = align ? rotation_between(glm::vec3(0, 0, 1), normal) : glm::mat4(1.0f);
+                const Footing footing = footing_of(form, lean * turned, up, align);
+                glm::mat4 world = glm::translate(glm::mat4(1.0f), point - up * footing.bottom) * lean * turned;
                 Bounds box;
                 for (int k = 0; k < 8; ++k) {
                     const glm::vec3 corner((k & 1) ? local.max.x : local.min.x, (k & 2) ? local.max.y : local.min.y, (k & 4) ? local.max.z : local.min.z);
                     box.expand(glm::vec3(world * glm::vec4(corner, 1.0f)));
                 }
-                {
-                    // Held up under its footprint, not hanging over an edge or perched on a rim: the
-                    // surface under points around it must lie near the spot's height. "Under" is
-                    // along the copy's own up, so copies tilted to a slope or a ball are tested
-                    // against it, not against what lies straight below.
-                    const glm::vec3 extent = box.size();
-                    const float reach = 0.5f * std::max({extent.x, extent.y, extent.z});
-                    glm::vec3 across(extent.x, 0.0f, 0.0f), along(0.0f, extent.y, 0.0f);
-                    if (align) {
-                        const glm::vec3 side = std::abs(up.z) < 0.9f ? glm::vec3(0, 0, 1) : glm::vec3(1, 0, 0);
-                        across = glm::normalize(glm::cross(up, side)) * (2.0f * reach);
-                        along = glm::cross(up, glm::normalize(across)) * (2.0f * reach);
-                    }
-                    bool held = true;
-                    float lowest = 0.0f;  // how far the surface under the footprint drops below the spot
-                    for (const glm::vec2 corner : {glm::vec2(-0.35f, -0.35f), glm::vec2(0.35f, -0.35f), glm::vec2(-0.35f, 0.35f), glm::vec2(0.35f, 0.35f)}) {
-                        const glm::vec3 from = point + corner.x * across + corner.y * along + up * reach;
-                        const std::optional<ops::SceneHit> under = everything.cast(from, -up, 2.0f * reach);
-                        if (!under) {
-                            held = false;
-                            break;
-                        }
-                        lowest = std::max(lowest, under->distance - reach);
-                    }
-                    if (!held) {
-                        ++unsupported;
-                        continue;
-                    }
-                    // Upright on a slope: down to where the surface falls away under its footprint,
-                    // so its low side does not float (the high side sinks into the slope instead).
-                    if (!align && lowest > 0.0f) {
-                        world = glm::translate(glm::mat4(1.0f), -up * std::min(lowest, 0.5f * extent.z)) * world;
-                        box.min -= up * std::min(lowest, 0.5f * extent.z);
-                        box.max -= up * std::min(lowest, 0.5f * extent.z);
-                    }
+                // Held up under its footprint, not hanging over an edge or perched on a rim: the
+                // surface under points around it must lie near the spot's height.
+                if (!drop_under(everything, footing, point, true)) {
+                    ++unsupported;
+                    continue;
+                }
+                // Upright on a slope: down to where the surface falls away under its footprint,
+                // so its low side does not float (the high side sinks into the slope instead).
+                if (!align) {
+                    const glm::vec3 sink = up * std::min(*drop_under(standing, footing, point, false), 0.5f * footing.extent.z);
+                    world = glm::translate(glm::mat4(1.0f), -sink) * world;
+                    box.min -= sink;
+                    box.max -= sink;
                 }
                 // Clear of the copies already placed.
                 const float radius = 0.4f * glm::length(glm::vec2(box.size()));
@@ -1301,12 +1324,18 @@ void register_layout_commands(CommandProcessor& processor) {
                 ObjectId id = 0;
                 for (const Object& part : body) {
                     Object copy = part;
-                    copy.relations.clear();  // scattered copies stand where they were put
+                    copy.relations.clear();
                     copy.visible = true;
                     if (part.id == source_id) {
                         copy.parent = group_id;
                         copy.animation = {};
                         copy.transform = transform_from_matrix(world);
+                        Relation r;  // it stays rooted where it was put when the target changes
+                        r.target = whole_id;
+                        r.rooted = true;
+                        r.tilt = align;
+                        r.turn = glm::normalize(glm::quat_cast(glm::mat3(lean)));
+                        copy.relations.push_back(r);
                     } else {
                         copy.parent = copied.at(part.parent);  // keeps its place on the copy
                     }
@@ -1314,6 +1343,7 @@ void register_layout_commands(CommandProcessor& processor) {
                     copied[part.id] = new_id;
                     if (part.id == source_id) id = new_id;
                 }
+                copies.push_back(id);
                 spots.push_back(point);
                 grid[cell_key(point, 0, 0, 0)].push_back(static_cast<std::uint32_t>(placed.size()));
                 placed.push_back({point, radius});
@@ -1322,6 +1352,7 @@ void register_layout_commands(CommandProcessor& processor) {
             if (hide_source) {
                 for (const ObjectId part_id : source_body) scene.find(part_id)->visible = false;
             }
+            if (std::any_of(body.begin(), body.end(), [](const Object& part) { return !part.modifiers.empty(); })) settle_scattered(scene, copies);
             json result = {{"group", group_name}, {"placed", spots.size()}, {"requested", count}, {"first_copies", created}};
             if (static_cast<int>(spots.size()) < count) {
                 // Name the objects that turned the most spots away.

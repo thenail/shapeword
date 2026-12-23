@@ -70,13 +70,13 @@ const Maker* maker_in(const json& make) {
 
 const std::set<std::string>& entry_fields() {
     static const std::set<std::string> fields = {
-        "make",   "edits", "modifiers", "material", "location", "rotation", "scale",   "look_at", "on",     "at",         "tilt",    "gap",   "inside", "against",
+        "make",   "edits", "modifiers", "material", "location", "rotation", "scale",   "look_at", "rooted", "on",     "at",         "tilt",    "gap",   "inside", "against",
         "beside", "between", "t",       "facing",   "aligned",  "nudge",    "parent",  "collection", "visible", "light", "camera", "animation", "mesh", "solved"};
     return fields;
 }
 
 const std::vector<std::string>& relation_kinds() {
-    static const std::vector<std::string> kinds = {"on", "inside", "against", "beside", "between", "facing", "aligned"};
+    static const std::vector<std::string> kinds = {"on", "rooted", "inside", "against", "beside", "between", "facing", "aligned"};
     return kinds;
 }
 
@@ -342,12 +342,14 @@ json entry_of(const Scene& scene, const Object& o, FreshBuilds& fresh) {
     } else {
         if ((axes & 7u) != 7u) {  // a height a relation gives is not said: [x, y]
             json at = to_json(t.translation);
-            if ((axes & 7u) == Relation::kZ && o.parent == 0) at.erase(2);
+            // Said for scattered copies: it tells which side of the surface they are on.
+            const bool rooted = std::any_of(o.relations.begin(), o.relations.end(), [](const Relation& r) { return r.rooted; });
+            if ((axes & 7u) == Relation::kZ && o.parent == 0 && !rooted) at.erase(2);
             entry["location"] = std::move(at);
         }
         glm::vec3 rotation = t.rotation;
         for (const Relation& r : o.relations) {
-            if (r.kind != Relation::Kind::On || !r.tilt) continue;
+            if (r.kind != Relation::Kind::On || !r.tilt || r.rooted) continue;
             // Without the lean the surface gives it, which is found again.
             const glm::mat4 turned = glm::mat4_cast(glm::conjugate(r.turn)) * glm::mat4(glm::mat3(t.matrix()));
             rotation = transform_from_matrix(turned).rotation;
@@ -841,7 +843,7 @@ private:
         for (const std::string& kind : relation_kinds()) {
             if (!entry.contains(kind) || !entry[kind].is_null()) continue;
             Object& o = object(name);
-            std::erase_if(o.relations, [&](const Relation& r) { return kind == word(r.kind); });
+            std::erase_if(o.relations, [&](const Relation& r) { return kind == (r.rooted ? "rooted" : word(r.kind)); });
             if (o.relations.empty()) o.nudge = glm::vec3(0.0f);
             entry.erase(kind);
         }
@@ -958,6 +960,11 @@ private:
     }
 
     void relate(const std::string& name, json& entry) {
+        if (entry.contains("rooted")) {  // where it stands, as scatter_objects put it
+            json notes = json::array();
+            keep_relation(scene_, object(name).id, read_rooted(scene_, entry["rooted"]), notes);
+            run_.note({{"warnings", notes}});
+        }
         json arguments = json::object();
         const bool rest = entry.contains("on") || entry.contains("inside") || entry.contains("at") || entry.contains("tilt") || entry.contains("gap");
         if (rest) {
