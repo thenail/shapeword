@@ -84,7 +84,7 @@ def main() -> None:
     # Claude Code and Cowork; VS Code reads these too.
     write_json(out / ".claude-plugin" / "plugin.json", {
         **common, "displayName": "Shapeword", **about,
-        "icon": "./icon.png",
+        "icon": "./.claude-plugin/icon.png",
         "documentationUrl": f"{REPOSITORY}/blob/main/docs/GUIDE.md",
         "supportUrl": f"{REPOSITORY}/issues",
         "privacyPolicyUrl": f"{REPOSITORY}/blob/main/PRIVACY.md",
@@ -97,11 +97,18 @@ def main() -> None:
         "owner": about["author"],
         "plugins": [{"name": "shapeword", "source": "./", "description": DESCRIPTION}],
     })
+    shutil.copyfile(out / "icon.png", out / ".claude-plugin" / "icon.png")
+    # No other variable here: the directory refuses it, and Claude Code gives the server CLAUDE_PROJECT_DIR anyway.
     write_json(out / ".mcp.json", {"mcpServers": {"shapeword": {
-        "command": "node",
-        "args": ["${CLAUDE_PLUGIN_ROOT}/server/server.mjs"],
-        "env": {"SHAPEWORD_FOLDER": "${CLAUDE_PROJECT_DIR}"},
+        "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/server/server.mjs"],
     }}})
+    # Cursor: it reads mcp.json, but does not know that file's ${PLUGIN_ROOT}.
+    write_json(out / ".cursor-plugin" / "plugin.json", {
+        **common, "displayName": "Shapeword", **about, "logo": "icon.png",
+        "mcpServers": {"shapeword": {
+            "command": "node", "args": ["${CURSOR_PLUGIN_ROOT}/server/server.mjs"], "env": {"SHAPEWORD_FOLDER": "${workspaceFolder}"},
+        }},
+    })
     # The open format, which ChatGPT's desktop app and Codex read.
     write_json(out / "plugin.json", {"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", **common})
     write_json(out / "mcp.json", {"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"shapeword": {

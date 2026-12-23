@@ -8,6 +8,17 @@ of `make_plugin.py`.
 Needs a paid Claude plan and a GitHub account that can push to the repository. Local plugins run in Claude Code and in
 Cowork on your own computer, not in Claude's chat.
 
+**Refused on 2026-12-23** (version caa032e): the directory takes servers that run on the user's computer, and programs such as our
+WebAssembly file, from **Verified organizations** only. `claude plugin validate` does not check this. So first:
+
+- In https://claude.ai/directory/manage, **Submissions**, **Help and appeals**, **Request verified**. It needs a paid plan and a
+  [domain you can prove is yours](https://claude.com/docs/directory/publish.md) (shapeword.app); a person at Anthropic decides.
+  The documentation does not say whether a private person can get it, or how long it takes.
+- Connect GitHub for the same Claude organization that submits.
+
+The same report asked for two changes, made since: the icon is in `.claude-plugin/`, and `.mcp.json` uses no variable other than
+`${CLAUDE_PLUGIN_ROOT}`. Other findings may remain; validate again once Verified. Then:
+
 1. Open https://claude.ai/directory/manage, **Submit new**, **Plugin bundle**.
 2. **Source:** `thenail/shapeword-plugin`, path empty, branch `main`. Press **Validate**.
 3. **Listing details** come from `plugin.json` and the README.
@@ -89,4 +100,10 @@ Codex asks the user before each tool that changes something. `codex exec` cannot
 
 ## Cursor
 
-Not checked: its documentation has moved and the publishing page showed no rules.
+Not submitted, as the [marketplace](https://docs.grok.com/build/agents-window/help/security-and-privacy/marketplace-security) does not
+fit a plugin with a compiled engine: "No binaries are shipped". It says it works with "a small group of trusted partners" and
+will open more broadly later. Every plugin must be open source and is reviewed by hand.
+
+Checked with Cursor's command-line tool 2026.12.15 on Windows on 2026-12-23, without an account, so without a session: added as an
+MCP server, it connects and lists all 77 tools. Not tested: the plugin in a session, and Cursor's app. By its program code it takes
+`.cursor-plugin/plugin.json` first and does not know `${PLUGIN_ROOT}`, hence a manifest of its own.
