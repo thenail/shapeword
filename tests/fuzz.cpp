@@ -18,6 +18,7 @@
 #include "shapeword/io/mesh_files.hpp"
 #include "shapeword/io/png.hpp"
 #include "shapeword/io/scene_file.hpp"
+#include "shapeword/io/zip.hpp"
 #include "shapeword/mcp/server.hpp"
 #include "shapeword/ops/modifiers.hpp"
 
@@ -157,7 +158,7 @@ std::unique_ptr<shapeword::CommandProcessor> rich_scene(const std::filesystem::p
 }
 
 struct Seeds {
-    Bytes glb, gltf_json, gltf_bin, scene, png, jpeg, hdr, obj, mtl, stl, stl_ascii, ply_ascii, ply_binary;
+    Bytes glb, gltf_json, gltf_bin, scene, png, jpeg, hdr, obj, mtl, stl, stl_ascii, ply_ascii, ply_binary, three_mf, three_mf_model, three_mf_part;
 };
 
 const Seeds& seeds(const std::filesystem::path& work) {
@@ -195,6 +196,28 @@ const Seeds& seeds(const std::filesystem::path& work) {
         "0 0 0 0 0 1 0 0 255 0 0\n1 0 0 0 0 1 1 0 0 255 0\n1 1 0 0 0 1 1 1 0 0 255\n0 1 0 0 0 1 0 1 255 255 0\n2 2 0 0 0 1 1 1 9 9 9\n"
         "4 0 1 2 3 200 100 50\n3 1 4 2 10 20 30\n5 0 1 2 -1 4\n0 1\n";
     s.ply_ascii.assign(ply.begin(), ply.end());
+    // 3MF: a whole package as written, and model files by hand with what readers must follow:
+    // colors per triangle, components with transforms, a part in its own file (production extension).
+    s.three_mf = shapeword::io::export_3mf(p->scene(), {}, "mm");
+    const std::string model =
+        "<?xml version=\"1.0\"?>\n<model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\" "
+        "xmlns:p=\"http://schemas.microsoft.com/3dmanufacturing/production/2015/06\">\n<resources>\n"
+        "<basematerials id=\"5\"> <base name=\"A &amp; B\" displaycolor=\"#808080\" /> <base displaycolor=\"#FF0000FF\" /> </basematerials>\n"
+        "<m:colorgroup id=\"6\"> <m:color color=\"#00FF00\" /> </m:colorgroup>\n"
+        "<object id=\"1\" type=\"model\" name=\"Tetra\" pid=\"5\" pindex=\"0\"> <mesh> <vertices>\n"
+        "<vertex x=\"0\" y=\"0\" z=\"0\" /> <vertex x=\"10\" y=\"0\" z=\"0\" /> <vertex x=\"0\" y=\"10\" z=\"0\" /> <vertex x=\"0\" y=\"0\" z=\"10\" />\n"
+        "</vertices> <triangles>\n<triangle v1=\"0\" v2=\"2\" v3=\"1\" /> <triangle v1=\"0\" v2=\"1\" v3=\"3\" pid=\"5\" p1=\"1\" />\n"
+        "<triangle v1=\"1\" v2=\"2\" v3=\"3\" pid=\"6\" p1=\"0\" /> <triangle v1=\"0\" v2=\"3\" v3=\"2\" />\n</triangles> </mesh> </object>\n"
+        "<object id=\"2\" name=\"Pair\"> <components> <component objectid=\"1\" /> "
+        "<component objectid=\"1\" transform=\"0 1 0 -1 0 0 0 0 1 100 0 0\" /> "
+        "<component objectid=\"1\" p:path=\"/3D/Objects/part.model\" transform=\"-1 0 0 0 1 0 0 0 1 -50 0 0\" /> </components> </object>\n"
+        "</resources>\n<build> <item objectid=\"2\" /> <item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 0 0 20\" /> </build>\n</model>\n";
+    s.three_mf_model.assign(model.begin(), model.end());
+    const std::string part =
+        "<model unit=\"millimeter\"> <resources> <object id=\"1\"> <mesh> <vertices> <vertex x=\"0\" y=\"0\" z=\"0\" /> "
+        "<vertex x=\"5\" y=\"0\" z=\"0\" /> <vertex x=\"0\" y=\"5\" z=\"0\" /> </vertices> <triangles> "
+        "<triangle v1=\"0\" v2=\"1\" v3=\"2\" /> </triangles> </mesh> </object> </resources> <build /> </model>\n";
+    s.three_mf_part.assign(part.begin(), part.end());
     // The same kind of file in binary: four corners, a quad and a triangle.
     const std::string binary_header =
         "ply\r\nformat binary_little_endian 1.0\r\nelement face 2\r\nproperty ushort confidence\r\n"
@@ -628,8 +651,46 @@ Bytes mutate_words(const Bytes& seed, Random& r) {
     return b;
 }
 
+// XML (3MF models): change attribute values only, so the file stays XML and what reads the model
+// (ids, vertex numbers, transforms, colors, paths) is what gets tried.
+Bytes mutate_values(const Bytes& seed, Random& r) {
+    static const std::vector<std::string> awkward = {"0", "1", "2", "5", "6", "7", "-1", "4294967295", "4294967296", "1e39", "-1e39", "nan",
+                                                     "", " ", "#", "#GGGGGG", "#FFFFFF", "#00000000", "0 0 0", "1 0 0 0 1 0 0 0 1 0 0 0",
+                                                     "0 0 0 0 0 0 0 0 0 0 0 0", "-1 0 0 0 1 0 0 0 1 1e30 0 0", "/3D/3dmodel.model",
+                                                     "/3D/Objects/part.model", "../x.model", "micron", "inch", "parsec", "support", "&amp;", "&#0;", "&bad;"};
+    std::string text(seed.begin(), seed.end());
+    const std::size_t edits = 1 + r.below(r.chance(0.2) ? 12 : 3);
+    for (std::size_t k = 0; k < edits; ++k) {
+        const std::size_t at = text.find('"', r.below(text.size()));
+        if (at == std::string::npos) continue;
+        const std::size_t end = text.find('"', at + 1);
+        if (end == std::string::npos) continue;
+        text.replace(at + 1, end - at - 1, awkward[r.below(awkward.size())]);
+    }
+    return Bytes(text.begin(), text.end());
+}
+
 Bytes make_input(const std::string& target, Random& r, const Seeds& s) {
     if (target == "obj") return mutate_words(s.obj, r);
+    if (target == "3mf") {
+        // Mostly broken model files in a sound zip, so the XML and model reading is what gets tried.
+        if (r.chance(0.25)) {
+            Bytes b = r.chance(0.5) ? s.three_mf : s.three_mf_model;
+            mutate_bytes(b, r);
+            return b;
+        }
+        shapeword::io::ZipWriter zip;
+        if (r.chance(0.8)) {
+            zip.add("_rels/.rels", std::string("<Relationships><Relationship Target=\"/3D/3dmodel.model\" Id=\"r\" "
+                                               "Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>"));
+        }
+        // Now and then the model as it is, so the parts in their own files and the package's other
+        // members are what changes.
+        const double pick = static_cast<double>(r.next() >> 11) * 0x1.0p-53;
+        zip.add("3D/3dmodel.model", pick < 0.15 ? s.three_mf_model : pick < 0.6 ? mutate_values(s.three_mf_model, r) : mutate_words(s.three_mf_model, r));
+        zip.add("3D/Objects/part.model", r.chance(0.3) ? mutate_words(s.three_mf_part, r) : s.three_mf_part, r.chance(0.5));
+        return zip.finish();
+    }
     if (target == "stl") return r.chance(0.5) ? mutate_words(s.stl_ascii, r) : [&] { Bytes b = s.stl; mutate_bytes(b, r); return b; }();
     if (target == "ply") return r.chance(0.5) ? mutate_words(s.ply_ascii, r) : [&] { Bytes b = s.ply_binary; mutate_bytes(b, r); return b; }();
     if (target == "glb") return mutate_glb(s.glb, r);
@@ -642,7 +703,7 @@ Bytes make_input(const std::string& target, Random& r, const Seeds& s) {
 
 bool is_file_target(const std::string& target) {
     return target == "glb" || target == "gltf" || target == "scene" || target == "png" || target == "jpeg" || target == "hdr" ||
-           target == "obj" || target == "stl" || target == "ply";
+           target == "obj" || target == "stl" || target == "ply" || target == "3mf";
 }
 
 }  // namespace
@@ -667,7 +728,7 @@ std::size_t batch_size(const std::string& target) {
 }
 
 std::vector<std::string> targets() {
-    return {"glb", "gltf", "scene", "png", "jpeg", "hdr", "obj", "stl", "ply", "mcp", "commands"};
+    return {"glb", "gltf", "scene", "png", "jpeg", "hdr", "obj", "stl", "ply", "3mf", "mcp", "commands"};
 }
 
 std::vector<std::uint8_t> input(const std::string& target, std::uint64_t seed, std::size_t iteration, const std::filesystem::path& work) {
@@ -706,6 +767,8 @@ Stats run(const std::string& target, std::uint64_t seed, std::size_t first, std:
                 }, 200'000);
             } else if (target == "stl") {
                 shapeword::io::import_stl(data, "fuzz", 200'000);
+            } else if (target == "3mf") {
+                shapeword::io::import_3mf(data, "fuzz", 200'000);
             } else if (target == "ply") {
                 shapeword::io::import_ply(data, "fuzz", [&](const std::string& name) {
                     if (name == "fuzz.png") return s.png;

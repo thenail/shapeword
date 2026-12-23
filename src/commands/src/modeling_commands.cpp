@@ -30,6 +30,7 @@
 #include "shapeword/ops/face_edit.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
+#include "shapeword/ops/print_check.hpp"
 #include "shapeword/ops/remesh.hpp"
 #include "shapeword/ops/sweep.hpp"
 #include "shapeword/ops/text.hpp"
@@ -1007,12 +1008,14 @@ void register_modeling_commands(CommandProcessor& processor) {
         CommandSpec c;
         c.name = "export_mesh";
         c.description =
-            "Save objects as an STL file for 3D printing (slicers such as PrusaSlicer, Cura and Bambu Studio) or as a "
-            "Wavefront OBJ with its .mtl materials, which nearly every 3D program opens. Objects are written as shown, "
+            "Save objects as an STL or 3MF file for 3D printing (slicers such as PrusaSlicer, Cura, Bambu Studio and "
+            "OrcaSlicer; 3MF is also what Claude's 3D Builds opens) or as a Wavefront OBJ with its .mtl materials, which "
+            "nearly every 3D program opens. Run check_print first for a part meant to be printed. Objects are written as shown, "
             "with modifiers applied and placed in the world (at the scene's current time if animated); named objects "
             "bring their visible children (a sofa its cushions). STL keeps only the shape, Z up, in millimeters by "
             "default as slicers expect; the result says which parts are not watertight (holes make prints fail: close "
-            "them, build the part from closed solids, or pass repair: true). OBJ is Y up like Blender's, in meters, with colors, roughness, "
+            "them, build the part from closed solids, or pass repair: true). 3MF is Z up in millimeters too, with each "
+            "object as its own named part in its color, so a slicer can place, color or print them apart. OBJ is Y up like Blender's, in meters, with colors, roughness, "
             "metallic, glow, glass and image textures (patterns are written as their main color; use export_gltf to "
             "keep them). A relative path is saved in Shapeword's export directory; existing files are only replaced "
             "with overwrite: true. repair: true mends parts that are not watertight in the file (the scene is left as it "
@@ -1021,13 +1024,13 @@ void register_modeling_commands(CommandProcessor& processor) {
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "File path ending in .stl or .obj, e.g. \"vase.stl\"."},
+                "path": {"type": "string", "description": "File path ending in .stl, .3mf or .obj, e.g. \"vase.stl\"."},
                 "repair": {"type": "boolean", "description": "Make every part watertight in the file: weld gaps, or rebuild the part as a closed shell. Default false."},
                 "names": {"type": "array", "items": {"type": "string"}, "minItems": 1,
                           "description": "Objects to export, with their visible children. Default: all visible objects."},
                 "collection": {"type": "string", "description": "Export this collection (with or instead of 'names')."},
                 "units": {"type": "string", "enum": ["mm", "cm", "m"],
-                          "description": "Units of the numbers in the file. Default: mm for STL (what slicers assume), m for OBJ."},
+                          "description": "Units of the numbers in the file. Default: mm for STL and 3MF (what slicers assume), m for OBJ."},
                 "overwrite": {"type": "boolean", "description": "Replace existing files. Default false."}
             },
             "required": ["path"],
@@ -1041,8 +1044,9 @@ void register_modeling_commands(CommandProcessor& processor) {
             if (path.is_relative()) path = processor.export_directory() / path;
             path = path.lexically_normal();
             const std::string extension = lower_extension(path);
-            if (extension != ".stl" && extension != ".obj") throw std::invalid_argument("'path' must end in .stl or .obj");
-            const bool stl = extension == ".stl";
+            if (extension != ".stl" && extension != ".obj" && extension != ".3mf") throw std::invalid_argument("'path' must end in .stl, .3mf or .obj");
+            const bool three_mf = extension == ".3mf";
+            const bool stl = extension == ".stl" || three_mf;  // a print file: millimeters, watertight advice
             const std::string unit = optional_string(args, "units").value_or(stl ? "mm" : "m");
             const float scale = unit_scale(unit);
             bool overwrite = false;
@@ -1095,7 +1099,10 @@ void register_modeling_commands(CommandProcessor& processor) {
 
             io::MeshExportStats stats;
             std::vector<std::pair<std::filesystem::path, std::vector<std::uint8_t>>> files;
-            if (stl) {
+            if (three_mf) {
+                const std::u8string stem8 = path.stem().u8string();
+                files.emplace_back(path, io::export_3mf(shown, ids, unit, std::string(stem8.begin(), stem8.end()), &stats));
+            } else if (stl) {
                 files.emplace_back(path, io::export_stl(shown, ids, scale, &stats));
             } else {
                 const std::u8string stem8 = path.stem().u8string();
@@ -1151,10 +1158,100 @@ void register_modeling_commands(CommandProcessor& processor) {
     }
     {
         CommandSpec c;
+        c.name = "check_print";
+        c.description =
+            "Check objects before 3D printing them on a filament (FDM) printer, as they stand: the bed is at their lowest "
+            "point. Reports the printed size, volume and a rough filament weight, and warns, naming the part, where it is "
+            "and the fix, about: holes (not watertight), a print larger than the build volume, walls thinner than "
+            "min_wall (or than the nozzle, which do not print at all), surface hanging over more than max_overhang that "
+            "needs supports (and which side down would need least), a part touching the bed on a speck, and a part in "
+            "mid-air. Lengths in the arguments and the result are millimeters. Then export_mesh to .3mf or .stl.";
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                          "description": "Objects to check, with their visible children. Default: all visible objects."},
+                "collection": {"type": "string", "description": "Check this collection (with or instead of 'names')."},
+                "build_volume": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 3, "maxItems": 3,
+                                 "description": "The printer's reach [x, y, z] in mm. Default [256, 256, 256], as on Bambu Lab X1 and P1 printers."},
+                "min_wall": {"type": "number", "exclusiveMinimum": 0, "description": "Thinnest wall that prints well, in mm. Default 0.8 (two lines of a 0.4 mm nozzle)."},
+                "nozzle": {"type": "number", "exclusiveMinimum": 0, "description": "Nozzle width in mm; thinner details do not print at all. Default 0.4."},
+                "max_overhang": {"type": "number", "minimum": 0, "maximum": 89, "description": "Degrees from vertical a surface may hang without supports. Default 45."},
+                "infill": {"type": "number", "minimum": 0, "maximum": 1, "description": "Infill share for the filament estimate. Default 0.15."}
+            },
+            "additionalProperties": false
+        })");
+        c.read_only = true;
+        c.run = [](Scene& scene, const json& args) {
+            const std::vector<ObjectId> ids = target_objects(scene, args, false);
+            Scene shown = posed(scene, scene.time());
+            ops::PrintSettings settings;
+            if (const auto v = optional_vec3(args, "build_volume")) {
+                if (!(v->x > 0.0f && v->y > 0.0f && v->z > 0.0f)) throw std::invalid_argument("'build_volume' must be greater than 0");
+                settings.build_volume = *v * 0.001f;
+            }
+            const auto positive = [&](const char* key, float fallback) {
+                const float v = optional_number(args, key).value_or(fallback);
+                if (!(v > 0.0f) || !std::isfinite(v)) throw std::invalid_argument(std::string("'") + key + "' must be greater than 0");
+                return v;
+            };
+            settings.min_wall = positive("min_wall", 0.8f) * 0.001f;
+            settings.nozzle = positive("nozzle", 0.4f) * 0.001f;
+            settings.max_overhang = optional_number(args, "max_overhang").value_or(45.0f);
+            if (!(settings.max_overhang >= 0.0f && settings.max_overhang <= 89.0f)) throw std::invalid_argument("'max_overhang' must be 0 to 89");
+            const float infill = optional_number(args, "infill").value_or(0.15f);
+            if (!(infill >= 0.0f && infill <= 1.0f)) throw std::invalid_argument("'infill' must be 0 to 1");
+
+            std::vector<ops::PrintPart> parts;
+            for (const ObjectId id : io::exported_parts(shown, ids)) {
+                const Object& o = *shown.find(id);
+                parts.push_back({id, o.name, std::make_shared<const Mesh>(ops::transformed(*o.shown_mesh(), shown.world_matrix(o))),
+                                 ops::is_closed(*o.shown_mesh())});
+            }
+            const ops::PrintCheck check = ops::check_print(parts, settings);
+            const auto mm3 = [](const glm::vec3& v) {
+                return json::array({std::round(v.x * 10000.0f) / 10.0f, std::round(v.y * 10000.0f) / 10.0f, std::round(v.z * 10000.0f) / 10.0f});
+            };
+            // Filament: the shell (walls, top and bottom, about 1.2 mm) solid, the inside at the infill share; PLA 1.24 g/cm3.
+            double volume = 0.0, grams = 0.0;
+            json list = json::array();
+            for (const ops::PrintPartReport& r : check.parts) {
+                volume += r.volume;
+                const double shell = std::min(r.volume, r.area * 0.0012);
+                grams += 1.24e6 * (shell + (r.volume - shell) * infill);
+                json part = {{"name", r.name}, {"size_mm", mm3(r.bounds.size())}, {"watertight", r.closed},
+                             {"volume_cm3", std::round(r.volume * 1e7) / 10.0}};
+                if (r.support_area > 0.0) part["support_area_mm2"] = std::round(r.support_area * 1e6);
+                if (r.thin_area > 0.0) part["thin_area_mm2"] = std::round(r.thin_area * 1e6);
+                list.push_back(std::move(part));
+            }
+            json warnings = json::array();
+            json kinds = json::array();
+            for (const ops::PrintIssue& issue : check.issues) {
+                warnings.push_back(issue.message);
+                kinds.push_back(issue.kind);
+            }
+            json result = {{"size_mm", mm3(check.bounds.size())},
+                           {"fits_build_volume", check.fits},
+                           {"volume_cm3", std::round(volume * 1e7) / 10.0},
+                           {"filament_g", std::round(grams)},
+                           {"parts", list},
+                           {"ready", check.issues.empty()}};
+            if (!warnings.empty()) {
+                result["warnings"] = warnings;
+                result["issue_kinds"] = kinds;
+            }
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
         c.name = "import_mesh";
         c.description =
             "Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an "
-            "STL or a PLY file as new objects. OBJ files are taken as Y up (as Blender and most programs write them) and turned "
+            "STL, a 3MF or a PLY file as new objects. 3MF files (from slicers, CAD programs and Claude's 3D Builds) keep "
+            "their units, parts, part names and colors; a part with several colors becomes one object per color. OBJ files are taken as Y up (as Blender and most programs write them) and turned "
             "Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: "
             "they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give "
             "'scale'. PLY files (3D scans, point-cloud tools) are taken as Z up and in meters, as Blender reads them; "
@@ -1163,10 +1260,10 @@ void register_modeling_commands(CommandProcessor& processor) {
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "File ending in .obj, .stl or .ply."},
+                "path": {"type": "string", "description": "File ending in .obj, .stl, .3mf or .ply."},
                 "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
                              "description": "[x, y, z] offset added to every imported object. Default [0, 0, 0]."},
-                "scale": {"type": "number", "description": "Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ and PLY, 0.001 for STL."}
+                "scale": {"type": "number", "description": "Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ and PLY, 0.001 for STL. A 3MF file names its own unit; scale multiplies it (default 1)."}
             },
             "required": ["path"],
             "additionalProperties": false
@@ -1177,7 +1274,9 @@ void register_modeling_commands(CommandProcessor& processor) {
             if (path.is_relative()) path = processor.export_directory() / path;
             path = path.lexically_normal();
             const std::string extension = lower_extension(path);
-            if (extension != ".obj" && extension != ".stl" && extension != ".ply") throw std::invalid_argument("'path' must end in .obj, .stl or .ply");
+            if (extension != ".obj" && extension != ".stl" && extension != ".ply" && extension != ".3mf") {
+                throw std::invalid_argument("'path' must end in .obj, .stl, .3mf or .ply");
+            }
             const glm::vec3 offset = optional_vec3(args, "location").value_or(glm::vec3(0.0f));
             const float factor = optional_number(args, "scale").value_or(extension == ".stl" ? 0.001f : 1.0f);
             if (!(factor > 0.0f) || !std::isfinite(factor)) throw std::invalid_argument("'scale' must be greater than 0");
@@ -1194,6 +1293,8 @@ void register_modeling_commands(CommandProcessor& processor) {
             };
             if (extension == ".stl") {
                 imported = io::import_stl(read_file(path), std::string(stem.begin(), stem.end()));
+            } else if (extension == ".3mf") {
+                imported = io::import_3mf(read_file(path), std::string(stem.begin(), stem.end()));
             } else if (extension == ".ply") {
                 imported = io::import_ply(read_file(path), std::string(stem.begin(), stem.end()), sibling);
             } else {

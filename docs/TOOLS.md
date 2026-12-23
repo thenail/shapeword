@@ -25,6 +25,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [import_gltf](#import_gltf)
 - [export_gltf](#export_gltf)
 - [export_mesh](#export_mesh)
+- [check_print](#check_print)
 - [import_mesh](#import_mesh)
 - [edit_faces](#edit_faces)
 - [create_tree](#create_tree)
@@ -561,7 +562,7 @@ Read-only: it does not change the scene.
 
 ## export_mesh
 
-Save objects as an STL file for 3D printing (slicers such as PrusaSlicer, Cura and Bambu Studio) or as a Wavefront OBJ with its .mtl materials, which nearly every 3D program opens. Objects are written as shown, with modifiers applied and placed in the world (at the scene's current time if animated); named objects bring their visible children (a sofa its cushions). STL keeps only the shape, Z up, in millimeters by default as slicers expect; the result says which parts are not watertight (holes make prints fail: close them, build the part from closed solids, or pass repair: true). OBJ is Y up like Blender's, in meters, with colors, roughness, metallic, glow, glass and image textures (patterns are written as their main color; use export_gltf to keep them). A relative path is saved in Shapeword's export directory; existing files are only replaced with overwrite: true. repair: true mends parts that are not watertight in the file (the scene is left as it is): small gaps are welded shut, and a part with real holes, overlaps or inner walls is rebuilt as one closed shell (a remesh with cells of 1/200 of its size).
+Save objects as an STL or 3MF file for 3D printing (slicers such as PrusaSlicer, Cura, Bambu Studio and OrcaSlicer; 3MF is also what Claude's 3D Builds opens) or as a Wavefront OBJ with its .mtl materials, which nearly every 3D program opens. Run check_print first for a part meant to be printed. Objects are written as shown, with modifiers applied and placed in the world (at the scene's current time if animated); named objects bring their visible children (a sofa its cushions). STL keeps only the shape, Z up, in millimeters by default as slicers expect; the result says which parts are not watertight (holes make prints fail: close them, build the part from closed solids, or pass repair: true). 3MF is Z up in millimeters too, with each object as its own named part in its color, so a slicer can place, color or print them apart. OBJ is Y up like Blender's, in meters, with colors, roughness, metallic, glow, glass and image textures (patterns are written as their main color; use export_gltf to keep them). A relative path is saved in Shapeword's export directory; existing files are only replaced with overwrite: true. repair: true mends parts that are not watertight in the file (the scene is left as it is): small gaps are welded shut, and a part with real holes, overlaps or inner walls is rebuilt as one closed shell (a remesh with cells of 1/200 of its size).
 
 Read-only: it does not change the scene.
 
@@ -570,20 +571,36 @@ Read-only: it does not change the scene.
 | `collection` | string |  | Export this collection (with or instead of 'names'). |
 | `names` | string[] |  | Objects to export, with their visible children. Default: all visible objects. |
 | `overwrite` | boolean |  | Replace existing files. Default false. |
-| `path` | string | yes | File path ending in .stl or .obj, e.g. "vase.stl". |
+| `path` | string | yes | File path ending in .stl, .3mf or .obj, e.g. "vase.stl". |
 | `repair` | boolean |  | Make every part watertight in the file: weld gaps, or rebuild the part as a closed shell. Default false. |
-| `units` | `mm`, `cm`, `m` |  | Units of the numbers in the file. Default: mm for STL (what slicers assume), m for OBJ. |
+| `units` | `mm`, `cm`, `m` |  | Units of the numbers in the file. Default: mm for STL and 3MF (what slicers assume), m for OBJ. |
+
+## check_print
+
+Check objects before 3D printing them on a filament (FDM) printer, as they stand: the bed is at their lowest point. Reports the printed size, volume and a rough filament weight, and warns, naming the part, where it is and the fix, about: holes (not watertight), a print larger than the build volume, walls thinner than min_wall (or than the nozzle, which do not print at all), surface hanging over more than max_overhang that needs supports (and which side down would need least), a part touching the bed on a speck, and a part in mid-air. Lengths in the arguments and the result are millimeters. Then export_mesh to .3mf or .stl.
+
+Read-only: it does not change the scene.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `build_volume` | number[3] |  | The printer's reach [x, y, z] in mm. Default [256, 256, 256], as on Bambu Lab X1 and P1 printers. |
+| `collection` | string |  | Check this collection (with or instead of 'names'). |
+| `infill` | number (0 to 1) |  | Infill share for the filament estimate. Default 0.15. |
+| `max_overhang` | number (0 to 89) |  | Degrees from vertical a surface may hang without supports. Default 45. |
+| `min_wall` | number |  | Thinnest wall that prints well, in mm. Default 0.8 (two lines of a 0.4 mm nozzle). |
+| `names` | string[] |  | Objects to check, with their visible children. Default: all visible objects. |
+| `nozzle` | number |  | Nozzle width in mm; thinner details do not print at all. Default 0.4. |
 
 ## import_mesh
 
-Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an STL or a PLY file as new objects. OBJ files are taken as Y up (as Blender and most programs write them) and turned Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. PLY files (3D scans, point-cloud tools) are taken as Z up and in meters, as Blender reads them; their vertex colors and texture coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working directory. Check the size of what you got with get_scene.
+Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an STL, a 3MF or a PLY file as new objects. 3MF files (from slicers, CAD programs and Claude's 3D Builds) keep their units, parts, part names and colors; a part with several colors becomes one object per color. OBJ files are taken as Y up (as Blender and most programs write them) and turned Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. PLY files (3D scans, point-cloud tools) are taken as Z up and in meters, as Blender reads them; their vertex colors and texture coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working directory. Check the size of what you got with get_scene.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `expected_revision` | integer (at least 0) |  | Optional: the scene revision your plan is based on (each result reports 'revision'). If anyone has changed the scene since, the command does nothing and fails, so you can look again before editing. Use it when other agents may edit the same scene. |
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
-| `path` | string | yes | File ending in .obj, .stl or .ply. |
-| `scale` | number |  | Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ and PLY, 0.001 for STL. |
+| `path` | string | yes | File ending in .obj, .stl, .3mf or .ply. |
+| `scale` | number |  | Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ and PLY, 0.001 for STL. A 3MF file names its own unit; scale multiplies it (default 1). |
 
 ## edit_faces
 

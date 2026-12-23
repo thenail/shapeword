@@ -136,4 +136,16 @@ std::vector<std::uint8_t> inflate_zlib(const std::uint8_t* data, std::size_t siz
     return out;
 }
 
+std::vector<std::uint8_t> inflate_raw(const std::uint8_t* data, std::size_t size, std::size_t expected) {
+    if (size > static_cast<std::size_t>(INT32_MAX) || expected > static_cast<std::size_t>(INT32_MAX)) {
+        throw std::invalid_argument("compressed data is too large");
+    }
+    std::vector<std::uint8_t> out(expected);
+    if (expected == 0) return out;
+    const int written = stbi_zlib_decode_noheader_buffer(reinterpret_cast<char*>(out.data()), static_cast<int>(expected),
+                                                         reinterpret_cast<const char*>(data), static_cast<int>(size));
+    if (written < 0 || static_cast<std::size_t>(written) != expected) throw std::invalid_argument("compressed data is damaged");
+    return out;
+}
+
 }  // namespace shapeword::io

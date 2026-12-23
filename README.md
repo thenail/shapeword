@@ -30,9 +30,10 @@ Mac or Linux machine to try them on by hand: [reports are very welcome](https://
 | ![Desk with a neon sign, lamp and potted tree](docs/images/desk.jpg) | ![Glass bottle and ceramic jar on a marble plinth](docs/images/product.jpg) |
 | ![Living room at dusk lit by two lamps](docs/images/evening.jpg) | ![Village at sunset with houses, a road over hills and trees](docs/images/village.jpg) |
 | ![A figure on a skeleton of 13 bones walking](docs/images/walk.gif) | ![A car lapping a track while a camera tracks it](docs/images/race.gif) |
+| ![A hexagonal planter and saucer turning on a turntable, loaded from a 3MF print file](docs/images/print_turntable.gif) | **From a 3D print file to a turntable.** A planter and saucer checked with `check_print`, saved as 3MF and loaded back as a design from Claude's 3D Builds or a slicer would be, then rendered turning. Swap in your own 3MF to show off a print. |
 
-*An AI built and rendered every image above through Shapeword's MCP tools. The walk and the race are
-[example scripts](examples/) you can run yourself.*
+*An AI built and rendered every image above through Shapeword's MCP tools. The walk, the race and the
+print turntable are [example scripts](examples/) you can run yourself.*
 
 ## Why it suits an AI
 
@@ -46,8 +47,22 @@ Mac or Linux machine to try them on by hand: [reports are very welcome](https://
   things where they belong. Ready-made trees, rocks and furniture arrive finished.
 - **Nothing is lost.** Modifiers stay adjustable. Undo goes back 200 steps. Several agents can work
   on one scene without overwriting each other.
-- **The tools describe themselves.** Each of the 68 tools carries the description the model reads,
+- **The tools describe themselves.** Each of the 69 tools carries the description the model reads,
   and [docs/TOOLS.md](docs/TOOLS.md) is generated from those descriptions.
+
+## Who it is for
+
+Shapeword is for scenes, pictures and motion: product shots, rooms and landscapes, game assets,
+animated characters, turntables and short films. It runs on your machine, under any MCP client, and
+headless in scripts and CI, so an agent can build and render 3D as one step of a larger job.
+
+If you want to design something to make with your hands, such as a printed part, a shelf or a toy
+with gears, start with [Claude's 3D Builds](https://claude.com/resources/articles/claude-3d-builds)
+in claude.ai. It is made for that: physics and stress tests, parts lists and assembly steps.
+The two work together through 3MF, which both read and write: a design from 3D Builds can be staged,
+lit, rendered and animated in Shapeword, and a part modeled in Shapeword, checked with
+`check_print`, can be opened in 3D Builds or a slicer. Shapeword is an independent open-source
+project, not part of Claude.
 
 ## Quick start
 
@@ -85,7 +100,7 @@ shapeword --run examples/walk.json --out renders
 | **Animation** | Keyframes with bounce, elastic and overshoot easings; paths that bank into turns or loop the loop; tracking; [bones with automatic skinning](docs/GUIDE.md#bones-and-posing), volume-preserving joints, posing and live IK with poles; [animation clips](docs/GUIDE.md#animation-clips) that loop, sequence and blend, also loaded from animation files onto a character, retargeted from other skeletons; [shape keys](docs/GUIDE.md#shape-keys) |
 | **Layout** | [Rest objects on surfaces, drop them to fall and settle, align, distribute and scatter](docs/GUIDE.md#layout); raycast and measure; [ready-made things](docs/GUIDE.md#ready-made-things) |
 | **Cloth** | [Tablecloths, blankets, curtains and flags](docs/GUIDE.md#cloth) that drape over the scene, hang from a pinned side, blow in the wind and ride on moving and walking things; silk, cotton, denim, leather and rubber; recorded as an animation if wanted |
-| **Files** | glTF import (also Draco- and meshopt-compressed) and export, [FBX import](docs/GUIDE.md#fbx-files), including the hierarchy, lights, cameras, texture maps on one or two UV sets, vertex colors, transparency, rigs, clips and morph targets; [STL, OBJ and PLY](docs/GUIDE.md#stl-obj-and-ply-3d-printing-scans) for 3D printing and scans; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
+| **Files** | glTF import (also Draco- and meshopt-compressed) and export, [FBX import](docs/GUIDE.md#fbx-files), including the hierarchy, lights, cameras, texture maps on one or two UV sets, vertex colors, transparency, rigs, clips and morph targets; [STL, 3MF, OBJ and PLY](docs/GUIDE.md#stl-3mf-obj-and-ply-3d-printing-scans) for 3D printing and scans, with [a print check](docs/GUIDE.md#checking-a-print) for thin walls, overhangs and parts in mid-air; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
 | **Watching** | [A Start-menu window shows the scene as the AI builds it](docs/GUIDE.md#watching-the-ai-build). It follows several AI sessions, and only changes go over the pipe |
 
 ## Shapeword and Blender
@@ -96,7 +111,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 68 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Made for** | An AI, through 69 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 5 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64 released; Linux and macOS build and pass the tests in CI | Windows, macOS, Linux |
 | **License** | MIT | GPL |
@@ -110,7 +125,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 | **Simulation** | Dropping objects to fall, roll and settle, and cloth, both pushed and carried by animated objects | Rigid and soft bodies, cloth, fluids, smoke and particles |
 | **Hair and grass** | Grass, fur and hair strands grown with one tool: length, density, droop, curl, clumps, root-to-tip colors | Hair curves with combing, sculpting and physics, plus particle hair |
 | **Layout help** | Place on surfaces, scatter, align, distribute, and a scene check that names mistakes | Snapping and manual placement |
-| **File formats** | glTF (also Draco- and meshopt-compressed), OBJ, STL and `.shapeword` scene files, plus FBX and PLY import | Those, plus FBX and PLY export, USD, Alembic and more |
+| **File formats** | glTF (also Draco- and meshopt-compressed), OBJ, STL, 3MF and `.shapeword` scene files, plus FBX and PLY import | Those, plus FBX and PLY export, USD, Alembic and more |
 | **Compositing and video** | Renders straight to PNG, GIF and H.264 `.mp4` | A compositor and a video editor |
 
 ## Fast where an AI needs it
@@ -164,9 +179,9 @@ meshoptimizer, Draco and stb.
 |---|---|
 | [User guide](docs/GUIDE.md) | Install, every tool family with examples, rendering, the viewer, the command line, building |
 | [Tool reference](docs/TOOLS.md) | Every MCP tool and argument, generated from what the AI sees |
-| [Examples](examples/) | Scripts of tool calls: a still life, a forest, a street, a walk cycle, a race and more |
+| [Examples](examples/) | Scripts of tool calls: a still life, a forest, a street, a walk cycle, a race, a 3D print on a turntable and more |
 | [Benchmarks](bench/README.md) | Shapeword against Blender and Cycles, and how to run the comparison |
-| [Roadmap](docs/ROADMAP.md) | The 60 phases so far |
+| [Roadmap](docs/ROADMAP.md) | The 62 phases so far |
 
 ## Recent releases
 

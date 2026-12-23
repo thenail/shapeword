@@ -66,4 +66,18 @@ ImportResult import_ply(const std::vector<std::uint8_t>& file, const std::string
 ImportResult import_stl(const std::vector<std::uint8_t>& file, const std::string& name,
                         std::size_t max_triangles = 8'000'000);
 
+// 3MF (what slicers and CAD programs exchange, and what Claude's 3D Builds imports and exports): a
+// zip with an XML model in `unit` ("mm", "cm" or "m"), Z up. Each object is its own part with its
+// name and color (a base material), its mesh as shown and placed in the world, vertices shared.
+// Throws std::invalid_argument if there is nothing to export.
+std::vector<std::uint8_t> export_3mf(const Scene& scene, const std::vector<ObjectId>& objects, const std::string& unit,
+                                     const std::string& title = {}, MeshExportStats* stats = nullptr);
+
+// Reads a 3MF file (untrusted: zip and XML checked, sizes capped). Every part the build places
+// becomes an object, its components' and build item's transforms applied, in meters, origin in the
+// middle of its bounds; parts in separate model files (the production extension, as Bambu Studio and
+// OrcaSlicer write them) are followed; a part with several colors (base materials or color groups) is
+// split into one object per color. Support parts are left out. Throws std::invalid_argument.
+ImportResult import_3mf(const std::vector<std::uint8_t>& file, const std::string& name, std::size_t max_triangles = 8'000'000);
+
 }  // namespace shapeword::io

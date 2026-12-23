@@ -8,6 +8,8 @@ add_library(shapeword_io
     src/gif.cpp
     src/png.cpp
     src/scene_file.cpp
+    src/three_mf.cpp
+    src/zip.cpp
     src/video.cpp)
 add_library(shapeword::io ALIAS shapeword_io)
 

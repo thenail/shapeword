@@ -20,6 +20,8 @@ std::shared_ptr<const Image> decode_image(std::vector<std::uint8_t> file, std::s
 // Inflates zlib-compressed data that must come out exactly `expected` bytes long (as FBX arrays do).
 // Throws std::invalid_argument when it is damaged or comes out another size.
 std::vector<std::uint8_t> inflate_zlib(const std::uint8_t* data, std::size_t size, std::size_t expected);
+// The same for raw deflate data without the zlib header (as zip files store it).
+std::vector<std::uint8_t> inflate_raw(const std::uint8_t* data, std::size_t size, std::size_t expected);
 
 inline constexpr std::size_t kMaxSkyFileBytes = 256u << 20;  // 256 MB
 inline constexpr int kMaxSkyWidth = 4096;                       // larger panoramas are shrunk to this

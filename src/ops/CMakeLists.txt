@@ -13,6 +13,7 @@ add_library(shapeword_ops
     src/pattern.cpp
     src/physics.cpp
     src/primitives.cpp
+    src/print_check.cpp
     src/remesh.cpp
     src/rounded_extrude.cpp
     src/scene_check.cpp

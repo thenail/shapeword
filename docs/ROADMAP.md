@@ -206,3 +206,10 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     as bones with their animations, as in Blender (the result names `rig` for putting them on a
     character), and so does a glTF skin no mesh uses; Blender's four skeleton-only test files match
     it bone for bone, every head within 0.01% of the skeleton's size *(done)*
+62. **3MF and print checks**: `export_mesh` writes 3MF (each object a named, colored part, vertices
+    shared, millimeters) and `import_mesh` reads it (units, components and build transforms, parts in
+    their own model files as Bambu Studio and OrcaSlicer write them, base materials and color groups),
+    on a zip reader and writer of Shapeword's own; `check_print` reports size, volume and filament and
+    warns about holes, the build volume, thin walls, overhangs (with the side down that needs least),
+    a speck of bed contact and parts in mid-air. 3MF is what Claude's 3D Builds imports and exports,
+    so designs go both ways *(done)*

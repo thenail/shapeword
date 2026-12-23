@@ -107,6 +107,7 @@ int main(int argc, char** argv) {
     run("phase 59", run_phase59_tests);
     run("phase 60", run_phase60_tests);
     run("phase 61", run_phase61_tests);
+    run("phase 62", run_phase62_tests);
     run("mcp", run_mcp_tests);
     run("fuzz", run_fuzz_tests);
     if (!ran) {

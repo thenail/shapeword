@@ -53,6 +53,7 @@ shapeword --run examples/still_life.json --out renders
 | `walk.json` | A smooth figure bound to a mirrored skeleton of 13 bones, keyed through a walk cycle while its hips travel, rendered as a GIF |
 | `race.json` | A car lapping a closed track on a path while a camera on a pole tracks it, rendered as a GIF |
 | `sign.json` | Glowing 3D text on a brick wall at night, exported to glTF |
+| `print_turntable.json` | A hexagonal planter and saucer modeled for printing, checked with `check_print`, saved as 3MF and loaded back as a file from Claude's 3D Builds or a slicer would be, then stacked on a turning disc and rendered as a GIF; put your own 3MF in `import_mesh` |
 
 A script is `{"description": "...", "steps": [{"tool": "...", "arguments": {...}}]}`; a step with
 `"save_image": "name.png"` saves the image `capture_view` returns. Steps run in order and the script
@@ -121,8 +122,9 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
 | `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights (a skeleton without a mesh too), and every animation as a clip (the first one playing); with location and scale; with `rig`, only the animations, for a character already in the scene, retargeted onto other skeletons (`bone_map`, `retarget`) |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
-| `export_mesh` | Saves the shapes as a binary STL (Z up, millimeters by default) for slicers and 3D printing, or an OBJ with its `.mtl` materials, textures and maps; reports the size and names parts that are not watertight |
-| `import_mesh` | Loads an OBJ (objects, groups, materials, textures, see-through, normal, roughness, metallic and glow maps, UVs) an ASCII or binary STL (millimeters by default), or a PLY (scans: vertex colors, UVs, normals; meters) |
+| `export_mesh` | Saves the shapes as a binary STL or a 3MF (Z up, millimeters by default; 3MF with each part named and colored) for slicers and 3D printing, or an OBJ with its `.mtl` materials, textures and maps; reports the size and names parts that are not watertight |
+| `import_mesh` | Loads an OBJ (objects, groups, materials, textures, see-through, normal, roughness, metallic and glow maps, UVs) an ASCII or binary STL (millimeters by default), a 3MF (parts, names, colors, components; its own units), or a PLY (scans: vertex colors, UVs, normals; meters) |
+| `check_print` | Looks over parts before 3D printing: size, volume and filament weight; warns about holes, a print larger than the build volume, walls too thin to print, surface that needs supports (and which side down needs least), a speck of bed contact and parts in mid-air |
 
 `boolean`, `array_object` and `mirror_object` are one-off, destructive versions; the modifiers do the
 same thing but stay editable. Relative import and export paths are resolved against the directory
@@ -630,14 +632,17 @@ children in place. Exported glTF files keep the hierarchy; a hidden parent becom
 Modifiers keep measuring in the object's own scale, but mirror planes and boolean cutters are in the
 world, so moving a cutter's parent moves the cut.
 
-## STL, OBJ and PLY (3D printing, scans)
+## STL, 3MF, OBJ and PLY (3D printing, scans)
 
 `export_mesh` with a `.stl` path writes a binary STL with Z up in millimeters (`units` cm or m if the
 slicer wants them), the posed shapes of the named objects, a collection or everything visible, each
 with its modifiers applied. The result gives the printed size and warns about each part that is not
 watertight (an open plane, a lathe without a bottom), since slicers cannot fill those. With
 `repair: true` those parts are mended in the file (the scene stays as it is): hairline gaps are welded
-shut, and a part with real holes is rebuilt as one closed shell from cells 1/200 of its size. With a `.obj`
+shut, and a part with real holes is rebuilt as one closed shell from cells 1/200 of its size. A `.3mf`
+path writes 3MF, what PrusaSlicer, Bambu Studio, OrcaSlicer and Cura open and what Claude's 3D Builds
+imports and exports: Z up in millimeters (or `units`), each object its own part with its name and its
+color, vertices shared as the format asks, so a slicer can place, color or print the parts apart. With a `.obj`
 path it writes Y-up OBJ in meters with a `.mtl` file: colors, roughness, metallic, glass and glow as
 Blender reads them, and image textures next to it: the color picture (`map_Kd`), see-through
 (`d`, `map_d`), normal (`norm`), roughness and metallic (`map_Pr`, `map_Pm`) and glow (`map_Ke`) maps.
@@ -652,6 +657,31 @@ forgivingly as Blender reads them: a number that is missing or unreadable is 0 (
 counts, so later faces name the right ones), a face that names a vertex that does not exist is
 skipped, and a line ending in a backslash goes on in the next; each kind is reported once, with the
 first line it happened on. A 550k-triangle OBJ loads in about 3 s.
+
+3MF files are read with their own units (micron to foot), every part the build places with its name,
+the transforms of build items and components (a mirrored part keeps facing out), parts kept in model
+files of their own (the production extension Bambu Studio and OrcaSlicer write) and colors from base
+materials and color groups; a part with several colors becomes one object per color. Support parts
+are left out, texture coordinates are reported and left out, and the zip and XML are checked as
+untrusted: no document types or entities, sizes, nesting and triangles placed by components capped.
+
+### Checking a print
+
+`check_print` looks over objects the way a filament printer will meet them, as they stand: the bed is
+at their lowest point. It reports the printed size, the volume and a rough filament weight (PLA, the
+shell solid and the inside at `infill`, 15% by default), and warns, naming the part, where on it and
+the fix, about:
+
+| Kind | What |
+|---|---|
+| `not_watertight` | Holes or open edges: slicers refuse or misfill them (`export_mesh` `repair: true`) |
+| `too_big` / `turn_to_fit` | Larger than `build_volume` (256 mm cubed by default), or fitting only turned a quarter |
+| `thin_wall` | Walls thinner than `min_wall` (0.8 mm) over a share of the surface, measured by rays cast inward to a far side facing back (within 30 degrees, so the flared lip of a rim is an edge, not a wall); thinner than the `nozzle` (0.4 mm) they do not print at all |
+| `overhang` | Surface hanging over more than `max_overhang` (45 degrees from vertical) above the bed, which needs supports; it names the side that, turned down, would need least |
+| `small_contact` | A part touching the bed on a speck (a ball): it comes loose without a flat bottom or a brim |
+| `floating` | A part in mid-air that touches neither the bed nor another part |
+
+Lengths in its arguments and results are millimeters.
 
 PLY files (what 3D scanners, photogrammetry and point-cloud tools write) are read in ASCII and in
 binary of either byte order, taken as Z up and in meters as Blender reads them. Faces may come
@@ -1013,7 +1043,7 @@ CMake 3.25+, Ninja and Git. GLM, GLFW, nlohmann/json and Manifold are downloaded
 ## Robustness and performance
 
 Every file Shapeword reads is treated as untrusted: glTF (`.glb`, `.gltf` and its buffers), OBJ and its
-`.mtl`, STL, PLY, scene files, PNG, JPEG and HDR images. `shapeword_fuzz` (built with the tests) feeds each reader, every tool and the
+`.mtl`, STL, 3MF (its zip and XML), PLY, scene files, PNG, JPEG and HDR images. `shapeword_fuzz` (built with the tests) feeds each reader, every tool and the
 MCP protocol thousands of mutated inputs made from a rich seed scene, and checks that each is either
 read or refused with a clear error, never a crash; scene states the tools produce must also save and
 open again. A short run of every target is part of the tests; longer campaigns:
@@ -1121,7 +1151,7 @@ src/core       Mesh, Bounds, Transform, Scene, lights, cameras, keyframe animati
 src/ops        Geometry operations: primitives, box/extrusion/lathe/tube, text, booleans, bevel,
                subdivision, pattern baking, modifier evaluation, BVH and scene ray queries.
 src/io         glTF: binary export with textures, lights, cameras, hierarchy and animation; import of
-               .glb and .gltf (untrusted input, bounds-checked); STL and OBJ in and out; .shapeword
+               .glb and .gltf (untrusted input, bounds-checked); STL, 3MF and OBJ in and out; .shapeword
                scene files; PNG/JPEG decoding; system font discovery.
 src/render     CPU path tracer: metallic-roughness BRDF, glass, glowing surfaces as lights, soft
                lamp and sun shadows, multi-threaded, and the edge-aware denoiser.
