@@ -13,6 +13,7 @@ modeling, materials, lights, layout, animation and a path-traced final render.
 ![platforms: Windows, Linux, macOS](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 [![MCP server](https://img.shields.io/badge/MCP-stdio%20server-8A2BE2)](https://modelcontextprotocol.io)
+[![Shapeword on Glama](https://glama.ai/mcp/servers/thenail/shapeword/badges/score.svg)](https://glama.ai/mcp/servers/thenail/shapeword)
 
 One small executable written in C++20, for Windows, Linux and macOS. No Python, no Blender and no API key.
 
