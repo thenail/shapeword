@@ -3,22 +3,27 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
 
+#include <glm/geometric.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/matrix.hpp>
 
 #include "camera.hpp"
 #include "gl.hpp"
 #include "shapeword/io/png.hpp"
+#include "shapeword/ops/explode.hpp"
 #include "renderer.hpp"
 
 namespace shapeword {
 namespace {
+
+constexpr double kClickSlack = 4.0;  // in window coordinates
 
 struct InputState {
     double last_x = 0.0;  // where the cursor was at the last look, to tell how far it was dragged
@@ -30,6 +35,14 @@ struct InputState {
     bool play_toggled = false;
     bool switch_requested = false;
     bool shading_cycled = false;
+    // The left button: a press that moves less than kClickSlack is a click, not a drag.
+    bool left_down = false;
+    bool dragging = false;
+    double press_x = 0.0;
+    double press_y = 0.0;
+    bool explode_requested = false;
+    bool clicked = false;
+    bool click_adds = false;  // with Shift
 };
 
 class GlfwSession {
@@ -71,9 +84,29 @@ void on_scroll(GLFWwindow* window, double /*dx*/, double dy) {
     input_of(window).scroll += dy;
 }
 
-void on_button(GLFWwindow* window, int /*button*/, int action, int /*mods*/) {
+void on_button(GLFWwindow* window, int button, int action, int mods) {
+    InputState& input = input_of(window);
+    double x = 0.0;
+    double y = 0.0;
+    glfwGetCursorPos(window, &x, &y);
     // A drag starts here: what the cursor moved before, while nobody looked, is not part of it.
-    if (action == GLFW_PRESS) glfwGetCursorPos(window, &input_of(window).last_x, &input_of(window).last_y);
+    if (action == GLFW_PRESS) {
+        input.last_x = x;
+        input.last_y = y;
+    }
+    if (button != GLFW_MOUSE_BUTTON_LEFT) return;
+    if (action == GLFW_PRESS) {
+        input.left_down = true;
+        input.dragging = false;
+        input.press_x = x;
+        input.press_y = y;
+    } else if (action == GLFW_RELEASE && input.left_down) {
+        input.left_down = false;
+        if (!input.dragging && std::hypot(x - input.press_x, y - input.press_y) < kClickSlack) {
+            input.clicked = true;
+            input.click_adds = (mods & GLFW_MOD_SHIFT) != 0;
+        }
+    }
 }
 
 void on_refresh(GLFWwindow* window) {
@@ -94,6 +127,8 @@ void on_key(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mod
         input_of(window).play_toggled = true;
     } else if (key == GLFW_KEY_TAB) {
         input_of(window).switch_requested = true;
+    } else if (key == GLFW_KEY_E) {
+        input_of(window).explode_requested = true;
     } else if (key == GLFW_KEY_Z) {
         input_of(window).shading_cycled = true;
     }
@@ -159,6 +194,7 @@ struct Drawn {
     detail::Shading shading = detail::Shading::Solid;
     bool through_camera = false;
     bool playing = false;
+    std::uint64_t marks = 0;  // counts the changes of what the user points at
     bool light = false;  // drawn with lighter effects, to be drawn again in full
     bool operator==(const Drawn&) const = default;
 };
@@ -300,6 +336,160 @@ struct Viewer::Impl {
     double zoom_x = 0.0;                          // where the cursor was then
     double zoom_y = 0.0;
     std::optional<Drawn> drawn;                   // what the window shows
+    std::vector<PointedAt> pointed;               // what the user clicked, marked in the window
+    std::uint64_t pointed_version = 0;            // counts its changes
+    std::uint64_t pointed_taken = 0;              // the last one take_pointed() told
+
+    // A click at window coordinates scaled to 0..1, in the picture shown.
+    void click(const Scene& shown, const detail::RenderView& view, float across, float down, bool add) {
+        const glm::mat4 back = glm::inverse(view.projection * view.view);
+        const auto at = [&](float depth) {
+            const glm::vec4 p = back * glm::vec4(2.0f * across - 1.0f, 1.0f - 2.0f * down, depth, 1.0f);
+            return glm::vec3(p) / p.w;
+        };
+        const std::optional<PointedAt> hit = point_along(shown, view.eye, at(0.5f) - view.eye);
+        if (!add) pointed.clear();
+        if (hit) {
+            if (hit->object != 0 && !add) play_click(shown, hit->object);
+            pointed.push_back(*hit);
+            if (pointed.size() > kMaxPointed) pointed.erase(pointed.begin());
+        }
+        ++pointed_version;
+    }
+
+    // What clicks have set moving. Only the picture changes, never the scene.
+    struct Motion {
+        std::string clip;
+        float at = 0.0f;       // seconds into the clip
+        bool forward = true;
+        bool moving = true;
+    };
+    std::vector<Motion> motions;
+    // The model taken apart with E, by the names of its parts: they outlast an update of the scene.
+    std::vector<std::string> exploded;
+    float exploded_share = 0.0f;  // how large the model is next to the scene, 0 to 1
+    float backed_off = 1.0f;      // the view is this many times as far away, to keep the parts in it
+    float apart = 0.0f;  // 0 together, 1 apart
+    bool parting = false;
+    double stepped_at = 0.0;  // glfwGetTime() when they were last moved on
+
+    bool displaced() const { return !motions.empty() || !exploded.empty(); }
+    bool in_motion() const {
+        return (!exploded.empty() && apart != (parting ? 1.0f : 0.0f)) ||
+               std::any_of(motions.begin(), motions.end(), [](const Motion& m) { return m.moving; });
+    }
+
+    void step_motions(const Scene& scene) {
+        const double now = glfwGetTime();
+        // The first step after a rest starts here, not where the last one ended.
+        const auto dt = static_cast<float>(std::clamp(now - stepped_at, 0.0, 0.1));
+        stepped_at = now;
+        std::erase_if(motions, [&](Motion& m) {
+            const Clip* clip = scene.find_clip(m.clip);
+            if (clip == nullptr) return true;
+            if (!m.moving) return false;
+            m.at += m.forward ? dt : -dt;
+            if (!m.forward && m.at <= 0.0f) return true;  // back where it was
+            if (m.forward && m.at >= clip->length) {
+                m.at = clip->length;
+                m.moving = false;
+                return comes_around(*clip);
+            }
+            return false;
+        });
+        if (!exploded.empty()) {
+            constexpr float kSeconds = 0.9f;
+            apart = std::clamp(apart + (parting ? dt : -dt) / kSeconds, 0.0f, 1.0f);
+            if (!parting && apart <= 0.0f) exploded.clear();
+        }
+        if (through_camera) return;
+        const float back = exploded.empty() ? 1.0f : 1.0f + exploded_share * eased(Interpolation::EaseInOut, apart);
+        camera.distance *= back / backed_off;
+        backed_off = back;
+    }
+
+    // The scene (posed) with what the clicks moved.
+    void displace(Scene& shown) const {
+        for (const Motion& m : motions) {
+            if (const Clip* clip = shown.find_clip(m.clip)) pose_clip(shown, *clip, m.at);
+        }
+        if (!motions.empty()) update_skins(shown);
+        if (exploded.empty()) return;
+        std::vector<ObjectId> parts;
+        for (const std::string& name : exploded) {
+            if (const Object* o = shown.find_by_name(name)) parts.push_back(o->id);
+        }
+        ops::move_parts(shown, ops::explode(shown, parts), eased(Interpolation::EaseInOut, apart));
+    }
+
+    // Starts, or turns around, the motion of what was clicked: its own, or that of the nearest parent with one.
+    void play_click(const Scene& scene, ObjectId id) {
+        const Object* o = scene.find(id);
+        for (std::size_t i = 0; o != nullptr && o->on_click.empty() && i < scene.objects().size(); ++i) o = scene.find(o->parent);
+        if (o == nullptr || o->on_click.empty()) return;
+        const auto it = std::find_if(motions.begin(), motions.end(), [&](const Motion& m) { return m.clip == o->on_click; });
+        if (!in_motion()) stepped_at = glfwGetTime();
+        if (it == motions.end()) {
+            motions.push_back({o->on_click});
+        } else {
+            it->forward = !it->forward;
+            it->moving = true;
+        }
+    }
+
+    void toggle_explode(const Scene& scene) {
+        if (!in_motion()) stepped_at = glfwGetTime();
+        if (!exploded.empty()) {
+            parting = !parting;
+            return;
+        }
+        std::vector<ObjectId> parts;
+        if (!pointed.empty() && pointed.back().object != 0) {
+            if (const Object* o = scene.find_by_name(pointed.back().name)) parts = ops::model_parts(scene, o->id);
+        } else {
+            // Nothing pointed at: the model with the most parts.
+            for (const Object& o : scene.objects()) {
+                if (o.parent != 0) continue;
+                std::vector<ObjectId> own = ops::model_parts(scene, o.id);
+                if (own.size() > parts.size()) parts = std::move(own);
+            }
+        }
+        if (parts.size() < 2) return;  // nothing to take apart
+        for (const ObjectId id : parts) exploded.push_back(scene.find(id)->name);
+        Bounds model;
+        for (const ObjectId id : parts) {
+            const Bounds b = scene.world_bounds(*scene.find(id));
+            if (b.empty) continue;
+            model.expand(b.min);
+            model.expand(b.max);
+        }
+        exploded_share = std::clamp(glm::length(model.size()) / std::max(glm::length(scene.world_bounds().size()), 1e-6f), 0.0f, 1.0f);
+        apart = 0.0f;
+        parting = true;
+    }
+
+    std::vector<detail::Mark> marks(const Scene& shown) const {
+        std::vector<detail::Mark> out;
+        for (const PointedAt& p : pointed) {
+            detail::Mark mark{p.point, std::nullopt};
+            if (p.object != 0) {
+                const Object* o = shown.find_by_name(p.name);
+                if (o == nullptr) continue;  // gone, or called something else now
+                const glm::mat4 world = shown.world_matrix(*o);
+                mark.point = glm::vec3(world * glm::vec4(p.local, 1.0f));
+                const Bounds b = shown.world_bounds(*o);
+                if (!b.empty) {
+                    std::array<glm::vec3, 8> box;
+                    for (int i = 0; i < 8; ++i) {
+                        box[static_cast<std::size_t>(i)] = {(i & 1) ? b.max.x : b.min.x, (i & 2) ? b.max.y : b.min.y, (i & 4) ? b.max.z : b.min.z};
+                    }
+                    mark.box = box;
+                }
+            }
+            out.push_back(mark);
+        }
+        return out;
+    }
     bool hidden = false;                          // minimized: nothing to draw
     double moved_at = -1.0;                       // glfwGetTime() when the view last moved
     int slow_frames = 0;                          // in a row, while the view moved
@@ -308,7 +498,7 @@ struct Viewer::Impl {
     bool input_waiting() const {
         GLFWwindow* w = window.get();
         if (input.scroll != 0.0 || input.redraw || input.frame_requested || input.camera_toggled || input.play_toggled ||
-            input.shading_cycled || glfwWindowShouldClose(w) != 0 || is_hidden() != hidden) {
+            input.shading_cycled || input.clicked || input.explode_requested || glfwWindowShouldClose(w) != 0 || is_hidden() != hidden) {
             return true;
         }
         if (!pressed(w, GLFW_MOUSE_BUTTON_LEFT) && !pressed(w, GLFW_MOUSE_BUTTON_MIDDLE) && !pressed(w, GLFW_MOUSE_BUTTON_RIGHT)) return false;
@@ -364,11 +554,31 @@ bool Viewer::take_switch_request() {
     return std::exchange(impl_->input.switch_requested, false);
 }
 
+std::optional<std::vector<PointedAt>> Viewer::take_pointed() {
+    if (impl_->pointed_taken == impl_->pointed_version) return std::nullopt;
+    impl_->pointed_taken = impl_->pointed_version;
+    return impl_->pointed;
+}
+
+bool Viewer::engaged() const {
+    return !impl_->pointed.empty() || !impl_->exploded.empty();
+}
+
+void Viewer::clear_pointed() {
+    impl_->motions.clear();
+    impl_->exploded.clear();
+    impl_->camera.distance /= std::exchange(impl_->backed_off, 1.0f);
+    impl_->drawn.reset();
+    if (!impl_->pointed.empty()) ++impl_->pointed_version;
+    impl_->pointed.clear();
+    impl_->pointed_taken = impl_->pointed_version;
+}
+
 void Viewer::update(const Scene& scene, std::uint64_t version, double idle_seconds) {
     Impl& m = *impl_;
     GLFWwindow* w = m.window.get();
     glfwPollEvents();
-    const bool due = !m.drawn || m.drawn->version != version || m.playing || m.input_waiting();
+    const bool due = !m.drawn || m.drawn->version != version || m.playing || m.in_motion() || m.input_waiting();
     if ((m.hidden && m.is_hidden()) || !due) {
         // After a light picture, look back soon: the full one follows when the view is still.
         m.wait_for_input(!m.hidden && m.drawn && m.drawn->light ? std::min(idle_seconds, 0.05) : idle_seconds);
@@ -377,11 +587,19 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
     double x = 0.0;
     double y = 0.0;
     glfwGetCursorPos(w, &x, &y);
-    const auto dx = static_cast<float>(x - m.input.last_x);
-    const auto dy = static_cast<float>(y - m.input.last_y);
+    auto dx = static_cast<float>(x - m.input.last_x);
+    auto dy = static_cast<float>(y - m.input.last_y);
+    if (m.input.left_down && !m.input.dragging) {
+        // Perhaps a click: the view stays until the cursor has moved too far for one.
+        m.input.dragging = std::hypot(x - m.input.press_x, y - m.input.press_y) >= kClickSlack;
+        if (!m.input.dragging) dx = dy = 0.0f;
+    }
     m.input.last_x = x;
     m.input.last_y = y;
     m.hidden = m.is_hidden();
+    const bool clicked = std::exchange(m.input.clicked, false);
+    const bool explode = std::exchange(m.input.explode_requested, false);
+    const bool animating = m.in_motion() || explode;
     if (m.hidden) return;  // minimized
 
     int win_width = 0;
@@ -443,6 +661,7 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
     }
     if (m.follow_scene && (frame_now || !same_bounds(bounds, m.last_bounds)) && fb_height > 0) {
         m.camera.frame(bounds, aspect_of(fb_width, fb_height));
+        m.camera.distance *= m.backed_off;
     }
     m.last_bounds = bounds;
 
@@ -463,32 +682,42 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
     m.through_camera = m.through_camera && scene.active_camera() != nullptr;
 
     Drawn next{version, m.camera.target, {m.camera.yaw, m.camera.pitch, m.camera.distance}, fb_width, fb_height,
-               m.shading, m.through_camera, m.playing, false};
+               m.shading, m.through_camera, m.playing, m.pointed_version + (clicked ? 1 : 0), false};
     const double now = glfwGetTime();
     if (m.playing || (m.drawn && (m.drawn->target != next.target || m.drawn->angles != next.angles))) m.moved_at = now;
     if (m.drawn && (m.drawn->version != version || m.drawn->width != fb_width || m.drawn->height != fb_height)) m.slow_frames = 0;
     const bool in_motion = m.moved_at >= 0.0 && now - m.moved_at < kStillAfter;
     next.light = in_motion && m.slow_frames >= kSlowFrames;
-    if (!std::exchange(m.input.redraw, false) && !m.playing && m.drawn == next) return;  // the window shows it already
+    if (!std::exchange(m.input.redraw, false) && !m.playing && !animating && m.drawn == next) return;  // the window shows it already
 
+    if (explode) m.toggle_explode(scene);
+    if (m.displaced()) m.step_motions(scene);
     std::optional<Scene> posed_scene;
     if (end > 0.0f) {
         const float time =
             m.playing ? static_cast<float>(std::fmod(glfwGetTime() - m.play_started, static_cast<double>(end))) : scene.time();
         posed_scene = posed(scene, time);
     }
+    if (m.displaced()) {
+        if (!posed_scene) posed_scene = scene;
+        m.displace(*posed_scene);
+    }
     const Scene& shown = posed_scene ? *posed_scene : scene;
 
     gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
     // Shadows are kept between pictures of the same scene, but not while its animation plays.
-    const std::uint64_t scene_version = m.playing ? 0 : version + 1;
+    const std::uint64_t scene_version = m.playing || m.displaced() ? 0 : version + 1;
     const Object* camera = m.through_camera ? shown.active_camera() : nullptr;
+    if (clicked && win_width > 0 && win_height > 0) {
+        m.click(shown, camera != nullptr ? camera_view(shown, *camera, aspect) : orbit_view(m.camera, aspect),
+                static_cast<float>(m.input.press_x / win_width), static_cast<float>(m.input.press_y / win_height), m.input.click_adds);
+    }
     if (camera != nullptr) {
         m.renderer->draw(shown, camera_view(shown, *camera, aspect), fb_width, fb_height,
-                         {.grid = false, .helpers = false, .shading = m.shading, .corner_shading = !next.light, .scene_version = scene_version});
+                         {.grid = false, .helpers = false, .shading = m.shading, .corner_shading = !next.light, .scene_version = scene_version, .marks = m.marks(shown)});
     } else {
         m.renderer->draw(shown, orbit_view(m.camera, aspect), fb_width, fb_height,
-                         {.shading = m.shading, .corner_shading = !next.light, .scene_version = scene_version});
+                         {.shading = m.shading, .corner_shading = !next.light, .scene_version = scene_version, .marks = m.marks(shown)});
     }
     glfwSwapBuffers(w);
     m.drawn = next;

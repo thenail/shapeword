@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
@@ -26,6 +27,12 @@ struct RenderView {
 
 enum class Shading { Solid, Wireframe, XRay };
 
+// A place the user pointed at: a cross there, and the box around the object it is on.
+struct Mark {
+    glm::vec3 point{0.0f};
+    std::optional<std::array<glm::vec3, 8>> box;  // corner i: bit 0 is x, bit 1 y, bit 2 z
+};
+
 struct RenderOptions {
     bool grid = true;     // the ground grid
     bool helpers = true;  // line markers showing where lights and cameras are
@@ -35,6 +42,7 @@ struct RenderOptions {
     bool corner_shading = true;  // ambient occlusion; off for quicker pictures while the view moves
     // Pictures with the same number (not 0) show the same scene: the shadows are then drawn only once.
     std::uint64_t scene_version = 0;
+    std::vector<Mark> marks;  // drawn over everything
 };
 
 // Draws a scene with its environment lighting, lamps, sun shadows, pattern textures and a ground grid.
@@ -101,6 +109,7 @@ private:
 
     const GpuMesh& gpu_mesh_for(const std::shared_ptr<const Mesh>& mesh);
     const GpuMesh& wire_mesh_for(const std::shared_ptr<const Mesh>& mesh);  // with its edges
+    void draw_marks(const std::vector<Mark>& marks, const RenderView& view, const glm::mat4& view_proj);
     void draw_wires(const Scene& scene, const glm::mat4& view_proj, const RenderOptions& options);
     gl::GLuint texture_for(const Material& material);
     gl::GLuint texture_for(const std::shared_ptr<const Image>& image);

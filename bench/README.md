@@ -344,6 +344,18 @@ those of 1.34.0, so the difference shows how much one run differs from the next.
 - Both failed calls were the village's AI trying a shell, which it does not have, to read a `tool_help` answer that
   Claude Code had saved to a file. No scene description was rejected.
 
+### Which looks better: `drives/judge.py`
+
+```powershell
+python bench/drives/judge.py --exe build/release/app/shapeword.exe --out C:\temp\drives 1.34.1 new
+```
+
+Counts say nothing about the picture. This takes the scenes two test drives saved, renders both with the same program
+through their own cameras, and has a Claude that is not told which is which compare each pair: does it show what the
+brief asks for, which has fewer faults, which looks better, which is better all in all. Every pair is judged twice with
+the pictures swapped, so a liking for the first picture cancels out and shows. With six scenes, before and after their
+change, that is 12 pairs; the output says how likely the result is by chance, and a lead of 9 to 3 still is 15% likely.
+
 ### Typed heights, counted again
 
 The counts above include calls that were rejected, so a description sent twice counted twice, and places relative to

@@ -3,6 +3,8 @@ name: build
 on:
   push:
     branches: [main]
+    # Texts and pictures that no build, test or package reads.
+    paths-ignore: ['docs/ROADMAP.md', 'docs/images/**', 'showpieces/**', 'bench/**', 'wasm/README.md', 'packaging/winget/**']
   pull_request:
   workflow_dispatch:
 
@@ -29,7 +31,28 @@ jobs:
       # preset, builds, and runs the tests with ctest.
       - name: Build and test
         shell: pwsh
+        env:
+          CTEST_PARALLEL_LEVEL: 3
         run: ./build.ps1 -Preset ${{ matrix.preset }} -Test
+
+      # Open Image Denoise is optional and not part of Shapeword: fetched here, checked, and used by one test,
+      # then asked for where it is not, which must still render.
+      - name: Test with Open Image Denoise
+        if: matrix.preset == 'release'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP/oidn.zip"
+          curl.exe -fsSL --retry 3 -o $zip https://github.com/RenderKit/oidn/releases/download/v2.5.1/oidn-2.5.1.x64.windows.zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'f11f91bc072a5e3a564515724cb72ab8fcfbc445c84a84c197ff9b16cc01396f') { throw 'wrong checksum' }
+          Expand-Archive $zip "$env:RUNNER_TEMP/oidn"
+          $env:SHAPEWORD_OIDN = (Get-ChildItem "$env:RUNNER_TEMP/oidn" -Directory)[0].FullName
+          $env:SHAPEWORD_REQUIRE_OIDN = '1'
+          & build/release/tests/shapeword_tests.exe denoiser
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Remove-Item Env:SHAPEWORD_REQUIRE_OIDN
+          $env:SHAPEWORD_OIDN = "$env:RUNNER_TEMP\nowhere"
+          & build/release/tests/shapeword_tests.exe denoiser
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Package
         if: matrix.preset == 'release'
@@ -52,28 +75,55 @@ jobs:
       fail-fast: false
       matrix:
         preset: [linux-release, linux-debug]
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 400M
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v7
 
+      # Compiled files of earlier runs, reused where source, headers and flags are the same.
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.preset }}-
+
       # Ninja, the X11 and Wayland headers GLFW builds against (it loads OpenGL at run time), and
-      # Mesa's software Vulkan (lavapipe) with the Vulkan loader, for the GPU renderer's tests.
+      # Mesa's software Vulkan (lavapipe) with the Vulkan loader, for the GPU renderer's tests, and ffmpeg
+      # for MP4 video.
       - name: Install build tools
         run: |
           sudo apt-get update || true  # a third-party list of the runner may fail; Ubuntu's own suffice
-          sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
+          sudo apt-get install -y --no-install-recommends ccache ninja-build pkg-config \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
             libwayland-dev libxkbcommon-dev wayland-protocols libgl-dev \
-            libvulkan1 mesa-vulkan-drivers
+            libvulkan1 mesa-vulkan-drivers ffmpeg
 
       # The tests are headless (no window or OpenGL context), so no virtual display is needed. The
       # GPU renderer must match the CPU's pictures here, on lavapipe: no skipping for want of a card.
       - name: Build and test
         env:
           SHAPEWORD_REQUIRE_GPU: "1"
+          SHAPEWORD_REQUIRE_VIDEO: "1"
         run: |
           cmake --preset ${{ matrix.preset }}
           cmake --build --preset ${{ matrix.preset }} -- -k 0
-          ctest --preset ${{ matrix.preset }}
+          ctest --preset ${{ matrix.preset }} -j 3
+
+      # Open Image Denoise is optional and not part of Shapeword: fetched here, checked, and used by one test,
+      # then asked for where it is not, which must still render.
+      - name: Test with Open Image Denoise
+        if: matrix.preset == 'linux-release'
+        run: |
+          mkdir "$RUNNER_TEMP/oidn"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/oidn.tar.gz" https://github.com/RenderKit/oidn/releases/download/v2.5.1/oidn-2.5.1.x86_64.linux.tar.gz
+          echo "743c3e2aff8c220d5d70fe6cb970fb3d36f2702d2693c61d1d148e404cf37cd6  $RUNNER_TEMP/oidn.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/oidn.tar.gz" -C "$RUNNER_TEMP/oidn" --strip-components 1
+          SHAPEWORD_REQUIRE_OIDN=1 SHAPEWORD_OIDN="$RUNNER_TEMP/oidn" build/${{ matrix.preset }}/tests/shapeword_tests denoiser
+          SHAPEWORD_OIDN="$RUNNER_TEMP/nowhere" build/${{ matrix.preset }}/tests/shapeword_tests denoiser
 
       - name: Package
         if: matrix.preset == 'linux-release'
@@ -95,18 +145,75 @@ jobs:
       fail-fast: false
       matrix:
         preset: [macos-release, macos-debug]
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 400M
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v7
 
+      # Compiled files of earlier runs, reused where source, headers and flags are the same.
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.preset }}-
+
+      # With ffmpeg, for MP4 video, in the release build only: it takes a while to install.
       - name: Install build tools
-        run: brew install ninja || true
+        run: brew install ninja ccache ${{ matrix.preset == 'macos-release' && 'ffmpeg' || '' }} || true
 
       # The tests are headless (no window or OpenGL context).
       - name: Build and test
         run: |
+          ${{ matrix.preset == 'macos-release' && 'export SHAPEWORD_REQUIRE_VIDEO=1' || '' }}
           cmake --preset ${{ matrix.preset }}
           cmake --build --preset ${{ matrix.preset }} -- -k 0
-          ctest --preset ${{ matrix.preset }}
+          ctest --preset ${{ matrix.preset }} -j 3
+
+      # Open Image Denoise is optional and not part of Shapeword: fetched here, checked, and used by one test,
+      # then asked for where it is not, which must still render.
+      - name: Test with Open Image Denoise
+        if: matrix.preset == 'macos-release'
+        run: |
+          mkdir "$RUNNER_TEMP/oidn"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/oidn.tar.gz" https://github.com/RenderKit/oidn/releases/download/v2.5.1/oidn-2.5.1.arm64.macos.tar.gz
+          echo "98e0aca8e7ab69e9f4f0191582a500fd8b0d9085d68662f18ab6469e934a6efd  $RUNNER_TEMP/oidn.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/oidn.tar.gz" -C "$RUNNER_TEMP/oidn" --strip-components 1
+          SHAPEWORD_REQUIRE_OIDN=1 SHAPEWORD_OIDN="$RUNNER_TEMP/oidn" build/${{ matrix.preset }}/tests/shapeword_tests denoiser
+          SHAPEWORD_OIDN="$RUNNER_TEMP/nowhere" build/${{ matrix.preset }}/tests/shapeword_tests denoiser
+
+      # With Apple's certificate, once there is one (packaging/macos/README.md). Never for pull requests.
+      - name: Sign and notarize
+        if: matrix.preset == 'macos-release' && github.event_name != 'pull_request'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then echo "No certificate: the package stays unsigned."; exit 0; fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          trap 'security delete-keychain "$keychain" || true; rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8"' EXIT
+          printf '%s' "$CERTIFICATE" | base64 -d > "$RUNNER_TEMP/certificate.p12"
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ {print $2; exit}')"
+          program=build/macos-release/app/shapeword
+          codesign --force --timestamp --options runtime --entitlements packaging/macos/entitlements.plist --sign "$identity" "$program"
+          codesign --verify --strict --verbose=2 "$program"
+          ditto -c -k "$program" "$RUNNER_TEMP/shapeword.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/shapeword.zip" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait --timeout 30m | tee "$RUNNER_TEMP/notary.txt"
+          grep -q "status: Accepted" "$RUNNER_TEMP/notary.txt"
 
       - name: Package
         if: matrix.preset == 'macos-release'
@@ -126,13 +233,25 @@ jobs:
     timeout-minutes: 60
     env:
       EMSCRIPTEN_VERSION: 7.0.5
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 400M
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v7
+
+      # Compiled files of earlier runs, reused where source, headers and flags are the same.
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-wasm-${{ github.sha }}
+          restore-keys: ccache-wasm-
 
       - name: Install Emscripten and Ninja
         run: |
           sudo apt-get update || true
-          sudo apt-get install -y --no-install-recommends ninja-build
+          sudo apt-get install -y --no-install-recommends ccache ninja-build
           git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
           "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
@@ -143,7 +262,7 @@ jobs:
         run: |
           cmake --preset wasm
           cmake --build --preset wasm -- -k 0
-          ctest --preset wasm -j 2
+          ctest --preset wasm -j 3
 
       # The page and everything it needs, the module included (its shapeword folder).
       - name: Upload the demo page
@@ -151,4 +270,50 @@ jobs:
         with:
           name: shapeword-wasm-demo
           path: build/wasm/demo
+          if-no-files-found: error
+
+  # The plugin for AI clients (packaging/plugin/README.md), when the workflow is started by hand: for a release.
+  plugin:
+    name: Plugin
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      EMSCRIPTEN_VERSION: 7.0.5
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 400M
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-plugin-${{ github.sha }}
+          restore-keys: ccache-plugin-
+
+      - name: Install Emscripten and Ninja
+        run: |
+          sudo apt-get update || true
+          sudo apt-get install -y --no-install-recommends ccache ninja-build
+          git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+          echo "EMSDK=$RUNNER_TEMP/emsdk" >> "$GITHUB_ENV"
+
+      - name: Build and test
+        run: |
+          cmake --preset wasm -B build/wasm-plugin -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_EXE_LINKER_FLAGS="-Wl,-mllvm,-inline-threshold=25" -DSHAPEWORD_SMALL=ON -DSHAPEWORD_BUILD_TESTS=OFF
+          cmake --build build/wasm-plugin
+          python3 packaging/plugin/make_plugin.py build/wasm-plugin/dist build/plugin
+          node packaging/plugin/test.mjs build/plugin
+
+      - name: Upload the plugin
+        uses: actions/upload-artifact@v7
+        with:
+          name: shapeword-plugin
+          path: build/plugin
+          include-hidden-files: true
           if-no-files-found: error

@@ -2172,6 +2172,38 @@ void Renderer::draw_helpers(const Scene& scene, const glm::mat4& view_proj, floa
     gl::BindVertexArray(0);
 }
 
+void Renderer::draw_marks(const std::vector<Mark>& marks, const RenderView& view, const glm::mat4& view_proj) {
+    std::vector<glm::vec3> data;  // position, color, position, color, ...
+    const glm::vec3 color(1.0f, 0.35f, 0.02f);
+    const auto line = [&](glm::vec3 from, glm::vec3 to) { data.insert(data.end(), {from, color, to, color}); };
+    for (const Mark& mark : marks) {
+        // The cross keeps its size on the screen.
+        const float size = 0.02f * std::max(glm::length(mark.point - view.eye), 1e-3f);
+        for (int axis = 0; axis < 3; ++axis) {
+            glm::vec3 d(0.0f);
+            d[axis] = size;
+            line(mark.point - d, mark.point + d);
+        }
+        if (!mark.box) continue;
+        for (int corner = 0; corner < 8; ++corner) {
+            for (int bit = 1; bit < 8; bit <<= 1) {
+                if ((corner & bit) == 0) line((*mark.box)[static_cast<std::size_t>(corner)], (*mark.box)[static_cast<std::size_t>(corner | bit)]);
+            }
+        }
+    }
+    if (data.empty()) return;
+    gl::UseProgram(line_program_);
+    gl::UniformMatrix4fv(line_view_proj_, 1, 0, glm::value_ptr(view_proj));
+    gl::Uniform1f(line_depth_push_, 0.0f);
+    gl::BindVertexArray(helper_vao_);
+    gl::BindBuffer(gl::ARRAY_BUFFER, helper_buffer_);
+    gl::BufferData(gl::ARRAY_BUFFER, byte_size(data), data.data(), gl::DYNAMIC_DRAW);
+    gl::Disable(gl::DEPTH_TEST);
+    gl::DrawArrays(gl::LINES, 0, static_cast<gl::GLsizei>(data.size() / 2));
+    gl::Enable(gl::DEPTH_TEST);
+    gl::BindVertexArray(0);
+}
+
 void Renderer::draw(const Scene& scene, const RenderView& view, int width, int height, const RenderOptions& options) {
     gl::GLint target = 0;
     gl::GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &target);
@@ -2502,6 +2534,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         const Bounds bounds = scene.world_bounds();
         draw_helpers(scene, view_proj, bounds.empty ? 5.0f : 0.5f * glm::length(bounds.size()));
     }
+    if (!options.marks.empty()) draw_marks(options.marks, view, view_proj);
 
     for (auto it = cache_.begin(); it != cache_.end();) {
         if (!it->second.used) {

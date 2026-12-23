@@ -126,6 +126,8 @@ std::unique_ptr<shapeword::CommandProcessor> rich_scene(const std::filesystem::p
         ["create_text", {"text": "Hi", "name": "Sign", "size": 0.2, "location": [0, -0.6, 1.1]}],
         ["set_material", {"names": ["Sign"], "alpha_mode": "mask", "alpha_cutoff": 0.3, "opacity": 0.8}],
         ["set_material", {"names": ["Ring"], "opacity": 0.5}],
+        ["create_loft", {"name": "Hull", "sections": [{"at": [0, 0, 0], "size": [0, 0]}, {"at": [0, 1, 0], "size": [1, 0.5], "round": 0.4}, {"at": [0, 2, 0.1], "points": [[0.4, 0], [0, 0.3], [-0.4, 0], [0, -0.2]]}], "sides": 12}],
+        ["create_terrain", {"name": "Hill", "size": [8, 6], "height": 1, "detail": 12, "style": "island", "peaks": [{"at": [1, 1], "radius": 2, "height": 1}], "flats": [{"at": [0, 0], "radius": 1}]}],
         ["create_tube", {"name": "Pipe", "points": [[0, 0, 0], [1, 0, 0.5], [1, 1, 1]], "radius": 0.05}],
         ["create_bones", {"bones": [{"name": "Root", "head": [0, 0, 0], "tail": [1, 0, 0.5]}, {"name": "Tip", "head": [1, 0, 0.5], "tail": [1, 1, 1], "parent": "Root"}]}],
         ["bind_skin", {"names": ["Pipe"]}],

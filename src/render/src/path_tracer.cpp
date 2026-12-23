@@ -26,7 +26,9 @@
 #include <glm/vec4.hpp>
 
 #include "denoise.hpp"
+#include "oidn.hpp"
 #include "gpu.hpp"
+#include "shapeword/core/job.hpp"
 #include "shapeword/core/cores.hpp"
 #include "shapeword/ops/bvh.hpp"
 #include "shapeword/ops/deform.hpp"
@@ -2878,6 +2880,7 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
     bool out_of_time = false;
     double seconds_per_sample = 0.0;
     while (done < samples) {
+        job::check();
         const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         // Passes of a quarter of the samples so far: blocks are checked often enough to stop near
         // where they become smooth.
@@ -2893,7 +2896,7 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
         const auto pass_start = std::chrono::steady_clock::now();
         std::atomic<int> next_tile{0};
         const auto work = [&] {
-            for (int tile; (tile = next_tile.fetch_add(1)) < tiles_x * tiles_y;) {
+            for (int tile; (tile = next_tile.fetch_add(1)) < tiles_x * tiles_y && !job::cancelled();) {
                 const int x0 = (tile % tiles_x) * kTile, y0 = (tile / tiles_x) * kTile;
                 for (int y = y0; y < std::min(y0 + kTile, height); ++y) {
                     for (int x = x0; x < std::min(x0 + kTile, width); ++x) {
@@ -2960,7 +2963,7 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
                 if (active[block_of(static_cast<int>(i % static_cast<std::size_t>(width)), static_cast<int>(i / static_cast<std::size_t>(width)))]) taken[i] += pass;
             }
             try {
-                for (int k = done; k < done + pass; ++k) gpu->run(static_cast<std::uint32_t>(k), moment_of(k, views.size()), active);
+                for (int k = done; k < done + pass && !job::cancelled(); ++k) gpu->run(static_cast<std::uint32_t>(k), moment_of(k, views.size()), active);
             } catch (const std::exception& e) {
                 // The card failed (it stopped responding, or its driver gave up): start over on the processor.
                 gpu.reset();
@@ -2999,7 +3002,11 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
             work();
             for (std::thread& t : pool) t.join();
         }
+        job::check();
         done += pass;
+        job::progress(std::max(static_cast<double>(done) / samples,
+                               std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() / std::max(settings.max_seconds, 1e-3)),
+                      "rendering: " + std::to_string(done) + " of up to " + std::to_string(samples) + " samples");
         seconds_per_sample = std::chrono::duration<double>(std::chrono::steady_clock::now() - pass_start).count() / pass;
         if (settings.adaptive && done >= fewest && done < samples) {
             // A block stops when even its noisiest pixel is smooth enough: the error of its mean
@@ -3057,9 +3064,19 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
         const float length = glm::length(normal[i]);
         input.normal[i] = length > 0.0f ? normal[i] / length : glm::vec3(0.0f);
     }
-    const std::vector<glm::vec3> image = settings.denoise && done > 0 ? detail::denoise(input) : input.color;
-
     RenderResult result;
+    std::vector<glm::vec3> image;
+    if (settings.denoise && done > 0) {
+        if (std::optional<detail::OidnResult> smooth = detail::denoise_with_oidn(input, result.denoiser_note)) {
+            image = std::move(smooth->image);
+            result.denoiser = "Open Image Denoise " + smooth->version;
+        } else {
+            image = detail::denoise(input);
+            result.denoiser = "built-in";
+        }
+    } else {
+        image = input.color;
+    }
     result.width = width;
     result.height = height;
     result.samples = done;

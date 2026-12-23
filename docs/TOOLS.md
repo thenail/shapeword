@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.34.1, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.35.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -18,6 +18,8 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [create_extrusion](#create_extrusion)
 - [create_lathe](#create_lathe)
 - [create_tube](#create_tube)
+- [create_loft](#create_loft)
+- [create_terrain](#create_terrain)
 - [create_text](#create_text)
 - [list_fonts](#list_fonts)
 - [boolean](#boolean)
@@ -68,6 +70,8 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [set_ik](#set_ik)
 - [create_clip](#create_clip)
 - [play_clip](#play_clip)
+- [set_on_click](#set_on_click)
+- [explode_objects](#explode_objects)
 - [create_shape_key](#create_shape_key)
 - [set_shape_key](#set_shape_key)
 - [simulate_cloth](#simulate_cloth)
@@ -80,6 +84,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [redo](#redo)
 - [run_tools](#run_tools)
 - [capture_view](#capture_view)
+- [get_pointed](#get_pointed)
 
 ## check_scene
 
@@ -344,6 +349,52 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `scale` | number[3] |  | [x, y, z] factors. |
 | `sides` | integer |  | Divisions around a round tube. Default 16. |
 | `smooth` | boolean |  | Curve through the points. Default true. |
+
+## create_loft
+
+Create a smooth body through cross-sections: car bodies, boat hulls, fuselages, bottles with a square foot and a round neck, shoes, vases, handles, limbs. Give 'sections' from one end to the other, each with its place 'at' and either a 'size' [width, height] with 'round' (1 an ellipse, 0.3 a box with soft corners, 0 a rectangle), or its own outline in 'points'. The surface curves through all of them. Each stands across the line through their places: along a level line x of a section points right, seen from the first toward the last, and y up; along an upright one they are the world's x and y. A size of [0, 0] ends in a point. Six to ten sections shape a car: change size, height of 'at' and round from one to the next. Leave location out and 'at' are world positions.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `color` | string |  | sRGB hex base color such as "#ff8800". |
+| `ends` | `flat`, `round`, `open` |  | How the first and last section are closed. Default flat. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
+| `name` | string |  | Object name. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `roughness` | number (0 to 1) |  | 0 mirror-smooth, 1 fully matte. Default 0.5. |
+| `scale` | number[3] |  | [x, y, z] factors. |
+| `sections` | object[] | yes | The cross-sections in order. |
+| `sides` | integer (8 to 512) |  | Divisions around. Default 48. |
+| `smooth` | boolean |  | Curve through the sections (default) or run straight from one to the next. |
+
+## create_terrain
+
+Create natural ground: hills, mountains, dunes, a canyon or an island, worn by running water (erosion), with valleys, ridges and washed-out feet. 'peaks' put hills (or hollows, with a negative height) where they are wanted, and 'flats' level the ground for a house, a clearing or a lake. Another seed gives other ground. Its lowest place is at the location's height, except with a flat's own height, which is kept. Then scatter_objects plants trees over it (max_slope keeps them off the cliffs), and place_on sets things on it. For rock on steep and grass on level ground give it a node material that mixes by the normal's z.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `base` | number (at least 0) |  | Make it a closed block this many meters thick below the lowest place, for 3D printing or a diorama. Default 0: a surface. |
+| `color` | string |  | sRGB hex base color such as "#ff8800". |
+| `detail` | integer (8 to 1000) |  | Cells along the longer side. Default 200 (80,000 triangles). |
+| `erosion` | number (0 to 1) |  | 0 as formed, 0.5 (default), 1 deeply worn. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `feature` | number |  | Meters from one hill or ridge to the next, about. Default a third of the size. |
+| `flats` | object[] |  | [{at: [x, y], radius, height}]: level ground there; without a height at that of the ground around. |
+| `height` | number (at least 0) |  | Meters from the lowest place to the highest, about. Default a fifth of the size. |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
+| `name` | string |  | Object name. |
+| `peaks` | object[] |  | [{at: [x, y], radius, height}] from the terrain's middle, added to the ground. |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `roughness` | number (0 to 1) |  | 0 mirror-smooth, 1 fully matte. Default 0.5. |
+| `scale` | number[3] |  | [x, y, z] factors. |
+| `seed` | integer (at least 0) |  | Default 1. |
+| `size` | any |  | Meters: [x, y], or one number for a square. Default 100. |
+| `style` | `hills`, `mountains`, `dunes`, `canyon`, `island` |  | Default hills. |
 
 ## create_text
 
@@ -1173,6 +1224,35 @@ Play an animation clip (from create_clip or an imported glTF file) on the timeli
 | `start` | number (at least 0) |  | Seconds. Default: where the last play on the clip's objects ends (0 if none). |
 | `until` | number (at least 0) |  | Loop until this time (seconds) instead of giving 'repeat'. |
 
+## set_on_click
+
+Make something move when the user clicks it in the Shapeword window: a lid that opens, a drawer that slides out, a wheel that spins. The next click plays it backward (a full turn just plays again). Give the motion as 'turn' (around a hinge) and/or 'slide', or an existing 'clip' to play. 'names' move together, with all their children; clicking any of them or a child starts it, or with 'clicked' other objects do (a button, a handle, a light switch). The motion is kept as a clip, so play_clip shows the same in renders. Clicking only moves things in the window: the scene stays as it is. clip null takes it away.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `clicked` | string[] |  | Click these instead to start the motion. |
+| `clip` | string or null |  | Play this clip instead of a new motion; null: a click no longer moves anything. |
+| `easing` | `linear`, `ease_in`, `ease_out`, `ease_in_out`, `back`, `bounce`, `elastic` |  | Default ease_in_out. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `names` | string[] | yes | What moves. With 'clip': what is clicked. |
+| `seconds` | number (0.05 to 60) |  | How long it takes. Default 1. |
+| `slide` | number[3] |  | Move by [x, y, z] meters in the world. |
+| `turn` | object |  | Turn around a hinge. |
+
+## explode_objects
+
+Animate an exploded view: the parts of a model glide apart so that each can be seen, and with back: true together again. Name the model (any of its parts will do: all under its topmost parent, or else in its collection, are taken) or several parts. They go away from the middle, never into the ground, as location keys to play, render or export. Frame the camera for the wider model. The user can also do this just to look, without changing the scene: click a model in the Shapeword window and press E.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `back` | boolean |  | Put them together again after 'hold'. Default false. |
+| `distance` | number (0.05 to 20) |  | How far apart: 1 (default) puts each part twice as far from the middle as it is. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `hold` | number (0 to 300) |  | With back: seconds they stay apart. Default 1. |
+| `names` | string[] | yes | One part or parent for a whole model, or the parts themselves. |
+| `seconds` | number (0.05 to 60) |  | How long they take. Default 1.5. |
+| `start` | number (0 to 3000) |  | Seconds on the timeline. Default 0. |
+
 ## create_shape_key
 
 Give a mesh another shape it can blend into: a smile, a blink, a breath, a bulge, a dent, a door panel pushed in. Shape keys (Blender's name; glTF calls them morph targets) are offsets of the mesh's vertices, blended in by a weight (set_shape_key; 1 is the whole shape, 0.5 half, keys add up) that can be keyed and played in clips. Make one from deformer modifiers (from_modifiers: add a displace, bend, twist or taper modifier, then turn it into a key: the modifier is set to do nothing and the key, at weight 1, keeps the look), from another object with the same vertices (from_object: a duplicate reshaped with edit_faces move or scale, or any change that keeps the vertex count), or by pulling the surface near a point (pull: a soft bulge or dent, like Blender's proportional editing). Keys are made for the shape after the modifiers and before bones bend it, so they work on skinned characters too. delete: true removes a key.
@@ -1356,3 +1436,11 @@ Read-only: it does not change the scene.
 | `time` | number (at least 0) |  | Seconds into the animation to show. Default: the scene's time. |
 | `view` | `current`, `perspective`, `front`, `back`, `left`, `right`, `top`, `bottom`, `camera` |  | Viewpoint. Default "current". |
 | `width` | integer (64 to 2048) |  | Image width in pixels. Default 1024. |
+
+## get_pointed
+
+What the user points at: what they clicked in the Shapeword window, for words such as "this", "that one" or "here". Gives each object's name with what it is part of, the point clicked in world coordinates, which side it is on and the surface's direction there, the first clicked first; a click beside every object is a point on the ground. The points follow the objects when these move. Use the name for "make this taller" and the point for "put a lamp here". What is pointed at stays until the user clicks something else, so look at seconds_ago when it may be old.
+
+Read-only: it does not change the scene.
+
+No arguments.

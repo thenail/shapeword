@@ -18,11 +18,16 @@ export class SceneView {
     #light = null;  // a scene's own light for this preview, see setLight
     #lamps = new THREE.Group();
     #model = null;
+    #nodes = new Set();  // its objects that are objects of the scene
     #mixer = null;
     #last = 0;
+    #parts = [];  // { object, offset } while the model is apart, or on its way there or back
+    #apart = 0;  // how far, 0 to 1
+    #parting = false;
     #stale = true;  // the picture shows something that has changed since
     #zoomedAt = "";  // where the cursor was at the last zoom
     #zoomPoint = null;  // the surface it was on then
+    onParting = () => {};  // told whether the model is apart (or on its way) whenever that changes
     ignoredCameras = new Set();  // names of cameras not to look through when a scene is first shown
     moved = false;  // whether the user has turned the view since it last framed the scene
 
@@ -57,16 +62,96 @@ export class SceneView {
         canvas.addEventListener("webglcontextrestored", () => this.#sceneChanged());
         // Draws only when something changed or an animation plays, so the graphics card rests otherwise.
         this.#renderer.setAnimationLoop((now) => {
+            const seconds = Math.min(0.1, (now - this.#last) / 1000);
+            // Parts go back to their places first: the animation counts from there.
+            for (const { object, home } of this.#parts) object.position.copy(home);
             if (this.#mixer) {
-                this.#mixer.update(Math.min(0.1, (now - this.#last) / 1000));
+                this.#mixer.update(seconds);
                 this.#sceneChanged();
             }
+            if (this.#parts.length) this.#moveParts(seconds);
             this.#last = now;
             this.#controls.update();
             if (!this.#stale) return;
             this.#stale = false;
             this.#renderer.render(this.#scene, this.#camera);
         });
+    }
+
+    // Takes the model apart, as in an exploded drawing, or puts it back together.
+    takeApart() {
+        if (!this.#parts.length && !this.#findParts()) return;
+        this.#parting = !this.#parting;
+        this.onParting(this.#parting);
+    }
+
+    // What to move and where to. Whether there is anything to take apart.
+    #findParts() {
+        if (!this.#model) return false;
+        this.#model.updateWorldMatrix(true, true);
+        // An object of the scene is a node of the file; one of several materials has a mesh for each below it.
+        const parts = [];
+        this.#model.traverse((object) => {
+            const meshes = object.isMesh ? [object] : object.children.filter((c) => c.isMesh && !this.#nodes.has(c));
+            if (!this.#nodes.has(object) || !meshes.length || meshes.some((m) => m.isSkinnedMesh)) return;
+            const box = new THREE.Box3();
+            for (const mesh of meshes) box.union(new THREE.Box3().copy(mesh.geometry.boundingBox ?? (mesh.geometry.computeBoundingBox(), mesh.geometry.boundingBox)).applyMatrix4(mesh.matrixWorld));
+            const size = box.getSize(new THREE.Vector3());
+            parts.push({ object, box, size, middle: box.getCenter(new THREE.Vector3()), home: object.position.clone() });
+        });
+        // The ground and what surrounds the scene stay: flat things, and things about as large as all of it.
+        const whole = parts.reduce((all, p) => all.union(p.box), new THREE.Box3()).getSize(new THREE.Vector3()).length();
+        const moving = parts.filter(({ size }) => size.y > 0.02 * Math.max(size.x, size.z) && size.length() < 0.8 * whole);
+        if (moving.length < 2) return false;
+        const all = moving.reduce((box, p) => box.union(p.box), new THREE.Box3());
+        const center = all.getCenter(new THREE.Vector3());
+        const close = 0.02 * all.getSize(new THREE.Vector3()).length();
+        // Away from the middle; those around one middle go above the largest of them.
+        const stacks = [];
+        for (const part of moving.sort((a, b) => b.size.length() - a.size.length())) {
+            part.world = part.middle.clone().sub(center);
+            const stack = stacks.find((s) => s.middle.distanceTo(part.middle) < close);
+            if (!stack) {
+                if (stacks.length < 2000) stacks.push({ middle: part.middle, top: part.size.y / 2 });
+                continue;
+            }
+            const lift = stack.top + 0.15 * part.size.y + close + part.size.y / 2;
+            part.world.y += lift;
+            stack.top = lift + part.size.y / 2;
+        }
+        // All of it so high that the lowest part is as low as the model was.
+        const lowest = Math.min(...moving.map((p) => p.box.min.y + p.world.y));
+        for (const part of moving) part.world.y += all.min.y - lowest;
+        // In each parent's space, less what a parent that moves itself already carries.
+        const by = new Map(moving.map((p) => [p.object, p.world]));
+        for (const part of moving) {
+            let up = part.object.parent;
+            while (up && !by.has(up)) up = up.parent;
+            const shift = up ? part.world.clone().sub(by.get(up)) : part.world.clone();
+            part.offset = shift.applyMatrix3(new THREE.Matrix3().setFromMatrix4(part.object.parent.matrixWorld).invert());
+        }
+        this.#parts = moving.map(({ object, offset, home }) => ({ object, offset, home }));
+        this.#apart = 0;
+        this.#parting = false;
+        return true;
+    }
+
+    #moveParts(seconds) {
+        const before = this.#apart;
+        this.#apart = THREE.MathUtils.clamp(before + (this.#parting ? seconds : -seconds), 0, 1);
+        const amount = THREE.MathUtils.smoothstep(this.#apart, 0, 1);
+        for (const part of this.#parts) {
+            part.home.copy(part.object.position);
+            part.object.position.addScaledVector(part.offset, amount);
+        }
+        if (this.#apart !== before) {
+            // The view backs away with them, twice as far in the end, and comes back.
+            const back = (1 + amount) / (1 + THREE.MathUtils.smoothstep(before, 0, 1));
+            const target = this.#controls.target;
+            this.#camera.position.sub(target).multiplyScalar(back).add(target);
+            this.#sceneChanged();
+        }
+        if (!this.#parting && this.#apart === 0) this.#parts = [];
     }
 
     #sceneChanged() {
@@ -153,6 +238,7 @@ export class SceneView {
         if (!gltf) return;
         this.#model = gltf.scene;
         this.#scene.add(this.#model);
+        for (const [object, { nodes }] of gltf.parser.associations) if (nodes !== undefined) this.#nodes.add(object);
         if (gltf.animations.length) {
             this.#mixer = new THREE.AnimationMixer(this.#model);
             this.#mixer.clipAction(gltf.animations[0]).play();
@@ -193,6 +279,9 @@ export class SceneView {
         this.#sceneChanged();
         this.#mixer?.stopAllAction();
         this.#mixer = null;
+        this.#parts = [];
+        this.#nodes.clear();
+        this.onParting(false);
         if (!this.#model) return;
         this.#model.removeFromParent();
         this.#model.traverse((o) => {

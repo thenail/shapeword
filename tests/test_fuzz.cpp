@@ -11,19 +11,19 @@ void run_fuzz_tests() {
     std::filesystem::create_directories(work);
     for (const std::string& target : fuzz::targets()) {
         test::context = target.c_str();
-#if defined(NDEBUG) && defined(__EMSCRIPTEN__)
-        // Fewer than one mutated OBJ file in 100 is refused, and here none of the first 300.
-        const std::size_t count = target == "commands" ? 200 : target == "obj" ? 1000 : 300;
-#elif defined(NDEBUG)
+#if defined(NDEBUG)
         const std::size_t count = target == "commands" ? 200 : 300;
 #else
-        // Debug code runs 10-20 times slower; the release tests and shapeword_fuzz go further. OBJ
-        // files are read as forgivingly as Blender reads them, so it takes more to see one refused
-        // (60 were all read with the Linux runner's font in the seed's text).
+        // Debug code runs 10-20 times slower; the release tests and shapeword_fuzz go further.
         const std::size_t count = target == "commands" ? 40 : target == "obj" ? 300 : 60;
 #endif
-        const fuzz::Stats stats = fuzz::run(target, 13, 0, count, work);
+        fuzz::Stats stats = fuzz::run(target, 13, 0, count, work);
         CHECK(stats.runs == count);
+        // OBJ files are read as forgivingly as Blender reads them: fewer than one mutated file in 100 is
+        // refused, and which one depends on the seed scene and the computer's fonts. On until there is one.
+        for (std::size_t first = count; target == "obj" && stats.refused == 0 && first < 3000; first += 100) {
+            stats.add(fuzz::run(target, 13, first, 100, work));
+        }
         // The mutations must not all be refused at the door: some get deep enough to be read.
         if (target != "mcp" && target != "commands") {
             if (stats.accepted == 0 || stats.refused == 0) {

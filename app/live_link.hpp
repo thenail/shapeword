@@ -44,6 +44,9 @@ public:
     // viewers that took their previous update get the scene when `revision` moved on.
     void publish(const Scene& scene, std::uint64_t revision, const nlohmann::json& status);
 
+    // What a viewer's user pointed at (JSON, see pointing.hpp), once each time it changes. Not checked yet.
+    std::optional<nlohmann::json> take_pointed();
+
     std::size_t viewers() const;
     const std::string& pipe_name() const;
 
@@ -82,6 +85,8 @@ public:
     // Follows this session ("" for none); the scene comes with take_scene.
     void watch(const std::string& id);
     const std::string& watching() const;
+    // Tells the followed session what the user points at.
+    void point(const nlohmann::json& pointed);
     // The newest scene of the followed session, once per update.
     std::optional<Scene> take_scene();
     // Problems with sessions (e.g. an update that did not check out), once each.

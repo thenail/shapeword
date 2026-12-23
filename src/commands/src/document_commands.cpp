@@ -43,6 +43,7 @@ const std::vector<Maker>& makers() {
     static const std::vector<Maker> list = {
         {"shape", "create_primitive", "shape", true, nullptr},    {"extrusion", "create_extrusion", "points", true, nullptr},
         {"lathe", "create_lathe", "profile", true, nullptr},      {"tube", "create_tube", "points", true, nullptr},
+        {"loft", "create_loft", "sections", true, nullptr},       {"terrain", "create_terrain", "size", true, 100.0},
         {"text", "create_text", "text", true, nullptr},           {"furniture", "create_furniture", "kind", false, nullptr},
         {"tree", "create_tree", "style", false, "round"},         {"rock", "create_rock", "size", false, 1.0},
         {"backdrop", "create_backdrop", "width", false, 4.0},

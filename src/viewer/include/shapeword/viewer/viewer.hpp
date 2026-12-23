@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "shapeword/core/scene.hpp"
+#include "shapeword/ops/pointing.hpp"
 
 namespace shapeword {
 
@@ -64,6 +65,14 @@ public:
 
     // Whether Tab was pressed since the last call (the watch window switches sessions with it).
     bool take_switch_request();
+
+    // What the user points at has changed since the last call: a click chooses one thing, Shift+click adds
+    // one, and a click on nothing clears it. The things pointed at stay marked in the window.
+    std::optional<std::vector<PointedAt>> take_pointed();
+    // Something is pointed at or taken apart: the user is busy with this scene.
+    bool engaged() const;
+    // Forgets them: another scene is shown.
+    void clear_pointed();
 
     // Renders the scene off-screen and returns PNG file bytes. Sizes are clamped to 64..2048.
     // `rgb`, if given, also receives the picture's pixels (8-bit sRGB rows, top row first).

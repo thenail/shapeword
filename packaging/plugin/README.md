@@ -4,11 +4,12 @@
 as WebAssembly, and `server.mjs`, which runs it as a local MCP server in Node. The folder is published as its own
 repository, so that its root holds the manifests and the engine's 5 MB per version stay out of this one.
 
-Claude's directory refuses any file of 5 MiB or more. The usual build (`-O3`) is just over, so build with `-O2` and less
-inlining at the link, which renders as fast (54 KB to spare on 2026-12-23):
+Claude's directory refuses any file of 5 MiB or more. The usual build (`-O3`) is over, so build the renderer with `-O2`, the
+rest for size (`SHAPEWORD_SMALL`), and inline less at the link. The plugin's tests run as fast (945 KB to spare on
+2026-12-23). The `build` workflow, started by hand, does this too and keeps the result as `shapeword-plugin`:
 
 ```
-cmake --preset wasm -B build/wasm-plugin -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_EXE_LINKER_FLAGS="-Wl,-mllvm,-inline-threshold=25" -DSHAPEWORD_BUILD_TESTS=OFF
+cmake --preset wasm -B build/wasm-plugin -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_EXE_LINKER_FLAGS="-Wl,-mllvm,-inline-threshold=25" -DSHAPEWORD_SMALL=ON -DSHAPEWORD_BUILD_TESTS=OFF
 cmake --build build/wasm-plugin
 python packaging/plugin/make_plugin.py build/wasm-plugin/dist build/plugin
 node packaging/plugin/test.mjs build/plugin

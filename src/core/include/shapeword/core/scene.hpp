@@ -295,6 +295,8 @@ struct Object {
     // Keyframes that move the object over time. `transform` stays the rest pose: modifiers are
     // evaluated with it, and the animation then moves the finished shape as a whole.
     Animation animation;
+    // The clip a click on it (or on a child without one) plays in the window, forward and then back; empty for none.
+    std::string on_click;
 
     // Result of the modifier stack, maintained by ops::evaluate_modifiers. Null when there are
     // no modifiers. `evaluation_key` and `evaluation_inputs` let unchanged objects skip work.
@@ -422,6 +424,13 @@ glm::vec3 aim_point(const Scene& scene, const Object& target);
 // speed, repeat and blend). Returns the number of objects; throws std::invalid_argument if the
 // scene has no clip by that name.
 std::size_t play_clip(Scene& scene, std::string_view name, const ClipPlay& settings);
+
+// Puts what the clip moves where it is `time` seconds into it, over where it is in `posed`; the caller
+// then bends skins (update_skins).
+void pose_clip(Scene& posed, const Clip& clip, float time);
+
+// Whether the clip ends as it began (a full turn, a walk in place): it can play again without going back.
+bool comes_around(const Clip& clip);
 
 // One object's transform (relative to its parent) at `time`: its keys, its path and its tracking.
 Transform posed_transform(const Scene& scene, const Object& object, float time);

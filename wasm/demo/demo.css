@@ -57,6 +57,7 @@ main:has(> aside:not([hidden])) { grid-template-columns: minmax(0, 1fr) 376px; }
   padding: 6px 16px; border-radius: 16px; background: #1b1b1b; color: #fff; font-variant-numeric: tabular-nums;
 }
 #frame { position: absolute; right: 16px; top: 16px; }
+#apart { position: absolute; right: 16px; top: 56px; }
 #render-now { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); white-space: nowrap; box-shadow: 0 8px 32px rgb(0 0 0 / 0.35); }
 #stage.drop::after { content: "Drop to open"; position: absolute; inset: 12px; display: grid; place-items: center;
   border: 2px dashed var(--spectrum-focus-indicator-color); border-radius: 10px; font-size: 22px; font-weight: 700; color: #131313; background: #ffffffb0; }

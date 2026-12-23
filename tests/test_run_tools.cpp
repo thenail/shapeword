@@ -121,7 +121,7 @@ void test_tool_list_size() {
     }
     std::printf("  tool list: %zu characters as an AI gets it, %zu in full\n", brief, total);
     CHECK(brief < 30'000);
-    CHECK(total < 160'000);  // with --all-tools
+    CHECK(total < 180'000);  // with --all-tools
 }
 
 }  // namespace

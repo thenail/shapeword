@@ -2,6 +2,7 @@ add_executable(shapeword
     client_setup.cpp
     main.cpp
     mcp_tools.cpp
+    pointing.cpp
     scripts.cpp
     live_link.cpp
     stdio_channel.cpp)

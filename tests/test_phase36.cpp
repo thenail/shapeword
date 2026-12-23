@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -48,15 +49,16 @@ std::vector<std::uint8_t> square_frame(int width, int height, int x, int size) {
 void test_video() {
     test::context = "H.264 video";
     if (!io::video_supported()) {
-        // Not on this platform yet: a clear error instead of a file.
+        CHECK(std::getenv("SHAPEWORD_REQUIRE_VIDEO") == nullptr);  // set on GitHub, where ffmpeg is installed
+        // Not in a browser, and not without ffmpeg: a clear error instead of a file.
         bool refused = false;
         try {
             io::VideoWriter video(work_folder() / "square.mp4", 64, 64, 10.0);
         } catch (const std::runtime_error& e) {
-            refused = std::string(e.what()).find("not supported on this platform") != std::string::npos;
+            refused = std::string(e.what()).find("not supported on this platform") != std::string::npos || std::string(e.what()).find("needs the ffmpeg program") != std::string::npos;
         }
         CHECK(refused);
-        std::printf("    skipped: no MP4 video on this platform\n");
+        std::printf("    skipped: no MP4 video here\n");
         return;
     }
     const std::filesystem::path file = work_folder() / "square.mp4";
@@ -216,14 +218,15 @@ void test_frames() {
     args["frame_start"] = 0;
     args["frame_end"] = 5;
     args["motion_blur"] = 0.5;
-    // Without MP4 support (not Windows), asking for a video is refused with a clear message.
+    // Without MP4 support (a browser, or no ffmpeg), asking for a video is refused with a clear message.
     const bool video = io::video_supported();
     if (!video) {
         json refused = args;
         refused["video"] = true;
         const CommandResult no = p.execute("render_image", refused);
-        CHECK(!no.ok && no.data.value("error", std::string()).find("not supported on this platform") != std::string::npos);
-        std::printf("    no MP4 video on this platform: frames only\n");
+        const std::string why = no.data.value("error", std::string());
+        CHECK(!no.ok && (why.find("not supported on this platform") != std::string::npos || why.find("needs the ffmpeg program") != std::string::npos));
+        std::printf("    no MP4 video here: frames only\n");
     }
     if (video) args["video"] = true;
     CommandResult r = p.execute("render_image", args);

@@ -24,9 +24,9 @@ def instructions() -> str:
     """The desktop program's instructions to the AI, without what only the desktop program has."""
     source = (ROOT / "app" / "mcp_tools.cpp").read_text(encoding="utf-8")
     text = re.search(r'kInstructions =\s*R"\((.*?)\)";', source, re.S).group(1)
-    viewer = re.compile(r" The user can watch what you build, live, .*? as you work\.")
+    viewer = re.compile(r" The user can watch what you build, live, .*? as you work\. They can click things there: .*? what they mean\.")
     if not viewer.search(text):
-        sys.exit("make_plugin.py: the sentence about the viewer in app/mcp_tools.cpp has changed; look at instructions() here")
+        sys.exit("make_plugin.py: the sentences about the viewer in app/mcp_tools.cpp have changed; look at instructions() here")
     text = viewer.sub("", text)
     return text + (
         "\n\nThis is the portable build. Pictures while you work are small and take a few seconds; render_image runs on one"

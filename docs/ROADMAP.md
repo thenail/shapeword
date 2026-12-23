@@ -258,3 +258,7 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     warns about holes, the build volume, thin walls, overhangs (with the side down that needs least),
     a speck of bed contact and parts in mid-air. 3MF is what Claude's 3D Builds imports and exports,
     so designs go both ways *(done)*
+75. **Pointing and playing**: a click in the window shows the AI what is meant (`get_pointed`), plays what `set_on_click`
+    gave a part, and E takes a model apart, also as an animation with `explode_objects`; long work can be cancelled and
+    says how far it is; `create_loft` and `create_terrain`; Open Image Denoise where the user has it; MP4 on Linux and
+    macOS with ffmpeg; `bench/drives/judge.py` compares two versions' scenes blind *(done)*

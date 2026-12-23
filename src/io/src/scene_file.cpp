@@ -733,6 +733,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         if (auto it = object_index.find(o.animation.track); o.animation.track != 0 && it != object_index.end()) {
             object["animation"]["track"] = it->second;
         }
+        if (!o.on_click.empty() && scene.find_clip(o.on_click) != nullptr) object["on_click"] = o.on_click;
         if (o.animation.facing_set) object["animation"]["facing"] = to_string(o.animation.facing);
         if (o.skin.bound()) {
             json bones = json::array();
@@ -1029,6 +1030,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         o.type = enum_field(j, "type", kObjectTypes);
         o.visible = bool_field(j, "visible");
         if (j.contains("collection")) o.collection = string_field(j, "collection");  // added later: optional
+        if (j.contains("on_click")) o.on_click = string_field(j, "on_click");
         o.transform.translation = vec3_field(j, "location");
         o.transform.rotation = vec3_field(j, "rotation");
         o.transform.scale = vec3_field(j, "scale");
@@ -1573,6 +1575,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         }
     }
     for (Object& o : scene.objects_for_update()) {
+        if (!o.on_click.empty() && scene.find_clip(o.on_click) == nullptr) bad("a click plays the clip '" + o.on_click + "', which the file does not have");
         for (ClipPlay& play : o.animation.plays) {
             const Clip* clip = scene.find_clip(play.clip);
             if (clip == nullptr) bad("an object plays the clip '" + play.clip + "', which the file does not have");

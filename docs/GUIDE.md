@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.34.1-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.35.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -33,7 +33,7 @@ configure a stdio server that runs `shapeword.exe --mcp`.
 
 ### Linux and macOS
 
-Download `Shapeword-1.34.1-linux-x64.tar.gz` or `Shapeword-1.34.1-macos-arm64.tar.gz` (Apple silicon), unpack it
+Download `Shapeword-1.35.0-linux-x64.tar.gz` or `Shapeword-1.35.0-macos-arm64.tar.gz` (Apple silicon), unpack it
 where it can stay, and in that folder run:
 
 ```sh
@@ -41,8 +41,8 @@ xattr -d com.apple.quarantine shapeword   # macOS only: the program is not signe
 ./shapeword --setup                       # registers it with Claude Desktop and Claude Code
 ```
 
-`./shapeword --watch` opens the window. MP4 video is not available on either yet (frames and GIFs are). Both pass the
-full test suite in CI, but have not been tried by hand.
+`./shapeword --watch` opens the window. MP4 video needs the ffmpeg program there (`brew install ffmpeg`, or your
+distribution's package); frames and GIFs do not. Both pass the full test suite in CI, but have not been tried by hand.
 
 ### In this repository
 
@@ -104,6 +104,8 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `create_backdrop` | A seamless photo-studio sweep: a floor curving up into a wall, no horizon line |
 | `grow_hair` | Grass, fur or hair strands grown out of an object as its child: length, density, thickness, droop, curl, clump, slope limit, root-to-tip colors |
 | `create_tube` | Sweeps a circle or custom profile along a smooth or cornered 3D path, open or closed, of one `radius` or a `radii` list that changes along it (pipes, rails, handles, rings, horns, tentacles) |
+| `create_loft` | A smooth body through cross-sections, each a rounded box, an ellipse or an outline of its own: car bodies, hulls, bottles, handles |
+| `create_terrain` | Natural ground (hills, mountains, dunes, a canyon, an island) worn by running water, with peaks where they are wanted and level places for a house or a lake; a surface or a closed block |
 | `boolean` | Difference, union or intersect of closed solids (Manifold); the target keeps its name |
 | `array_object` | Repeats an object's shape along a world-space offset |
 | `mirror_object` | Adds the mirror image across a world plane |
@@ -138,6 +140,8 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `set_ik` | A live reach: a chain of bones keeps its end on a target object at every moment (planted feet, a hand on a moving handle), with a pole object or a bend for the knee or elbow; `keep_rotation` keeps a foot level |
 | `create_clip` | Makes a named clip from keyframes (a walk cycle, a wave) to play any number of times; reports how fast a walk or run moves over the ground |
 | `play_clip` | Plays a clip on the timeline: repeated or looped until a time, at a speed, blended in from what played before; `pace_path` fits a walk to the path its character follows so the feet do not slide |
+| `set_on_click` | What an object does when it is clicked in the window: turn, slide or play a clip, itself or other objects with it (a door from its handle); a second click brings it back |
+| `explode_objects` | Moves the parts of a model apart, as in an exploded drawing: at once, or as an animation that can close again |
 | `create_shape_key` | Gives a mesh a shape key (a smile, a bulge, a squash): from its deformers, from another mesh with the same vertices, or by pulling the surface around a point |
 | `set_shape_key` | Sets how much of each shape key shows, now or keyed at a time, so faces talk and blobs breathe; clips and glTF carry them |
 | `set_time` | Moves the scene to a moment of its animation |
@@ -146,6 +150,7 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `delete_objects` | Deletes objects (all or nothing) |
 | `clear_scene` | Deletes everything |
 | `undo` / `redo` | Steps through history (200 steps) |
+| `get_pointed` | What the user clicked in the window: the objects, the places on them and the way the surface faces there |
 | `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `shading` draws it solid, as a wireframe or as x-ray; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
 | `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file, or a folder for version control (`folder: true`), and opens it again |
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
@@ -597,6 +602,18 @@ Imported glTF files bring every animation in as a clip. Export writes the timeli
 animation and each clip as a named one after it, which Blender imports as actions; scene files keep
 the clips and their plays, and the viewer plays them.
 
+### Things that move when clicked
+
+`set_on_click` gives an object something to do when it is clicked in Shapeword's window: `turn` it (a door by
+-100 degrees around its hinge), `slide` it (a drawer) or play a `clip`. `clicked` names what to click when it is not
+the object itself: the door and its handle, or a light switch. The first click plays the movement and stops at its end, the second plays it
+back; one that ends where it began (a wheel turning once) plays again. The movement is an ordinary clip, saved with
+the scene, so `play_clip` can put it on the timeline for a render.
+
+`explode_objects` moves the parts of a model away from its middle, the outer ones furthest. Given `seconds` it is an
+animation, with `back` and `hold` one that closes again. To look inside without changing the scene, click the model in
+the window and press **E**.
+
 ## Shape keys
 
 A shape key is another shape of the same mesh: a smile on a face, a squashed ball, a bulge in a
@@ -1035,6 +1052,12 @@ which of these to change.
   edges stay sharp, so 32-64 samples usually look clean. Its noise test is wide, so the rare bright
   bounces of lamp-lit rooms are spread out instead of left as soft blotches on the walls.
   `denoise: false` shows the raw samples.
+- **Open Image Denoise** (optional) is Intel's trained denoiser; it keeps more detail at few samples. Shapeword does
+  not come with it and does not download it. To use it, unpack
+  [its release for your system](https://github.com/RenderKit/oidn/releases) (version 2) and either name the folder
+  `oidn` and put it beside the Shapeword program, or set the environment variable `SHAPEWORD_OIDN` to the folder's full path
+  and restart the AI app. `render_image` then says `"denoiser": "Open Image Denoise ..."`; if the library does not load, it uses
+  the built-in filter and says why in `denoiser_note`. It runs on the processor, also for renders on the graphics card.
 
 glTF export writes these as `emissiveFactor`, `KHR_materials_emissive_strength`,
 `KHR_materials_transmission` and `KHR_materials_ior`, which Blender, three.js and others read;
@@ -1066,8 +1089,12 @@ import reads them back.
   Without `frame_end` the frames run to the end of the animation.
 - **Video**: `video: true` also writes an H.264 `.mp4` beside the frames (`walk.mp4`), playable
   anywhere, at the frames' size (made even; tiny frames are scaled up) and fps. It is written to a
-  `.partial.mp4` first, so a stopped render never leaves a broken file. Windows' own encoder (Media
-  Foundation) makes it, so nothing else needs installing.
+  `.partial.mp4` first, so a stopped render never leaves a broken file. On Windows its own encoder (Media
+  Foundation) makes it, so nothing else needs installing; on Linux and macOS the ffmpeg program does, if it is
+  installed.
+- **Stopping and progress**: when the AI app cancels a call, a render, a falling simulation or cloth stops within
+  moments and the scene stays as it was. An app that asks for progress is told how far such a call is, at most
+  twice a second.
 - **Motion blur** (`motion_blur` 0-1, the fraction of a frame the shutter stays open, 0.5 like a film
   camera): moving objects, bones, shape keys and a moving camera smear along their path. Each sample
   sees the scene at its own moment of the shutter (up to 16 moments, spread so even a few samples cover
@@ -1267,8 +1294,13 @@ AI starts; close and reopen it at any time, the session goes on without it.
   Shapeword) show up as one session: the window shows every change, whoever made it.
 - When the AI client stops, the last scene stays with *(session ended)* in the title until another
   session starts building.
-- The window only watches: orbit, zoom, look through the camera (C) and play the animation (Space) as in
-  any viewer, while the AI's commands stay the only changes to the scene.
+- The window never changes the scene: orbit, zoom, look through the camera (C) and play the animation (Space)
+  as in any viewer, while the AI's commands stay the only changes.
+- **Pointing**: click something, or several things with Shift held, and tell the AI "make this one red" or "a
+  window here". `get_pointed` gives it the objects and the exact places, which stay marked in the window. A click
+  on nothing takes the marks away. While something is marked or taken apart, the window stays with its session.
+- A click also plays what `set_on_click` gave the object (a door opens), and **E** takes the clicked model apart, or
+  the one with the most parts when nothing is marked, and puts it back together. Both only show in the window.
 - Opening it a second time brings the open window to the front.
 
 The session shares its scene over a local named pipe that only your Windows account can open; nothing
@@ -1304,6 +1336,9 @@ disconnects or the window is closed.
 
 | Input | Action |
 |---|---|
+| Click | Point at something for the AI; play its movement, if it has one |
+| Shift + click | Point at several things |
+| E | Take the clicked model apart, and put it back together |
 | Left or middle drag | Pan |
 | Right drag, or Shift + drag | Orbit |
 | Scroll | Zoom toward what is under the cursor |
