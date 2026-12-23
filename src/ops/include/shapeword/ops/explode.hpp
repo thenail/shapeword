@@ -19,9 +19,9 @@ struct PartOffset {
 // single one, those of its collection. Meshes bent by bones are left out: their bones place them.
 std::vector<ObjectId> model_parts(const Scene& scene, ObjectId id);
 
-// Where each part goes: away from the model's middle axis and up from its bottom (nothing goes into the
-// ground), by `distance` times how far it is from there. Parts around the same middle, such as a motor in
-// its housing, are drawn apart upward. `scene` as shown (posed).
+// Where each part goes: away from the model's middle, by `distance` times how far it is from there, and all
+// of them so high that the lowest is where the model's bottom was (nothing goes into the ground). Parts
+// around the same middle, such as a motor in its housing, are drawn apart upward. `scene` as shown (posed).
 std::vector<PartOffset> explode(const Scene& scene, const std::vector<ObjectId>& parts, float distance = 1.0f);
 
 // Moves the parts by `amount` (0 to 1) of their offsets. A part under another one goes by its own offset

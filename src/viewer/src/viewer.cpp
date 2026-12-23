@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include <glm/geometric.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/matrix.hpp>
 
@@ -366,6 +367,8 @@ struct Viewer::Impl {
     std::vector<Motion> motions;
     // The model taken apart with E, by the names of its parts: they outlast an update of the scene.
     std::vector<std::string> exploded;
+    float exploded_share = 0.0f;  // how large the model is next to the scene, 0 to 1
+    float backed_off = 1.0f;      // the view is this many times as far away, to keep the parts in it
     float apart = 0.0f;  // 0 together, 1 apart
     bool parting = false;
     double stepped_at = 0.0;  // glfwGetTime() when they were last moved on
@@ -399,6 +402,10 @@ struct Viewer::Impl {
             apart = std::clamp(apart + (parting ? dt : -dt) / kSeconds, 0.0f, 1.0f);
             if (!parting && apart <= 0.0f) exploded.clear();
         }
+        if (through_camera) return;
+        const float back = exploded.empty() ? 1.0f : 1.0f + exploded_share * eased(Interpolation::EaseInOut, apart);
+        camera.distance *= back / backed_off;
+        backed_off = back;
     }
 
     // The scene (posed) with what the clicks moved.
@@ -449,6 +456,14 @@ struct Viewer::Impl {
         }
         if (parts.size() < 2) return;  // nothing to take apart
         for (const ObjectId id : parts) exploded.push_back(scene.find(id)->name);
+        Bounds model;
+        for (const ObjectId id : parts) {
+            const Bounds b = scene.world_bounds(*scene.find(id));
+            if (b.empty) continue;
+            model.expand(b.min);
+            model.expand(b.max);
+        }
+        exploded_share = std::clamp(glm::length(model.size()) / std::max(glm::length(scene.world_bounds().size()), 1e-6f), 0.0f, 1.0f);
         apart = 0.0f;
         parting = true;
     }
@@ -552,6 +567,7 @@ bool Viewer::engaged() const {
 void Viewer::clear_pointed() {
     impl_->motions.clear();
     impl_->exploded.clear();
+    impl_->camera.distance /= std::exchange(impl_->backed_off, 1.0f);
     impl_->drawn.reset();
     if (!impl_->pointed.empty()) ++impl_->pointed_version;
     impl_->pointed.clear();
@@ -645,6 +661,7 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
     }
     if (m.follow_scene && (frame_now || !same_bounds(bounds, m.last_bounds)) && fb_height > 0) {
         m.camera.frame(bounds, aspect_of(fb_width, fb_height));
+        m.camera.distance *= m.backed_off;
     }
     m.last_bounds = bounds;
 

@@ -43,6 +43,7 @@ std::vector<PartOffset> explode(const Scene& scene, const std::vector<ObjectId>&
     struct Part {
         ObjectId id = 0;
         glm::vec3 middle{0.0f};
+        float bottom = 0.0f;
         float height = 0.0f;
         float size = 0.0f;
         glm::vec3 offset{0.0f};
@@ -57,12 +58,11 @@ std::vector<PartOffset> explode(const Scene& scene, const std::vector<ObjectId>&
         all.expand(b.min);
         all.expand(b.max);
         const glm::vec3 s = b.size();
-        list.push_back({id, b.center(), s.z, glm::length(s), {}});
+        list.push_back({id, b.center(), b.min.z, s.z, glm::length(s), {}});
     }
     if (list.empty()) return {};
-    const glm::vec3 foot(all.center().x, all.center().y, all.min.z);
     const float close = 0.02f * std::max(glm::length(all.size()), 1e-6f);
-    for (Part& p : list) p.offset = (p.middle - foot) * distance;
+    for (Part& p : list) p.offset = (p.middle - all.center()) * distance;
 
     // Those around one middle would stay inside each other: the largest stays, the next go above it.
     std::stable_sort(list.begin(), list.end(), [](const Part& a, const Part& b) { return a.size > b.size; });
@@ -82,6 +82,10 @@ std::vector<PartOffset> explode(const Scene& scene, const std::vector<ObjectId>&
         p.offset.z += lift * distance;
         same->top = lift + 0.5f * p.height;
     }
+    // All of it up or down until the lowest part is as low as the model was: on the ground, not in it.
+    float lowest = 1e30f;
+    for (const Part& p : list) lowest = std::min(lowest, p.bottom + p.offset.z);
+    for (Part& p : list) p.offset.z += all.min.z - lowest;
     std::vector<PartOffset> out;
     for (const Part& p : list) out.push_back({p.id, p.offset});
     return out;

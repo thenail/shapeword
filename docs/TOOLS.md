@@ -1241,7 +1241,7 @@ Make something move when the user clicks it in the Shapeword window: a lid that 
 
 ## explode_objects
 
-Animate an exploded view: the parts of a model glide apart so that each can be seen, and with back: true together again. Name the model (any of its parts will do: all under its topmost parent, or else in its collection, are taken) or several parts. They go away from the middle and up, never into the ground, as location keys to play, render or export. Frame the camera for the wider model. The user can also do this just to look, without changing the scene: click a model in the Shapeword window and press E.
+Animate an exploded view: the parts of a model glide apart so that each can be seen, and with back: true together again. Name the model (any of its parts will do: all under its topmost parent, or else in its collection, are taken) or several parts. They go away from the middle, never into the ground, as location keys to play, render or export. Frame the camera for the wider model. The user can also do this just to look, without changing the scene: click a model in the Shapeword window and press E.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|

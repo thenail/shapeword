@@ -183,7 +183,7 @@ void register_click_commands(CommandProcessor& processor) {
         c.description =
             "Animate an exploded view: the parts of a model glide apart so that each can be seen, and with back: true together again. "
             "Name the model (any of its parts will do: all under its topmost parent, or else in its collection, are taken) or several parts. "
-            "They go away from the middle and up, never into the ground, as location keys to play, render or export. Frame the camera for the "
+            "They go away from the middle, never into the ground, as location keys to play, render or export. Frame the camera for the "
             "wider model. The user can also do this just to look, without changing the scene: click a model in the Shapeword window and press E.";
         c.input_schema = json::parse(R"({
             "type": "object",

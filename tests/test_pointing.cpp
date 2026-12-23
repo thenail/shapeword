@@ -7,6 +7,7 @@
 #include <string>
 #include <thread>
 
+#include <glm/geometric.hpp>
 #include <nlohmann/json.hpp>
 
 #include "check.hpp"
@@ -14,6 +15,7 @@
 #include "pointing.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/ops/explode.hpp"
+#include "shapeword/ops/primitives.hpp"
 
 using namespace shapeword;
 using nlohmann::json;
@@ -243,6 +245,11 @@ void test_exploding() {
     CHECK(apart.world_bounds(*apart.find_by_name("Motor")).min.z > apart.world_bounds(*apart.find_by_name("Body")).max.z);
     CHECK(middle(apart, "Bystander") == middle(scene, "Bystander"));
     ops::move_parts(apart, offsets, -1.0f);
+    // Side by side: they part sideways, and nothing leaves the ground.
+    Scene pair;
+    for (const float x : {-0.5f, 0.5f}) pair.add(x < 0 ? "A" : "B", std::make_shared<const Mesh>(ops::make_cube(1.0f)), {glm::vec3(x, 0, 0.5f)});
+    ops::move_parts(pair, ops::explode(pair, {pair.find_by_name("A")->id, pair.find_by_name("B")->id}), 1.0f);
+    CHECK(glm::length(middle(pair, "A") - glm::vec3(-1, 0, 0.5f)) < 1e-4f && glm::length(middle(pair, "B") - glm::vec3(1, 0, 0.5f)) < 1e-4f);
     CHECK(glm::length(middle(apart, "Right") - middle(scene, "Right")) < 1e-3f);
 
     // As an animation, there and back.

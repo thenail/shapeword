@@ -104,12 +104,12 @@ export class SceneView {
         const moving = parts.filter(({ size }) => size.y > 0.02 * Math.max(size.x, size.z) && size.length() < 0.8 * whole);
         if (moving.length < 2) return false;
         const all = moving.reduce((box, p) => box.union(p.box), new THREE.Box3());
-        const foot = all.getCenter(new THREE.Vector3()).setY(all.min.y);
+        const center = all.getCenter(new THREE.Vector3());
         const close = 0.02 * all.getSize(new THREE.Vector3()).length();
-        // Away from the middle of the foot; those around one middle go above the largest of them.
+        // Away from the middle; those around one middle go above the largest of them.
         const stacks = [];
         for (const part of moving.sort((a, b) => b.size.length() - a.size.length())) {
-            part.world = part.middle.clone().sub(foot);
+            part.world = part.middle.clone().sub(center);
             const stack = stacks.find((s) => s.middle.distanceTo(part.middle) < close);
             if (!stack) {
                 if (stacks.length < 2000) stacks.push({ middle: part.middle, top: part.size.y / 2 });
@@ -119,6 +119,9 @@ export class SceneView {
             part.world.y += lift;
             stack.top = lift + part.size.y / 2;
         }
+        // All of it so high that the lowest part is as low as the model was.
+        const lowest = Math.min(...moving.map((p) => p.box.min.y + p.world.y));
+        for (const part of moving) part.world.y += all.min.y - lowest;
         // In each parent's space, less what a parent that moves itself already carries.
         const by = new Map(moving.map((p) => [p.object, p.world]));
         for (const part of moving) {
