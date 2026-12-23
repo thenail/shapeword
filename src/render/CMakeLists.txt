@@ -32,3 +32,6 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(shapeword_render PRIVATE volk::volk ${CMAKE_DL_LIBS})  # dl: Open Image Denoise, if the user has it
 endif()
 shapeword_configure_target(shapeword_render)
+if(SHAPEWORD_SMALL)
+    target_compile_options(shapeword_render PRIVATE -O2)
+endif()

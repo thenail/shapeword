@@ -19,6 +19,7 @@ set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 
 option(SHAPEWORD_BUILD_VIEWER "Build the viewer library and the shapeword app" ON)
 option(SHAPEWORD_BUILD_TESTS "Build the test executable" ON)
+option(SHAPEWORD_SMALL "Build everything but the renderer for size (GCC and Clang; the plugin for AI clients)" OFF)
 option(SHAPEWORD_SANITIZE "Build everything with AddressSanitizer (for testing, not for release)" OFF)
 
 if(SHAPEWORD_SANITIZE)
@@ -43,6 +44,10 @@ if(EMSCRIPTEN)
     # exceptions work. SIMD and WebAssembly exceptions are in every current browser.
     add_compile_options(-fwasm-exceptions -msimd128 -msse2)
     add_link_options(-fwasm-exceptions)
+endif()
+
+if(SHAPEWORD_SMALL)
+    add_compile_options(-Os)  # after the build type's own flags, so it wins; the renderer adds -O2 again
 endif()
 
 include(cmake/Dependencies.cmake)
