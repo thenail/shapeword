@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image
 ARGS=sys.argv[1:]; sys.argv=sys.argv[:1]   # the models read sys.argv too
 from kit import EXE,HERE,OUT
-DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","seascape","lander","watch","camera","monk"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
+DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","seascape","lander","watch","camera","synth","monk"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
 
 def setting(o): return {k:v for k,v in o.items() if "light" in v or "camera" in v or k in SETTING}
 def height(o,k):
@@ -16,6 +16,15 @@ def height(o,k):
         if "lathe" in m: z+=sum(p[1] for p in m["lathe"])/len(m["lathe"])
         if "tube" in m: z+=sum(p[2] for p in m["tube"])/len(m["tube"])
     return z+(1 if k.startswith("Dome") else 0)
+def light_synth(o):
+    """The synthesizer with fewer faces, and the order to build it in: room, case, plates, controls, cables."""
+    for k,v in o.items():
+        m=v.get("make",{})
+        if k.startswith("Cable") and "tube" in m: p=m["tube"]; m["tube"]=p[:-1:4]+[p[-1]]; m["sides"]=10
+        if "lathe" in m: m["segments"]=min(m["segments"],20)
+        if (k.startswith(("Knob","Fader line")) or k.endswith("plate")) and "bevel" in m: m["bevel"]=0
+        if k.startswith("Knob rim"): m["extrusion"]=m["extrusion"][::2]
+    return lambda k:0 if k.startswith(("Desk","Wall")) else 1 if k.startswith(("Left side","Right side","Case","Side bolt","Light strip","Bottom lip","Top rail","Behind")) else 2 if k.endswith("plate") else 4 if k.startswith(("Cable","Plug")) else 3
 def split(k,n): size=-(-len(k)//n); return [k[i:i+size] for i in range(0,len(k),size)]
 def apply(o,names=(),**more): return {"tool":"apply_scene","arguments":{"objects":{**more.pop("first",{}),**{x:o[x] for x in names}},**more,"capture":False}}
 
@@ -31,6 +40,7 @@ def steps(n):
     if n=="monk": return write(n,__import__("monk_demo").demo(DEMO/"scenes"))   # python monk.py first
     s=__import__(n).s; o=json.loads(json.dumps(s.o)); first=setting(o); k=[x for x in o if x not in first]; files={}
     if n=="robot": k.sort(key=lambda x:height(o,x))
+    if n=="synth": k.sort(key=light_synth(o))
     o["Camera"]["camera"]["lens"]*={"robot":.8,"lander":.92}.get(n,.88)   # the demo's view is wider than the picture
     if n=="noodlebar": o["Roof"]["material"]["color"]="#3e4149"   # its light is brighter than the night, and the sign must stand out
     for v in o.values():

@@ -2,12 +2,12 @@
 
 The scripts behind the models on [shapeword.app](https://shapeword.app) and in the
 [browser demo](https://demo.shapeword.app): a tin robot, a noodle bar, rocky islands in
-the sea, a watch movement, a camera and a lunar lander.
+the sea, a watch movement, a camera, a synthesizer and a lunar lander.
 An AI wrote them. Each builds one scene description for `apply_scene`, so everything is made of
 Shapeword's own shapes: turned profiles, extrusions, tubes, boxes and spheres.
 
 They were modeled after AI-generated concept pictures. The pixel positions in the scripts are places
-measured in those pictures, which `Cam` in `kit.py` turns into places in the scene.
+measured in those pictures, which `Cam` in `kit.py` turns into places in the scene. The synthesizer's camera was solved from the corners of its case.
 
 The islands are different: `seascape.py` computes the land (ridges, noise, erosion), the foam along its
 shore and the clouds with NumPy and SciPy, and Shapeword imports them, colors the rock and moss by slope
@@ -24,14 +24,14 @@ cloth keep few faces.
 
 | File | What it is |
 |---|---|
-| `robot.py`, `noodlebar.py`, `seascape.py`, `watch.py`, `camera.py`, `lander.py` | The models |
+| `robot.py`, `noodlebar.py`, `seascape.py`, `watch.py`, `camera.py`, `synth.py`, `lander.py` | The models |
 | `monk.py`, `monk_robe.py`, `monk_ruin.py`, `monk_trees.py` | The robot monk: the scene, its robe, the bricks and the trees |
 | `monk_demo.py` | The light version of the robot monk for the browser demo |
 | `kit.py` | Helpers: gears, bands, turned parts, the measuring camera, running Shapeword |
 | `demo.py` | Writes the models into the browser demo, and makes the build animation |
 | `renders/` | The full renders |
 
-You need Python 3 and [Pillow](https://python-pillow.org) (for the camera and `demo.py`), and a release build of
+You need Python 3 and [Pillow](https://python-pillow.org) (for the camera, the synthesizer and `demo.py`; the synthesizer also needs numpy), and a release build of
 Shapeword, or `SHAPEWORD` set to the path of its executable.
 
 ```sh
