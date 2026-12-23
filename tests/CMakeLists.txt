@@ -115,7 +115,19 @@ if(EMSCRIPTEN)
         -lnodefs.js "SHELL:--pre-js ${CMAKE_CURRENT_BINARY_DIR}/mount.js")
 endif()
 
-add_test(NAME shapeword_tests COMMAND shapeword_tests)
+# One test per section of test_main.cpp, so that ctest -j can run them side by side. The names are read from
+# there: a section added to it is a test here too.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS test_main.cpp)
+file(STRINGS test_main.cpp _sections REGEX "^    run\\(\"[^\"]+\", ")
+if(NOT _sections)
+    message(FATAL_ERROR "no test sections found in test_main.cpp")
+endif()
+foreach(_line IN LISTS _sections)
+    string(REGEX REPLACE "^    run\\(\"([^\"]+)\".*" "\\1" _section "${_line}")
+    add_test(NAME "${_section}" COMMAND shapeword_tests "${_section}")
+endforeach()
+# These measure how long something takes or wait for other threads: they get the computer to themselves.
+set_tests_properties("phase 24" "phase 29" "phase 30" "phase 31" "phase 32" "phase 33" "phase 38" "fuzz" PROPERTIES RUN_SERIAL TRUE)
 
 # Long fuzzing runs: shapeword_fuzz [target|all] --iterations N --seed S
 add_executable(shapeword_fuzz fuzz_main.cpp fuzz.cpp)

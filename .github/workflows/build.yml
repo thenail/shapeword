@@ -3,6 +3,8 @@ name: build
 on:
   push:
     branches: [main]
+    # Texts and pictures that no build, test or package reads.
+    paths-ignore: ['docs/ROADMAP.md', 'docs/images/**', 'showpieces/**', 'bench/**', 'wasm/README.md', 'packaging/winget/**']
   pull_request:
   workflow_dispatch:
 
@@ -29,6 +31,8 @@ jobs:
       # preset, builds, and runs the tests with ctest.
       - name: Build and test
         shell: pwsh
+        env:
+          CTEST_PARALLEL_LEVEL: 3
         run: ./build.ps1 -Preset ${{ matrix.preset }} -Test
 
       - name: Package
@@ -52,15 +56,28 @@ jobs:
       fail-fast: false
       matrix:
         preset: [linux-release, linux-debug]
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 400M
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v7
+
+      # Compiled files of earlier runs, reused where source, headers and flags are the same.
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.preset }}-
 
       # Ninja, the X11 and Wayland headers GLFW builds against (it loads OpenGL at run time), and
       # Mesa's software Vulkan (lavapipe) with the Vulkan loader, for the GPU renderer's tests.
       - name: Install build tools
         run: |
           sudo apt-get update || true  # a third-party list of the runner may fail; Ubuntu's own suffice
-          sudo apt-get install -y --no-install-recommends ninja-build pkg-config \
+          sudo apt-get install -y --no-install-recommends ccache ninja-build pkg-config \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
             libwayland-dev libxkbcommon-dev wayland-protocols libgl-dev \
             libvulkan1 mesa-vulkan-drivers
@@ -73,7 +90,7 @@ jobs:
         run: |
           cmake --preset ${{ matrix.preset }}
           cmake --build --preset ${{ matrix.preset }} -- -k 0
-          ctest --preset ${{ matrix.preset }}
+          ctest --preset ${{ matrix.preset }} -j 3
 
       - name: Package
         if: matrix.preset == 'linux-release'
@@ -95,18 +112,31 @@ jobs:
       fail-fast: false
       matrix:
         preset: [macos-release, macos-debug]
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 400M
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v7
 
+      # Compiled files of earlier runs, reused where source, headers and flags are the same.
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.preset }}-
+
       - name: Install build tools
-        run: brew install ninja || true
+        run: brew install ninja ccache || true
 
       # The tests are headless (no window or OpenGL context).
       - name: Build and test
         run: |
           cmake --preset ${{ matrix.preset }}
           cmake --build --preset ${{ matrix.preset }} -- -k 0
-          ctest --preset ${{ matrix.preset }}
+          ctest --preset ${{ matrix.preset }} -j 3
 
       - name: Package
         if: matrix.preset == 'macos-release'
@@ -126,13 +156,25 @@ jobs:
     timeout-minutes: 60
     env:
       EMSCRIPTEN_VERSION: 7.0.5
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 400M
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v7
+
+      # Compiled files of earlier runs, reused where source, headers and flags are the same.
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-wasm-${{ github.sha }}
+          restore-keys: ccache-wasm-
 
       - name: Install Emscripten and Ninja
         run: |
           sudo apt-get update || true
-          sudo apt-get install -y --no-install-recommends ninja-build
+          sudo apt-get install -y --no-install-recommends ccache ninja-build
           git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
           "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
@@ -143,7 +185,7 @@ jobs:
         run: |
           cmake --preset wasm
           cmake --build --preset wasm -- -k 0
-          ctest --preset wasm -j 2
+          ctest --preset wasm -j 3
 
       # The page and everything it needs, the module included (its shapeword folder).
       - name: Upload the demo page
