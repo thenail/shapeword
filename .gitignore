@@ -6,3 +6,4 @@ CMakeUserPresets.json
 *.png
 __pycache__/
 !packaging/store/**/*.png
+!wasm/demo/scenes/*.png
