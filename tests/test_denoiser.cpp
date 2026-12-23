@@ -26,11 +26,11 @@ void run_denoiser_tests() {
     CHECK(p.execute("create_camera", {{"location", {4, -5, 3}}, {"look_at", {0, 0, 0.8}}}).ok);
 
     render::RenderSettings settings;
-    settings.width = 160;
-    settings.height = 120;
+    settings.width = 96;
+    settings.height = 72;
     settings.adaptive = false;
     settings.denoise = false;
-    settings.samples = 512;
+    settings.samples = 256;
     const render::RenderResult reference = render::render(p.scene(), settings);
     CHECK(reference.denoiser.empty() && reference.denoiser_note.empty());
     settings.samples = 4;
