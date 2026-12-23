@@ -6,9 +6,10 @@ const $ = (id) => document.getElementById(id);
 // The page starts with the first. All are built step by step: those with `steps` from scenes/, the others from
 // examples/, Shapeword's own example scripts.
 const EXAMPLES = {
-    robot: { title: "Tin robot", steps: true }, lander: { title: "Moon lander", steps: true },
-    watch: { title: "Watch movement", steps: true }, camera: { title: "Camera", steps: true },
-    walk: { title: "Walking figure" }, race: { title: "Race track" }, pile: { title: "Falling things" },
+    robot: { title: "Tin robot", steps: true }, noodlebar: { title: "Noodle bar", steps: true },
+    lander: { title: "Moon lander", steps: true }, watch: { title: "Watch movement", steps: true },
+    camera: { title: "Camera", steps: true }, walk: { title: "Walking figure" }, race: { title: "Race track" },
+    pile: { title: "Falling things" },
 };
 // What the examples do with files and pictures is the desktop's business; here the page shows them.
 const SKIPPED = new Set(["render_image", "capture_view", "save_scene", "export_gltf"]);
@@ -107,6 +108,12 @@ async function listCameras() {
     const option = (value, text) => Object.assign(element("option", text), { value });
     $("render-camera").replaceChildren(option("", "This view"), ...names.map((n) => option(n, n)));
     if (names.includes(chosen)) $("render-camera").value = chosen;
+}
+
+// The example named in the address (demo.shapeword.app/#lander), so a link can open one.
+function linkedExample() {
+    const id = location.hash.slice(1);
+    return Object.hasOwn(EXAMPLES, id) ? id : null;
 }
 
 // Shows an example, with its rendered picture in front until the scene is ready.
@@ -311,9 +318,14 @@ async function start() {
         const button = Object.assign(element("button"), { type: "button" });
         button.dataset.id = id;
         button.append(Object.assign(element("img"), { src: `pictures/${id}_small.jpg`, alt: "", width: 104, height: 65 }), element("span", title));
-        button.addEventListener("click", () => task(() => showExample(id)));
+        button.addEventListener("click", () => {
+            if (busy) return;
+            history.replaceState(null, "", `#${id}`);
+            task(() => showExample(id));
+        });
         $("examples").append(button);
     }
+    if (linkedExample()) $("poster").src = `pictures/${linkedExample()}.jpg`;
     connectPage();
     setBusy(true);
     try {
@@ -331,7 +343,8 @@ async function start() {
         return;  // the buttons stay off: there is nothing for them to act on
     }
     setBusy(false);
-    task(() => showExample(Object.keys(EXAMPLES)[0]));
+    addEventListener("hashchange", () => linkedExample() && task(() => showExample(linkedExample())));
+    task(() => showExample(linkedExample() ?? Object.keys(EXAMPLES)[0]));
 
     const none = "This browser has no WebMCP, the experimental API that lets an AI agent in the browser use a page's tools. Everything else here works without it.";
     try {

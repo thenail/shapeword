@@ -1,7 +1,8 @@
 # Showpieces
 
-The scripts behind the four models on [shapeword.app](https://shapeword.app) and in the
-[browser demo](https://demo.shapeword.app): a tin robot, a watch movement, a camera and a lunar lander.
+The scripts behind the models on [shapeword.app](https://shapeword.app) and in the
+[browser demo](https://demo.shapeword.app): a tin robot, a noodle bar, a watch movement, a
+camera and a lunar lander.
 An AI wrote them. Each builds one scene description for `apply_scene`, so everything is made of
 Shapeword's own shapes: turned profiles, extrusions, tubes, boxes and spheres.
 
@@ -10,7 +11,7 @@ measured in those pictures, which `Cam` in `kit.py` turns into places in the sce
 
 | File | What it is |
 |---|---|
-| `robot.py`, `watch.py`, `camera.py`, `lander.py` | The models |
+| `robot.py`, `noodlebar.py`, `watch.py`, `camera.py`, `lander.py` | The models |
 | `kit.py` | Helpers: gears, bands, turned parts, the measuring camera, running Shapeword |
 | `demo.py` | Writes the models into the browser demo, and makes the build animation |
 | `renders/` | The full renders |
