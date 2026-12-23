@@ -4,6 +4,7 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "args.hpp"
 #include "recipes.hpp"
@@ -427,8 +428,9 @@ void CommandProcessor::add_scene_warnings(CommandResult& result) {
     // Looking at or exporting the scene is when mistakes that are hard to see matter: say what the
     // scene check finds (check_scene gives the full list). What was said before is only counted: some of it is
     // meant (a window set into its wall), and repeating it with every picture buries what is new.
-    constexpr std::size_t kChecked = 50, kListed = 8;
-    const ops::SceneCheck check = ops::check_scene(scene_, kChecked);
+    // The same about several copies of a thing is one warning.
+    constexpr std::size_t kListed = 8;
+    const ops::SceneCheck check = ops::check_scene(scene_, detail::kCheckedIssues);
     // Through a camera: also whether something right in front of it hides the view.
     const json& data = result.data;
     const std::string view = data.value(data.contains("picture") ? "picture" : "view", json()).is_string()
@@ -445,30 +447,39 @@ void CommandProcessor::add_scene_warnings(CommandResult& result) {
     }
     std::set<std::string> found;
     std::size_t known = 0, more = 0;
-    json fresh = json::array();
+    std::vector<std::pair<const ops::SceneIssue*, std::string>> unknown;  // with what told_ knows them by
     const auto tell = [&](const ops::SceneIssue& issue, std::string key) {
         for (const ObjectId id : issue.objects) key += " " + std::to_string(id);
         if (!found.insert(key).second) return;
         if (told_.count(key) != 0) {
             ++known;
-        } else if (fresh.size() < kListed) {
-            fresh.push_back(issue.message);
-            told_.insert(std::move(key));
         } else {
-            ++more;
+            unknown.emplace_back(&issue, std::move(key));
         }
     };
     for (const ops::SceneIssue& issue : check.issues) tell(issue, issue.kind);
     const std::string blocked = "view_blocked";
     const std::string here = camera != nullptr && aspect > 0.0f ? blocked + " from " + std::to_string(camera->id) + ":" : std::string();
-    if (!here.empty()) {
-        if (const auto issue = ops::check_view(scene_, *camera, aspect)) tell(*issue, here);
+    const std::optional<ops::SceneIssue> view_issue = !here.empty() ? ops::check_view(scene_, *camera, aspect) : std::nullopt;
+    if (view_issue) tell(*view_issue, here);
+    json fresh = json::array();
+    std::vector<const ops::SceneIssue*> untold;
+    for (const auto& [issue, key] : unknown) untold.push_back(issue);
+    for (const auto& group : detail::alike(scene_, untold)) {
+        if (fresh.size() == kListed) {
+            more += group.size();
+            continue;
+        }
+        fresh.push_back(detail::message_of(scene_, group));
+        for (const auto& [issue, key] : unknown) {
+            if (std::find(group.begin(), group.end(), issue) != group.end()) told_.insert(key);
+        }
     }
     // What is gone is told again if it comes back; what could not be seen this time is kept.
     std::erase_if(told_, [&](const std::string& key) {
         if (found.count(key) != 0) return false;
         if (key.rfind(blocked, 0) == 0) return !here.empty() && key.rfind(here, 0) == 0;
-        return check.issues.size() < kChecked;
+        return check.issues.size() < detail::kCheckedIssues;
     });
     if (known > 0) result.data["known_problems"] = std::to_string(known) + " named before " + (known == 1 ? "is" : "are") + " still there: check_scene lists all";
     if (more > 0) fresh.push_back("and " + std::to_string(more) + " more: check_scene lists them");

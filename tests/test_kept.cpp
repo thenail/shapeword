@@ -338,6 +338,33 @@ void test_help() {
     r = run(p, "tool_help", {{"tools", {"edit_faces", "set_keyframe"}}, {"topics", {"clips"}}});
     CHECK(r.data["tools"]["edit_faces"]["arguments"].contains("extrude") && r.data["tools"]["set_keyframe"]["required"].is_array());
     CHECK(contains(r.data["topics"]["clips"].get<std::string>(), "play_clip"));
+    // Short: types in a few characters, and what several tools take alike once.
+    const json box = run(p, "tool_help", {{"tools", {"create_primitive"}}}).data["tools"]["create_primitive"];
+    CHECK(box["arguments"]["dimensions"].get<std::string>().rfind("([number x3]) ", 0) == 0);
+    CHECK(box["arguments"]["shape"].get<std::string>().rfind("(box|cube|plane|", 0) == 0 && !box["arguments"].contains("expected_revision"));
+    r = run(p, "tool_help", {{"tools", {"create_primitive", "create_extrusion", "create_primitive"}}});
+    CHECK(r.data["tools"].size() == 2 && r.data["shared"].contains("material") && !r.data["tools"]["create_extrusion"]["arguments"].contains("material"));
+    for (const char* tool : {"create_primitive", "create_extrusion"}) {
+        json all = r.data["tools"][tool]["arguments"];
+        for (const json& name : r.data["tools"][tool]["shared"]) all[name.get<std::string>()] = r.data["shared"][name.get<std::string>()];
+        json properties = p.find(tool)->input_schema["properties"];
+        properties.erase("expected_revision");
+        CHECK(all.size() == properties.size());  // nothing is lost
+        for (const auto& [name, schema] : properties.items()) CHECK(all.contains(name) && contains(all[name].get<std::string>(), schema.value("description", std::string())));
+    }
+    CHECK(run(p, "tool_help", {{"tools", {"apply_scene"}}}).data.dump().size() < 700);  // the tool list has it whole
+    // Never longer than apps pass on; what did not fit is named, and asking on gets through it all.
+    json ask = json::array();
+    for (const CommandSpec& spec : p.commands()) ask.push_back(spec.name);
+    const std::size_t every = ask.size();
+    std::size_t got = 0;
+    for (int calls = 0; !ask.empty() && calls < 10; ++calls) {
+        r = run(p, "tool_help", {{"tools", ask}, {"topics", {"modeling", "layout"}}});
+        CHECK(r.data.dump().size() < 46'000);
+        got += r.data["tools"].size();
+        ask = r.data.contains("left_out") ? r.data["left_out"]["tools"] : json::array();
+    }
+    CHECK(got == every && ask.empty());
     CHECK(!p.execute("tool_help", {{"tools", {"nothing"}}}).ok && !p.execute("tool_help", {{"topics", {"nothing"}}}).ok);
 }
 
@@ -464,6 +491,43 @@ void test_told_once() {
     r = run(p, "capture_view", view);
     CHECK(r.data["warnings"].size() == 4);
     CHECK(!run(p, "capture_view", view).data.contains("warnings"));
+}
+
+// The same about many copies of a thing is one warning, which does not crowd out the others.
+void test_told_together() {
+    test::context = "problems of copies told together";
+    CommandProcessor p;
+    run(p, "create_primitive", {{"shape", "box"}, {"dimensions", {8, 8, 2}}, {"name", "Block"}, {"location", {0, 0, 1}}});
+    for (int i = 0; i < 60; ++i) {  // the second is named Leaf.001, and so on
+        run(p, "create_primitive", {{"shape", "cube"}, {"size", 0.1}, {"name", "Leaf"}, {"location", {-3.5 + 0.7 * (i % 10), -3.0 + 0.7 * (i / 10), 1.0}}});
+    }
+    run(p, "create_primitive", {{"shape", "cube"}, {"size", 0.1}, {"name", "Pebble"}, {"location", {3.5, 3.5, 1.0}}});
+    const json found = run(p, "check_scene", json::object()).data;
+    CHECK(found["count"] == 61 && found["issues"].size() == 2);
+    for (const json& issue : found["issues"]) {
+        const bool leaves = issue["objects"][0].get<std::string>().rfind("Leaf", 0) == 0;
+        const std::string message = issue["message"].get<std::string>();
+        CHECK(leaves == issue.contains("times") && contains(message, "The same goes for 59 more like it: 'Leaf") == leaves);
+        CHECK(!leaves || (issue["times"] == 60 && contains(message, " and 56 others")));
+    }
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "shapeword_tests_told";
+    std::filesystem::create_directories(dir);
+    p.set_export_directory(dir);
+    CommandResult r = run(p, "export_gltf", {{"path", "told_together.glb"}, {"overwrite", true}});
+    CHECK(r.data["warnings"].size() == 2 && r.data["warnings"].dump().size() < 1200);
+    // All of them count as told; a copy that is new is told by itself.
+    r = run(p, "export_gltf", {{"path", "told_together.glb"}, {"overwrite", true}});
+    CHECK(!r.data.contains("warnings") && contains(r.data.value("known_problems", ""), "61 named before"));
+    run(p, "create_primitive", {{"shape", "cube"}, {"size", 0.1}, {"name", "Leaf"}, {"location", {3.5, -3.5, 1.0}}});
+    r = run(p, "export_gltf", {{"path", "told_together.glb"}, {"overwrite", true}});
+    CHECK(r.data["warnings"].size() == 1 && contains(r.data["warnings"].dump(), "'Leaf.060'") && !contains(r.data["warnings"].dump(), "The same goes"));
+    std::filesystem::remove_all(dir);
+    // Names that end in other numbers are different things.
+    CommandProcessor q;
+    run(q, "create_primitive", {{"shape", "box"}, {"dimensions", {2, 2, 2}}, {"name", "Block"}, {"location", {0, 0, 1}}});
+    run(q, "create_primitive", {{"shape", "cube"}, {"size", 0.1}, {"name", "Part 1.5"}, {"location", {0.5, 0, 1}}});
+    run(q, "create_primitive", {{"shape", "cube"}, {"size", 0.1}, {"name", "Part 1.6"}, {"location", {-0.5, 0, 1}}});
+    CHECK(run(q, "check_scene", json::object()).data["issues"].size() == 2);
 }
 
 // Node materials and sculpted surfaces in the document and in folder saves.
@@ -723,6 +787,7 @@ void run_kept_tests() {
     test_meant();
     test_sink();
     test_told_once();
+    test_told_together();
     test_graphs_and_sculpting();
     test_forest_check();
     test_leaves_check();

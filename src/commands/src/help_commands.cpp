@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -51,6 +52,93 @@ std::vector<std::string> names_in(const json& args, const char* key) {
     return out;
 }
 
+// The longest answer: apps cut longer ones off, or put them in a file the AI cannot always read.
+constexpr std::size_t kLongest = 45'000;
+
+std::string argument_text(const json& schema);
+
+// What an argument takes, in a few characters: number 0..1, one|two, [number x3], {at*: ..., by: ...}.
+std::string type_text(const json& schema) {
+    std::string out;
+    if (schema.contains("enum")) {
+        for (const json& value : schema["enum"]) out += (out.empty() ? "" : "|") + (value.is_string() ? value.get<std::string>() : value.dump());
+        return out;
+    }
+    if (schema.contains("anyOf")) {
+        for (const json& one : schema["anyOf"]) out += (out.empty() ? "" : " or ") + type_text(one);
+        return out;
+    }
+    const json type = schema.value("type", json("any"));
+    out = type.is_string() ? type.get<std::string>() : type.dump();
+    const auto range = [&](const char* low, const char* high, const char* before, const char* between) {
+        const bool least = schema.contains(low), most = schema.contains(high);
+        if (!least && !most) return std::string();
+        if (least && most && schema[low] == schema[high]) return before + schema[low].dump();
+        return before + (least ? schema[low].dump() : "") + between + (most ? schema[high].dump() : "");
+    };
+    if (out == "array") {
+        return "[" + type_text(schema.value("items", json::object())) + range("minItems", "maxItems", " x", "..") + "]";
+    }
+    if (out == "object" && schema.contains("properties")) {
+        const json required = schema.value("required", json::array());
+        std::string parts;
+        for (const auto& [name, part] : schema["properties"].items()) {
+            const bool needed = std::find(required.begin(), required.end(), json(name)) != required.end();
+            parts += (parts.empty() ? "" : ", ") + name + (needed ? "*: " : ": ") + argument_text(part);
+        }
+        return "{" + parts + "}";
+    }
+    out += range("minimum", "maximum", " ", "..");
+    if (schema.contains("exclusiveMinimum")) out += " above " + schema["exclusiveMinimum"].dump();
+    if (schema.contains("exclusiveMaximum")) out += " below " + schema["exclusiveMaximum"].dump();
+    return out;
+}
+
+std::string argument_text(const json& schema) {
+    const std::string about = schema.value("description", std::string());
+    return "(" + type_text(schema) + ")" + (about.empty() ? "" : " " + about);
+}
+
+// The tools' descriptions and arguments. What several of them take alike is written once, under 'shared'.
+json tools_text(const std::vector<const CommandSpec*>& specs) {
+    std::vector<std::map<std::string, std::string>> arguments;
+    std::map<std::string, std::map<std::string, int>> uses;  // by argument, then by its text
+    for (const CommandSpec* spec : specs) {
+        std::map<std::string, std::string>& own = arguments.emplace_back();
+        if (listed_whole(spec->name)) continue;
+        const json properties = spec->input_schema.value("properties", json::object());
+        for (const auto& [name, schema] : properties.items()) {
+            if (name == "expected_revision") continue;  // the same everywhere: topic several_agents
+            const std::string text = argument_text(schema);
+            ++uses[name][text];
+            own.emplace(name, text);
+        }
+    }
+    json out = json::object(), shared = json::object();
+    for (const auto& [name, texts] : uses) {
+        const auto most = std::max_element(texts.begin(), texts.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+        if (most->second > 1) shared[name] = most->first;
+    }
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const CommandSpec& spec = *specs[i];
+        json entry;
+        if (listed_whole(spec.name)) {
+            entry = {{"description", first_sentence(spec.description)}, {"arguments", "in the tool list, which has this tool in full"}};
+        } else {
+            entry = {{"description", spec.description}, {"arguments", json::object()}};
+            for (const auto& [name, text] : arguments[i]) {
+                if (shared.value(name, std::string()) == text) entry["shared"].push_back(name);
+                else entry["arguments"][name] = text;
+            }
+            if (spec.input_schema.contains("required")) entry["required"] = spec.input_schema["required"];
+        }
+        out["tools"][spec.name] = std::move(entry);
+    }
+    if (!shared.empty()) out["shared"] = std::move(shared);
+    out["reading"] = "argument: (what it takes) what it does; * marks what a part must have; a tool also takes the arguments it names under 'shared', which are described once for all";
+    return out;
+}
+
 }  // namespace
 
 void register_help_command(CommandProcessor& processor) {
@@ -71,21 +159,31 @@ void register_help_command(CommandProcessor& processor) {
     })");
     c.read_only = true;
     c.run = [&processor](Scene&, const json& args) {
-        const std::vector<std::string> tools = names_in(args, "tools"), topics = names_in(args, "topics");
+        const std::vector<std::string> tools = names_in(args, "tools");
+        const std::vector<std::string> topics = names_in(args, "topics");
         json out = json::object();
+        std::vector<const CommandSpec*> specs;
         for (const std::string& name : tools) {
             const CommandSpec* spec = processor.find(name);
             if (spec == nullptr) throw std::invalid_argument("there is no tool '" + name + "'; tool_help without arguments lists them");
-            json arguments = spec->input_schema.value("properties", json::object());
-            arguments.erase("expected_revision");  // the same everywhere: topic several_agents
-            json entry = {{"description", spec->description}, {"arguments", std::move(arguments)}};
-            if (spec->input_schema.contains("required")) entry["required"] = spec->input_schema["required"];
-            out["tools"][name] = std::move(entry);
+            if (std::find(specs.begin(), specs.end(), spec) == specs.end()) specs.push_back(spec);
         }
         for (const std::string& name : topics) {
             const auto it = std::find_if(help_topics().begin(), help_topics().end(), [&](const auto& t) { return name == t.first; });
             if (it == help_topics().end()) throw std::invalid_argument("there is no topic '" + name + "'; tool_help without arguments lists them");
             out["topics"][name] = it->second;
+        }
+        if (!specs.empty()) {
+            // As many of the tools as fit, in the order asked for; the others are named.
+            const std::size_t guides = out.dump().size();
+            json left_out = json::array(), described = tools_text(specs);
+            while (specs.size() > 1 && guides + described.dump().size() > kLongest) {
+                left_out.insert(left_out.begin(), specs.back()->name);
+                specs.pop_back();
+                described = tools_text(specs);
+            }
+            out.update(described);
+            if (!left_out.empty()) out["left_out"] = {{"tools", std::move(left_out)}, {"why", "too much for one answer: ask for these in another call"}};
         }
         if (out.empty()) {
             for (const CommandSpec& spec : processor.commands()) out["tools"][spec.name] = first_sentence(spec.description);
