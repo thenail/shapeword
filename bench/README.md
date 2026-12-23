@@ -311,6 +311,22 @@ With rejected descriptions kept for correction (`drives/again.json`, 2026-12-23,
   rejected in `leaves.json` took 110 characters to correct instead of 7,215 to send again.
 - Four sessions that began on a busy computer got no tools; `drive.py` now starts such a session again.
 
+Version 1.34.0 (`drives/1.34.json`, 2026-12-23, one run each), with 77 tools:
+
+| | `again.json` | `1.34.json` |
+|---|---|---|
+| Calls (failed) | 91 (0) | 86 (3) |
+| Turns | 57 | 63 |
+| Input tokens | 2,528k | 2,637k |
+| Output tokens | 81.4k | 77.7k |
+| Cost at API prices | $4.42 | $4.42 |
+| Placement warnings | 2 | 7 |
+
+- The three failed calls were rejected descriptions, and the AI corrected each with `again` at the first try: 254, 112
+  and 113 characters instead of 7,620, 1,861 and 7,546 to send again.
+- Four of the seven warnings are the bathroom's (the taps' and shower's parts run into each other), two the living
+  room's and one the village's.
+
 ### Typed heights, counted again
 
 The counts above include calls that were rejected, so a description sent twice counted twice, and places relative to
@@ -329,6 +345,7 @@ parent by themselves. The same logs counted this way (`drive.py --recount`; the 
 | `crowns.json` | 165 | 83 | 82 |
 | `leaves.json` | 203 | 73 | 98 |
 | `again.json` | | 73 | 90 |
+| `1.34.json` | | 56 | 74 |
 
 - Free heights are down from 195 to between 38 and 83 since `apply_scene`. The runs since then differ by chance more
   than by what was changed between them.
