@@ -54,7 +54,7 @@ void test_lofts() {
     const Mesh bottle = ops::make_loft({{{0, 0, 0}, {1, 1}, 0.2f}, {{0, 0, 2}, {1, 1}, 0.4f}, {{0, 0, 2.3f}, {0.3f, 0.3f}}, {{0, 0, 3}, {0.3f, 0.3f}}});
     CHECK(ops::is_closed(bottle));
     b = bottle.bounds();
-    CHECK(b.max.x < 0.56f && b.max.x > 0.49f && close(b.max.z, 3, 1e-4f) && close(b.min.z, 0, 1e-4f));
+    CHECK(b.max.x < 0.505f && b.max.x > 0.49f && close(b.max.z, 3, 1e-4f) && close(b.min.z, 0, 1e-4f));
     // From a rectangle to an ellipse.
     const auto area = [](float round) {
         return ops::signed_volume(ops::make_loft({{{0, 0, 0}, {1, 1}, round}, {{0, 0, 1}, {1, 1}, round}}, true, LoftEnds::Flat, 128));

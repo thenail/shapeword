@@ -130,8 +130,9 @@ Mesh make_loft(const std::vector<LoftSection>& sections, bool smooth, LoftEnds e
         for (std::size_t j = 0; j < k; ++j) ring[i][j] = sections[i].at + right * flat[i][j].x + up[i] * flat[i][j].y;
     }
 
-    // Between them a cubic through the matching points, with knots as far apart as the sections are, so
-    // unevenly spaced ones do not make it swing out.
+    // Between them a cubic through the matching points, with knots as far apart as the sections are. The
+    // line through the middles curves freely; the shape around it never gets wider or narrower than the
+    // sections before and after it, however unevenly they are spaced.
     SharedVertexMesh m;
     std::size_t rings = 0;
     const auto add_ring = [&](const std::vector<glm::vec3>& r) {
@@ -164,9 +165,21 @@ Mesh make_loft(const std::vector<LoftSection>& sections, bool smooth, LoftEnds e
             // Of the parabola through three neighbors; at the ends, of the one through the last three.
             const std::size_t b = std::clamp<std::size_t>(s, 1, n - 2);
             const float d0 = knot[b] - knot[b - 1], d1 = knot[b + 1] - knot[b];
-            const glm::vec3 v0 = (ring[b][j] - ring[b - 1][j]) / d0, v1 = (ring[b + 1][j] - ring[b][j]) / d1;
-            const glm::vec3 mid = (v0 * d1 + v1 * d0) / (d0 + d1);
-            return s == b ? mid : s < b ? 2.0f * v0 - mid : 2.0f * v1 - mid;
+            const auto parabola = [&](const glm::vec3& v0, const glm::vec3& v1) {
+                const glm::vec3 mid = (v0 * d1 + v1 * d0) / (d0 + d1);
+                return s == b ? mid : s < b ? 2.0f * v0 - mid : 2.0f * v1 - mid;
+            };
+            const glm::vec3 c0 = (sections[b].at - sections[b - 1].at) / d0, c1 = (sections[b + 1].at - sections[b].at) / d1;
+            const glm::vec3 v0 = (ring[b][j] - ring[b - 1][j]) / d0 - c0, v1 = (ring[b + 1][j] - ring[b][j]) / d1 - c1;
+            // Level where it turns around, and at most three times as steep as the way to either neighbor
+            // (Fritsch and Carlson): then the cubic stays between them.
+            glm::vec3 around = parabola(v0, v1);
+            const glm::vec3 before = s > b ? v1 : v0, after = s < b ? v0 : v1;
+            for (int c = 0; c < 3; ++c) {
+                const float limit = before[c] * after[c] > 0.0f ? 3.0f * std::min(std::abs(before[c]), std::abs(after[c])) : 0.0f;
+                around[c] = around[c] * before[c] > 0.0f ? std::clamp(around[c], -limit, limit) : 0.0f;
+            }
+            return parabola(c0, c1) + around;
         };
         std::vector<glm::vec3> from(k), to(k);
         for (std::size_t j = 0; j < k; ++j) {
