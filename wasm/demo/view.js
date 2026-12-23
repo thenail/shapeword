@@ -15,6 +15,8 @@ export class SceneView {
     #loader = new GLTFLoader();
     #studio;  // { background, environment }: what surrounds scenes without a sky picture
     #sky = null;
+    #light = null;  // a scene's own light for this preview, see setLight
+    #lamps = new THREE.Group();
     #model = null;
     #mixer = null;
     #last = 0;
@@ -39,7 +41,7 @@ export class SceneView {
         this.#sun.castShadow = true;
         this.#sun.shadow.mapSize.set(2048, 2048);
         this.#sun.shadow.normalBias = 0.02;
-        this.#scene.add(this.#sun, this.#sun.target);
+        this.#scene.add(this.#sun, this.#sun.target, this.#lamps);
         canvas.addEventListener("wheel", (event) => this.#aimZoom(event, canvas), { capture: true, passive: true });
         this.#controls = new OrbitControls(this.#camera, canvas);
         // As in Shapeword's own window: drag pans, right drag or Shift + drag turns, and scrolling goes
@@ -111,6 +113,25 @@ export class SceneView {
         }
         this.#scene.background = sky ?? this.#studio.background;
         this.#scene.environment = sky ?? this.#studio.environment;
+        this.#sceneChanged();
+    }
+
+    // Lights the preview as a scene asks: the sun's direction (Z up), color and intensity, how bright the sky
+    // is, small lamps { at, color, intensity, distance }, and how low the view may go, in degrees from
+    // straight above (so it stays over the ground). null for the usual studio light.
+    setLight(light) {
+        const { sun = {}, lamps = [], sky = 0.6, lowest = 180 } = light ?? {};
+        this.#light = light;
+        this.#sun.color.set(sun.color ?? 0xffffff);
+        this.#sun.intensity = sun.intensity ?? 2.2;
+        this.#scene.environmentIntensity = sky;
+        this.#controls.maxPolarAngle = THREE.MathUtils.degToRad(lowest);
+        this.#lamps.clear();
+        for (const { at: [x, y, z], color, intensity, distance } of lamps) {
+            const lamp = new THREE.PointLight(color, intensity, distance);
+            lamp.position.set(x, z, -y);
+            this.#lamps.add(lamp);
+        }
         this.#sceneChanged();
     }
 
@@ -204,8 +225,10 @@ export class SceneView {
         const ball = this.#bounds();
         if (!ball) return;
         const { center, radius } = ball;
+        const [x, y, z] = this.#light?.sun?.direction ?? [0.5, -0.35, 0.8];
+        const toSun = new THREE.Vector3(x, z, -y);
         this.#sun.target.position.copy(center);
-        this.#sun.position.copy(center).addScaledVector(new THREE.Vector3(0.5, 0.8, 0.35).normalize(), 2 * radius);
+        this.#sun.position.copy(center).addScaledVector(toSun.normalize(), 2 * radius);
         const shadow = this.#sun.shadow.camera;
         shadow.left = shadow.bottom = -radius;
         shadow.right = shadow.top = radius;

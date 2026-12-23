@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image
 ARGS=sys.argv[1:]; sys.argv=sys.argv[:1]   # the models read sys.argv too
 from kit import EXE,HERE,OUT
-DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","seascape","lander","watch","camera"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
+DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","seascape","lander","watch","camera","monk"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
 
 def setting(o): return {k:v for k,v in o.items() if "light" in v or "camera" in v or k in SETTING}
 def height(o,k):
@@ -28,6 +28,7 @@ def write(n,d):
 
 def steps(n):
     if n=="seascape": return write(n,__import__(n).demo(DEMO/"scenes"))   # python seascape.py first
+    if n=="monk": return write(n,__import__("monk_demo").demo(DEMO/"scenes"))   # python monk.py first
     s=__import__(n).s; o=json.loads(json.dumps(s.o)); first=setting(o); k=[x for x in o if x not in first]; files={}
     if n=="robot": k.sort(key=lambda x:height(o,x))
     o["Camera"]["camera"]["lens"]*={"robot":.8,"lander":.92}.get(n,.88)   # the demo's view is wider than the picture

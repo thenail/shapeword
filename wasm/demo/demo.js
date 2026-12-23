@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 const EXAMPLES = {
     robot: { title: "Tin robot" }, noodlebar: { title: "Noodle bar" }, seascape: { title: "Rocky islands" },
     lander: { title: "Moon lander" }, watch: { title: "Watch movement" }, camera: { title: "Camera" },
+    monk: { title: "Robot monk", note: "inspired by Carlos Sosa's Retired Unit" },
 };
 const VIEW_CAMERA = "Page view";
 
@@ -124,10 +125,10 @@ async function showExample(id) {
 }
 
 async function buildExample(id) {
-    const { title } = EXAMPLES[id];
+    const { title, note } = EXAMPLES[id];
     const response = await fetch(`scenes/${id}.json`);
     if (!response.ok) throw new Error("the example could not be loaded");
-    const { steps, files = [], sky } = await response.json();
+    const { steps, files = [], sky, view: light } = await response.json();
     for (const name of files) {  // the pictures and meshes it uses
         const picture = await fetch(`scenes/${name}`);
         if (!picture.ok) throw new Error("the example could not be loaded");
@@ -137,13 +138,14 @@ async function buildExample(id) {
     view.moved = false;
     await must("clear_scene");
     await view.setSky(sky ? `scenes/${sky}` : null);
+    view.setLight(light ?? null);
     for (const [i, { tool, arguments: args }] of steps.entries()) {
         $("poster").hidden = true;  // from here the scene itself is worth watching
         status(`Building, ${i + 1} of ${steps.length}`);
         await must(tool, args);
     }
     await refreshing;
-    return `${title}: built in ${steps.length} steps`;
+    return `${title}: built in ${steps.length} steps${note ? `, ${note}` : ""}`;
 }
 
 let pictureUrl = null;
@@ -203,7 +205,10 @@ async function openFile(file) {
     view.moved = false;
     try {
         await must(command, { path });
-        if (command === "open_scene") await view.setSky(null);
+        if (command === "open_scene") {
+            await view.setSky(null);
+            view.setLight(null);
+        }
     } finally {
         await sw.removeFile(path);
     }
@@ -258,6 +263,7 @@ function connectPage() {
         closePicture();
         await must("clear_scene");
         await view.setSky(null);
+        view.setLight(null);
         return "Cleared. Undo brings it back";
     });
     onClick("save-glb", async () => {
