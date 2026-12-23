@@ -1,0 +1,81 @@
+:root {
+  color-scheme: light;
+  --ink: #17242b;
+  --soft: #5a6a72;
+  --line: #c3cdd1;
+  --panel: #f4f6f6;
+  --stage: #d3dbde;
+  --accent: #b8401f;
+  --bad: #a3162a;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; height: 100dvh; display: flex; flex-direction: column;
+  background: var(--panel); color: var(--ink); font: 14px/1.45 system-ui, sans-serif;
+}
+header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px;
+  padding: 8px 16px; border-bottom: 1px solid var(--line);
+}
+h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+h2 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
+header form, .group { display: flex; align-items: center; gap: 6px; }
+header .group:last-of-type { margin-left: auto; }
+
+button, select, textarea, #picture-save {
+  font: inherit; color: inherit; background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px;
+}
+button, #picture-save { cursor: pointer; text-decoration: none; }
+button:hover:not(:disabled), #picture-save:hover { border-color: var(--ink); }
+button:disabled { opacity: 0.5; cursor: default; }
+.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; }
+#stage { position: relative; min-width: 0; min-height: 0; background: var(--stage); overflow: hidden; }
+#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#status {
+  position: absolute; left: 16px; bottom: 16px; margin: 0; max-width: calc(100% - 140px);
+  padding: 4px 10px; border-radius: 4px; background: var(--ink); color: #fff; font-variant-numeric: tabular-nums;
+}
+#frame { position: absolute; right: 16px; bottom: 16px; }
+#stage.drop::after { content: "Drop to open"; position: absolute; inset: 12px; display: grid; place-items: center;
+  border: 2px dashed var(--accent); font-size: 20px; font-weight: 600; background: #ffffffb0; }
+#picture { position: absolute; inset: 0; margin: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px; background: var(--ink); }
+#picture-image { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+#picture figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: #fff; }
+#picture-text { margin-right: auto; }
+#picture button, #picture-save { color: var(--ink); }
+
+aside { overflow-y: auto; border-left: 1px solid var(--line); }
+aside > section { padding: 14px 16px; border-bottom: 1px solid var(--line); }
+#render-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#render-form label { display: grid; gap: 2px; }
+#render-form label:first-child, #render-form button { grid-column: 1 / -1; }
+#command-form { display: grid; gap: 4px; }
+#command-form button { margin-top: 6px; }
+select, textarea { width: 100%; min-width: 0; }
+header select { width: auto; }
+textarea { font: 12.5px/1.5 var(--mono); resize: vertical; }
+.note { margin: 6px 0; color: var(--soft); font-size: 13px; }
+#command-text { max-height: 7.2em; overflow-y: auto; }
+summary { cursor: pointer; }
+dl { margin: 6px 0 0; font-size: 13px; }
+dt { font-family: var(--mono); font-size: 12.5px; margin-top: 8px; overflow-wrap: anywhere; }
+dd { margin: 0; color: var(--soft); }
+#log { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; font: 12.5px/1.5 var(--mono); }
+#log summary { display: flex; gap: 8px; }
+#log summary span:first-child { flex: 1; overflow-wrap: anywhere; }
+#log summary span:last-child { color: var(--soft); }
+#log .failed summary span { color: var(--bad); }
+#log pre { margin: 0 0 8px; padding: 6px 8px; max-height: 240px; overflow: auto; background: #fff; border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 800px) {
+  body { height: auto; }
+  main { display: block; }
+  #stage { height: 60dvh; }
+  aside { border-left: 0; border-top: 1px solid var(--line); }
+  header .group:last-of-type { margin-left: 0; }
+}

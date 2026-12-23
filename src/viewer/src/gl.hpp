@@ -41,6 +41,12 @@ inline constexpr GLenum NEAREST = 0x2600;
 inline constexpr GLenum RGBA8 = 0x8058;
 inline constexpr GLenum TEXTURE10 = 0x84CA;
 inline constexpr GLenum TEXTURE11 = 0x84CB;
+inline constexpr GLenum TEXTURE12 = 0x84CC;
+inline constexpr GLenum TEXTURE13 = 0x84CD;
+inline constexpr GLenum TEXTURE_2D_ARRAY = 0x8C1A;
+inline constexpr GLenum RGBA32F = 0x8814;
+inline constexpr GLenum RGBA16F = 0x881A;
+inline constexpr GLenum HALF_FLOAT = 0x140B;
 inline constexpr GLenum DEPTH_COMPONENT24 = 0x81A6;
 inline constexpr GLenum READ_FRAMEBUFFER = 0x8CA8;
 inline constexpr GLenum DRAW_FRAMEBUFFER = 0x8CA9;
@@ -154,12 +160,15 @@ inline constexpr GLenum BACK = 0x0405;
     X(void, ActiveTexture, (GLenum))                                                       \
     X(void, TexImage2D,                                                                    \
       (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*))        \
+    X(void, TexImage3D,                                                                    \
+      (GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*)) \
     X(void, TexParameteri, (GLenum, GLenum, GLint))                                        \
     X(void, GenerateMipmap, (GLenum))                                                      \
     X(void, FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint))                 \
     X(void, DrawBuffer, (GLenum))                                                          \
     X(void, ReadBuffer, (GLenum))                                                          \
     X(void, Uniform1i, (GLint, GLint))                                                     \
+    X(void, Uniform3i, (GLint, GLint, GLint, GLint))                                       \
     X(void, Uniform1iv, (GLint, GLsizei, const GLint*))                                    \
     X(void, Uniform2f, (GLint, GLfloat, GLfloat))                                          \
     X(void, Uniform2fv, (GLint, GLsizei, const GLfloat*))                                  \

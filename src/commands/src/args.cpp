@@ -1,5 +1,7 @@
 #include "args.hpp"
 
+#include "shapeword/ops/material_graph.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -368,6 +370,57 @@ void apply_preset(Material& material, const std::string& name) {
 
 }  // namespace
 
+Material preset_material(const std::string& name) {
+    Material m;
+    apply_preset(m, name);
+    return m;
+}
+
+json material_graph_json(const Material& m) {
+    if (!m.graph) return json::parse(ops::material_to_graph(m));
+    json graph = json::parse(m.graph->source);
+    json& output = graph["output"];
+    const MaterialGraph& g = *m.graph;
+    // The material's own numbers as they are now (set_material may have changed them since).
+    for (const char* key : {"bump_depth", "emission_strength", "transmission", "ior", "subsurface", "subsurface_radius", "alpha_cutoff"}) {
+        output.erase(key);
+    }
+    if (g.base_color < 0) output["base_color"] = color_to_hex(m.base_color);
+    if (g.roughness < 0) output["roughness"] = round4(m.roughness);
+    if (g.metallic < 0) output["metallic"] = round4(m.metallic);
+    if (g.height >= 0) output["bump_depth"] = round4(m.bump);
+    if (g.emission < 0) {
+        if (m.emits()) {
+            output["emission"] = color_to_hex(m.emission);
+        } else {
+            output.erase("emission");
+        }
+    }
+    if (m.emits() || g.emission >= 0) output["emission_strength"] = round4(m.emission_strength);
+    if (g.alpha < 0) {
+        if (m.opacity != 1.0f) {
+            output["alpha"] = round4(m.opacity);
+        } else {
+            output.erase("alpha");
+        }
+    }
+    if (m.transmission > 0.0f) {
+        output["transmission"] = round4(m.transmission);
+        output["ior"] = round4(m.ior);
+    }
+    if (m.subsurface > 0.0f) {
+        output["subsurface"] = round4(m.subsurface);
+        output["subsurface_radius"] = round4(m.subsurface_radius);
+    }
+    if (m.alpha_mode != AlphaMode::Opaque) {
+        graph["alpha_mode"] = m.alpha_mode == AlphaMode::Mask ? "mask" : "blend";
+        output["alpha_cutoff"] = round4(m.alpha_cutoff);
+    } else {
+        graph.erase("alpha_mode");
+    }
+    return graph;
+}
+
 std::string material_preset_names_json() {
     json names = json::array();
     for (const MaterialPreset& p : kMaterialPresets) names.push_back(p.name);
@@ -417,9 +470,45 @@ bool apply_material_args(Material& material, const json& args) {
         return apply_material_args(material, flatten_material(args));
     }
     bool changed = false;
+    if (args.contains("material") && args.contains("graph")) {
+        fail("give either 'material' or 'graph', not both (get_material with 'material' gives a preset as a graph to start from)");
+    }
     if (auto preset = optional_string(args, "material")) {
         apply_preset(material, *preset);
         changed = true;
+    }
+    if (args.contains("graph")) {
+        const json& graph = args.at("graph");
+        if (!graph.is_object()) fail("'graph' must be an object with 'nodes' and 'output'");
+        try {
+            ops::apply_material_graph(material, graph.dump());
+        } catch (const std::invalid_argument& e) {
+            fail(std::string("graph: ") + e.what());
+        }
+        changed = true;
+    }
+    if (material.graph) {
+        // A picture or a pattern takes the graph's place; numbers the graph works out cannot be set
+        // beside it.
+        const bool replaced = (args.contains("image") && optional_string(args, "image") != "none" && optional_string(args, "image") != "") ||
+                              (args.contains("pattern") && optional_string(args, "pattern") != "none");
+        if (replaced) {
+            material.graph.reset();
+        } else {
+            const MaterialGraph& g = *material.graph;
+            const std::pair<const char*, int> driven[] = {{"color", g.base_color}, {"roughness", g.roughness}, {"metallic", g.metallic}};
+            for (const auto& [key, reg] : driven) {
+                if (reg >= 0 && args.contains(key)) {
+                    fail(std::string("this material's ") + (std::string_view(key) == "color" ? "color" : key) +
+                         " comes from its node graph: change the graph (get_material gives it) or give a new one");
+                }
+            }
+            for (const char* key : {"pattern_color", "pattern_scale"}) {
+                if (args.contains(key) && !args.contains("pattern")) {
+                    fail(std::string("'") + key + "' is for patterns: in a node graph set the pattern node's color2 or the graph's scale");
+                }
+            }
+        }
     }
     if (auto image = optional_string(args, "image")) {
         if (args.contains("pattern") && optional_string(args, "pattern") != "none" && !image->empty() && *image != "none") {
@@ -765,6 +854,7 @@ const char* const kTransformProperties = R"(
 const char* const kMaterialProperties = R"(
     "material": {"type": "string", "enum": ["grass", "soil", "sand", "snow", "stone", "concrete", "asphalt", "brick", "marble", "plaster", "tiles", "oak", "walnut", "pine", "fabric", "leather", "rubber", "plastic", "ceramic", "paper", "wax", "brushed_steel", "chrome", "aluminum", "gold", "brass", "copper", "iron", "glass", "frosted_glass", "water"],
                  "description": "A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material \"plastic\" with color \"#2060c0\" for blue plastic, or material \"fabric\" with a color for a sofa."},
+    "graph": {"type": "object", "description": "A node material: {coordinates, scale, nodes, output} as get_material describes and returns (noise, voronoi, waves, gradients, patterns, color ramps, mixing and math feeding base_color, roughness, metallic, bump, emission and alpha). It replaces the whole look, like 'material'; open a preset or an object's material with get_material, change it and give it back here."},
     "color": {"type": "string", "description": "sRGB hex base color such as \"#ff8800\"."},
     "roughness": {"type": "number", "minimum": 0, "maximum": 1,
                   "description": "0 = mirror-smooth, 1 = fully matte. Default 0.5."},
@@ -791,7 +881,7 @@ const char* const kMaterialProperties = R"(
     "alpha_mode": {"type": "string", "enum": ["opaque", "mask", "blend"], "description": "See-through parts, from the image's transparent pixels times 'opacity'. mask cuts the surface out where they are below alpha_cutoff (leaves and grass cards, fences, lace, stencils, decals); blend lets light through in proportion (sheer curtains, tinted plastic film, smoke and cloud cards); opaque ignores them. A PNG with transparent pixels is cut out (mask) by default; say opaque to keep the surface whole."},
     "alpha_cutoff": {"type": "number", "minimum": 0, "maximum": 1, "description": "mask: alpha below this is cut away. Default 0.5."},
     "opacity": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much of the surface is there, 0-1, times the image's alpha (glTF's base color alpha). Below 1 without an alpha_mode makes it blend: 0.3 for a sheer curtain or veil. Use transmission for glass instead."},
-    "transmission": {"type": "number", "minimum": 0, "maximum": 1, "description": "Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted."},
+    "transmission": {"type": "number", "minimum": 0, "maximum": 1, "description": "Glass: 1 lets light through (clear glass, water; 'color' tints it, keep roughness low), 0 (default) is opaque. Rough glass (roughness 0.2-0.5) is frosted. A liquid in a glass (wine, water in a vase): make it a glass object of its own, its sides and bottom reaching about halfway into the glass wall; where they overlap, light passes from the glass straight into the liquid, as in a real filled glass, with no layer of air between."},
     "ior": {"type": "number", "minimum": 1, "maximum": 3, "description": "Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond."},
     "flat_shading": {"type": "boolean", "description": "true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere."},
     "smooth_angle": {"type": "number", "minimum": 0, "maximum": 180, "description": "Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading."},
@@ -1158,6 +1248,16 @@ json object_to_json(const Object& object, const Scene& scene_of_object, const Sc
         result["pattern"] = {{"type", to_string(object.material.pattern)},
                              {"color", color_to_hex(object.material.pattern_color)},
                              {"scale", round4(object.material.pattern_scale)}};
+    }
+    if (object.material.graph && object.type == ObjectType::Mesh) {
+        const MaterialGraph& g = *object.material.graph;
+        json driven = json::array();
+        for (const auto& [name, reg] : {std::pair{"base_color", g.base_color}, std::pair{"roughness", g.roughness}, std::pair{"metallic", g.metallic},
+                                        std::pair{"bump", g.height}, std::pair{"emission", g.emission}, std::pair{"alpha", g.alpha}}) {
+            if (reg >= 0) driven.push_back(name);
+        }
+        static const char* const kCoordinates[] = {"box", "object", "world", "uv"};
+        result["graph"] = {{"steps", g.steps.size()}, {"coordinates", kCoordinates[static_cast<int>(g.coordinates)]}, {"drives", driven}};
     }
     if (!object.animation.empty()) {
         // location/rotation/scale above are the unanimated values; keyed channels override them.

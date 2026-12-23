@@ -72,6 +72,11 @@ private:
         gl::GLuint texture = 0;
         bool used = false;
     };
+    struct GraphTextureEntry {
+        std::shared_ptr<const MaterialGraph> graph;  // keeps the key's address valid
+        gl::GLuint texture = 0;
+        bool used = false;
+    };
     struct SunShadow {
         glm::mat4 view_proj{1.0f};
         glm::vec3 center{0.0f};
@@ -282,6 +287,12 @@ private:
     std::unordered_map<std::string, TextureEntry> textures_;  // keyed by the pattern's settings
     std::unordered_map<const Image*, ImageEntry> images_;
     std::unordered_map<const Image*, ImageEntry> maps_;  // the same pictures as data (normal maps and such)
+    std::unordered_map<const MaterialGraph*, GraphTextureEntry> graph_textures_;  // node materials' programs
+    gl::GLuint pattern_weights_ = 0;  // the patterns for node materials, made when first needed
+    gl::GLuint graph_texture_for(const std::shared_ptr<const MaterialGraph>& graph);
+    gl::GLuint pattern_weights_texture();
+    gl::GLint mesh_has_graph_ = -1, mesh_graph_steps_ = -1, mesh_graph_ = -1, mesh_graph_data_ = -1, mesh_graph_mode_ = -1,
+              mesh_graph_scale_ = -1, mesh_graph_out0_ = -1, mesh_graph_out1_ = -1, mesh_graph_patterns_ = -1;
 };
 
 }  // namespace shapeword::detail

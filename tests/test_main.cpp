@@ -1,12 +1,12 @@
 // Headless tests: no window or GPU needed.
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 
 #ifdef _MSC_VER
 #include <crtdbg.h>
-#include <cstdlib>
 #endif
 
 #include "check.hpp"
@@ -107,6 +107,9 @@ int main(int argc, char** argv) {
     run("phase 59", run_phase59_tests);
     run("phase 60", run_phase60_tests);
     run("phase 61", run_phase61_tests);
+    run("phase 62", run_phase62_tests);
+    run("phase 63", run_phase63_tests);
+    run("phase 64", run_phase64_tests);
     run("run_tools", run_run_tools_tests);
     run("recipes", run_recipe_tests);
     run("relations", run_relation_tests);

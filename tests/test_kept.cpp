@@ -466,6 +466,48 @@ void test_told_once() {
     CHECK(!run(p, "capture_view", view).data.contains("warnings"));
 }
 
+// Node materials and sculpted surfaces in the document and in folder saves.
+void test_graphs_and_sculpting() {
+    test::context = "node materials in the document";
+    CommandProcessor p;
+    const json brick = run(p, "get_material", {{"material", "brick"}}).data["graph"];
+    put(p, {{"Wall", {{"make", {{"shape", "box"}, {"dimensions", {2, 0.2, 2}}}}, {"material", {{"graph", brick}}}, {"on", "ground"}}}});
+    CHECK(get(p, "Wall").material.graph != nullptr);
+    const json before = whole(p);
+    CHECK(before["objects"]["Wall"]["material"].contains("graph"));
+    // Given back, also as the whole scene, it is what is there; in an empty scene it makes the same.
+    CHECK(put(p, before["objects"]).data.contains("message"));
+    put(p, before["objects"], {{"mode", "replace"}});
+    CHECK(get(p, "Wall").material.graph != nullptr && whole(p) == before);
+    CommandProcessor q;
+    put(q, before["objects"]);
+    CHECK(whole(q) == before);
+    // Something else about it changed: the graph stays. A preset takes its place.
+    put(p, {{"Wall", {{"make", {{"dimensions", {3, 0.2, 2}}}}}}});
+    CHECK(get(p, "Wall").material.graph != nullptr);
+    put(p, {{"Copy", {{"make", {{"copy", "Wall"}}}, {"location", {0, 3}}}}});
+    CHECK(get(p, "Copy").material.graph != nullptr);
+
+    test::context = "sculpted in the document";
+    put(p, {{"Head", {{"make", {{"shape", "uv_sphere"}, {"radius", 1}}}, {"location", {5, 0, 1}}}}});
+    run(p, "sculpt", {{"name", "Head"}, {"strokes", {{{"tool", "raise"}, {"at", {5, -1, 1}}, {"radius", 0.4}, {"strength", 0.2}}}}});
+    const auto mesh = get(p, "Head").mesh;
+    const json shown = entry(p, "Head");
+    CHECK(shown.contains("mesh") && !shown.contains("make"));
+    put(p, {{"Head", {{"location", {6, 0, 1}}}}});
+    CHECK(get(p, "Head").mesh == mesh);  // moved, not made again
+
+    test::context = "both in a folder";
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "shapeword_kept_graph.shapeword";
+    std::filesystem::remove_all(folder);
+    run(p, "save_scene", {{"path", folder.string()}, {"folder", true}});
+    CommandProcessor r;
+    run(r, "open_scene", {{"path", folder.string()}});
+    CHECK(get(r, "Wall").material.graph != nullptr && entry(r, "Wall")["material"] == entry(p, "Wall")["material"]);
+    CHECK(get(r, "Head").mesh != nullptr && get(r, "Head").mesh->positions == mesh->positions);
+    std::filesystem::remove_all(folder);
+}
+
 void test_folder_names() {
     test::context = "a folder scene refers by name";
     const std::filesystem::path work = std::filesystem::temp_directory_path() / "shapeword_kept_test";
@@ -532,5 +574,6 @@ void run_kept_tests() {
     test_meant();
     test_sink();
     test_told_once();
+    test_graphs_and_sculpting();
     test_folder_names();
 }

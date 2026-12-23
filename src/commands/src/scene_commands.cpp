@@ -16,6 +16,7 @@
 #include "recipes.hpp"
 #include "relations.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/ops/material_graph.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
 #include "shapeword/ops/scene_check.hpp"
@@ -394,7 +395,7 @@ void register_scene_commands(CommandProcessor& processor) {
                                                 " and has no surface; use set_light or set_camera");
                 }
                 if (!apply_material_args(object.material, args)) {
-                    throw std::invalid_argument("give at least one of 'material', 'color', 'roughness', 'metallic', 'emission', 'transmission' or the pattern settings");
+                    throw std::invalid_argument("give at least one of 'material', 'graph', 'color', 'roughness', 'metallic', 'emission', 'transmission' or the pattern settings");
                 }
                 if (object.material.is_volume() && object.shown_mesh() && !ops::is_closed(*object.shown_mesh())) {
                     warnings.push_back("'" + name + "' is open (like a plane), so it has no inside to fill: give a volume a closed "
@@ -404,6 +405,50 @@ void register_scene_commands(CommandProcessor& processor) {
             }
             json result = {{"updated", updated}};
             if (!warnings.empty()) result["warnings"] = warnings;
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "get_material";
+        c.description =
+            "Open a material as a node graph to change and give back with set_material 'graph': an object's (name) or a "
+            "preset's (material: brick, oak, marble, ...). Every preset is a graph you can start from. A graph is "
+            "{\"coordinates\": box|object|world|uv, \"scale\": meters per repeat (box), \"nodes\": {name: {\"type\": ..., inputs}}, "
+            "\"output\": {...}}. box (default) lays the graph on each side of the object as patterns are, tiling every 'scale' "
+            "meters (noise, voronoi and patterns tile with it); object and world are positions in meters (object moves with it); "
+            "uv the mesh's own texture coordinates. A node input is a number, a color (\"#rrggbb\" or linear [r, g, b]) or "
+            "another node's name, \"node\" for its first output or \"node.output\"; a vector input left out reads the "
+            "coordinates. Outputs: base_color, roughness, metallic, bump (a height 0..1: 1 top, 0 grooves) with bump_depth in "
+            "meters, emission (times emission_strength), alpha (with alpha_mode mask or blend); as plain numbers also "
+            "transmission, ior, subsurface, subsurface_radius. Example, weathered stone: {\"coordinates\": \"object\", "
+            "\"nodes\": {\"n\": {\"type\": \"noise\", \"scale\": 3, \"detail\": 5}, \"c\": {\"type\": \"color_ramp\", "
+            "\"fac\": \"n\", \"stops\": [[0.35, \"#4a4640\"], [0.65, \"#a09a90\"]]}}, \"output\": {\"base_color\": \"c\", "
+            "\"roughness\": 0.8, \"bump\": \"n\", \"bump_depth\": 0.004}}. Nodes:\n" +
+            ops::material_graph_reference();
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "An object whose material to open."},
+                "material": {"type": "string", "description": "A preset to open instead (the names set_material's 'material' takes)."}
+            },
+            "additionalProperties": false
+        })");
+        c.read_only = true;
+        c.run = [](Scene& scene, const json& args) {
+            const std::optional<std::string> name = optional_string(args, "name");
+            const std::optional<std::string> preset = optional_string(args, "material");
+            if (name.has_value() == preset.has_value()) throw std::invalid_argument("give either 'name' (an object) or 'material' (a preset)");
+            if (preset) return CommandResult::success({{"material", *preset}, {"graph", material_graph_json(preset_material(*preset))}});
+            const Object& object = require_object(scene, *name);
+            if (object.type != ObjectType::Mesh) throw std::invalid_argument("'" + *name + "' is a " + to_string(object.type) + " and has no surface");
+            json result = {{"name", object.name}, {"graph", material_graph_json(object.material)}};
+            const Material& m = object.material;
+            if (m.image || m.has_maps()) {
+                result["note"] = "its pictures (image and maps) are not part of the graph: they stay when the graph is given back, "
+                                 "but an image gives way to a graph that drives base_color";
+            }
             return CommandResult::success(result);
         };
         processor.add(std::move(c));

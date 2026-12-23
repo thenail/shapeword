@@ -21,6 +21,7 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/trigonometric.hpp>
 
+#include "shapeword/core/cores.hpp"
 #include "shapeword/ops/pattern.hpp"
 #include "sparse_cholesky.hpp"
 
@@ -980,7 +981,7 @@ std::vector<std::array<glm::vec2, 3>> unwrap_uvs(const Mesh& mesh, const UnwrapO
     std::vector<std::uint32_t> all(triangles);
     for (std::size_t t = 0; t < triangles; ++t) all[t] = static_cast<std::uint32_t>(t);
     std::vector<std::vector<std::uint32_t>> work = unwrapper.pieces(all);
-    const unsigned cores = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    const unsigned cores = std::min(16u, usable_cores());
     while (!work.empty()) {
         // Every piece waiting is laid flat at once, on as many threads as there are cores: pieces
         // share no faces and no edges that are not seams, so they do not see each other.

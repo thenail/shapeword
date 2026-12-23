@@ -61,6 +61,9 @@ add_executable(shapeword_tests
     test_phase59.cpp
     test_phase60.cpp
     test_phase61.cpp
+    test_phase62.cpp
+    test_phase63.cpp
+    test_phase64.cpp
     test_run_tools.cpp
     test_recipes.cpp
     test_relations.cpp
@@ -82,10 +85,30 @@ target_link_libraries(shapeword_tests PRIVATE
 shapeword_configure_target(shapeword_tests)
 target_include_directories(shapeword_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
 target_include_directories(shapeword_tests PRIVATE ${PROJECT_SOURCE_DIR}/app)
-target_compile_definitions(shapeword_tests PRIVATE SHAPEWORD_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(EMSCRIPTEN)
+    target_compile_definitions(shapeword_tests PRIVATE SHAPEWORD_SOURCE_DIR="/source")
+else()
+    target_compile_definitions(shapeword_tests PRIVATE SHAPEWORD_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+endif()
 
 if(WIN32)
     target_link_libraries(shapeword_tests PRIVATE advapi32)
+endif()
+
+if(EMSCRIPTEN)
+    # Run in Node with files in memory, as in the module, the source folder mounted at /source and the
+    # computer's fonts where they are looked for.
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mount.js" CONTENT
+"Module.preRun = () => {
+    const mount = (root, at) => { FS.mkdirTree(at); FS.mount(NODEFS, { root }, at); };
+    mount('@PROJECT_SOURCE_DIR@', '/source');
+    const fonts = ['C:/Windows/Fonts', '/usr/share/fonts', '/System/Library/Fonts'].find((f) => require('fs').existsSync(f));
+    if (fonts) mount(fonts, '/usr/share/fonts');
+};
+" @ONLY)
+    target_link_options(shapeword_tests PRIVATE
+        -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB -sEXIT_RUNTIME=1
+        -lnodefs.js "SHELL:--pre-js ${CMAKE_CURRENT_BINARY_DIR}/mount.js")
 endif()
 
 add_test(NAME shapeword_tests COMMAND shapeword_tests)

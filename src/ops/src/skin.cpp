@@ -10,6 +10,7 @@
 #include <glm/matrix.hpp>
 #include <glm/vec4.hpp>
 
+#include "shapeword/core/cores.hpp"
 #include "shapeword/ops/bvh.hpp"
 
 namespace shapeword::ops {
@@ -26,7 +27,7 @@ glm::vec3 closest_on_segment(const glm::vec3& p, const BoneSegment& s) {
 // Runs body(begin, end) over 0..count on all cores.
 template <class Body>
 void in_parallel(std::size_t count, const Body& body) {
-    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned cores = usable_cores();
     const std::size_t chunks = std::min<std::size_t>(cores, std::max<std::size_t>(1, count / 512));
     if (chunks <= 1) {
         body(std::size_t{0}, count);

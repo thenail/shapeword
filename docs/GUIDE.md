@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.32.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.33.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -91,6 +91,7 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `boolean` | Difference, union or intersect of closed solids (Manifold); the target keeps its name |
 | `array_object` | Repeats an object's shape along a world-space offset |
 | `mirror_object` | Adds the mirror image across a world plane |
+| `sculpt` | Shapes a surface with strokes described in words: raise, carve, inflate, smooth, flatten, pinch, crease, fold, wrinkles and roughen, around a point, along a path or over picked faces, the surface growing finer where strokes reach |
 | `edit_faces` | Picks faces (by direction, box, nearest point, outermost) and insets, extrudes, scales or moves them, optionally split into a grid of cells first |
 | `add_modifier` | Adds a bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate or remesh modifier; stays adjustable |
 | `set_collection` | Puts objects (and their children) into a named collection; `set_visibility`, `delete_objects`, `export_gltf` and `get_scene` take `collection` |
@@ -107,7 +108,8 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) |
 | `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, two objects that run deep into each other, something standing on feet that would tip over, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
 | `raycast` / `measure` | What lies along a line (object, point, normal, distance); gaps and distances between two objects |
-| `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, `subsurface` scattering, or a volume inside the object (`volume_density`, `volume_anisotropy`, `volume_noise`, `volume_noise_size`): smoke, clouds, glowing gas, tinted liquid in glass |
+| `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, a node `graph` (see [Node materials](#node-materials)), `subsurface` scattering, or a volume inside the object (`volume_density`, `volume_anisotropy`, `volume_noise`, `volume_noise_size`): smoke, clouds, glowing gas, tinted liquid in glass |
+| `get_material` | A material as a node graph the AI can change and give back to `set_material` (`graph`): an object's material, or any of the 31 presets, with the reference of every node type |
 | `create_light` / `set_light` | Point, spot and area (rectangle `size` x `size_y`) lights, power in watts as in Blender, aimed with `look_at` |
 | `create_camera` / `set_camera` | Cameras with lens in mm and depth of field (`fstop`, `focus_on` an object or `focus_distance`); the active one is used by `capture_view` view `camera` |
 | `set_environment` | What surrounds the scene (`sky`: studio, a daylight sky that follows the sun, or an HDRI `image`), sun direction, color and strength, ambient strength, background or visible sky, shadows on or off, `fog` density and color, `fog_height` (ground fog that thins upward) and `fog_anisotropy` |
@@ -407,6 +409,39 @@ distance out) unless `individual` is set. All values are in world meters, whatev
 and scale. The result is tidied so walls that continue a side join it into one face, so a bevel modifier
 still rounds every edge. Modifiers stay on the object and apply on top of the edited shape.
 
+## Sculpting
+
+`sculpt` shapes a surface the way a sculptor's brush does, with each stroke said in words rather than
+drawn with a mouse: what it does, where, how far it reaches and how strongly. Strokes run in order.
+
+| Tool | Does | Strength |
+|---|---|---|
+| `raise` / `carve` | pushes the surface out or in along its average facing there: a bump, a horn, a brow; a hollow, an eye socket | meters |
+| `inflate` | swells each point along its own normal: rounds a shape out | meters |
+| `smooth` | relaxes bumps and noise, `passes` times (default 3) | 0..1 |
+| `flatten` | pulls toward the average plane of the reach: a worn face, a cut | 0..1 |
+| `pinch` | draws the surface toward the point or path: tightens a ridge or a crease | 0..1 |
+| `crease` | a sharp groove along the path (a dimple at a point) | meters deep |
+| `fold` | a soft ridge with a dip on each side, as cloth folds | meters high |
+| `wrinkles` | fine parallel grooves along the path, `spacing` apart | meters deep |
+| `roughen` | bumps of fractal noise `spacing` across: stone, bark, worn clay; `seed` picks another pattern | meters |
+
+A stroke works around a point (`at`), along a path of points joined by straight lines (`path`: a brow, a
+seam, a fold line), over faces picked as `edit_faces` picks them (`faces`: `{"facing": "up"}`), or over
+the whole surface when none is given. It reaches `radius` meters (default 0.2) and fades toward its edge by
+`falloff`: smooth, linear, sharp, sphere or constant. `direction` pushes raise, carve, crease, fold and
+wrinkles one world way instead of along the surface. Points come from `raycast` or `measure`, on or near
+the surface.
+
+The surface gets finer where strokes reach: edges longer than `detail` (default the radius / 6, finer
+for crease, wrinkles and roughen) are cut in half, the new points following the curve of the surface,
+so a ball stays round as it is cut and a box keeps its sharp edges. Tall strokes are made in steps, cut
+finer between them, so a horn does not stretch a few triangles into spikes. Start from a plain
+primitive: a ball becomes a head, a box a rock. The result reports how many vertices each stroke moved
+and how far; a stroke that reached nothing warns. The object's own shape changes (welded into one
+surface; texture coordinates are dropped, and images then lie as `fit` places them); its modifiers stay
+on top, and `undo` takes the strokes back.
+
 ## Bones and posing
 
 A skeleton makes one smooth mesh bend like a body: a character, an animal's tail, a tentacle, a
@@ -639,6 +674,43 @@ tile gaps are grooves, marble veins and noise become shallow dents. The surface 
 light follows the relief, in the viewer, in renders and in glTF export (as a baked normal map, which
 Blender reads).
 
+## Node materials
+
+A material can be a small graph of nodes, written as JSON in `set_material`'s `graph`, as Blender's
+shader nodes are drawn: noise, voronoi cells, waves, gradients, checker, the seven patterns, color ramps,
+mixing (mix, multiply, screen, overlay and the other blend modes), math, map range, separate and
+combine, hue/saturation/value, invert and mapping, fed by texture coordinates, and feeding base color,
+roughness, metallic, bump, emission and alpha. Settings that are one number for the whole surface
+(bump depth, emission strength, transmission, ior, subsurface, alpha cutoff) go in `output` too.
+
+```json
+{"coordinates": "box", "scale": 0.5,
+ "nodes": {"n": {"type": "noise", "scale": 4, "detail": 5},
+           "r": {"type": "color_ramp", "fac": "n", "stops": [[0.3, "#5a4632"], [0.7, "#a08060"]]}},
+ "output": {"base_color": "r", "roughness": 0.7, "bump": "n", "bump_depth": 0.004}}
+```
+
+An input is a number, a color (`"#rrggbb"`), a vector (`[x, y, z]`), or another node by name
+(`"n"`, or `"n.color"` for one of its outputs); a color read as a number is its brightness, as in
+Blender. `coordinates` says where the graph reads the surface: `box` (default) lays it on the object's
+sides as patterns are, in repeats of `scale` meters, and its noise and cells repeat seamlessly there;
+`object` and `world` read the 3D point (meters in the object's own sized frame, or in the world);
+`uv` reads the mesh's texture coordinates. The `coordinates` node gives all of them, and the surface's
+normal, inside one graph. Mistakes come back with what was wrong and what would do: an unknown node type
+with the list of types, a loop between nodes, an input of the wrong kind.
+
+`get_material` returns a material as a graph: an object's own (`name`), or a preset (`material: "brick"`),
+so the AI can open one of the 31 presets, change a color stop or the scale of its noise, and give it back
+to `set_material`. Presets given back as graphs render as they did (renders of nine of them, from
+brick and oak to glass and wax, match the preset to the level). The graph is compiled once into a short
+program that the path tracer runs for each ray and the viewer runs in its fragment shader, so the two
+show the same surface; it is kept in scene files (and checked when read, as untrusted input), and glTF
+export bakes it to textures: one repeating tile when it reads only box coordinates (512 pixels, on the
+box-projected texture coordinates), otherwise a 1024-pixel picture over the object's own unwrapped
+layout, with base color, roughness and metallic, emission and a normal map from the bump. Giving
+`color`, `roughness` or `metallic` that the graph sets is refused (change the graph instead); a pattern
+or an image replaces the graph.
+
 ## Text, images, lights and animation
 
 - **Text** uses fonts installed on the computer (only the system font folders are read). Missing glyphs
@@ -828,8 +900,8 @@ normals by the angles between faces.
 
 ## Final rendering
 
-`render_image` path-traces the scene on the CPU, using all cores and no GPU, so it also works with
-`--headless`. Every lamp casts soft shadows (lamps have Blender's 10 cm radius and the sun a 1.5 degree
+`render_image` path-traces the scene on the CPU, using all cores, so it also works with
+`--headless` (or on the graphics card: see [On the graphics card](#on-the-graphics-card)). Every lamp casts soft shadows (lamps have Blender's 10 cm radius and the sun a 1.5 degree
 disk), light bounces between surfaces, and metals and glossy surfaces reflect the other objects. Materials,
 patterns, images, the environment and light units are the viewer's, so a render looks like a cleaner
 version of `capture_view`. Samples per pixel trade time for noise: 16 for a quick look, 64 by default,
@@ -857,6 +929,37 @@ its shadow from the smooth surface, not from the facets (Hanika's shadow termina
 of its lit side does not show steps. Renders larger than 2048 pixels are saved to a PNG and returned
 shrunk. While a render runs, the MCP server and its window wait for it.
 
+### On the graphics card
+
+`render_image` with `device: "gpu"` renders on the graphics card through Vulkan compute shaders, so
+it runs on any card with a Vulkan driver: NVIDIA, AMD and Intel, built-in graphics included. It takes the
+CPU renderer's light paths line for line (the same materials, lights, sky sampling, glass and depth of
+field, the same Sobol sampling of the first bounces), and the processor still prepares the scene,
+samples adaptively and denoises, so the picture is the CPU's, give or take the grain: the tests render
+the same scenes on both and compare them block by block, in CI on Mesa's software Vulkan (lavapipe).
+The card takes plain materials (color, roughness, metallic, glow, glass), the patterns with their
+relief (checker, stripes, bricks, tiles, wood, marble, noise), node materials (every node, all four
+kinds of coordinates, relief and glow), pictures and texture maps (color, normal, roughness, metallic and
+emission; tiled, fitted or on either set of uvs), see-through and cut-out surfaces with their shadows (by
+a picture's alpha, `opacity` or a node material's `alpha`), subsurface scattering, every kind of light (sun, point, spot, area,
+glowing surfaces), the studio, the daylight sky and HDRI pictures, depth of field, fog (even or lying
+on the ground, with the beams and shadows in it), volumes (smoke, fire, clouds, murky liquids) and motion
+blur, of things and of the camera. Scenes with volumes so folded that one ray crosses their surfaces more
+than 63 times, or with more than 8 million moving triangles (counted once for each moment of the motion
+blur), render on the processor, and the result's `gpu_note` says which object or setting kept them
+there; so do machines without Vulkan. `device:
+"auto"` uses the card when it can. The result's `device` names the card that rendered. Even built-in
+graphics help: on an Intel UHD 730 a room with lamps, glass and metal (640x480, 64 samples) took 14 s
+against 25 s on the processor beside it, a scene where every surface is a node material 23-30 s against
+62-65 s, a ball and floor under five 2048-pixel maps 4 s against 7 s, a tree of 4,000 cut-out
+leaves 1.8 s against 3.1 s, a metal wheel and a box blurred by their motion 3.6 s against 6.5 s, smoke, a fire and a murky glass 12 s against 13 s, lamps in fog 7 s against
+11 s, and the processor stays free for other work meanwhile.
+The first render on the card after installing or updating takes longer while the driver compiles the
+renderer (about 10 s on the UHD 730, and 10-30 s more the first time a scene has node materials, pictures,
+see-through surfaces, subsurface scattering, fog or volumes, the longest with several of them); the
+driver keeps the result. Hardware ray tracing (ray queries on RT cards) is to come as a faster
+path over the same design, tested on a card that has it.
+
 `set_environment` `exposure` brightens or darkens the picture in stops, like a camera (+1 doubles the
 light), in renders and the viewer alike. `view_transform` chooses how light becomes screen colors:
 `standard` (default) clips everything brighter than white, and `agx`, Blender's default view, rolls
@@ -870,7 +973,8 @@ which of these to change.
 - **Glowing surfaces** (`emission` color, `emission_strength`) are light sources in renders: a light
   panel, a lamp shade or a neon ring lights what is around it. Light from them is found both by aiming
   at them and by bouncing (combined with multiple importance sampling), so small and large glowing
-  surfaces both render cleanly. In the viewer they glow but do not light other objects.
+  surfaces both render cleanly. Cut-away parts give no light and see-through parts give their share. In
+  the viewer they glow but do not light other objects.
 - **Glass** (`transmission` 1, `ior` 1.0-3.0, 1.45 by default) refracts and reflects by its Fresnel
   term; `color` tints the light passing through and `roughness` frosts it (a GGX microfacet model).
   Shadows of glass are lighter and tinted. The viewer draws glass see-through and tinted, without
@@ -1247,10 +1351,16 @@ to five runs on one desktop CPU:
 | Import a tree of 4,000 leaf cards cut out of a PNG (glTF) | 0.22 s | 8.1 s |
 | Render that tree at 640x480, 64 samples (Cycles CPU) | 5.6 s | 10.3 s |
 | Render ground fog, a spot light's beam, smoke, glowing gas and water in glass at 640x480, 64 samples (Cycles CPU) | 7.5 s | 23 s |
+| Render a glass bottle in a studio at 600x750, 256 samples, on the built-in Intel UHD 730 graphics (`device: "gpu"`; Cycles CPU) | 34 s | 66 s |
+| Render a room lit by a lamp and a window at 640x480, 256 samples, on the same graphics (Cycles CPU) | 25 s | 80 s |
+| Render a field of 300k-triangle rocks with a chrome ball at 640x480, 256 samples, on the same graphics (Cycles CPU) | 8.1 s | 45 s |
 | Make a table 20 cm taller with 199 things on it, which follow (a script that moves each in Blender) | 8 ms | 3 ms |
 | Drape a 2 m cotton tablecloth (4,225 vertices) over a table (Blender cloth, 5 s at quality 5) | 5.2 s | 23 s |
 
-The render rows were measured with 1.25. 1.26 and later sample better (Owen-scrambled Sobol points and energy
+The three graphics card rows were measured with 1.33 (`bench/render.py --gpu`, every pixel taking every
+sample, no denoiser); on the processor beside it the same renders took 68 s, 62 s and 29 s, and at the
+same samples the noise is the processor's: lower than Cycles' in the bottle and the room, higher in
+the rocks. The other render rows were measured with 1.25. 1.26 and later sample better (Owen-scrambled Sobol points and energy
 compensation): at the same samples a render takes about 12% longer and has 23% less noise, so it
 reaches the same noise about 1.27 times sooner. The boolean, glTF, drop, bevel and skinning rows were run
 against 1.26 side by side, alternating, and 1.27 was as fast or faster in each; the machine was busy, so
@@ -1284,12 +1394,14 @@ characters included) match their plain versions to 0.4 mm.
 ```
 src/core       Mesh, Bounds, Transform, Scene, lights, cameras, keyframe animation. Pure data, no GPU or I/O.
 src/ops        Geometry operations: primitives, box/extrusion/lathe/tube, text, booleans, bevel,
-               subdivision, pattern baking, modifier evaluation, BVH and scene ray queries.
+               subdivision, pattern baking, node material graphs (compiler and interpreter),
+               sculpting, modifier evaluation, BVH and scene ray queries.
 src/io         glTF: binary export with textures, lights, cameras, hierarchy and animation; import of
                .glb and .gltf (untrusted input, bounds-checked); STL and OBJ in and out; .shapeword
                scene files; PNG/JPEG decoding; system font discovery.
-src/render     CPU path tracer: metallic-roughness BRDF, glass, glowing surfaces as lights, soft
-               lamp and sun shadows, multi-threaded, and the edge-aware denoiser.
+src/render     Path tracer: metallic-roughness BRDF, glass, glowing surfaces as lights, soft
+               lamp and sun shadows, multi-threaded, and the edge-aware denoiser; its GPU twin in
+               shaders/trace.comp (Vulkan compute, compiled to SPIR-V at build time) and gpu.cpp.
 src/commands   Named commands with JSON arguments, validation and undo/redo.
 src/mcp        MCP (JSON-RPC 2.0) protocol handling, independent of transport.
 src/viewer     GLFW window, orbit camera, OpenGL 3.3 renderer with sun shadows, lamps and textures,

@@ -57,10 +57,11 @@ float fract(float x) {
 
 constexpr float kGrout = 0.025f;  // tiles: half the grout line's width, as a share of a tile
 
-// Linear color of the pattern at tile coordinates (u, v) in [0, 1).
-glm::vec3 sample(const Material& m, float u, float v) {
-    const glm::vec3 a = m.base_color, b = m.pattern_color;
-    switch (m.pattern) {
+// How much of the base color (x) and of the pattern color (y) the pattern shows at tile coordinates
+// (u, v); the color is clamp(x * base + y * pattern color, 0, 1).
+glm::vec2 weights(Pattern pattern, float u, float v) {
+    const glm::vec2 a(1.0f, 0.0f), b(0.0f, 1.0f);
+    switch (pattern) {
         case Pattern::None:
             return a;
         case Pattern::Checker:
@@ -76,7 +77,7 @@ glm::vec3 sample(const Material& m, float u, float v) {
             const float mortar = 0.06f;
             if (fract(row) < mortar * 2.0f || fract(col) < mortar) return b;
             const float variation = 0.85f + 0.3f * random01(static_cast<std::uint32_t>(c + 2 * r), 0u, 7u);
-            return glm::clamp(a * variation * (0.92f + 0.16f * fbm(u, v, 16, 3u, 3)), 0.0f, 1.0f);
+            return a * (variation * (0.92f + 0.16f * fbm(u, v, 16, 3u, 3)));
         }
         case Pattern::Tiles: {
             // 2 x 2 square tiles per repeat with grout lines (b) between them; each tile is glazed
@@ -86,7 +87,7 @@ glm::vec3 sample(const Material& m, float u, float v) {
             if (edge < kGrout) return b;
             const auto tx = static_cast<std::uint32_t>(static_cast<int>(std::floor(x)) & 1);
             const auto ty = static_cast<std::uint32_t>(static_cast<int>(std::floor(y)) & 1);
-            return glm::clamp(a * (0.95f + 0.1f * random01(tx, ty, 61u)), 0.0f, 1.0f);
+            return a * (0.95f + 0.1f * random01(tx, ty, 61u));
         }
         case Pattern::Wood: {
             // Boards: 4 across each repeat with the grain along v, their ends staggered, each its own
@@ -106,20 +107,23 @@ glm::vec3 sample(const Material& m, float u, float v) {
             const float grain = std::pow(std::sin(lines * glm::pi<float>()), 12.0f);
             const float streaks = periodic_noise(u, v, 128, 5u, 3) * 0.6f + periodic_noise(u, v, 256, 6u, 6) * 0.4f;
             const float t = std::clamp(grain * 0.5f + (streaks - 0.5f) * 0.5f + 0.2f, 0.0f, 1.0f);
-            const glm::vec3 wood = glm::clamp(glm::mix(a, b, t) * shade, 0.0f, 1.0f);
-            // Joint: about 3% of a board's width at the sides, the same in meters at the ends.
+            // Joint: about 3% of a board's width at the sides, the same in meters at the ends; the
+            // joint shows the pattern color at 40%.
             const float side = std::min(across, 1.0f - across) / 0.03f;
             const float end = std::min(along, 1.0f - along) / (0.03f / static_cast<float>(kBoards));
             const float joint = glm::smoothstep(0.0f, 1.0f, std::min(side, end));
-            return glm::mix(b * 0.4f, wood, joint);
+            return glm::vec2(joint * (1.0f - t) * shade, joint * t * shade + (1.0f - joint) * 0.4f);
         }
         case Pattern::Marble: {
             const float turbulence = fbm(u, v, 4, 21u, 6);
             const float vein = 0.5f + 0.5f * std::sin(glm::two_pi<float>() * (u + v + 2.5f * turbulence));
-            return glm::mix(a, b, std::pow(1.0f - vein, 5.0f));
+            const float k = std::pow(1.0f - vein, 5.0f);
+            return glm::vec2(1.0f - k, k);
         }
-        case Pattern::Noise:
-            return glm::mix(a, b, glm::smoothstep(0.25f, 0.75f, fbm(u, v, 8, 31u)));
+        case Pattern::Noise: {
+            const float k = glm::smoothstep(0.25f, 0.75f, fbm(u, v, 8, 31u));
+            return glm::vec2(1.0f - k, k);
+        }
     }
     return a;
 }
@@ -132,13 +136,26 @@ std::uint8_t to_srgb8(float linear) {
 
 }  // namespace
 
+glm::vec2 pattern_weights(Pattern pattern, float u, float v) {
+    return weights(pattern, u, v);
+}
+
+glm::vec3 pattern_color(Pattern pattern, const glm::vec3& base, const glm::vec3& other, float u, float v) {
+    const glm::vec2 w = weights(pattern, u, v);
+    return glm::clamp(w.x * base + w.y * other, 0.0f, 1.0f);
+}
+
 glm::vec3 pattern_color(const Material& material, float u, float v) {
-    return sample(material, u, v);
+    return pattern_color(material.pattern, material.base_color, material.pattern_color, u, v);
 }
 
 float pattern_height(const Material& m, float u, float v) {
+    return pattern_height(m.pattern, u, v);
+}
+
+float pattern_height(Pattern pattern, float u, float v) {
     constexpr float kEdge = 0.012f;  // width of the rounded edges, in pattern repeats
-    switch (m.pattern) {
+    switch (pattern) {
         case Pattern::None:
             return 1.0f;
         case Pattern::Checker: {
@@ -234,7 +251,7 @@ PatternImage bake_pattern(const Material& material, int size, bool height_in_alp
                 for (int sx = 0; sx < samples; ++sx) {
                     const float u = (static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) / static_cast<float>(samples)) * inv;
                     const float v = (static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) / static_cast<float>(samples)) * inv;
-                    sum += sample(material, u, v);
+                    sum += pattern_color(material, u, v);
                 }
             }
             sum /= static_cast<float>(samples * samples);

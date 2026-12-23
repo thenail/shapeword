@@ -11,7 +11,10 @@ void run_fuzz_tests() {
     std::filesystem::create_directories(work);
     for (const std::string& target : fuzz::targets()) {
         test::context = target.c_str();
-#ifdef NDEBUG
+#if defined(NDEBUG) && defined(__EMSCRIPTEN__)
+        // Fewer than one mutated OBJ file in 100 is refused, and here none of the first 300.
+        const std::size_t count = target == "commands" ? 200 : target == "obj" ? 1000 : 300;
+#elif defined(NDEBUG)
         const std::size_t count = target == "commands" ? 200 : 300;
 #else
         // Debug code runs 10-20 times slower; the release tests and shapeword_fuzz go further. OBJ

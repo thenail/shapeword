@@ -17,6 +17,7 @@
 #include <glm/trigonometric.hpp>
 #include <manifold/polygon.h>
 
+#include "shapeword/core/cores.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 
 // How it works
@@ -73,7 +74,7 @@ struct TrianglesOfVertex {
 // Runs body(begin, end) over 0..count, on several cores when each gets at least `grain` items.
 template <class Body>
 void in_parallel(std::size_t count, std::size_t grain, const Body& body) {
-    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned cores = usable_cores();
     const std::size_t chunks = std::min<std::size_t>(std::min(cores, 8u), std::max<std::size_t>(1, count / grain));
     if (chunks <= 1) {
         body(std::size_t{0}, count);

@@ -86,10 +86,18 @@ double round4(float v) { return std::round(static_cast<double>(v) * 10000.0) / 1
 
 json material_fields(const Material& m) {
     const Material d;
-    json out = {{"color", color_to_hex(m.base_color)}, {"roughness", round4(m.roughness)}};
+    json out = json::object();
     const auto number = [&](const char* key, float value, float fallback) {
         if (value != fallback) out[key] = round4(value);
     };
+    if (m.graph) {  // a node material: its graph has its numbers in it
+        out["graph"] = material_graph_json(m);
+        if (m.flat_shading) out["flat_shading"] = true;
+        number("smooth_angle", m.smooth_angle, d.smooth_angle);
+        return out;
+    }
+    out["color"] = color_to_hex(m.base_color);
+    out["roughness"] = round4(m.roughness);
     number("metallic", m.metallic, d.metallic);
     if (m.pattern != Pattern::None) {
         out["pattern"] = to_string(m.pattern);
