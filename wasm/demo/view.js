@@ -16,6 +16,7 @@ export class SceneView {
     #model = null;
     #mixer = null;
     #last = 0;
+    #stale = true;  // the picture shows something that has changed since
     #zoomedAt = "";  // where the cursor was at the last zoom
     #zoomPoint = null;  // the surface it was on then
     ignoredCameras = new Set();  // names of cameras not to look through when a scene is first shown
@@ -26,6 +27,7 @@ export class SceneView {
         this.#renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
         this.#renderer.toneMapping = THREE.NeutralToneMapping;
         this.#renderer.shadowMap.enabled = true;
+        this.#renderer.shadowMap.autoUpdate = false;  // only when the scene changes, not when the view does
         this.#scene.background = new THREE.Color(getComputedStyle(canvas.parentElement).backgroundColor);
         const environment = new THREE.PMREMGenerator(this.#renderer);
         this.#scene.environment = environment.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -46,12 +48,24 @@ export class SceneView {
         this.#camera.position.set(4, 3, 5);
         new ResizeObserver(() => this.#resize(canvas)).observe(canvas.parentElement);
         this.#resize(canvas);
+        this.#controls.addEventListener("change", () => (this.#stale = true));
+        canvas.addEventListener("webglcontextrestored", () => this.#sceneChanged());
+        // Draws only when something changed or an animation plays, so the graphics card rests otherwise.
         this.#renderer.setAnimationLoop((now) => {
-            this.#mixer?.update(Math.min(0.1, (now - this.#last) / 1000));
+            if (this.#mixer) {
+                this.#mixer.update(Math.min(0.1, (now - this.#last) / 1000));
+                this.#sceneChanged();
+            }
             this.#last = now;
             this.#controls.update();
+            if (!this.#stale) return;
+            this.#stale = false;
             this.#renderer.render(this.#scene, this.#camera);
         });
+    }
+
+    #sceneChanged() {
+        this.#stale = this.#renderer.shadowMap.needsUpdate = true;
     }
 
     // Before a zoom: puts the point the view turns around at the depth of the surface under the cursor
@@ -80,6 +94,7 @@ export class SceneView {
         this.#renderer.setSize(width, height, false);
         this.#camera.aspect = width / height;
         this.#camera.updateProjectionMatrix();
+        this.#stale = true;
     }
 
     // `glb`: Uint8Array, or null for an empty scene.
@@ -106,6 +121,7 @@ export class SceneView {
             this.#mixer.setTime(time);
         }
         this.#aimSun();
+        this.#sceneChanged();
         if (this.moved) return;
         const camera = gltf.cameras.find((c) => !this.ignoredCameras.has(c.name) && !this.ignoredCameras.has(c.parent?.name));
         if (camera) this.#lookThrough(camera);
@@ -130,11 +146,13 @@ export class SceneView {
         this.#camera.near = distance / 200;
         this.#camera.far = distance * 100;
         this.#camera.updateProjectionMatrix();
+        this.#stale = true;
         this.#controls.minDistance = distance / 100;  // no closer than where the view cuts surfaces off
         this.#zoomedAt = "";
     }
 
     #clear() {
+        this.#sceneChanged();
         this.#mixer?.stopAllAction();
         this.#mixer = null;
         if (!this.#model) return;
