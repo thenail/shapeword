@@ -116,6 +116,7 @@ int main(int argc, char** argv) {
     run("document", run_document_tests);
     run("kept", run_kept_tests);
     run("3mf", run_3mf_tests);
+    run("camera", run_camera_tests);
     run("mcp", run_mcp_tests);
     run("fuzz", run_fuzz_tests);
     if (!ran) {

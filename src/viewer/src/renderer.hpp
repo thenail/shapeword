@@ -2,7 +2,9 @@
 
 #include <array>
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -30,6 +32,9 @@ struct RenderOptions {
     // Wireframe: only the edges, those in front strong and those behind faint. X-ray: the surfaces
     // see-through with every edge over them, so what is inside or behind shows.
     Shading shading = Shading::Solid;
+    bool corner_shading = true;  // ambient occlusion; off for quicker pictures while the view moves
+    // Pictures with the same number (not 0) show the same scene: the shadows are then drawn only once.
+    std::uint64_t scene_version = 0;
 };
 
 // Draws a scene with its environment lighting, lamps, sun shadows, pattern textures and a ground grid.
@@ -43,6 +48,10 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     void draw(const Scene& scene, const RenderView& view, int width, int height, const RenderOptions& options = {});
+
+    // The surface point drawn at a pixel (from the bottom left) of the last picture, if that was drawn
+    // with this view and size, with corner shading (which keeps the depths), and shows a surface there.
+    std::optional<glm::vec3> surface_at(const RenderView& view, int width, int height, int x, int y) const;
 
 private:
     struct GpuMesh {
@@ -108,7 +117,7 @@ private:
         int count = 0;
     };
     SunShadow fit_light(const Scene& scene, const RenderView& view) const;
-    void draw_shadow_map(const Scene& scene, const SunShadow& light);
+    void draw_shadow_maps(const Scene& scene, const SunShadow& light);  // those not drawn yet
     void draw_casters(const Scene& scene, const glm::mat4& view_proj, bool for_lamps);
     LampShadows plan_lamp_shadows(const Scene& scene) const;
     void draw_lamp_shadows(const Scene& scene, const LampShadows& lamps);
@@ -257,6 +266,12 @@ private:
     gl::GLint mesh_lamp_faces_ = -1;
     gl::GLint mesh_lamp_texel_ = -1;
     static constexpr int kShadowSize = 2048;
+    // What the shadow maps hold, so that they are drawn again only when the scene has changed.
+    std::uint64_t shadows_version_ = 0;
+    bool sun_drawn_ = false;
+    bool lamps_drawn_ = false;
+    std::optional<glm::mat4> near_drawn_;  // the near cascade also follows the view
+    glm::mat4 ao_view_proj_{0.0f};         // the view whose depths ao_depth_texture_ holds
 
     gl::GLuint catcher_program_ = 0;
     gl::GLint catcher_view_proj_ = -1;

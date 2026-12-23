@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.34.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.34.1-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -33,7 +33,7 @@ configure a stdio server that runs `shapeword.exe --mcp`.
 
 ### Linux and macOS
 
-Download `Shapeword-1.34.0-linux-x64.tar.gz` or `Shapeword-1.34.0-macos-arm64.tar.gz` (Apple silicon), unpack it
+Download `Shapeword-1.34.1-linux-x64.tar.gz` or `Shapeword-1.34.1-macos-arm64.tar.gz` (Apple silicon), unpack it
 where it can stay, and in that folder run:
 
 ```sh
@@ -1302,9 +1302,9 @@ disconnects or the window is closed.
 
 | Input | Action |
 |---|---|
-| Left or middle drag | Orbit |
-| Right drag, or Shift + drag | Pan |
-| Scroll | Zoom |
+| Left or middle drag | Pan |
+| Right drag, or Shift + drag | Orbit |
+| Scroll | Zoom toward what is under the cursor |
 | F / Home | Frame the scene and follow it again |
 | C | Look through the active camera (any orbit or zoom leaves it) |
 | Space | Play or pause the animation in a loop |
@@ -1312,7 +1312,9 @@ disconnects or the window is closed.
 | Tab | Watch window: switch between AI sessions |
 | Esc | Quit |
 
-The camera follows the scene as the AI adds things, until you move it yourself.
+The camera follows the scene as the AI adds things, until you move it yourself. The window draws only when
+something changes, so it costs next to nothing while it stands still. On a computer that cannot keep up it
+leaves out the soft shading in corners while the view moves, and adds it when the view stops.
 
 ## Build
 

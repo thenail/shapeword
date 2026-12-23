@@ -70,12 +70,14 @@ add_executable(shapeword_tests
     test_document.cpp
     test_kept.cpp
     test_3mf.cpp
+    test_camera.cpp
     test_fuzz.cpp
     fuzz.cpp
     test_mcp.cpp
     ${PROJECT_SOURCE_DIR}/app/client_setup.cpp
     ${PROJECT_SOURCE_DIR}/app/scripts.cpp
-    ${PROJECT_SOURCE_DIR}/app/live_link.cpp)
+    ${PROJECT_SOURCE_DIR}/app/live_link.cpp
+    ${PROJECT_SOURCE_DIR}/src/viewer/src/camera.cpp)  # the viewer's camera needs no window
 target_link_libraries(shapeword_tests PRIVATE
     shapeword::ops
     shapeword::commands
@@ -85,7 +87,8 @@ target_link_libraries(shapeword_tests PRIVATE
     meshoptimizer draco::draco)  # their encoders make compressed test files
 shapeword_configure_target(shapeword_tests)
 target_include_directories(shapeword_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
-target_include_directories(shapeword_tests PRIVATE ${PROJECT_SOURCE_DIR}/app)
+target_include_directories(shapeword_tests PRIVATE ${PROJECT_SOURCE_DIR}/app
+    ${PROJECT_SOURCE_DIR}/src/viewer/src ${PROJECT_SOURCE_DIR}/src/viewer/include)
 if(EMSCRIPTEN)
     target_compile_definitions(shapeword_tests PRIVATE SHAPEWORD_SOURCE_DIR="/source")
 else()

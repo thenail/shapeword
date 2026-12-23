@@ -1504,6 +1504,7 @@ bool Renderer::draw_ambient_occlusion(const Scene& scene, const RenderView& view
     gl::Viewport(0, 0, width, height);
     gl::Clear(gl::DEPTH_BUFFER_BIT);
     draw_casters(scene, view_proj, false);
+    ao_view_proj_ = view_proj;
     // How far around a point to look: a share of how far away the view looks, or of the scene.
     const float radius = view.focus > 0.0f ? std::clamp(view.focus * 0.05f, 0.02f, 2.0f) : std::clamp(0.03f * glm::length(bounds.size()), 0.02f, 2.0f);
     gl::Disable(gl::DEPTH_TEST);
@@ -1537,6 +1538,24 @@ bool Renderer::draw_ambient_occlusion(const Scene& scene, const RenderView& view
     gl::DepthMask(1);
     gl::Enable(gl::DEPTH_TEST);
     return true;
+}
+
+std::optional<glm::vec3> Renderer::surface_at(const RenderView& view, int width, int height, int x, int y) const {
+    const glm::mat4 view_proj = view.projection * view.view;
+    if (ao_depth_framebuffer_ == 0 || width != ao_width_ || height != ao_height_ || view_proj != ao_view_proj_) return std::nullopt;
+    if (x < 0 || y < 0 || x >= width || y >= height) return std::nullopt;
+    gl::GLint previous = 0;
+    gl::GetIntegerv(gl::DRAW_FRAMEBUFFER_BINDING, &previous);
+    float depth = 1.0f;
+    gl::BindFramebuffer(gl::FRAMEBUFFER, ao_depth_framebuffer_);
+    gl::ReadPixels(x, y, 1, 1, gl::DEPTH_COMPONENT, gl::FLOAT, &depth);
+    gl::BindFramebuffer(gl::FRAMEBUFFER, static_cast<gl::GLuint>(previous));
+    if (!(depth < 1.0f)) return std::nullopt;  // nothing there
+    const glm::vec4 ndc(2.0f * (static_cast<float>(x) + 0.5f) / static_cast<float>(width) - 1.0f,
+                        2.0f * (static_cast<float>(y) + 0.5f) / static_cast<float>(height) - 1.0f, 2.0f * depth - 1.0f, 1.0f);
+    const glm::vec4 world = glm::inverse(view_proj) * ndc;
+    if (std::abs(world.w) < 1e-12f) return std::nullopt;
+    return glm::vec3(world) / world.w;
 }
 
 void Renderer::build_catcher() {
@@ -1836,12 +1855,16 @@ Renderer::SunShadow Renderer::fit_light(const Scene& scene, const RenderView& vi
     return light;
 }
 
-void Renderer::draw_shadow_map(const Scene& scene, const SunShadow& light) {
-    gl::BindFramebuffer(gl::FRAMEBUFFER, shadow_framebuffer_);
-    gl::Viewport(0, 0, kShadowSize, kShadowSize);
-    gl::Clear(gl::DEPTH_BUFFER_BIT);
-    draw_casters(scene, light.view_proj, false);
-    if (light.near_enabled) {
+void Renderer::draw_shadow_maps(const Scene& scene, const SunShadow& light) {
+    if (!sun_drawn_) {
+        gl::BindFramebuffer(gl::FRAMEBUFFER, shadow_framebuffer_);
+        gl::Viewport(0, 0, kShadowSize, kShadowSize);
+        gl::Clear(gl::DEPTH_BUFFER_BIT);
+        draw_casters(scene, light.view_proj, false);
+        sun_drawn_ = true;
+    }
+    if (light.near_enabled && near_drawn_ != light.near_view_proj) {
+        near_drawn_ = light.near_view_proj;
         gl::BindFramebuffer(gl::FRAMEBUFFER, near_framebuffer_);
         gl::Viewport(0, 0, kShadowSize, kShadowSize);
         gl::Clear(gl::DEPTH_BUFFER_BIT);
@@ -2160,10 +2183,18 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
 
     const bool solid = options.shading == Shading::Solid;
     const SunShadow light = solid ? fit_light(scene, view) : SunShadow{};
-    if (light.enabled) draw_shadow_map(scene, light);
+    if (options.scene_version == 0 || options.scene_version != shadows_version_) {
+        shadows_version_ = options.scene_version;
+        sun_drawn_ = lamps_drawn_ = false;
+        near_drawn_.reset();
+    }
+    if (light.enabled) draw_shadow_maps(scene, light);
     const LampShadows lamps = solid ? plan_lamp_shadows(scene) : LampShadows{};
-    if (lamps.count > 0) draw_lamp_shadows(scene, lamps);
-    const bool occlusion = solid && draw_ambient_occlusion(scene, view, width, height);
+    if (lamps.count > 0 && !lamps_drawn_) {
+        draw_lamp_shadows(scene, lamps);
+        lamps_drawn_ = true;
+    }
+    const bool occlusion = solid && options.corner_shading && draw_ambient_occlusion(scene, view, width, height);
 
     gl::BindFramebuffer(gl::FRAMEBUFFER, static_cast<gl::GLuint>(target));
     gl::Viewport(0, 0, width, height);

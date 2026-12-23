@@ -8,7 +8,7 @@ Describe a scene to Claude, or any MCP client, and it builds it in Shapeword whi
 modeling, materials, lights, layout, animation and a path-traced final render.
 
 [![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
-[![version](https://img.shields.io/badge/version-1.34.0-blue)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-1.34.1-blue)](docs/ROADMAP.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![platforms: Windows, Linux, macOS](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -195,6 +195,8 @@ meshoptimizer, Draco, volk (Vulkan, loaded at run time) and stb.
 
 ## Recent releases
 
+- **1.34.1**: the viewer draws only when something changes, so the graphics card rests while the window stands
+  still; dragging pans, the right button orbits, and scrolling zooms toward the cursor.
 - **1.34**: 3MF files both ways, with parts, colors and units, as slicers and Claude's 3D Builds use them;
   `check_print`, which looks over a part before it is printed: holes, thin walls, overhangs, size and filament
 - **1.33**: node materials the AI writes as JSON graphs, the same in renders and the viewer, baked

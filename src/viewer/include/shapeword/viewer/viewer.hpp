@@ -55,10 +55,12 @@ public:
     void set_title(const std::string& title);
     std::string renderer_name() const;
 
-    // Processes input and draws one frame (waits for the display refresh).
+    // Processes input and draws a frame if the picture has changed: the scene (then `version` must
+    // differ from last time), the view, the window or an animation playing. Otherwise it sleeps until
+    // something happens in the window, `idle_seconds` at most, and leaves the picture as it is.
     // The camera follows the scene as it changes until the user moves it; F frames it again,
     // C toggles looking through the scene's active camera, Space plays the animation in a loop.
-    void update(const Scene& scene);
+    void update(const Scene& scene, std::uint64_t version, double idle_seconds);
 
     // Whether Tab was pressed since the last call (the watch window switches sessions with it).
     bool take_switch_request();

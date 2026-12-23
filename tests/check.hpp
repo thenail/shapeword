@@ -123,5 +123,6 @@ void run_recipe_tests();
 void run_relation_tests();
 void run_kept_tests();
 void run_3mf_tests();
+void run_camera_tests();
 void run_document_tests();
 void run_mcp_tests();

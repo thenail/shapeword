@@ -47,8 +47,19 @@ void OrbitCamera::pan(float dx_pixels, float dy_pixels, float viewport_height_pi
     target += (-dx_pixels * right + dy_pixels * up) * world_per_pixel;
 }
 
-void OrbitCamera::zoom(float scroll_steps) {
+void OrbitCamera::zoom(float scroll_steps, const glm::vec3& toward) {
+    const float before = distance;
     distance = std::clamp(distance * std::pow(kZoomFactor, scroll_steps), 0.01f, 10000.0f);
+    // Target and eye both come closer to the point by the same share, so it is seen in the same direction.
+    target = toward + (target - toward) * (distance / before);
+}
+
+glm::vec3 OrbitCamera::point_at(const glm::vec2& ndc, float aspect) const {
+    const glm::vec3 forward = glm::normalize(target - eye());
+    const glm::vec3 right = glm::normalize(glm::cross(forward, kWorldUp));
+    const glm::vec3 up = glm::cross(right, forward);
+    const float half_height = distance * std::tan(fov_y * 0.5f);
+    return target + right * (ndc.x * half_height * aspect) + up * (ndc.y * half_height);
 }
 
 void OrbitCamera::frame(const Bounds& bounds, float aspect) {

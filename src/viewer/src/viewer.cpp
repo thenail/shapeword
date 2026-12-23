@@ -21,7 +21,10 @@ namespace shapeword {
 namespace {
 
 struct InputState {
+    double last_x = 0.0;  // where the cursor was at the last look, to tell how far it was dragged
+    double last_y = 0.0;
     double scroll = 0.0;
+    bool redraw = false;  // the window's content was lost (uncovered, resized)
     bool frame_requested = false;
     bool camera_toggled = false;
     bool play_toggled = false;
@@ -66,6 +69,15 @@ InputState& input_of(GLFWwindow* window) {
 
 void on_scroll(GLFWwindow* window, double /*dx*/, double dy) {
     input_of(window).scroll += dy;
+}
+
+void on_button(GLFWwindow* window, int /*button*/, int action, int /*mods*/) {
+    // A drag starts here: what the cursor moved before, while nobody looked, is not part of it.
+    if (action == GLFW_PRESS) glfwGetCursorPos(window, &input_of(window).last_x, &input_of(window).last_y);
+}
+
+void on_refresh(GLFWwindow* window) {
+    input_of(window).redraw = true;
 }
 
 void on_key(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mods*/) {
@@ -126,6 +138,30 @@ detail::RenderView camera_view(const Scene& scene, const Object& camera, float a
     return {glm::inverse(world), glm::perspective(vertical_fov(lens, aspect), aspect, lens.clip_start, lens.clip_end), eye,
             std::max(focus, 0.0f)};
 }
+
+// Longer than this for a frame is a computer that cannot keep up: a refresh and a half, 25 ms at least.
+double slow_frame_seconds() {
+    GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+    const GLFWvidmode* mode = monitor != nullptr ? glfwGetVideoMode(monitor) : nullptr;
+    return std::max(0.025, mode != nullptr && mode->refreshRate > 0 ? 1.5 / mode->refreshRate : 0.0);
+}
+
+constexpr double kStillAfter = 0.2;  // seconds without a movement until the view counts as still
+constexpr int kSlowFrames = 3;       // slow frames in a row before the effects get lighter
+
+// Everything a picture in the window depends on: the same again needs no drawing.
+struct Drawn {
+    std::uint64_t version = 0;
+    glm::vec3 target{0.0f};
+    glm::vec3 angles{0.0f};  // yaw, pitch, distance
+    int width = 0;
+    int height = 0;
+    detail::Shading shading = detail::Shading::Solid;
+    bool through_camera = false;
+    bool playing = false;
+    bool light = false;  // drawn with lighter effects, to be drawn again in full
+    bool operator==(const Drawn&) const = default;
+};
 
 bool same_bounds(const Bounds& a, const Bounds& b) {
     return a.empty == b.empty && a.min == b.min && a.max == b.max;
@@ -242,8 +278,11 @@ struct Viewer::Impl {
         }
         glfwSetWindowUserPointer(window.get(), &input);
         glfwSetScrollCallback(window.get(), on_scroll);
+        glfwSetMouseButtonCallback(window.get(), on_button);
         glfwSetKeyCallback(window.get(), on_key);
-        glfwGetCursorPos(window.get(), &last_x, &last_y);
+        glfwSetWindowRefreshCallback(window.get(), on_refresh);
+        glfwSetFramebufferSizeCallback(window.get(), [](GLFWwindow* w, int, int) { on_refresh(w); });
+        glfwGetCursorPos(window.get(), &input.last_x, &input.last_y);
         renderer = std::make_unique<detail::Renderer>();
     }
 
@@ -253,11 +292,47 @@ struct Viewer::Impl {
     std::unique_ptr<detail::Renderer> renderer;  // destroyed first, while the context exists
     detail::OrbitCamera camera;
     InputState input;
-    double last_x = 0.0;
-    double last_y = 0.0;
     bool follow_scene = true;  // reframe automatically until the user moves the camera
     bool through_camera = false;  // looking through the scene's active camera (C)
     Bounds last_bounds;
+    std::optional<std::uint64_t> bounds_version;  // the scene last_bounds is of
+    std::optional<glm::vec3> zoom_point;          // what the last scroll went toward, still under the cursor
+    double zoom_x = 0.0;                          // where the cursor was then
+    double zoom_y = 0.0;
+    std::optional<Drawn> drawn;                   // what the window shows
+    bool hidden = false;                          // minimized: nothing to draw
+    double moved_at = -1.0;                       // glfwGetTime() when the view last moved
+    int slow_frames = 0;                          // in a row, while the view moved
+
+    // Whether something has come in that update() must act on. A button held without moving is nothing.
+    bool input_waiting() const {
+        GLFWwindow* w = window.get();
+        if (input.scroll != 0.0 || input.redraw || input.frame_requested || input.camera_toggled || input.play_toggled ||
+            input.shading_cycled || glfwWindowShouldClose(w) != 0 || is_hidden() != hidden) {
+            return true;
+        }
+        if (!pressed(w, GLFW_MOUSE_BUTTON_LEFT) && !pressed(w, GLFW_MOUSE_BUTTON_MIDDLE) && !pressed(w, GLFW_MOUSE_BUTTON_RIGHT)) return false;
+        double x = 0.0;
+        double y = 0.0;
+        glfwGetCursorPos(w, &x, &y);
+        return x != input.last_x || y != input.last_y;
+    }
+
+    // Takes the window's events, sleeping up to `seconds` for something to do.
+    void wait_for_input(double seconds) {
+        const double until = glfwGetTime() + seconds;
+        for (double left = seconds; left > 0.0; left = until - glfwGetTime()) {
+            glfwWaitEventsTimeout(left);
+            if (input_waiting()) return;
+        }
+    }
+
+    bool is_hidden() const {
+        int width = 0;
+        int height = 0;
+        glfwGetFramebufferSize(window.get(), &width, &height);
+        return width == 0 || height == 0 || glfwGetWindowAttrib(window.get(), GLFW_ICONIFIED) != 0;
+    }
     detail::Shading shading = detail::Shading::Solid;  // Z: solid, wireframe, x-ray
     bool playing = false;       // looping the scene's animation (Space)
     double play_started = 0.0;  // glfwGetTime() when playback last started at time 0
@@ -289,64 +364,88 @@ bool Viewer::take_switch_request() {
     return std::exchange(impl_->input.switch_requested, false);
 }
 
-void Viewer::update(const Scene& scene) {
+void Viewer::update(const Scene& scene, std::uint64_t version, double idle_seconds) {
     Impl& m = *impl_;
     GLFWwindow* w = m.window.get();
     glfwPollEvents();
+    const bool due = !m.drawn || m.drawn->version != version || m.playing || m.input_waiting();
+    if ((m.hidden && m.is_hidden()) || !due) {
+        // After a light picture, look back soon: the full one follows when the view is still.
+        m.wait_for_input(!m.hidden && m.drawn && m.drawn->light ? std::min(idle_seconds, 0.05) : idle_seconds);
+    }
 
     double x = 0.0;
     double y = 0.0;
     glfwGetCursorPos(w, &x, &y);
-    const auto dx = static_cast<float>(x - m.last_x);
-    const auto dy = static_cast<float>(y - m.last_y);
-    m.last_x = x;
-    m.last_y = y;
+    const auto dx = static_cast<float>(x - m.input.last_x);
+    const auto dy = static_cast<float>(y - m.input.last_y);
+    m.input.last_x = x;
+    m.input.last_y = y;
+    m.hidden = m.is_hidden();
+    if (m.hidden) return;  // minimized
 
     int win_width = 0;
     int win_height = 0;
     glfwGetWindowSize(w, &win_width, &win_height);
     const bool shift =
         glfwGetKey(w, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
-    const bool orbit_button = pressed(w, GLFW_MOUSE_BUTTON_LEFT) || pressed(w, GLFW_MOUSE_BUTTON_MIDDLE);
+    const bool pan_button = pressed(w, GLFW_MOUSE_BUTTON_LEFT) || pressed(w, GLFW_MOUSE_BUTTON_MIDDLE);
+    const bool orbit_button = pressed(w, GLFW_MOUSE_BUTTON_RIGHT) || (pan_button && shift);
     const bool moving = dx != 0.0f || dy != 0.0f;
     if (m.input.camera_toggled) {
         m.input.camera_toggled = false;
         m.through_camera = !m.through_camera && scene.active_camera() != nullptr;
     }
-    if (m.through_camera && ((orbit_button && moving) || m.input.scroll != 0.0 || m.input.frame_requested)) {
+    const bool from_camera = m.through_camera;
+    if (m.through_camera && (((orbit_button || pan_button) && moving) || m.input.scroll != 0.0 || m.input.frame_requested)) {
         m.through_camera = false;  // touching the view takes it back from the camera
     }
-    if (pressed(w, GLFW_MOUSE_BUTTON_RIGHT) || (orbit_button && shift)) {
-        m.camera.pan(dx, dy, static_cast<float>(win_height));
-        m.follow_scene = m.follow_scene && !moving;
-    } else if (orbit_button) {
+    int fb_width = 0;
+    int fb_height = 0;
+    glfwGetFramebufferSize(w, &fb_width, &fb_height);
+    if (orbit_button) {
         m.camera.orbit(dx, dy);
         m.follow_scene = m.follow_scene && !moving;
+    } else if (pan_button) {
+        m.camera.pan(dx, dy, static_cast<float>(win_height));
+        m.follow_scene = m.follow_scene && !moving;
     }
+    if (moving || x != m.zoom_x || y != m.zoom_y || m.bounds_version != version) m.zoom_point.reset();
+    m.zoom_x = x;
+    m.zoom_y = y;
     if (m.input.scroll != 0.0) {
-        m.camera.zoom(static_cast<float>(m.input.scroll));
+        // Toward the surface under the cursor, or beside the objects what is there at the target's depth.
+        // Scrolling on goes toward the same point: it stays under the cursor.
+        const float across = static_cast<float>(x) / static_cast<float>(std::max(win_width, 1));
+        const float down = static_cast<float>(y) / static_cast<float>(std::max(win_height, 1));
+        const float aspect = aspect_of(fb_width, fb_height);
+        if (from_camera || across < 0.0f || across > 1.0f || down < 0.0f || down > 1.0f) {
+            m.zoom_point = m.camera.target;  // the cursor pointed at another picture, or at none
+        } else if (!m.zoom_point) {
+            m.zoom_point = m.renderer->surface_at(orbit_view(m.camera, aspect), fb_width, fb_height,
+                                                  static_cast<int>(across * static_cast<float>(fb_width)),
+                                                  static_cast<int>((1.0f - down) * static_cast<float>(fb_height)));
+            if (!m.zoom_point) m.zoom_point = m.camera.point_at({2.0f * across - 1.0f, 1.0f - 2.0f * down}, aspect);
+        }
+        m.camera.zoom(static_cast<float>(m.input.scroll), *m.zoom_point);
+        if (from_camera) m.zoom_point.reset();
         m.input.scroll = 0.0;
         m.follow_scene = false;
     }
 
-    int fb_width = 0;
-    int fb_height = 0;
-    glfwGetFramebufferSize(w, &fb_width, &fb_height);
-    const Bounds bounds = scene.world_bounds();
+    const Bounds bounds = m.bounds_version == version ? m.last_bounds : scene.world_bounds();
+    m.bounds_version = version;
     const bool frame_now = m.input.frame_requested;
     if (frame_now) {
         m.input.frame_requested = false;
         m.follow_scene = true;
+        m.zoom_point.reset();
     }
     if (m.follow_scene && (frame_now || !same_bounds(bounds, m.last_bounds)) && fb_height > 0) {
         m.camera.frame(bounds, aspect_of(fb_width, fb_height));
     }
     m.last_bounds = bounds;
 
-    if (fb_width == 0 || fb_height == 0) {
-        return;  // minimized
-    }
-    gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
     const float aspect = aspect_of(fb_width, fb_height);
     // Animation: show the scene's time, or loop through it while playing.
     const float end = scene.animation_end();
@@ -356,6 +455,22 @@ void Viewer::update(const Scene& scene) {
         m.play_started = glfwGetTime() - scene.time();
     }
     m.playing = m.playing && end > 0.0f;
+    if (std::exchange(m.input.shading_cycled, false)) {
+        m.shading = m.shading == detail::Shading::Solid       ? detail::Shading::Wireframe
+                    : m.shading == detail::Shading::Wireframe ? detail::Shading::XRay
+                                                              : detail::Shading::Solid;
+    }
+    m.through_camera = m.through_camera && scene.active_camera() != nullptr;
+
+    Drawn next{version, m.camera.target, {m.camera.yaw, m.camera.pitch, m.camera.distance}, fb_width, fb_height,
+               m.shading, m.through_camera, m.playing, false};
+    const double now = glfwGetTime();
+    if (m.playing || (m.drawn && (m.drawn->target != next.target || m.drawn->angles != next.angles))) m.moved_at = now;
+    if (m.drawn && (m.drawn->version != version || m.drawn->width != fb_width || m.drawn->height != fb_height)) m.slow_frames = 0;
+    const bool in_motion = m.moved_at >= 0.0 && now - m.moved_at < kStillAfter;
+    next.light = in_motion && m.slow_frames >= kSlowFrames;
+    if (!std::exchange(m.input.redraw, false) && !m.playing && m.drawn == next) return;  // the window shows it already
+
     std::optional<Scene> posed_scene;
     if (end > 0.0f) {
         const float time =
@@ -364,19 +479,20 @@ void Viewer::update(const Scene& scene) {
     }
     const Scene& shown = posed_scene ? *posed_scene : scene;
 
-    if (std::exchange(m.input.shading_cycled, false)) {
-        m.shading = m.shading == detail::Shading::Solid       ? detail::Shading::Wireframe
-                    : m.shading == detail::Shading::Wireframe ? detail::Shading::XRay
-                                                              : detail::Shading::Solid;
-    }
+    gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+    // Shadows are kept between pictures of the same scene, but not while its animation plays.
+    const std::uint64_t scene_version = m.playing ? 0 : version + 1;
     const Object* camera = m.through_camera ? shown.active_camera() : nullptr;
-    m.through_camera = camera != nullptr;
     if (camera != nullptr) {
-        m.renderer->draw(shown, camera_view(shown, *camera, aspect), fb_width, fb_height, {.grid = false, .helpers = false, .shading = m.shading});
+        m.renderer->draw(shown, camera_view(shown, *camera, aspect), fb_width, fb_height,
+                         {.grid = false, .helpers = false, .shading = m.shading, .corner_shading = !next.light, .scene_version = scene_version});
     } else {
-        m.renderer->draw(shown, orbit_view(m.camera, aspect), fb_width, fb_height, {.shading = m.shading});
+        m.renderer->draw(shown, orbit_view(m.camera, aspect), fb_width, fb_height,
+                         {.shading = m.shading, .corner_shading = !next.light, .scene_version = scene_version});
     }
     glfwSwapBuffers(w);
+    m.drawn = next;
+    if (in_motion && !next.light) m.slow_frames = glfwGetTime() - now > slow_frame_seconds() ? m.slow_frames + 1 : 0;
 }
 
 std::vector<std::uint8_t> Viewer::capture_png(const Scene& rest_scene, const CaptureOptions& options, std::vector<std::uint8_t>* rgb) {

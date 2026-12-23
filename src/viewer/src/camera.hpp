@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/mat4x4.hpp>
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
 #include "shapeword/core/mesh.hpp"
@@ -22,7 +23,10 @@ struct OrbitCamera {
 
     void orbit(float dx_pixels, float dy_pixels);
     void pan(float dx_pixels, float dy_pixels, float viewport_height_pixels);
-    void zoom(float scroll_steps);
+    // Moves toward `toward` (or away from it), which stays where it is in the picture.
+    void zoom(float scroll_steps, const glm::vec3& toward);
+    // What lies at `ndc` (-1..1 across and up the picture) at the depth of the target.
+    glm::vec3 point_at(const glm::vec2& ndc, float aspect) const;
     // Moves the camera along its current view direction until `bounds` fits the view.
     void frame(const Bounds& bounds, float aspect);
     // Sets the viewing direction for a named view. Does nothing for ViewPreset::Current.

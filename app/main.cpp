@@ -168,11 +168,11 @@ int run_viewer_app(const Options& options) {
     Viewer viewer;
     std::fprintf(stderr, "%s\n", viewer.renderer_name().c_str());
     std::fprintf(stderr,
-                 "Controls: left/middle drag = orbit, right or Shift+drag = pan, scroll = zoom,\n"
+                 "Controls: left/middle drag = pan, right or Shift+drag = orbit, scroll = zoom to the cursor,\n"
                  "          F = frame scene, C = camera view, Space = play animation, Esc = quit\n");
     viewer.set_title(window_title(processor, false));
     while (!viewer.should_close()) {
-        viewer.update(processor.scene());
+        viewer.update(processor.scene(), processor.revision(), 0.5);
     }
     return 0;
 }
@@ -214,12 +214,13 @@ int run_watch_app() {
     Viewer viewer;
     std::fprintf(stderr, "%s\n", viewer.renderer_name().c_str());
     std::fprintf(stderr,
-                 "Watching for AI sessions. Controls: left/middle drag = orbit, right or Shift+drag = pan,\n"
-                 "          scroll = zoom, F = frame scene, C = camera view, Space = play animation,\n"
+                 "Watching for AI sessions. Controls: left/middle drag = pan, right or Shift+drag = orbit,\n"
+                 "          scroll = zoom to the cursor, F = frame scene, C = camera view, Space = play animation,\n"
                  "          Tab = next session, Esc = quit\n");
     app::LiveWatcher watcher;
     const Scene waiting = waiting_scene();
     std::optional<Scene> shown;
+    std::uint64_t version = 0;  // counts the scenes shown
     std::string picked;  // chosen with Tab; empty: follow the latest change
     std::string title;
     while (!viewer.should_close()) {
@@ -243,7 +244,10 @@ int run_watch_app() {
         }
         const std::string target = picked.empty() ? app::follow_session(sessions, watcher.watching(), app::now_ms()) : picked;
         if (target != watcher.watching()) watcher.watch(target);
-        if (std::optional<Scene> scene = watcher.take_scene()) shown = std::move(scene);
+        if (std::optional<Scene> scene = watcher.take_scene()) {
+            shown = std::move(scene);
+            ++version;
+        }
         for (const std::string& warning : watcher.take_warnings()) std::fprintf(stderr, "shapeword: %s\n", warning.c_str());
 
         std::string next = "Shapeword - waiting for an AI session";
@@ -266,7 +270,7 @@ int run_watch_app() {
             title = next;
             viewer.set_title(title);
         }
-        viewer.update(shown ? *shown : waiting);
+        viewer.update(shown ? *shown : waiting, version, 0.03);  // not long: new scenes come in between
     }
     return 0;
 }
@@ -317,7 +321,7 @@ int run_mcp_server(const Options& options) {
     bool titled_unsaved = false;
     for (;;) {
         const bool interactive = viewer && viewer->visible();
-        // With a window, drawing paces the loop (vsync); without one, wait for input, but not long
+        // With a window, its update paces the loop (it sleeps when nothing changes); without one, wait for input, but not long
         // while someone watches, so their next update goes out soon after they took the last one.
         const int wait_ms = interactive ? 0 : (live && live->viewers() > 0 ? 30 : 200);
         for (const std::string& line : input.take(std::chrono::milliseconds(wait_ms))) {
@@ -357,7 +361,7 @@ int run_mcp_server(const Options& options) {
                 titled_unsaved = processor.unsaved_changes();
                 viewer->set_title(window_title(processor, true));
             }
-            viewer->update(processor.scene());
+            viewer->update(processor.scene(), processor.revision(), 0.015);  // not long: requests come in between
             if (viewer->should_close()) {
                 std::fprintf(stderr, "[shapeword] window closed\n");
                 break;
