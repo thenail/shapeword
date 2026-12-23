@@ -44,7 +44,6 @@ if(SHAPEWORD_BUILD_DEMO)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_page}/index.html" "${_page}/spectrum.css" "${_page}/demo.css" "${_page}/demo.js"
             "${_page}/view.js" "${_page}/webmcp.js" "${_demo}"
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_dist}" "${_demo}/shapeword"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${PROJECT_SOURCE_DIR}/examples" "${_demo}/examples"
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_page}/scenes" "${_demo}/scenes"
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_page}/pictures" "${_demo}/pictures"
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_page}/fonts" "${_demo}/fonts"

@@ -49,7 +49,7 @@ needs, for any static host (`wrangler.jsonc` is for Cloudflare). To try it local
 python -m http.server 8080 --bind 127.0.0.1 --directory build/wasm/demo
 ```
 
-and open http://127.0.0.1:8080. It opens the scenes in `demo/scenes`, builds those in `examples/`, runs any command, renders, and opens
+and open http://127.0.0.1:8080. It builds the scenes in `demo/scenes`, runs any command, renders, and opens
 and saves files; nothing leaves the browser. three.js draws the scene from a .glb export.
 
 The page uses Adobe's Spectrum 2 components, as shapeword.app does. `demo/spectrum.css` is generated: only the parts of

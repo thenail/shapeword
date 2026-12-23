@@ -3,16 +3,11 @@ import { SceneView } from "./view.js";
 import { offerTools } from "./webmcp.js";
 
 const $ = (id) => document.getElementById(id);
-// The page starts with the first. All are built step by step: those with `steps` from scenes/, the others from
-// examples/, Shapeword's own example scripts.
+// Each is built step by step from scenes/; the page starts with the first.
 const EXAMPLES = {
-    robot: { title: "Tin robot", steps: true }, noodlebar: { title: "Noodle bar", steps: true },
-    seascape: { title: "Rocky islands", steps: true }, lander: { title: "Moon lander", steps: true },
-    watch: { title: "Watch movement", steps: true }, camera: { title: "Camera", steps: true }, walk: { title: "Walking figure" }, race: { title: "Race track" },
-    pile: { title: "Falling things" },
+    robot: { title: "Tin robot" }, noodlebar: { title: "Noodle bar" }, seascape: { title: "Rocky islands" },
+    lander: { title: "Moon lander" }, watch: { title: "Watch movement" }, camera: { title: "Camera" },
 };
-// What the examples do with files and pictures is the desktop's business; here the page shows them.
-const SKIPPED = new Set(["render_image", "capture_view", "save_scene", "export_gltf"]);
 const VIEW_CAMERA = "Page view";
 
 let sw;
@@ -129,11 +124,10 @@ async function showExample(id) {
 }
 
 async function buildExample(id) {
-    const { title, steps: own } = EXAMPLES[id];
-    const response = await fetch(`${own ? "scenes" : "examples"}/${id}.json`);
+    const { title } = EXAMPLES[id];
+    const response = await fetch(`scenes/${id}.json`);
     if (!response.ok) throw new Error("the example could not be loaded");
-    const { steps: all, files = [], sky } = await response.json();
-    const steps = all.filter((s) => !SKIPPED.has(s.tool));
+    const { steps, files = [], sky } = await response.json();
     for (const name of files) {  // the pictures and meshes it uses
         const picture = await fetch(`scenes/${name}`);
         if (!picture.ok) throw new Error("the example could not be loaded");
