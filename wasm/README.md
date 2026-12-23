@@ -42,14 +42,14 @@ special headers are needed.
 
 ## Demo page
 
-The page is online at https://shapeword.nagel.se. The build puts it in `build/wasm/demo`, with everything it
+The page is online at https://demo.shapeword.app. The build puts it in `build/wasm/demo`, with everything it
 needs, for any static host (`wrangler.jsonc` is for Cloudflare). To try it locally:
 
 ```
 python -m http.server 8080 --bind 127.0.0.1 --directory build/wasm/demo
 ```
 
-and open http://127.0.0.1:8080. It builds the scenes in `examples/`, runs any command, renders, and opens
+and open http://127.0.0.1:8080. It opens the scenes in `demo/scenes`, builds those in `examples/`, runs any command, renders, and opens
 and saves files; nothing leaves the browser. three.js draws the scene from a .glb export.
 
 Where the browser has [WebMCP](https://developer.chrome.com/docs/ai/webmcp), an experimental API, the

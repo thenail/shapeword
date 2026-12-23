@@ -3,9 +3,13 @@ import { SceneView } from "./view.js";
 import { offerTools } from "./webmcp.js";
 
 const $ = (id) => document.getElementById(id);
+// The page starts with the first. Those with `file` are finished scenes in scenes/; the others are built
+// step by step from examples/. Each has a rendered picture in pictures/.
 const EXAMPLES = {
-    still_life: "Still life", street: "Street", forest: "Forest", sign: "Neon sign",
-    pile: "Falling things", walk: "Walking figure", race: "Race track", turntable: "Turntable",
+    village: { title: "Village", file: true }, desk: { title: "Studio desk", file: true },
+    bathroom: { title: "Bathroom", file: true }, sign: { title: "Neon sign" }, pile: { title: "Falling things" },
+    walk: { title: "Walking figure" }, race: { title: "Race track" }, still_life: { title: "Still life" },
+    forest: { title: "Forest" }, street: { title: "Street" }, turntable: { title: "Turntable" },
 };
 // What the examples do with files and pictures is the desktop's business; here the page shows them.
 const SKIPPED = new Set(["render_image", "capture_view", "save_scene", "export_gltf"]);
@@ -31,7 +35,7 @@ function status(text) {
 
 function setBusy(on) {
     busy += on ? 1 : -1;
-    for (const button of document.querySelectorAll("header button, aside button")) button.disabled = busy > 0;
+    for (const button of document.querySelectorAll("header button, #examples button, aside button")) button.disabled = busy > 0;
 }
 
 // Runs what a button does, one at a time, with its errors in the status line.
@@ -106,7 +110,29 @@ async function listCameras() {
     if (names.includes(chosen)) $("render-camera").value = chosen;
 }
 
+// Shows an example, with its rendered picture in front until the scene is ready.
+async function showExample(id) {
+    for (const button of $("examples").children) button.setAttribute("aria-pressed", button.dataset.id === id);
+    $("poster").src = `pictures/${id}.jpg`;
+    $("poster").hidden = false;
+    try {
+        return await (EXAMPLES[id].file ? openExample(id) : buildExample(id));
+    } finally {
+        $("poster").hidden = true;
+    }
+}
+
+async function openExample(id) {
+    const { title } = EXAMPLES[id];
+    status(`Opening ${title}`);
+    const response = await fetch(`scenes/${id}.shapeword`);
+    if (!response.ok) throw new Error("the example could not be loaded");
+    await openFile(new File([await response.arrayBuffer()], `${id}.shapeword`));
+    return `${title}: made by an AI with Shapeword's tools. Drag to look around, or press Render`;
+}
+
 async function buildExample(id) {
+    const { title } = EXAMPLES[id];
     const response = await fetch(`examples/${id}.json`);
     if (!response.ok) throw new Error("the example could not be loaded");
     const steps = (await response.json()).steps.filter((s) => !SKIPPED.has(s.tool));
@@ -114,11 +140,12 @@ async function buildExample(id) {
     view.moved = false;
     await must("clear_scene");
     for (const [i, { tool, arguments: args }] of steps.entries()) {
-        status(`${EXAMPLES[id]}: step ${i + 1} of ${steps.length}, ${tool}`);
+        $("poster").hidden = true;  // from here the scene itself is worth watching
+        status(`${title}: step ${i + 1} of ${steps.length}, ${tool}`);
         await must(tool, args);
     }
     await refreshing;
-    return `${EXAMPLES[id]}: built in ${steps.length} steps`;
+    return `${title}: built in ${steps.length} steps`;
 }
 
 let pictureUrl = null;
@@ -210,7 +237,6 @@ function connectPage() {
     });
     const onClick = (id, action) => $(id).addEventListener("click", () => task(action));
 
-    onSubmit("example-form", () => buildExample($("example").value));
     onSubmit("render-form", async () => {
         const result = await render({ camera: $("render-camera").value, width: +$("render-width").value, samples: +$("render-samples").value });
         if (!result.ok) throw new Error(result.data.error);
@@ -285,7 +311,13 @@ function forAgents(action) {
 }
 
 async function start() {
-    for (const [value, text] of Object.entries(EXAMPLES)) $("example").append(Object.assign(element("option", text), { value }));
+    for (const [id, { title }] of Object.entries(EXAMPLES)) {
+        const button = Object.assign(element("button"), { type: "button" });
+        button.dataset.id = id;
+        button.append(Object.assign(element("img"), { src: `pictures/${id}_small.jpg`, alt: "", width: 104, height: 65 }), element("span", title));
+        button.addEventListener("click", () => task(() => showExample(id)));
+        $("examples").append(button);
+    }
     connectPage();
     setBusy(true);
     try {
@@ -303,7 +335,7 @@ async function start() {
         return;  // the buttons stay off: there is nothing for them to act on
     }
     setBusy(false);
-    task(() => buildExample("still_life"));
+    task(() => showExample(Object.keys(EXAMPLES)[0]));
 
     const none = "This browser has no WebMCP, the experimental API that lets an AI agent in the browser use a page's tools. Everything else here works without it.";
     try {

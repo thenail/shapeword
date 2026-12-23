@@ -45,6 +45,8 @@ if(SHAPEWORD_BUILD_DEMO)
             "${_page}/view.js" "${_page}/webmcp.js" "${_demo}"
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_dist}" "${_demo}/shapeword"
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${PROJECT_SOURCE_DIR}/examples" "${_demo}/examples"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_page}/scenes" "${_demo}/scenes"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${_page}/pictures" "${_demo}/pictures"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${three_SOURCE_DIR}/build/three.module.js"
             "${three_SOURCE_DIR}/build/three.core.js" "${three_SOURCE_DIR}/LICENSE" "${_demo}/three"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_addons}/controls/OrbitControls.js" "${_demo}/three/addons/controls"

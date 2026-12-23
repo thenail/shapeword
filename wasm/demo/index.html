@@ -12,11 +12,6 @@
 <body>
 <header>
   <h1>Shapeword</h1>
-  <form id="example-form">
-    <label for="example">Example</label>
-    <select id="example"></select>
-    <button class="primary">Build it</button>
-  </form>
   <div class="group">
     <button id="undo" type="button">Undo</button>
     <button id="redo" type="button">Redo</button>
@@ -29,10 +24,12 @@
     <input id="file" type="file" hidden accept=".shapeword,.glb,.gltf,.fbx,.obj,.stl,.ply">
   </div>
 </header>
+<nav id="examples" aria-label="Example scenes"></nav>
 
 <main>
   <section id="stage" aria-label="Scene">
     <canvas id="view"></canvas>
+    <img id="poster" src="pictures/village.jpg" alt="">
     <p id="status" role="status">Loading Shapeword…</p>
     <button id="frame" type="button">Frame all</button>
     <figure id="picture" hidden>

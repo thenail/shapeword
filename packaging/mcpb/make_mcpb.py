@@ -42,7 +42,7 @@ def main() -> None:
             "to watch the scene being built live. One exe, no Python, no API key."
         ),
         "author": {"name": "thenail", "url": "https://github.com/thenail"},
-        "homepage": "https://nagel.se/shapeword",
+        "homepage": "https://shapeword.app",
         "repository": {"type": "git", "url": "https://github.com/thenail/shapeword"},
         "documentation": "https://github.com/thenail/shapeword/blob/main/docs/GUIDE.md",
         "support": "https://github.com/thenail/shapeword/issues",
