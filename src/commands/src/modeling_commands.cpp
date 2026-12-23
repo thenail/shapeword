@@ -1202,19 +1202,17 @@ void register_modeling_commands(CommandProcessor& processor) {
         CommandSpec c;
         c.name = "export_mesh";
         c.description =
-            "Save objects as an STL or 3MF file for 3D printing (slicers such as PrusaSlicer, Cura, Bambu Studio and "
-            "OrcaSlicer; 3MF is also what Claude's 3D Builds opens) or as a Wavefront OBJ with its .mtl materials, which "
-            "nearly every 3D program opens. Run check_print first for a part meant to be printed. Objects are written as shown, "
-            "with modifiers applied and placed in the world (at the scene's current time if animated); named objects "
-            "bring their visible children (a sofa its cushions). STL keeps only the shape, Z up, in millimeters by "
-            "default as slicers expect; the result says which parts are not watertight (holes make prints fail: close "
-            "them, build the part from closed solids, or pass repair: true). 3MF is Z up in millimeters too, with each "
-            "object as its own named part in its color, so a slicer can place, color or print them apart. OBJ is Y up like Blender's, in meters, with colors, roughness, "
-            "metallic, glow, glass and image textures (patterns are written as their main color; use export_gltf to "
-            "keep them). A relative path is saved in Shapeword's export directory; existing files are only replaced "
-            "with overwrite: true. repair: true mends parts that are not watertight in the file (the scene is left as it "
-            "is): small gaps are welded shut, and a part with real holes, overlaps or inner walls is rebuilt as one closed "
-            "shell (a remesh with cells of 1/200 of its size).";
+            "Save objects as an STL or 3MF file for 3D printing (slicers, Claude's 3D Builds) or as a Wavefront OBJ with "
+            "its .mtl materials, which nearly every 3D program opens. Run check_print first for a part meant to be "
+            "printed. Objects are written as shown, with modifiers applied and placed in the world (at the scene's "
+            "current time if animated); named objects bring their visible children (a sofa its cushions). STL keeps only "
+            "the shape, Z up, in millimeters by default as slicers expect; the result says which parts are not "
+            "watertight (holes make prints fail: close them, or pass repair: true). 3MF is the same with each object as "
+            "its own named part in its color. OBJ is Y up like Blender's, in meters, with colors, roughness, metallic, "
+            "glow, glass and image textures (patterns are written as their main color; use export_gltf to keep them). A "
+            "relative path is saved in Shapeword's export directory; existing files are only replaced with overwrite: "
+            "true. repair: true mends parts that are not watertight in the file (the scene is left as it is): small gaps "
+            "are welded shut, and a part with real holes, overlaps or inner walls is rebuilt as one closed shell.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
@@ -1354,12 +1352,12 @@ void register_modeling_commands(CommandProcessor& processor) {
         CommandSpec c;
         c.name = "check_print";
         c.description =
-            "Check objects before 3D printing them on a filament (FDM) printer, as they stand: the bed is at their lowest "
-            "point. Reports the printed size, volume and a rough filament weight, and warns, naming the part, where it is "
-            "and the fix, about: holes (not watertight), a print larger than the build volume, walls thinner than "
-            "min_wall (or than the nozzle, which do not print at all), surface hanging over more than max_overhang that "
-            "needs supports (and which side down would need least), a part touching the bed on a speck, and a part in "
-            "mid-air. Lengths in the arguments and the result are millimeters. Then export_mesh to .3mf or .stl.";
+            "Check objects before 3D printing them on a filament (FDM) printer, as they stand: the bed is at their "
+            "lowest point. Reports the printed size, volume and a rough filament weight, and warns, naming the part, "
+            "where it is and the fix, about holes, a print larger than the build volume, walls thinner than min_wall (or "
+            "than the nozzle, which do not print at all), surface hanging over more than max_overhang that needs "
+            "supports (and which side down would need least), a part touching the bed on a speck, and a part in mid-air. "
+            "Lengths in the arguments and the result are millimeters. Then export_mesh to .3mf or .stl.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
@@ -1367,9 +1365,9 @@ void register_modeling_commands(CommandProcessor& processor) {
                           "description": "Objects to check, with their visible children. Default: all visible objects."},
                 "collection": {"type": "string", "description": "Check this collection (with or instead of 'names')."},
                 "build_volume": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 3, "maxItems": 3,
-                                 "description": "The printer's reach [x, y, z] in mm. Default [256, 256, 256], as on Bambu Lab X1 and P1 printers."},
-                "min_wall": {"type": "number", "exclusiveMinimum": 0, "description": "Thinnest wall that prints well, in mm. Default 0.8 (two lines of a 0.4 mm nozzle)."},
-                "nozzle": {"type": "number", "exclusiveMinimum": 0, "description": "Nozzle width in mm; thinner details do not print at all. Default 0.4."},
+                                 "description": "The printer's reach [x, y, z] in mm. Default [256, 256, 256]."},
+                "min_wall": {"type": "number", "exclusiveMinimum": 0, "description": "Thinnest wall that prints well, in mm. Default 0.8."},
+                "nozzle": {"type": "number", "exclusiveMinimum": 0, "description": "Nozzle width in mm. Default 0.4."},
                 "max_overhang": {"type": "number", "minimum": 0, "maximum": 89, "description": "Degrees from vertical a surface may hang without supports. Default 45."},
                 "infill": {"type": "number", "minimum": 0, "maximum": 1, "description": "Infill share for the filament estimate. Default 0.15."}
             },
@@ -1443,14 +1441,14 @@ void register_modeling_commands(CommandProcessor& processor) {
         CommandSpec c;
         c.name = "import_mesh";
         c.description =
-            "Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an "
-            "STL, a 3MF or a PLY file as new objects. 3MF files (from slicers, CAD programs and Claude's 3D Builds) keep "
-            "their units, parts, part names and colors; a part with several colors becomes one object per color. OBJ files are taken as Y up (as Blender and most programs write them) and turned "
-            "Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: "
-            "they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give "
-            "'scale'. PLY files (3D scans, point-cloud tools) are taken as Z up and in meters, as Blender reads them; "
-            "their vertex colors and texture coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working "
-            "directory. Check the size of what you got with get_scene.";
+            "Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an STL, "
+            "a 3MF or a PLY file as new objects. 3MF files keep their units, parts, part names and colors; a part with "
+            "several colors becomes one object per color. OBJ files are taken as Y up and turned Z up; each 'o' or group "
+            "becomes an object, split where the material changes. STL files carry no units: they are read as millimeters "
+            "(scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. PLY files (3D scans, "
+            "point-cloud tools) are taken as Z up and in meters, as Blender reads them; their vertex colors and texture "
+            "coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative "
+            "path is read from Shapeword's working directory. Check the size of what you got with get_scene.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
