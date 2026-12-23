@@ -16,6 +16,8 @@ export class SceneView {
     #model = null;
     #mixer = null;
     #last = 0;
+    #zoomedAt = "";  // where the cursor was at the last zoom
+    #zoomPoint = null;  // the surface it was on then
     ignoredCameras = new Set();  // names of cameras not to look through when a scene is first shown
     moved = false;  // whether the user has turned the view since it last framed the scene
 
@@ -33,8 +35,14 @@ export class SceneView {
         this.#sun.shadow.mapSize.set(2048, 2048);
         this.#sun.shadow.normalBias = 0.02;
         this.#scene.add(this.#sun, this.#sun.target);
+        canvas.addEventListener("wheel", (event) => this.#aimZoom(event, canvas), { capture: true, passive: true });
         this.#controls = new OrbitControls(this.#camera, canvas);
+        // As in Shapeword's own window: drag pans, right drag or Shift + drag turns, and scrolling goes
+        // toward what is under the cursor. On a touch screen one finger still turns and two pan and zoom.
+        this.#controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
+        this.#controls.zoomToCursor = true;
         this.#controls.addEventListener("start", () => (this.moved = true));
+        canvas.addEventListener("pointerdown", () => (this.#zoomedAt = ""));
         this.#camera.position.set(4, 3, 5);
         new ResizeObserver(() => this.#resize(canvas)).observe(canvas.parentElement);
         this.#resize(canvas);
@@ -44,6 +52,26 @@ export class SceneView {
             this.#controls.update();
             this.#renderer.render(this.#scene, this.#camera);
         });
+    }
+
+    // Before a zoom: puts the point the view turns around at the depth of the surface under the cursor
+    // (the view stays the same), so scrolling slows down toward that surface and does not go through it.
+    #aimZoom({ clientX, clientY }, canvas) {
+        const at = `${clientX},${clientY}`;
+        if (!this.#model) return;
+        this.#camera.updateMatrixWorld();
+        if (at !== this.#zoomedAt) {  // else it is still under the cursor
+            this.#zoomedAt = at;
+            const { left, top, width, height } = canvas.getBoundingClientRect();
+            const cursor = new THREE.Vector2((2 * (clientX - left)) / width - 1, 1 - (2 * (clientY - top)) / height);
+            const ray = new THREE.Raycaster();
+            ray.setFromCamera(cursor, this.#camera);
+            this.#zoomPoint = ray.intersectObject(this.#model, true)[0]?.point ?? null;
+        }
+        if (!this.#zoomPoint) return;
+        const forward = this.#camera.getWorldDirection(new THREE.Vector3());
+        const depth = this.#zoomPoint.clone().sub(this.#camera.position).dot(forward);
+        this.#controls.target.copy(this.#camera.position).addScaledVector(forward, Math.max(depth, this.#controls.minDistance));
     }
 
     #resize(canvas) {
@@ -102,6 +130,8 @@ export class SceneView {
         this.#camera.near = distance / 200;
         this.#camera.far = distance * 100;
         this.#camera.updateProjectionMatrix();
+        this.#controls.minDistance = distance / 100;  // no closer than where the view cuts surfaces off
+        this.#zoomedAt = "";
     }
 
     #clear() {
@@ -118,6 +148,7 @@ export class SceneView {
             }
         });
         this.#model = null;
+        this.#zoomedAt = "";
     }
 
     // A sphere around the model. `subject`: without floors, flat things that would make the rest small.
