@@ -119,7 +119,7 @@ def main() -> None:
         "$schema": "https://antigravity.google/schemas/v1/plugin.json",
         **common, "displayName": "Shapeword", **about, "logo": "icon.png",
         "suggestedPrompts": [
-            "Build a cozy reading corner with an armchair, a floor lamp and a bookcase, and render it.",
+            "Build a breakfast table by a window: a coffee cup, a stack of pancakes and a vase of flowers in the morning sun. Build it piece by piece so I can watch it come together, then render it.",
             "Make a low-poly island with pine trees at sunset and export it as a .glb for my game.",
         ],
     })
