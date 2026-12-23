@@ -164,6 +164,7 @@ CommandProcessor::CommandProcessor() {
     detail::register_layout_commands(*this);
     detail::register_rig_commands(*this);
     detail::register_clip_commands(*this);
+    detail::register_click_commands(*this);
     detail::register_shape_commands(*this);
     detail::register_cloth_commands(*this);
     detail::register_recipe_commands(*this);

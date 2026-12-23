@@ -3,6 +3,7 @@ add_library(shapeword_ops
     src/bvh.cpp
     src/cloth.cpp
     src/deform.cpp
+    src/explode.cpp
     src/face_edit.cpp
     src/generators.cpp
     src/sparse_cholesky.cpp
@@ -13,6 +14,7 @@ add_library(shapeword_ops
     src/material_graph.cpp
     src/pattern.cpp
     src/physics.cpp
+    src/pointing.cpp
     src/primitives.cpp
     src/print_check.cpp
     src/remesh.cpp

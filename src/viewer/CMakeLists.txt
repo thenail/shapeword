@@ -9,7 +9,7 @@ target_include_directories(shapeword_viewer
     PUBLIC include
     PRIVATE src)
 target_link_libraries(shapeword_viewer
-    PUBLIC shapeword::core
-    PRIVATE shapeword::io shapeword::ops glfw)
+    PUBLIC shapeword::core shapeword::ops
+    PRIVATE shapeword::io glfw)
 target_compile_definitions(shapeword_viewer PRIVATE GLFW_INCLUDE_NONE)
 shapeword_configure_target(shapeword_viewer)

@@ -1173,6 +1173,14 @@ Play an animation clip (from create_clip or an imported glTF file) on the timeli
 | `start` | number (at least 0) |  | Seconds. Default: where the last play on the clip's objects ends (0 if none). |
 | `until` | number (at least 0) |  | Loop until this time (seconds) instead of giving 'repeat'. |
 
+## set_on_click
+
+Make something move when the user clicks it in the Shapeword window.
+
+## explode_objects
+
+Animate an exploded view.
+
 ## create_shape_key
 
 Give a mesh another shape it can blend into: a smile, a blink, a breath, a bulge, a dent, a door panel pushed in. Shape keys (Blender's name; glTF calls them morph targets) are offsets of the mesh's vertices, blended in by a weight (set_shape_key; 1 is the whole shape, 0.5 half, keys add up) that can be keyed and played in clips. Make one from deformer modifiers (from_modifiers: add a displace, bend, twist or taper modifier, then turn it into a key: the modifier is set to do nothing and the key, at weight 1, keeps the look), from another object with the same vertices (from_object: a duplicate reshaped with edit_faces move or scale, or any change that keeps the vertex count), or by pulling the surface near a point (pull: a soft bulge or dent, like Blender's proportional editing). Keys are made for the shape after the modifiers and before bones bend it, so they work on skinned characters too. delete: true removes a key.
@@ -1356,3 +1364,7 @@ Read-only: it does not change the scene.
 | `time` | number (at least 0) |  | Seconds into the animation to show. Default: the scene's time. |
 | `view` | `current`, `perspective`, `front`, `back`, `left`, `right`, `top`, `bottom`, `camera` |  | Viewpoint. Default "current". |
 | `width` | integer (64 to 2048) |  | Image width in pixels. Default 1024. |
+
+## get_pointed
+
+What the user points at.

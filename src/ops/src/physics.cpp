@@ -1,4 +1,5 @@
 #include "shapeword/ops/physics.hpp"
+#include "shapeword/core/job.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1265,6 +1266,8 @@ DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics
     long done = 0;
     bool running = !bodies.empty();
     while (running && done < steps) {
+        job::check();
+        if (done % 24 == 0) job::progress(static_cast<double>(done) / static_cast<double>(steps), "dropping objects");
         running = world.step() || world.still_driven();  // what moves may yet knock things on
         ++done;
         const float time = static_cast<float>(done) * kStep;

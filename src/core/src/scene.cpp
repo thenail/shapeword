@@ -204,6 +204,7 @@ bool Scene::remove_clip(std::string_view name) {
     if (it == clips_.end()) return false;
     for (Object& o : objects_) {
         std::erase_if(o.animation.plays, [&](const ClipPlay& p) { return p.clip == name; });
+        if (o.on_click == name) o.on_click.clear();
     }
     clips_.erase(it);
     return true;
@@ -345,6 +346,43 @@ Transform own_pose(const Object& o, float time) {
 }
 
 }  // namespace
+
+void pose_clip(Scene& scene, const Clip& clip, float time) {
+    for (const auto& [id, track] : clip.tracks) {
+        Object* o = scene.find(id);
+        if (o == nullptr || !track) continue;
+        ClipPlay play;
+        play.clip = clip.name;
+        play.track = track;
+        play.length = clip.length;
+        o->transform = played_transform(o->transform, {play}, time, o->type == ObjectType::Bone);
+        if (!o->shapes) continue;
+        for (const auto& [name, keys] : track->shapes) {
+            const std::size_t at = o->shapes->index_of(name);
+            if (at < o->shape_values.size()) o->shape_values[at] = played_shape(name, o->shape_values[at], {play}, time);
+        }
+    }
+}
+
+bool comes_around(const Clip& clip) {
+    const auto same = [](const std::vector<Keyframe>& keys, bool angles) {
+        if (keys.empty()) return true;
+        const glm::vec3 d = keys.back().value - keys.front().value;
+        for (int k = 0; k < 3; ++k) {
+            const float off = angles ? std::remainder(d[k], 360.0f) : d[k];
+            if (std::abs(off) > (angles ? 0.05f : 1e-4f)) return false;
+        }
+        return true;
+    };
+    for (const auto& [id, track] : clip.tracks) {
+        if (!track) continue;
+        if (!same(track->location, false) || !same(track->rotation, true) || !same(track->scale, false)) return false;
+        for (const auto& [name, keys] : track->shapes) {
+            if (!same(keys, false)) return false;
+        }
+    }
+    return true;
+}
 
 Transform posed_transform(const Scene& scene, const Object& object, float time) {
     if (object.animation.track != 0 || (object.type == ObjectType::Bone && ik_driven(scene).count(object.id))) {

@@ -33,15 +33,22 @@ struct StdinLines::State {
     std::condition_variable ready;
     std::deque<std::string> lines;
     bool eof = false;
+    std::mutex listening;  // held while on_line runs
+    std::function<void(const std::string&)> on_line;
 };
 
-StdinLines::StdinLines() : state_(std::make_shared<State>()) {
+StdinLines::StdinLines(std::function<void(const std::string&)> on_line) : state_(std::make_shared<State>()) {
+    state_->on_line = std::move(on_line);
     // The thread owns a reference to the state, so it may outlive this object safely.
     std::thread([state = state_] {
         std::string line;
         while (std::getline(std::cin, line)) {
             if (!line.empty() && line.back() == '\r') {
                 line.pop_back();
+            }
+            {
+                std::lock_guard lock(state->listening);
+                if (state->on_line) state->on_line(line);
             }
             std::lock_guard lock(state->mutex);
             state->lines.push_back(std::move(line));
@@ -53,7 +60,12 @@ StdinLines::StdinLines() : state_(std::make_shared<State>()) {
     }).detach();  // blocked in getline at shutdown; the process exit ends it
 }
 
-StdinLines::~StdinLines() = default;
+StdinLines::~StdinLines() { stop_listening(); }
+
+void StdinLines::stop_listening() {
+    std::lock_guard lock(state_->listening);
+    state_->on_line = nullptr;
+}
 
 std::vector<std::string> StdinLines::take(std::chrono::milliseconds timeout) {
     std::unique_lock lock(state_->mutex);

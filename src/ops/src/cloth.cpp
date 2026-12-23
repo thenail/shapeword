@@ -16,6 +16,7 @@
 #include <glm/vec3.hpp>
 #include <glm/vector_relational.hpp>
 
+#include "shapeword/core/job.hpp"
 #include "shapeword/ops/deform.hpp"
 
 namespace shapeword::ops {
@@ -460,6 +461,8 @@ ClothResult simulate_cloth(const std::vector<glm::vec3>& positions, const std::v
     std::vector<float> speeds;
     float time = 0.0f;
     for (int frame = 0; frame < max_frames; ++frame) {
+        job::check();
+        job::progress(static_cast<double>(frame) / max_frames, "simulating cloth");
         // How far each particle may travel this frame, for the candidates' reach: at its speed, sped
         // up at most twice as much as it was in the last frame (and at least by gravity and wind).
         glm::vec3 mean_v(0.0f);

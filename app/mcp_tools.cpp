@@ -27,7 +27,7 @@ using nlohmann::json;
 constexpr const char* kVersion = SHAPEWORD_VERSION;  // from the CMake project version
 
 constexpr const char* kInstructions =
-    R"(Shapeword is a 3D modeling engine. The user can watch what you build, live, by opening Shapeword from the Windows Start menu (or running shapeword --watch); tell them so if they want to see it as you work.
+    R"(Shapeword is a 3D modeling engine. The user can watch what you build, live, by opening Shapeword from the Windows Start menu (or running shapeword --watch); tell them so if they want to see it as you work. They can click things there: when they say "this", "that" or "here", get_pointed tells you what they mean.
 Units are meters, Z is up, the ground is the plane z = 0, rotations are XYZ Euler angles in degrees as in Blender, colors are sRGB hex such as "#ff8800". Objects have unique names. A thing's front is -Y.
 
 Work with apply_scene: plan the whole scene, then describe all of it, with floor, walls, furniture, materials, lights and camera, in one call. The result has the picture and the scene check's warnings; correct everything you see in the next call, giving only the fields that change. Change how a thing was made ('make': a longer table, other text) instead of scaling it or making it again. get_scene_document reads what is there.

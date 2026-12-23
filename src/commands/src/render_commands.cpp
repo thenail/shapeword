@@ -12,6 +12,7 @@
 
 #include "args.hpp"
 #include "scene_commands.hpp"
+#include "shapeword/core/job.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/commands/frames.hpp"
 #include "shapeword/core/exposure.hpp"
@@ -290,6 +291,7 @@ void register_render_commands(CommandProcessor& processor) {
                 if (kept[static_cast<std::size_t>(k)]) image = read_frame(paths[static_cast<std::size_t>(k)], settings.width, settings.height);
                 if (image.rgb.empty()) {
                     if (kept[static_cast<std::size_t>(k)]) skipped.push_back(utf8(paths[static_cast<std::size_t>(k)].filename()));
+                    const job::Part part(static_cast<double>(k) / count, static_cast<double>(k + 1) / count);
                     image = render::render(scene, settings);
                     write_png(paths[static_cast<std::size_t>(k)], image);
                     ++rendered;

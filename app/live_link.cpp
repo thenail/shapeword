@@ -80,6 +80,7 @@ enum MessageType : std::uint32_t {
     kWatch = 3,    // viewer -> server: generation (u64); send the scene from scratch, then updates
     kUnwatch = 4,  // viewer -> server: stop sending the scene
     kAck = 5,      // viewer -> server: generation (u64); the last update is shown, send the next
+    kPoint = 6,    // viewer -> server: JSON, what the user points at (older servers ignore it)
 };
 
 constexpr std::size_t kHeaderBytes = 12;
@@ -648,6 +649,7 @@ struct LiveShare::State {
     std::thread encoder;
     std::condition_variable encoder_wake;
     std::deque<Job> jobs;
+    std::optional<json> pointed;  // came in and was not taken yet
     bool encoder_stopping = false;
 
     void encode_loop() {
@@ -697,6 +699,9 @@ struct LiveShare::State {
             v->writer.reset();
         } else if (type == kAck && payload.size() == 8 && read_u64(payload.data()) == v->generation) {
             v->awaiting_ack = false;
+        } else if (type == kPoint) {
+            json what = json::parse(payload.begin(), payload.end(), nullptr, false);
+            if (what.is_array()) pointed = std::move(what);
         }
     }
 
@@ -912,6 +917,11 @@ void LiveShare::publish(const Scene& scene, std::uint64_t revision, const json& 
     }
     if (queued) state_->encoder_wake.notify_all();
     gone.clear();
+}
+
+std::optional<json> LiveShare::take_pointed() {
+    std::lock_guard lock(state_->mutex);
+    return std::exchange(state_->pointed, std::nullopt);
 }
 
 std::size_t LiveShare::viewers() const {
@@ -1158,6 +1168,13 @@ void LiveWatcher::watch(const std::string& id) {
     s.generation = state_->next_generation++;
     s.reader = std::make_shared<io::LiveSceneReader>();
     s.channel->send(kWatch, u64_bytes(s.generation));
+}
+
+void LiveWatcher::point(const json& pointed) {
+    std::lock_guard lock(state_->mutex);
+    const auto it = state_->sessions.find(watching_);
+    if (it == state_->sessions.end() || !it->second->channel->open()) return;
+    it->second->channel->send(kPoint, pointed.dump(-1, ' ', false, json::error_handler_t::replace));
 }
 
 std::optional<Scene> LiveWatcher::take_scene() {

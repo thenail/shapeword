@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,13 +18,18 @@ void write_stdout_line(const std::string& line);
 // Reads stdin line by line on a background thread, so the main thread can keep drawing.
 class StdinLines {
 public:
-    StdinLines();
+    // `on_line` sees every line as it arrives, on the reading thread, also while the main thread is busy.
+    // What it uses must live until the process ends or stop_listening() is called.
+    explicit StdinLines(std::function<void(const std::string&)> on_line = {});
     ~StdinLines();
     StdinLines(const StdinLines&) = delete;
     StdinLines& operator=(const StdinLines&) = delete;
 
     // Waits up to `timeout` for input, then returns every complete line received so far.
     std::vector<std::string> take(std::chrono::milliseconds timeout);
+
+    // After this `on_line` is not called again.
+    void stop_listening();
 
     // True once stdin has ended and every line has been taken.
     bool finished() const;

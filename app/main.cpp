@@ -15,8 +15,10 @@
 #include "client_setup.hpp"
 #include "live_link.hpp"
 #include "mcp_tools.hpp"
+#include "pointing.hpp"
 #include "scripts.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/core/job.hpp"
 #include "shapeword/viewer/viewer.hpp"
 #include "stdio_channel.hpp"
 
@@ -216,7 +218,7 @@ int run_watch_app() {
     std::fprintf(stderr,
                  "Watching for AI sessions. Controls: left/middle drag = pan, right or Shift+drag = orbit,\n"
                  "          scroll = zoom to the cursor, F = frame scene, C = camera view, Space = play animation,\n"
-                 "          Tab = next session, Esc = quit\n");
+                 "          click = point at something for the AI (Shift+click: more), E = take the model apart, Tab = next session, Esc = quit\n");
     app::LiveWatcher watcher;
     const Scene waiting = waiting_scene();
     std::optional<Scene> shown;
@@ -243,11 +245,15 @@ int run_watch_app() {
             }
         }
         const std::string target = picked.empty() ? app::follow_session(sessions, watcher.watching(), app::now_ms()) : picked;
-        if (target != watcher.watching()) watcher.watch(target);
+        if (target != watcher.watching()) {
+            watcher.watch(target);
+            viewer.clear_pointed();  // those things are in the other scene
+        }
         if (std::optional<Scene> scene = watcher.take_scene()) {
             shown = std::move(scene);
             ++version;
         }
+        if (const auto pointed = viewer.take_pointed(); pointed && shown) watcher.point(app::pointed_json(*pointed));
         for (const std::string& warning : watcher.take_warnings()) std::fprintf(stderr, "shapeword: %s\n", warning.c_str());
 
         std::string next = "Shapeword - waiting for an AI session";
@@ -290,6 +296,17 @@ int run_mcp_server(const Options& options) {
         std::fprintf(stderr, "[shapeword] no rendering available (%s); continuing without capture_view\n", e.what());
     }
     app::add_capture_command(processor, viewer.get());
+    std::unique_ptr<app::LiveShare> live;  // viewers (shapeword --watch) can follow this session
+    app::Pointing pointing;
+    const auto take_pointed = [&] {
+        if (live) {
+            if (const auto pointed = live->take_pointed()) pointing.set(*pointed, processor.scene());
+        }
+        if (viewer) {
+            if (const auto pointed = viewer->take_pointed()) pointing.set(*pointed, processor.scene());
+        }
+    };
+    app::add_pointing_command(processor, pointing, take_pointed);
     if (!options.scene_path.empty()) {
         open_scene_file(processor, options.scene_path);
     } else if (options.demo) {
@@ -297,10 +314,12 @@ int run_mcp_server(const Options& options) {
     }
 
     mcp::Server server = app::make_mcp_server(processor, options.all_tools);
-    app::StdinLines input;
+    // A cancel must be seen while a tool runs, so the thread that reads messages looks for it.
+    server.set_stopping({job::begin, job::cancel});
+    server.set_notify(app::write_stdout_line);
+    job::set_reporter([&server](double fraction, const std::string& what) { server.progress(fraction, what); });
+    app::StdinLines input([&server](const std::string& line) { server.take_cancellation(line); });
 
-    // Viewers (shapeword --watch) can follow this session.
-    std::unique_ptr<app::LiveShare> live;
     try {
         live = std::make_unique<app::LiveShare>();
     } catch (const std::exception& e) {
@@ -351,6 +370,7 @@ int run_mcp_server(const Options& options) {
                            {"started", started},
                            {"changed", changed}});
         }
+        take_pointed();  // now, while the names are those the user saw
         if (input.finished()) {
             std::fprintf(stderr, "[shapeword] client disconnected\n");
             break;
@@ -408,6 +428,8 @@ int print_tool_docs() {
     app::use_binary_stdio();  // the same file on every system: \n line ends
     CommandProcessor processor;
     app::add_capture_command(processor, nullptr);
+    const app::Pointing pointing;
+    app::add_pointing_command(processor, pointing, {});
     std::fputs(app::tool_reference(app::tool_definitions(processor, true), app::version()).c_str(), stdout);
     return 0;
 }

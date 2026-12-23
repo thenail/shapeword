@@ -118,6 +118,8 @@ int main(int argc, char** argv) {
     run("3mf", run_3mf_tests);
     run("camera", run_camera_tests);
     run("mcp", run_mcp_tests);
+    run("pointing", run_pointing_tests);
+    run("jobs", run_job_tests);
     run("fuzz", run_fuzz_tests);
     if (!ran) {
         std::fprintf(stderr, "no tests named '%s'\n", only);

@@ -117,6 +117,8 @@ void run_phase61_tests();
 void run_phase62_tests();
 void run_phase63_tests();
 void run_phase64_tests();
+void run_pointing_tests();
+void run_job_tests();
 void run_fuzz_tests();
 void run_run_tools_tests();
 void run_recipe_tests();
