@@ -271,3 +271,49 @@ jobs:
           name: shapeword-wasm-demo
           path: build/wasm/demo
           if-no-files-found: error
+
+  # The plugin for AI clients (packaging/plugin/README.md), when the workflow is started by hand: for a release.
+  plugin:
+    name: Plugin
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      EMSCRIPTEN_VERSION: 7.0.5
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 400M
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-plugin-${{ github.sha }}
+          restore-keys: ccache-plugin-
+
+      - name: Install Emscripten and Ninja
+        run: |
+          sudo apt-get update || true
+          sudo apt-get install -y --no-install-recommends ccache ninja-build
+          git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+          echo "EMSDK=$RUNNER_TEMP/emsdk" >> "$GITHUB_ENV"
+
+      - name: Build and test
+        run: |
+          cmake --preset wasm -B build/wasm-plugin -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_EXE_LINKER_FLAGS="-Wl,-mllvm,-inline-threshold=25" -DSHAPEWORD_BUILD_TESTS=OFF
+          cmake --build build/wasm-plugin
+          python3 packaging/plugin/make_plugin.py build/wasm-plugin/dist build/plugin
+          node packaging/plugin/test.mjs build/plugin
+
+      - name: Upload the plugin
+        uses: actions/upload-artifact@v7
+        with:
+          name: shapeword-plugin
+          path: build/plugin
+          include-hidden-files: true
+          if-no-files-found: error
