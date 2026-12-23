@@ -248,3 +248,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     a short tool list with `tool_help` for the rest *(done)*
 72. **Trees stand on their trunks, problems are told once**: scattered copies sink into a slope by what touches it, not by
     the width of their crown; pictures name a problem of the scene check the first time only *(done)*
+73. **Rejected descriptions are kept**: `apply_scene` keeps one it could not apply, so only the correction is sent, and
+    names every wrong field or material at once; `drop_objects` beside something animated ends when that has ended and
+    everything is at rest, and poses only what moves *(done)*

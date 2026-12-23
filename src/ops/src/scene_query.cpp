@@ -157,30 +157,38 @@ std::vector<ObjectId> moving_objects(const Scene& scene, float start, float dura
 MovingSurface moving_surface(const Scene& scene, float start, const std::vector<ObjectId>& objects) {
     const std::set<ObjectId> ids(objects.begin(), objects.end());
     const auto include = [ids](const Object& o) { return ids.count(o.id) != 0; };
-    auto at_start = std::make_shared<std::vector<glm::vec3>>();
-    {
-        const SceneGeometry g(posed(scene, start), include);
-        at_start->reserve(3 * g.triangle_count());
-        for (std::size_t t = 0; t < g.triangle_count(); ++t) {
-            const std::array<glm::vec3, 3> c = g.corners(t);
-            at_start->insert(at_start->end(), c.begin(), c.end());
-        }
+    // It is posed many times over: shapes nobody asks for are not bent each time. One that is looked at
+    // keeps its shape, as trackers look at its middle.
+    auto stage = std::make_shared<Scene>(scene);
+    std::set<ObjectId> watched;
+    for (const Object& o : scene.objects()) watched.insert(o.animation.track);
+    for (Object& o : stage->objects_for_update()) {
+        if (ids.count(o.id) != 0 || watched.count(o.id) != 0) continue;
+        o.shapes.reset();
+        o.shape_values.clear();
+        o.skin = Skin{};
     }
-    MovingSurface surface;
-    surface.triangle_count = at_start->size() / 3;
-    surface.corners_at = [&scene, start, include, at_start](float time, std::vector<glm::vec3>& out) {
-        const SceneGeometry g(posed(scene, start + time), include);
-        if (3 * g.triangle_count() != at_start->size()) {
-            out = *at_start;
-            return;
-        }
+    // Every corner at a time; nothing is searched in it, so no search tree is made.
+    const auto corners = [stage, start, include](float time, std::vector<glm::vec3>& out) {
         out.clear();
-        out.reserve(at_start->size());
-        for (std::size_t t = 0; t < g.triangle_count(); ++t) {
-            const std::array<glm::vec3, 3> c = g.corners(t);
-            out.insert(out.end(), c.begin(), c.end());
+        for (const Instance& in : collect(posed(*stage, start + time), include).instances) {
+            std::vector<glm::vec3> points;
+            points.reserve(in.mesh->positions.size());
+            for (const glm::vec3& p : in.mesh->positions) points.emplace_back(in.world * glm::vec4(p, 1.0f));
+            const std::size_t count = in.mesh->indices.size() / 3 * 3;
+            out.reserve(out.size() + count);
+            for (std::size_t i = 0; i < count; ++i) out.push_back(points[in.mesh->indices[i]]);
         }
     };
+    auto at_start = std::make_shared<std::vector<glm::vec3>>();
+    corners(0.0f, *at_start);
+    MovingSurface surface;
+    surface.triangle_count = at_start->size() / 3;
+    surface.corners_at = [corners, at_start](float time, std::vector<glm::vec3>& out) {
+        corners(time, out);
+        if (out.size() != at_start->size()) out = *at_start;
+    };
+    surface.ends_at = std::max(scene.animation_end() - start, 0.0f);
     return surface;
 }
 

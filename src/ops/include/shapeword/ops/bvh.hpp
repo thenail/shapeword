@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -171,6 +172,7 @@ private:
 struct MovingSurface {
     std::size_t triangle_count = 0;
     std::function<void(float time, std::vector<glm::vec3>& corners)> corners_at;
+    float ends_at = std::numeric_limits<float>::max();  // from this time on it stays where it is then
 };
 
 }  // namespace shapeword::ops

@@ -31,6 +31,21 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 `shapeword --setup --remove` takes Shapeword out of both clients again. For another MCP client,
 configure a stdio server that runs `shapeword.exe --mcp`.
 
+### Linux and macOS
+
+Download `Shapeword-1.33.0-linux-x64.tar.gz` or `Shapeword-1.33.0-macos-arm64.tar.gz` (Apple silicon), unpack it
+where it can stay, and in that folder run:
+
+```sh
+xattr -d com.apple.quarantine shapeword   # macOS only: the program is not signed by Apple, so allow it yourself
+./shapeword --setup                       # registers it with Claude Desktop and Claude Code
+```
+
+`./shapeword --watch` opens the window. MP4 video is not available on either yet (frames and GIFs are). Both pass the
+full test suite in CI, but have not been tried by hand.
+
+### In this repository
+
 When working in this repository, Claude Code also picks up the project's `.mcp.json`, which runs the
 release build (`./build.ps1 release`).
 

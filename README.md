@@ -16,8 +16,8 @@ modeling, materials, lights, layout, animation and a path-traced final render.
 
 One small executable written in C++20, for Windows, Linux and macOS. No Python, no Blender and no API key.
 
-*Releases are Windows x64 for now. Linux and macOS build and pass the full test suite in CI, but I have no
-Mac or Linux machine to try them on by hand: [reports are very welcome](https://github.com/thenail/shapeword/issues).*
+*There are downloads for all three. The Linux and macOS ones pass the full test suite in CI, but I have no Mac or
+Linux machine to try them on by hand: [reports are very welcome](https://github.com/thenail/shapeword/issues).*
 
 ![An AI building a desk scene step by step, ending in the final render](docs/images/build.gif)
 
@@ -66,6 +66,9 @@ Mac or Linux machine to try them on by hand: [reports are very welcome](https://
 
    > *Build a cozy reading corner with an armchair, a floor lamp and a bookcase, and render it.*
 
+On Linux and macOS, unpack the `.tar.gz` and run `./shapeword --setup` in its folder; a Mac first has to be told to
+trust it (see [Install](docs/GUIDE.md#linux-and-macos)).
+
 For any other MCP client, configure a stdio server that runs `shapeword.exe --mcp`.
 [Install](docs/GUIDE.md#install) covers the options, `--setup --dry-run` and uninstalling.
 
@@ -100,7 +103,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 |---|---|---|
 | **Made for** | An AI, through 76 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 5 MB executable | About 900 MB installed |
-| **Platforms** | Windows x64 released; Linux and macOS build and pass the tests in CI | Windows, macOS, Linux |
+| **Platforms** | Windows x64, Linux x64, macOS (Apple silicon) | Windows, macOS, Linux |
 | **License** | MIT | GPL |
 | **Modeling** | Primitives, extrusions, lathes, tubes, text, booleans and face editing, all through tools | Full interactive mesh editing, curves and geometry nodes |
 | **Sculpting** | Strokes described in words (raise, carve, inflate, smooth, flatten, pinch, crease, fold, wrinkles, roughen) around a point, along a path or over picked faces, on a surface that is cut finer where they reach | Brushes under a mouse or pen, with dynamic topology and multiresolution |
@@ -173,14 +176,16 @@ meshoptimizer, Draco, volk (Vulkan, loaded at run time) and stb.
 | [Tool reference](docs/TOOLS.md) | Every MCP tool and argument, generated from what the AI sees |
 | [Examples](examples/) | Scripts of tool calls: a still life, a forest, a street, a walk cycle, a race and more |
 | [Benchmarks](bench/README.md) | Shapeword against Blender and Cycles, and how to run the comparison |
-| [Roadmap](docs/ROADMAP.md) | The 64 phases so far |
+| [Roadmap](docs/ROADMAP.md) | The phases so far |
 
 ## Recent releases
 
 - **1.33**: node materials the AI writes as JSON graphs, the same in renders and the viewer, baked
   for glTF, with every preset open to change as a graph; rendering on the graphics card through
   Vulkan (any card, built-in graphics too), matching the processor's picture; sculpting described
-  in words: raise, carve, crease, fold and wrinkle a surface that grows finer where it is shaped
+  in words: raise, carve, crease, fold and wrinkle a surface that grows finer where it is shaped; whole scenes
+  described in one call (`apply_scene`), where things say what they stand on and follow it when it changes; a
+  third of the input tokens 1.32 took for six test scenes; a WebAssembly module; downloads for Linux and macOS
 - **1.32**: PLY import (scans and point-cloud tools, with vertex colors); FBX lights, cameras and
   animated shape keys; OBJ read as forgivingly as Blender, faces with holes; 140 of Blender's 164
   importer test files right; imported characters that move as one

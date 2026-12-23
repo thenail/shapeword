@@ -628,7 +628,8 @@ public:
         floor_ = low - 50.0f;
     }
 
-    bool has_moving() const { return moving_ != nullptr; }
+    // Whether what moves by itself has not come to its end yet.
+    bool still_driven() const { return moving_ != nullptr && !ended_; }
 
     // One step; false once everything has stopped.
     bool step() {
@@ -739,7 +740,8 @@ private:
     // frame's speed.
     void advance_moving() {
         const long sub = steps_ % kStepsPerPose;
-        if (sub == 0) {
+        if (sub == 0 && !ended_) {
+            ended_ = static_cast<float>(steps_ / kStepsPerPose) / kMovingRate >= moving_->ends_at;  // this pose is its last
             frame_from_.swap(frame_to_);
             moving_->corners_at(static_cast<float>(steps_ / kStepsPerPose + 1) / kMovingRate, frame_to_);
             if (frame_to_.size() != frame_from_.size()) frame_to_ = frame_from_;
@@ -1227,6 +1229,7 @@ private:
     std::vector<glm::vec3> frame_from_, frame_to_;
     std::vector<float> frame_speed_;
     float frame_travel_ = 0.0f;
+    bool ended_ = false;  // what moves has stopped for good
     float along_ = 0.0f;
     long steps_ = 0;
     std::optional<Bvh> moving_bvh_;
@@ -1262,7 +1265,7 @@ DropResult simulate_drop(const std::vector<DropBody>& bodies, const Bvh* statics
     long done = 0;
     bool running = !bodies.empty();
     while (running && done < steps) {
-        running = world.step() || world.has_moving();  // what moves may yet knock things on
+        running = world.step() || world.still_driven();  // what moves may yet knock things on
         ++done;
         const float time = static_cast<float>(done) * kStep;
         if (record && time + 1e-6f >= static_cast<float>(frame) / settings.record_rate) {
