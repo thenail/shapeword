@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image
 ARGS=sys.argv[1:]; sys.argv=sys.argv[:1]   # the models read sys.argv too
 from kit import EXE,HERE,OUT
-DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","seascape","lander","watch","camera","synth","monk"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
+DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","seascape","lander","watch","camera","synth","orrery","monk"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
 
 def setting(o): return {k:v for k,v in o.items() if "light" in v or "camera" in v or k in SETTING}
 def height(o,k):
@@ -25,6 +25,30 @@ def light_synth(o):
         if (k.startswith(("Knob","Fader line")) or k.endswith("plate")) and "bevel" in m: m["bevel"]=0
         if k.startswith("Knob rim"): m["extrusion"]=m["extrusion"][::2]
     return lambda k:0 if k.startswith(("Desk","Wall")) else 1 if k.startswith(("Left side","Right side","Case","Side bolt","Light strip","Bottom lip","Top rail","Behind")) else 2 if k.endswith("plate") else 4 if k.startswith(("Cable","Plug")) else 3
+def stone(g):
+    """A small picture of a stone that repeats without seams, in the colors of its material."""
+    import numpy as np
+    w,c=g["nodes"]["w"],g["nodes"]["c"]["stops"]; f=OUT/f"orrery_stone_{w['seed']}.jpg"; n=256; r=np.random.default_rng(w["seed"]); k=np.fft.fftfreq(n)*n; q=np.hypot(k[:,None],k[None]); q[0,0]=1
+    a=np.fft.ifft2(np.fft.fft2(r.standard_normal((n,n)))*np.minimum(q,3.)/3/q**1.7*(q>.5)).real; a=np.argsort(np.argsort(a.ravel())).reshape(n,n)/n**2; a=c[0][0]-.05+a*(c[-1][0]-c[0][0]+.1)
+    h=lambda s:[int(s[i:i+2],16) for i in(1,3,5)]; Image.fromarray(np.stack([np.interp(a,[p for p,_ in c],[h(s)[i] for _,s in c]) for i in range(3)],-1).astype("uint8")).save(f,quality=90); return f.as_posix()
+def light_orrery(o):
+    """The orrery with fewer faces, and the order to build it in: base, movement, rings, planets and moons."""
+    for k,v in o.items():
+        m=v.get("make",{})
+        if "lathe" in m: m["segments"]=96 if m["segments"]>=160 else min(m["segments"],36)
+        if "tube" in m and len(m["tube"])==128: m["tube"]=m["tube"][::2]; m["sides"]=8
+        if m.get("shape")=="uv_sphere": q=8 if "bearing ball" in k else 64 if m["segments"]>90 else 28; m["segments"]=q; m["rings"]=q//2
+        if "extrusion" in m and "bevel" in m: m["bevel_segments"]=1
+        g=v.get("material",{}).pop("graph",None)   # materials that are computed are slow to prepare in a browser: plain metal, and small pictures of the stones
+        if g and k=="Sun": v["material"]={"color":"#ff9c2e","transmission":1,"roughness":.01,"ior":1.45,"emission":"#b04a06","emission_strength":.45}
+        elif g and "moon" in k and "uv_sphere" in m.values(): v["material"]={"color":"#ffffff","image":stone(g),"image_mapping":"tile","image_scale":.06,"roughness":.24}
+        elif g: v["material"].update(color=g["nodes"]["c"]["stops"][1][1],metallic=1,roughness=.33)
+    ring=("Great ring","Dark ring","Brass ring","Steel ring")
+    def order(k):
+        if k.startswith(("Upper base","Under base","Base ","Lower ","Rail","Post","Baluster","Bracket")): return 0
+        if k.startswith(ring): return 2
+        return 4 if k.startswith(("Sun","Wisp")) and not k.startswith(("Sun plate","Sun neck")) else 3 if "moon" in k or k.startswith(("Blue planet","Amber planet")) else 1
+    return order
 def split(k,n): size=-(-len(k)//n); return [k[i:i+size] for i in range(0,len(k),size)]
 def apply(o,names=(),**more): return {"tool":"apply_scene","arguments":{"objects":{**more.pop("first",{}),**{x:o[x] for x in names}},**more,"capture":False}}
 
@@ -41,12 +65,14 @@ def steps(n):
     s=__import__(n).s; o=json.loads(json.dumps(s.o)); first=setting(o); k=[x for x in o if x not in first]; files={}
     if n=="robot": k.sort(key=lambda x:height(o,x))
     if n=="synth": k.sort(key=light_synth(o))
-    o["Camera"]["camera"]["lens"]*={"robot":.8,"lander":.92}.get(n,.88)   # the demo's view is wider than the picture
+    if n=="orrery": k.sort(key=light_orrery(o))
+    o["Camera"]["camera"]["lens"]*={"robot":.8,"lander":.92,"orrery":.74}.get(n,.88)   # the demo's view is wider than the picture
+    if n=="orrery": o["Backdrop"]["material"]["color"]="#262f35"; o["Backdrop"]["scale"]=[4,1,1]   # wide screens see past its edges
     if n=="noodlebar": o["Roof"]["material"]["color"]="#3e4149"   # its light is brighter than the night, and the sign must stand out
     for v in o.values():
         t=v.get("material") or {}
         for f in("image","emission_map"):
-            if f in t: a=Path(t[f]); t[f]=files[a]=f"{n}_{a.stem}.jpg"
+            if f in t: a=Path(t[f]); t[f]=files[a]=f"{n}_{a.stem.removeprefix(n+chr(95))}.jpg"
     for a,b in files.items(): Image.open(a).convert("RGB").save(DEMO/"scenes"/b,quality=88)
     g=split(k,9); d={"steps":[apply(o,g[0],first=first,environment=s.env)]+[apply(o,x) for x in g[1:]]}
     if files: d["files"]=sorted(files.values())

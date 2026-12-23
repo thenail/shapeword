@@ -8,6 +8,7 @@ const EXAMPLES = {
     robot: { title: "Tin robot" }, noodlebar: { title: "Noodle bar" }, seascape: { title: "Rocky islands" },
     lander: { title: "Moon lander" }, watch: { title: "Watch movement" }, camera: { title: "Camera" },
     synth: { title: "Synthesizer" },
+    orrery: { title: "Orrery" },
     monk: { title: "Robot monk", note: "inspired by Carlos Sosa's Retired Unit" },
 };
 const VIEW_CAMERA = "Page view";
