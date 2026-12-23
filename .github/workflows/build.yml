@@ -305,7 +305,7 @@ jobs:
 
       - name: Build and test
         run: |
-          cmake --preset wasm -B build/wasm-plugin -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_EXE_LINKER_FLAGS="-Wl,-mllvm,-inline-threshold=25" -DSHAPEWORD_BUILD_TESTS=OFF
+          cmake --preset wasm -B build/wasm-plugin -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_EXE_LINKER_FLAGS="-Wl,-mllvm,-inline-threshold=25" -DSHAPEWORD_SMALL=ON -DSHAPEWORD_BUILD_TESTS=OFF
           cmake --build build/wasm-plugin
           python3 packaging/plugin/make_plugin.py build/wasm-plugin/dist build/plugin
           node packaging/plugin/test.mjs build/plugin
