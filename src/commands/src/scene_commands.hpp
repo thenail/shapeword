@@ -1,12 +1,27 @@
 #pragma once
 
+#include <cstddef>
+#include <string>
+#include <vector>
+
 #include <nlohmann/json.hpp>
+
+#include "shapeword/ops/scene_check.hpp"
 
 namespace shapeword {
 class CommandProcessor;
 }
 
 namespace shapeword::detail {
+
+// How many of the scene check's problems are looked for: enough that many copies with one do not hide the others.
+constexpr std::size_t kCheckedIssues = 200;
+
+// The scene check's problems with those that say the same about copies of the same things ("Leaf.001", "Leaf.002")
+// together, in the order they were found.
+std::vector<std::vector<const ops::SceneIssue*>> alike(const Scene& scene, const std::vector<const ops::SceneIssue*>& issues);
+// The first one's message, with the others named or counted.
+std::string message_of(const Scene& scene, const std::vector<const ops::SceneIssue*>& group);
 
 // Registers get_scene, create_primitive, set_transform, set_material, rename_object,
 // duplicate_object, delete_objects and clear_scene.

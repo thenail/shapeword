@@ -163,6 +163,53 @@ json scene_summary(const Scene& scene, const std::vector<const Object*>* only = 
 
 }  // namespace
 
+namespace {
+
+// A name without the number copies get: "Leaf.012" is one of "Leaf".
+std::string without_number(const std::string& name) {
+    const std::size_t dot = name.rfind('.');
+    if (dot == std::string::npos || dot == 0 || name.size() - dot < 4 || name.find_first_not_of("0123456789", dot + 1) != std::string::npos) return name;
+    return name.substr(0, dot);
+}
+
+}  // namespace
+
+std::vector<std::vector<const ops::SceneIssue*>> alike(const Scene& scene, const std::vector<const ops::SceneIssue*>& issues) {
+    std::vector<std::vector<const ops::SceneIssue*>> groups;
+    std::map<std::string, std::size_t> at;
+    for (const ops::SceneIssue* issue : issues) {
+        std::string key = issue->kind;
+        for (const ObjectId id : issue->objects) {
+            const Object* o = scene.find(id);
+            key += '\n' + (o != nullptr ? without_number(o->name) : std::to_string(id));
+        }
+        const auto [it, fresh] = at.emplace(std::move(key), groups.size());
+        if (fresh) groups.emplace_back();
+        groups[it->second].push_back(issue);
+    }
+    return groups;
+}
+
+std::string message_of(const Scene& scene, const std::vector<const ops::SceneIssue*>& group) {
+    constexpr std::size_t kNamed = 3;
+    std::string out = group.front()->message;
+    if (group.size() == 1) return out;
+    out += ". The same goes for " + std::to_string(group.size() - 1) + " more like it: ";
+    for (std::size_t i = 1; i < group.size() && i <= kNamed; ++i) {
+        std::string names;
+        for (const ObjectId id : group[i]->objects) {
+            const Object* o = scene.find(id);
+            const std::vector<ObjectId>& first = group.front()->objects;
+            if (o == nullptr || std::find(first.begin(), first.end(), id) != first.end()) continue;  // in the message already
+            names += (names.empty() ? "'" : " with '") + o->name + "'";
+        }
+        if (names.empty()) names = "the same two the other way round";
+        out += (i > 1 ? ", " : "") + names;
+    }
+    if (group.size() - 1 > kNamed) out += " and " + std::to_string(group.size() - 1 - kNamed) + " others";
+    return out;
+}
+
 void register_scene_commands(CommandProcessor& processor) {
     {
         CommandSpec c;
@@ -179,19 +226,23 @@ void register_scene_commands(CommandProcessor& processor) {
         c.input_schema = schema(R"({"type": "object", "properties": {}, "additionalProperties": false})");
         c.read_only = true;
         c.run = [](Scene& scene, const json&) {
-            ops::SceneCheck check = ops::check_scene(scene, 50);
+            ops::SceneCheck check = ops::check_scene(scene, kCheckedIssues);
             if (const Object* camera = scene.active_camera()) {
                 if (auto issue = ops::check_view(scene, *camera, 4.0f / 3.0f)) check.issues.push_back(std::move(*issue));
             }
             json issues = json::array();
-            for (const ops::SceneIssue& issue : check.issues) {
+            std::vector<const ops::SceneIssue*> all;
+            for (const ops::SceneIssue& issue : check.issues) all.push_back(&issue);
+            for (const auto& group : alike(scene, all)) {
                 json objects = json::array();
-                for (const ObjectId id : issue.objects) {
+                for (const ObjectId id : group.front()->objects) {
                     if (const Object* o = scene.find(id)) objects.push_back(o->name);
                 }
-                issues.push_back({{"kind", issue.kind}, {"objects", objects}, {"message", issue.message}});
+                json entry = {{"kind", group.front()->kind}, {"objects", objects}, {"message", message_of(scene, group)}};
+                if (group.size() > 1) entry["times"] = group.size();
+                issues.push_back(std::move(entry));
             }
-            json result = {{"issues", issues}, {"count", issues.size()}};
+            json result = {{"issues", issues}, {"count", all.size()}};
             if (!check.complete) result["note"] = "the scene is large: only part of it was checked";
             if (issues.empty()) result["message"] = "no problems found";
             return CommandResult::success(result);
