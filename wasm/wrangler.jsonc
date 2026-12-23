@@ -1,0 +1,8 @@
+// Cloudflare: serves the demo page (build/wasm/demo) as static files, with no code of its own.
+{
+  "name": "shapeword-demo",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "assets": { "directory": "../build/wasm/demo" },
+  "routes": [{ "pattern": "demo.shapeword.app", "custom_domain": true }]
+}

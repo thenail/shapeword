@@ -15,6 +15,7 @@ struct Transform {
     glm::vec3 scale{1.0f};
 
     glm::mat4 matrix() const;
+    bool operator==(const Transform&) const = default;
 };
 
 // XYZ Euler angles in degrees that turn an object at `from` so its local -Z axis points at `target`

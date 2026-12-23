@@ -1,0 +1,385 @@
+{
+ "version": "shapeword 1.33.0",
+ "label": "again",
+ "model": "claude-opus-5-6",
+ "effort": "medium",
+ "date": "2026-12-23",
+ "scenes": [
+  {
+   "scene": "bathroom",
+   "tools": 76,
+   "model": "claude-opus-5-6",
+   "minutes": 3.9,
+   "cost_usd": 0.9,
+   "build": {
+    "turns": 5,
+    "tool_calls": 6,
+    "steps": 8,
+    "failed_calls": 0,
+    "written_z": 15,
+    "written_z_parts": 17,
+    "placement_warnings": 1,
+    "input_tokens": 191273,
+    "uncached_input_tokens": 53564,
+    "output_tokens": 14801,
+    "tools": {
+     "apply_scene": 2,
+     "capture_view": 2,
+     "tool_help": 1,
+     "run_tools": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting",
+      "intersecting",
+      "tips_over"
+     ],
+     "messages": [
+      "'Mirror' runs into 'Mirror frame' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Lamp ring' runs into 'Ceiling lamp' (about 25% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Basin tap' would tip over: its middle is 2.2 cm beyond what it stands on. Stand it upright, give it a wider base, or let drop_objects settle it; if something beside it holds it up, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 5,
+    "steps": 7,
+    "failed_calls": 0,
+    "written_z": 2,
+    "written_z_parts": 4,
+    "placement_warnings": 0,
+    "input_tokens": 176721,
+    "uncached_input_tokens": 9233,
+    "output_tokens": 1895,
+    "tools": {
+     "capture_view": 2,
+     "apply_scene": 1,
+     "get_scene_document": 1,
+     "run_tools": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting",
+      "intersecting",
+      "tips_over"
+     ],
+     "messages": [
+      "'Mirror' runs into 'Mirror frame' (about 100% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Lamp ring' runs into 'Ceiling lamp' (about 25% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Basin tap' would tip over: its middle is 2.2 cm beyond what it stands on. Stand it upright, give it a wider base, or let drop_objects settle it; if something beside it holds it up, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "desk",
+   "tools": 76,
+   "model": "claude-opus-5-6",
+   "minutes": 3.6,
+   "cost_usd": 0.59,
+   "build": {
+    "turns": 5,
+    "tool_calls": 7,
+    "steps": 7,
+    "failed_calls": 0,
+    "written_z": 2,
+    "written_z_parts": 26,
+    "placement_warnings": 0,
+    "input_tokens": 143634,
+    "uncached_input_tokens": 31913,
+    "output_tokens": 12290,
+    "tools": {
+     "apply_scene": 3,
+     "tool_help": 1,
+     "capture_view": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 3,
+    "steps": 3,
+    "failed_calls": 0,
+    "written_z": 2,
+    "written_z_parts": 0,
+    "placement_warnings": 0,
+    "input_tokens": 133034,
+    "uncached_input_tokens": 3015,
+    "output_tokens": 866,
+    "tools": {
+     "apply_scene": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  },
+  {
+   "scene": "living_room",
+   "tools": 76,
+   "model": "claude-opus-5-6",
+   "minutes": 4.8,
+   "cost_usd": 1.09,
+   "build": {
+    "turns": 8,
+    "tool_calls": 15,
+    "steps": 23,
+    "failed_calls": 0,
+    "written_z": 35,
+    "written_z_parts": 3,
+    "placement_warnings": 1,
+    "input_tokens": 374299,
+    "uncached_input_tokens": 53897,
+    "output_tokens": 18638,
+    "tools": {
+     "capture_view": 5,
+     "tool_help": 2,
+     "apply_scene": 2,
+     "run_tools": 2,
+     "check_scene": 2,
+     "get_scene_document": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Plant pot' runs into 'Plant' (about 34% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Cushion left' runs into 'Sofa cushions' (about 30% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Cushion right' runs into 'Sofa cushions' (about 30% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Picture' runs into 'Picture frame' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   },
+   "change": {
+    "turns": 4,
+    "tool_calls": 7,
+    "steps": 7,
+    "failed_calls": 0,
+    "written_z": 11,
+    "written_z_parts": 0,
+    "placement_warnings": 0,
+    "input_tokens": 296946,
+    "uncached_input_tokens": 14613,
+    "output_tokens": 2376,
+    "tools": {
+     "apply_scene": 2,
+     "get_scene_document": 1,
+     "check_scene": 1,
+     "capture_view": 1,
+     "get_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [
+      "intersecting",
+      "intersecting",
+      "intersecting",
+      "intersecting"
+     ],
+     "messages": [
+      "'Plant pot' runs into 'Plant' (about 34% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Cushion left' runs into 'Sofa cushions' (about 30% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Cushion right' runs into 'Sofa cushions' (about 30% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this",
+      "'Picture' runs into 'Picture frame' (about 50% of its points are inside it): move them apart, or set it down with place_on; if one should be set into the other, ignore this"
+     ]
+    }
+   }
+  },
+  {
+   "scene": "forest",
+   "tools": 76,
+   "model": "claude-opus-5-6",
+   "minutes": 6.4,
+   "cost_usd": 0.55,
+   "build": {
+    "turns": 7,
+    "tool_calls": 12,
+    "steps": 12,
+    "failed_calls": 0,
+    "written_z": 3,
+    "written_z_parts": 0,
+    "placement_warnings": 0,
+    "input_tokens": 224780,
+    "uncached_input_tokens": 32009,
+    "output_tokens": 6183,
+    "tools": {
+     "apply_scene": 5,
+     "capture_view": 3,
+     "tool_help": 1,
+     "grow_hair": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 4,
+    "tool_calls": 8,
+    "steps": 8,
+    "failed_calls": 0,
+    "written_z": 0,
+    "written_z_parts": 0,
+    "placement_warnings": 0,
+    "input_tokens": 189701,
+    "uncached_input_tokens": 7950,
+    "output_tokens": 1625,
+    "tools": {
+     "capture_view": 2,
+     "apply_scene": 1,
+     "get_scene_document": 1,
+     "check_scene": 1,
+     "raycast": 1,
+     "grow_hair": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  },
+  {
+   "scene": "product",
+   "tools": 76,
+   "model": "claude-opus-5-6",
+   "minutes": 1.2,
+   "cost_usd": 0.33,
+   "build": {
+    "turns": 5,
+    "tool_calls": 7,
+    "steps": 7,
+    "failed_calls": 0,
+    "written_z": 1,
+    "written_z_parts": 0,
+    "placement_warnings": 0,
+    "input_tokens": 127349,
+    "uncached_input_tokens": 22026,
+    "output_tokens": 4289,
+    "tools": {
+     "apply_scene": 3,
+     "tool_help": 2,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 2,
+    "tool_calls": 3,
+    "steps": 3,
+    "failed_calls": 0,
+    "written_z": 1,
+    "written_z_parts": 0,
+    "placement_warnings": 0,
+    "input_tokens": 67811,
+    "uncached_input_tokens": 2583,
+    "output_tokens": 859,
+    "tools": {
+     "apply_scene": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  },
+  {
+   "scene": "village",
+   "tools": 76,
+   "model": "claude-opus-5-6",
+   "minutes": 3.0,
+   "cost_usd": 0.96,
+   "build": {
+    "turns": 8,
+    "tool_calls": 14,
+    "steps": 18,
+    "failed_calls": 0,
+    "written_z": 1,
+    "written_z_parts": 35,
+    "placement_warnings": 0,
+    "input_tokens": 388876,
+    "uncached_input_tokens": 57772,
+    "output_tokens": 16200,
+    "tools": {
+     "apply_scene": 4,
+     "capture_view": 4,
+     "run_tools": 3,
+     "tool_help": 2,
+     "check_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   },
+   "change": {
+    "turns": 3,
+    "tool_calls": 4,
+    "steps": 4,
+    "failed_calls": 0,
+    "written_z": 0,
+    "written_z_parts": 5,
+    "placement_warnings": 0,
+    "input_tokens": 214067,
+    "uncached_input_tokens": 4727,
+    "output_tokens": 1425,
+    "tools": {
+     "apply_scene": 1,
+     "capture_view": 1,
+     "check_scene": 1,
+     "save_scene": 1
+    },
+    "ended": "success",
+    "check": {
+     "saved": true,
+     "issues": [],
+     "messages": []
+    }
+   }
+  }
+ ]
+}

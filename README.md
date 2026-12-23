@@ -8,7 +8,7 @@ Describe a scene to Claude, or any MCP client, and it builds it in Shapeword whi
 modeling, materials, lights, layout, animation and a path-traced final render.
 
 [![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
-[![version](https://img.shields.io/badge/version-1.32.0-blue)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-1.34.0-blue)](docs/ROADMAP.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![platforms: Windows, Linux, macOS](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -16,8 +16,8 @@ modeling, materials, lights, layout, animation and a path-traced final render.
 
 One small executable written in C++20, for Windows, Linux and macOS. No Python, no Blender and no API key.
 
-*Releases are Windows x64 for now. Linux and macOS build and pass the full test suite in CI, but I have no
-Mac or Linux machine to try them on by hand: [reports are very welcome](https://github.com/thenail/shapeword/issues).*
+*There are downloads for all three. The Linux and macOS ones pass the full test suite in CI, but I have no Mac or
+Linux machine to try them on by hand: [reports are very welcome](https://github.com/thenail/shapeword/issues).*
 
 ![An AI building a desk scene step by step, ending in the final render](docs/images/build.gif)
 
@@ -43,12 +43,14 @@ print turntable are [example scripts](examples/) you can run yourself.*
   about things that are hard to spot in a picture: flickering faces, objects floating or buried, a
   camera stuck behind something, or a roof left hanging above its house. Each warning names the
   objects and the fix.
+- **A whole scene in one call.** `apply_scene` takes a whole room, or a change to it, as one description:
+  what each thing is, what it is made of and what it stands on.
 - **It never works out heights by hand.** `place_on`, `drop_objects` and `scatter_objects` put
   things where they belong. Ready-made trees, rocks and furniture arrive finished.
 - **Nothing is lost.** Modifiers stay adjustable. Undo goes back 200 steps. Several agents can work
   on one scene without overwriting each other.
-- **The tools describe themselves.** Each of the 69 tools carries the description the model reads,
-  and [docs/TOOLS.md](docs/TOOLS.md) is generated from those descriptions.
+- **The tools describe themselves.** The AI starts with a short list of the 77 tools and asks `tool_help`
+  for the arguments of those it needs. [docs/TOOLS.md](docs/TOOLS.md) is generated from the same descriptions.
 
 ## Who it is for
 
@@ -79,6 +81,9 @@ project, not part of Claude.
 
    > *Build a cozy reading corner with an armchair, a floor lamp and a bookcase, and render it.*
 
+On Linux and macOS, unpack the `.tar.gz` and run `./shapeword --setup` in its folder; a Mac first has to be told to
+trust it (see [Install](docs/GUIDE.md#linux-and-macos)).
+
 For any other MCP client, configure a stdio server that runs `shapeword.exe --mcp`.
 [Install](docs/GUIDE.md#install) covers the options, `--setup --dry-run` and uninstalling.
 
@@ -93,10 +98,10 @@ shapeword --run examples/walk.json --out renders
 
 | Area | Highlights |
 |---|---|
-| **Modeling** | Primitives and rounded boxes; [extrusions, lathes and tubes along 3D paths](docs/GUIDE.md#mcp-tools); 3D text in installed fonts; [face editing](docs/GUIDE.md#face-editing) (extrude, inset, grids of windows); booleans through Manifold; [grass, fur and hair](docs/GUIDE.md#grass-fur-and-hair) grown out of any surface |
+| **Modeling** | Primitives and rounded boxes; [extrusions, lathes and tubes along 3D paths](docs/GUIDE.md#mcp-tools); 3D text in installed fonts; [face editing](docs/GUIDE.md#face-editing) (extrude, inset, grids of windows); [sculpting described in words](docs/GUIDE.md#sculpting) (raise, carve, crease, folds, wrinkles); booleans through Manifold; [grass, fur and hair](docs/GUIDE.md#grass-fur-and-hair) grown out of any surface |
 | **Modifier stack** | [15 modifiers that stay adjustable](docs/GUIDE.md#modifiers): bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh |
-| **Materials** | Metallic and roughness; [31 presets](docs/GUIDE.md#material-presets); [procedural patterns](docs/GUIDE.md#patterns) such as wood, bricks and marble; image textures with [normal, roughness, metallic, occlusion and emission maps](docs/GUIDE.md#text-images-lights-and-animation); cut-out and see-through surfaces; glass; glow; subsurface scattering; volumes such as smoke, clouds, glowing gas and liquid in glass; flat shading |
-| **Light and rendering** | Point, spot and area lights; a studio, a daylight sky or an HDRI panorama; fog, also ground fog that thins with height; depth of field; [a denoised CPU path tracer](docs/GUIDE.md#final-rendering) with motion blur, rendering to PNG, GIF and H.264 `.mp4`; a viewer with lamp shadows, ambient occlusion, wireframe and x-ray |
+| **Materials** | Metallic and roughness; [31 presets](docs/GUIDE.md#material-presets) that open as [node graphs](docs/GUIDE.md#node-materials) the AI can change; [procedural patterns](docs/GUIDE.md#patterns) such as wood, bricks and marble; image textures with [normal, roughness, metallic, occlusion and emission maps](docs/GUIDE.md#text-images-lights-and-animation); cut-out and see-through surfaces; glass; glow; subsurface scattering; volumes such as smoke, clouds, glowing gas and liquid in glass; flat shading |
+| **Light and rendering** | Point, spot and area lights; a studio, a daylight sky or an HDRI panorama; fog, also ground fog that thins with height; depth of field; [a denoised path tracer](docs/GUIDE.md#final-rendering) on the CPU or [on the graphics card](docs/GUIDE.md#on-the-graphics-card) with motion blur, rendering to PNG, GIF and H.264 `.mp4`; a viewer with lamp shadows, ambient occlusion, wireframe and x-ray |
 | **Animation** | Keyframes with bounce, elastic and overshoot easings; paths that bank into turns or loop the loop; tracking; [bones with automatic skinning](docs/GUIDE.md#bones-and-posing), volume-preserving joints, posing and live IK with poles; [animation clips](docs/GUIDE.md#animation-clips) that loop, sequence and blend, also loaded from animation files onto a character, retargeted from other skeletons; [shape keys](docs/GUIDE.md#shape-keys) |
 | **Layout** | [Rest objects on surfaces, drop them to fall and settle, align, distribute and scatter](docs/GUIDE.md#layout); raycast and measure; [ready-made things](docs/GUIDE.md#ready-made-things) |
 | **Cloth** | [Tablecloths, blankets, curtains and flags](docs/GUIDE.md#cloth) that drape over the scene, hang from a pinned side, blow in the wind and ride on moving and walking things; silk, cotton, denim, leather and rubber; recorded as an animation if wanted |
@@ -111,16 +116,16 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 69 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
-| **Size** | One 5 MB executable | About 900 MB installed |
-| **Platforms** | Windows x64 released; Linux and macOS build and pass the tests in CI | Windows, macOS, Linux |
+| **Made for** | An AI, through 77 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Size** | One 6.5 MB executable | About 900 MB installed |
+| **Platforms** | Windows x64, Linux x64, macOS (Apple silicon) | Windows, macOS, Linux |
 | **License** | MIT | GPL |
 | **Modeling** | Primitives, extrusions, lathes, tubes, text, booleans and face editing, all through tools | Full interactive mesh editing, curves and geometry nodes |
-| **Sculpting** | No | Yes |
+| **Sculpting** | Strokes described in words (raise, carve, inflate, smooth, flatten, pinch, crease, fold, wrinkles, roughen) around a point, along a path or over picked faces, on a surface that is cut finer where they reach | Brushes under a mouse or pen, with dynamic topology and multiresolution |
 | **Modifiers** | 15 that stay adjustable | About 50, plus geometry nodes |
 | **UV mapping** | Unwrapping into few pieces with little stretch, with seams by path, and projections (box, plane, cylinder, sphere, smart) | Interactive seams and unwrapping, plus projections |
-| **Materials** | Metallic and roughness with 31 presets, 7 procedural patterns, image textures with normal, roughness, metallic, occlusion and emission maps, cut-out and see-through surfaces, glass, glow, subsurface scattering, volumes (smoke, clouds, glowing gas) | A node editor with any shader |
-| **Rendering** | CPU path tracer with a denoiser, fog and volumes, plus an OpenGL preview with shadows, ambient occlusion, wireframe and x-ray | Cycles on CPU and GPU, EEVEE and Workbench |
+| **Materials** | Node graphs the AI writes as JSON (noise, voronoi, waves, gradients, color ramps, mixing, math), metallic and roughness with 31 presets that open as graphs, 7 procedural patterns, image textures with normal, roughness, metallic, occlusion and emission maps, cut-out and see-through surfaces, glass, glow, subsurface scattering, volumes (smoke, clouds, glowing gas) | A node editor with any shader |
+| **Rendering** | A path tracer with a denoiser, fog and volumes, on the CPU or on any Vulkan graphics card (the same picture), plus an OpenGL preview with shadows, ambient occlusion, wireframe and x-ray | Cycles on CPU and GPU, EEVEE and Workbench |
 | **Animation** | Keyframes with easings, paths with banking, tracking, bones with automatic weights and dual quaternion skinning, live IK, clips (also from animation files, put onto a character by bone name or retargeted from another skeleton) and shape keys | All of these, plus graph editing, many more constraints, drivers and grease pencil |
 | **Simulation** | Dropping objects to fall, roll and settle, and cloth, both pushed and carried by animated objects | Rigid and soft bodies, cloth, fluids, smoke and particles |
 | **Hair and grass** | Grass, fur and hair strands grown with one tool: length, density, droop, curl, clumps, root-to-tip colors | Hair curves with combing, sculpting and physics, plus particle hair |
@@ -142,9 +147,14 @@ through bpy. The table shows a selection of results, as medians on one desktop C
 | Bind a 32k-vertex mesh to 16 bones with automatic weights | 0.07 s | 3.2 s |
 | Render 48 motion-blurred frames to an `.mp4` (Cycles CPU) | 20 s | 60 s |
 | Render fog, smoke, glowing gas and water in glass, 64 samples (Cycles CPU) | 7.5 s | 23 s |
+| Make a table with 199 things on it taller, the things following (Blender: a script that moves each) | 8 ms | 3 ms |
+| Render a lamp-lit room, 256 samples, on built-in Intel graphics (Cycles CPU) | 25 s | 80 s |
 | Drape a cotton tablecloth over a table | 5.2 s | 23 s |
 
-The render rows were measured with 1.25. 1.26 and later sample better: at the same samples a render takes
+The table edit is a loss in computing time: Shapeword finds out by itself what stands on the table, where the
+Blender side is a script written for exactly that change. What it saves an AI is writing the script.
+
+The room on the graphics card was measured with 1.33, the other render rows with 1.25. 1.26 and later sample better: at the same samples a render takes
 about 12% longer and has 23% less noise, so it reaches the same noise about 1.27 times sooner.
 
 Shapeword also loses on some work. The bevel of those holes takes 0.14 s against 90 ms, and
@@ -170,7 +180,7 @@ flowchart LR
 ```
 
 The engine is plain C++20 with a handful of libraries: GLM, GLFW, nlohmann/json, Manifold, MikkTSpace,
-meshoptimizer, Draco and stb.
+meshoptimizer, Draco, volk (Vulkan, loaded at run time) and stb.
 [Source layout](docs/GUIDE.md#source-layout) describes the source tree.
 
 ## Documentation
@@ -181,10 +191,18 @@ meshoptimizer, Draco and stb.
 | [Tool reference](docs/TOOLS.md) | Every MCP tool and argument, generated from what the AI sees |
 | [Examples](examples/) | Scripts of tool calls: a still life, a forest, a street, a walk cycle, a race, a 3D print on a turntable and more |
 | [Benchmarks](bench/README.md) | Shapeword against Blender and Cycles, and how to run the comparison |
-| [Roadmap](docs/ROADMAP.md) | The 62 phases so far |
+| [Roadmap](docs/ROADMAP.md) | The phases so far |
 
 ## Recent releases
 
+- **1.34**: 3MF files both ways, with parts, colors and units, as slicers and Claude's 3D Builds use them;
+  `check_print`, which looks over a part before it is printed: holes, thin walls, overhangs, size and filament
+- **1.33**: node materials the AI writes as JSON graphs, the same in renders and the viewer, baked
+  for glTF, with every preset open to change as a graph; rendering on the graphics card through
+  Vulkan (any card, built-in graphics too), matching the processor's picture; sculpting described
+  in words: raise, carve, crease, fold and wrinkle a surface that grows finer where it is shaped; whole scenes
+  described in one call (`apply_scene`), where things say what they stand on and follow it when it changes; a
+  third of the input tokens 1.32 took for six test scenes; a WebAssembly module; downloads for Linux and macOS
 - **1.32**: PLY import (scans and point-cloud tools, with vertex colors); FBX lights, cameras and
   animated shape keys; OBJ read as forgivingly as Blender, faces with holes; 140 of Blender's 164
   importer test files right; imported characters that move as one
@@ -194,11 +212,6 @@ meshoptimizer, Draco and stb.
   Blender's limit surface and rounded 3D text; a viewer closer to EEVEE
 - **1.30**: UV unwrapping four to five times faster on large meshes (a multifrontal solver on all
   cores, pieces laid flat side by side)
-- **1.29**: animation files (a `character@Walk.fbx`, Mixamo animations, animation packs) loaded onto a
-  character already in the scene, played from where it stands
-- **1.28**: FBX import (binary FBX from Blender, Maya, 3ds Max, Unity and Mixamo, with materials,
-  pictures, rigs, shape keys and animations); UV unwrapping into a few large pieces with little
-  stretch, with seams where you choose
 
 The [roadmap](docs/ROADMAP.md) lists every phase.
 
@@ -220,6 +233,8 @@ the X11 and Wayland development headers GLFW builds against; see `.github/workfl
 cmake --preset linux-release && cmake --build --preset linux-release && ctest --preset linux-release
 cpack --config build/linux-release/CPackConfig.cmake -B build/linux-release/package   # the .tar.gz
 ```
+
+For browsers and Node there is a WebAssembly module, without the viewer: see [wasm/README.md](wasm/README.md).
 
 Use the `macos-release` preset on a Mac. There, and on Linux, MP4 video is not available yet (frames
 and GIFs are), and each `shapeword --watch` opens its own window.

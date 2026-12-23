@@ -27,6 +27,10 @@ std::vector<FontFace> scan_fonts(const std::vector<std::filesystem::path>& direc
 // scan_fonts(system_font_directories()), scanned once and then cached.
 const std::vector<FontFace>& installed_fonts();
 
+// Reads the installed fonts again, after a font file was added. References and pointers into
+// installed_fonts() from before are no longer valid.
+void rescan_installed_fonts();
+
 // Finds a face by full name ("Arial Bold"), family ("Arial", preferring its regular style),
 // family plus style, or file name ("arialbd" or "arialbd.ttf"); case, spaces and hyphens are
 // ignored. With an empty request, picks a common sans-serif font. Returns null if nothing matches.

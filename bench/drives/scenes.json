@@ -1,0 +1,26 @@
+{
+  "living_room": {
+    "build": "Build a living room at dusk. A wood floor of 6 by 5 m with a back wall and a side wall 2.7 m high; the side wall has a window opening of 1.6 by 1.3 m with glass in it and low sun coming through. A sofa stands against the back wall, with a coffee table in front of it on a striped rug. A table lamp stands on the coffee table, a floor lamp beside the sofa, a bookcase against the back wall to the right, and a chair turned toward the coffee table. Along the right side stands a small counter with a tiled splashback above it. A bushy plant stands in the corner by the window.",
+    "change": "Make the coffee table 20 cm taller, and move the back wall half a meter further back. Everything that stands on the table or against that wall should still do so afterwards."
+  },
+  "forest": {
+    "build": "Build a forest clearing: hilly ground of 60 by 60 m with about 2.5 m between low and high, two kinds of oak and two kinds of pine scattered over it (about 110 trees in all), 60 rocks of two sizes and 60 low bushes, with a clearing about 7 m across the middle left free of trees. Light haze and warm sun from the side. The camera stands at eye height at the edge of the trees and looks into the clearing.",
+    "change": "Make the hills twice as high. The trees, rocks, bushes and the camera should still stand properly on the ground."
+  },
+  "product": {
+    "build": "Build a product shot: a small round cosmetics jar about 13 cm tall in cream-colored glossy ceramic with a brass lid on it and the raised text LUMA on its front, on a white seamless studio backdrop, lit softly from the left with a weaker light from the right. The camera is close, with a long lens.",
+    "change": "Make the jar 3 cm taller. The lid should sit on it and the text should stay on its front as before."
+  },
+  "village": {
+    "build": "Build a village road at sunset: gently hilly grass ground of 60 by 60 m, an asphalt road 3 m wide running through it that follows the hills, a brick house of 5 by 4 by 3 m with a red gable roof and a wooden door on the left of the road, a cream plastered house of 4 by 5 by 3.5 m with a dark gable roof on the right, and about 60 trees (round ones and pines) around them, none on the road or in the houses. The camera stands on the road at eye height and looks along it.",
+    "change": "Make the brick house 1 m taller and move it 2 m further from the road. Its roof and door belong to it."
+  },
+  "bathroom": {
+    "build": "Build a bathroom of 3 by 2.6 m: a tiled floor, a tiled back wall and a plastered left wall with a frosted window in it. Against the back wall on the right stands a bathtub, hollow, with water in it, a glass shower screen at its end and a chrome tap above it. To the left of it stands an oak vanity against the back wall with a ceramic basin on it and a mirror on the wall above. A blue towel hangs on the right, and there is a round glowing lamp under the ceiling.",
+    "change": "Make the vanity 15 cm taller and 20 cm wider. The basin should stand on it, and the mirror should hang as far above it as before."
+  },
+  "desk": {
+    "build": "Build a home office corner: an oak floor, a pale plaster wall, and a walnut desk of 1.4 by 0.7 m, 74 cm high, near the wall. On the desk stand a monitor on a stand with a glowing screen, a brass table lamp, a red mug and a row of six books. A dark chair stands at the desk facing it. On the wall above the desk hangs a glowing sign with the text STUDIO, and a plant stands on the floor beside the desk.",
+    "change": "Make the desk 20 cm taller and 40 cm wider. Everything on it should still stand on it."
+  }
+}

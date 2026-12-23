@@ -235,9 +235,19 @@ std::vector<FontFace> scan_fonts(const std::vector<fs::path>& directories) {
     return fonts;
 }
 
-const std::vector<FontFace>& installed_fonts() {
-    static const std::vector<FontFace> fonts = scan_fonts(system_font_directories());
+namespace {
+std::vector<FontFace>& font_list() {
+    static std::vector<FontFace> fonts = scan_fonts(system_font_directories());
     return fonts;
+}
+}  // namespace
+
+const std::vector<FontFace>& installed_fonts() {
+    return font_list();
+}
+
+void rescan_installed_fonts() {
+    font_list() = scan_fonts(system_font_directories());
 }
 
 const FontFace* find_font(const std::vector<FontFace>& fonts, std::string_view request) {

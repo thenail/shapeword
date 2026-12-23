@@ -1,5 +1,7 @@
 #pragma once
 
+#include <nlohmann/json.hpp>
+
 namespace shapeword {
 class CommandProcessor;
 }
@@ -11,6 +13,10 @@ namespace shapeword::detail {
 void register_scene_commands(CommandProcessor& processor);
 
 // Registers create_extrusion, create_lathe, boolean, array_object, mirror_object, import_gltf and export_gltf.
+void register_recipe_commands(CommandProcessor& processor);
+void register_relation_commands(CommandProcessor& processor);
+void register_document_commands(CommandProcessor& processor);
+void register_help_command(CommandProcessor& processor);  // last: it tells of all others
 void register_modeling_commands(CommandProcessor& processor);
 
 // Registers add_modifier, set_modifier, remove_modifier, move_modifier, apply_modifiers and set_visibility.
@@ -43,5 +49,8 @@ void register_shape_commands(CommandProcessor& processor);
 
 // Cloth: simulate_cloth.
 void register_cloth_commands(CommandProcessor& processor);
+
+// apply_scene's arguments with a correction worked into them: what is given takes its place, null takes a thing out.
+nlohmann::json corrected_document(nlohmann::json kept, nlohmann::json given);
 
 }  // namespace shapeword::detail

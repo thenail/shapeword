@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Shapeword
-    VERSION 1.32.0
+    VERSION 1.34.0
     DESCRIPTION "AI-driven 3D modeling core with a minimal viewer"
     LANGUAGES C CXX)
 
@@ -36,6 +36,13 @@ if(SHAPEWORD_SANITIZE)
     endif()
     add_compile_options(/fsanitize=address /Zi)
     add_link_options(/INCREMENTAL:NO /DEBUG)
+endif()
+
+if(EMSCRIPTEN)
+    # WebAssembly (preset "wasm"): these apply to the dependencies too, as all code must agree on how
+    # exceptions work. SIMD and WebAssembly exceptions are in every current browser.
+    add_compile_options(-fwasm-exceptions -msimd128 -msse2)
+    add_link_options(-fwasm-exceptions)
 endif()
 
 include(cmake/Dependencies.cmake)
@@ -94,4 +101,9 @@ endif()
 if(SHAPEWORD_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+if(EMSCRIPTEN)
+    # After enable_testing(), as it has a test of its own.
+    add_subdirectory(wasm)
 endif()

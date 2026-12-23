@@ -22,7 +22,9 @@
 #include "shapeword/core/ik.hpp"
 #include "shapeword/io/png.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
+#include "shapeword/ops/material_graph.hpp"
 #include "shapeword/ops/pattern.hpp"
+#include "shapeword/ops/uv_project.hpp"
 
 namespace shapeword::io {
 namespace {
@@ -45,6 +47,7 @@ constexpr int kRepeat = 10497;
 constexpr int kClampToEdge = 33071;
 constexpr int kMirroredRepeat = 33648;
 constexpr int kPatternImageSize = 512;
+constexpr int kGraphAtlasSize = 1024;  // a node material baked over an object's own layout
 
 json vec3(const glm::vec3& v) {
     return json::array({v.x, v.y, v.z});
@@ -403,7 +406,9 @@ TexturedMesh with_projected_uvs(const Mesh& mesh, const glm::vec3& scale, Projec
 }
 
 // What an object's surface needs from its geometry.
-enum class Surface { Plain, Pattern, ImageTile, ImageFit, ImageUV };
+// GraphTile: a node material that repeats, laid on as patterns are; GraphAtlas: any other node
+// material, baked over a packed layout of the object's own.
+enum class Surface { Plain, Pattern, ImageTile, ImageFit, ImageUV, GraphTile, GraphAtlas };
 
 }  // namespace
 
@@ -594,6 +599,46 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         return index;
     };
 
+    // Node materials baked to pictures, once per graph and shape (and place, for world graphs).
+    std::map<const Mesh*, Mesh> atlases;
+    const auto atlas_mesh = [&atlases](const Mesh& mesh) -> const Mesh& {
+        auto it = atlases.find(&mesh);
+        if (it == atlases.end()) it = atlases.emplace(&mesh, ops::project_uvs(mesh, ops::UvProjection::Smart, 2, 0.0f, {}, 2)).first;
+        return it->second;
+    };
+    struct GraphTextures {
+        int color = -1, metal_rough = -1, emission = -1, normal = -1;
+    };
+    std::map<std::string, GraphTextures> graph_texture_index;
+    const auto embed_png = [&](const std::vector<std::uint8_t>& rgba, int size, const std::string& name) {
+        if (rgba.empty()) return -1;
+        const std::vector<std::uint8_t> png = encode_png_rgba(size, size, rgba.data());
+        images.push_back({{"name", name}, {"mimeType", "image/png"}, {"bufferView", builder.add_buffer_view(png.data(), png.size(), kNoTarget)}});
+        textures.push_back({{"source", static_cast<int>(images.size() - 1)}, {"sampler", 0}});
+        return static_cast<int>(textures.size() - 1);
+    };
+    const auto graph_textures_for = [&](const Object& object, const Mesh& mesh, bool tile) {
+        const Material& m = object.material;
+        const glm::vec3 scale = object.transform.scale;
+        char key[320];
+        const bool placed = m.graph->coordinates == MaterialGraph::Coordinates::World;
+        const glm::mat4 world = scene.world_matrix(object);
+        std::snprintf(key, sizeof key, "%p %d %p %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.9g", static_cast<const void*>(m.graph.get()), tile ? 1 : 0,
+                      tile ? nullptr : static_cast<const void*>(&mesh), tile ? 0.0f : scale.x, tile ? 0.0f : scale.y, tile ? 0.0f : scale.z,
+                      m.bump, m.roughness, m.metallic, m.base_color.r, m.base_color.g, m.base_color.b,
+                      placed ? static_cast<double>(world[3][0] + 7.0f * world[3][1] + 13.0f * world[3][2] + world[0][0] + 3.0f * world[1][1] + 5.0f * world[2][2] + 11.0f * world[0][1]) : 0.0);
+        if (auto found = graph_texture_index.find(key); found != graph_texture_index.end()) return found->second;
+        const ops::GraphBake bake = tile ? ops::bake_graph_tile(*m.graph, m, kPatternImageSize)
+                                         : ops::bake_graph_atlas(*m.graph, m, atlas_mesh(mesh), scale, world, kGraphAtlasSize);
+        GraphTextures t;
+        t.color = embed_png(bake.color, bake.size, object.name + " color");
+        t.metal_rough = embed_png(bake.metal_rough, bake.size, object.name + " roughness and metallic");
+        t.emission = embed_png(bake.emission, bake.size, object.name + " emission");
+        t.normal = embed_png(bake.normal, bake.size, object.name + " relief");
+        graph_texture_index.emplace(key, t);
+        return t;
+    };
+
     // glTF keeps roughness (green) and metallic (blue) in one picture. Two separate maps are packed into
     // one, at the larger size; a missing one is white (the factor alone).
     std::map<std::pair<const Image*, const Image*>, std::shared_ptr<const Image>> packed_maps;
@@ -722,6 +767,12 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         } else if (m.pattern != Pattern::None) {
             surface = Surface::Pattern;
         }
+        const bool deforms = skin != nullptr || shapes != nullptr;
+        if (m.graph && (m.graph->drives_color() || m.graph->roughness >= 0 || m.graph->metallic >= 0 || m.graph->emission >= 0 ||
+                        m.graph->alpha >= 0 || (m.graph->height >= 0 && m.bump > 0.0f))) {
+            // A bent mesh keeps its vertices as they are, so it cannot be given an atlas of its own.
+            surface = ops::graph_tiles(*m.graph) ? Surface::GraphTile : deforms ? Surface::Plain : Surface::GraphAtlas;
+        }
 
         const glm::vec3 scale = object->transform.scale;
         const Bounds local = mesh.bounds();
@@ -732,7 +783,9 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         const float aspect = first_picture != nullptr ? static_cast<float>(first_picture->height) / static_cast<float>(std::max(first_picture->width, 1)) : 1.0f;
         const float pattern_scale = std::max(m.pattern_scale, 0.001f);
         const float image_scale = std::max(m.image_scale, 0.001f);
-        const bool swap_xy = surface == Surface::Pattern && ops::grain_along_x(m, local.size() * glm::abs(scale));
+        const bool swap_xy = (surface == Surface::Pattern && ops::grain_along_x(m, local.size() * glm::abs(scale))) ||
+                             (surface == Surface::GraphTile && ops::graph_swap_xy(*m.graph, local.size() * glm::abs(scale)));
+        const float graph_scale = m.graph ? std::max(m.graph->scale, 1e-4f) : 1.0f;
         GeometryKey geometry_key{&mesh, surface, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false};
         switch (surface) {
             case Surface::Plain:
@@ -740,6 +793,12 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                 break;
             case Surface::Pattern:
                 geometry_key = GeometryKey{&mesh, surface, scale.x, scale.y, scale.z, pattern_scale, 0.0f, swap_xy};
+                break;
+            case Surface::GraphTile:
+                geometry_key = GeometryKey{&mesh, surface, scale.x, scale.y, scale.z, graph_scale, 0.0f, swap_xy};
+                break;
+            case Surface::GraphAtlas:
+                geometry_key = GeometryKey{&mesh, surface, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false};
                 break;
             case Surface::ImageTile:
             case Surface::ImageFit:
@@ -763,11 +822,18 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                                      mesh.uvs2.size() == mesh.positions.size() && !mesh.uvs2.empty() ? &mesh.uvs2 : nullptr);
                     break;
                 case Surface::Pattern:
+                case Surface::GraphTile:
                     textured = with_projected_uvs(mesh, scale, [&](const glm::vec3& p, const glm::vec3& n) {
-                        return ops::pattern_uv(p, n, pattern_scale, swap_xy);
+                        return ops::pattern_uv(p, n, surface == Surface::Pattern ? pattern_scale : graph_scale, swap_xy);
                     });
                     a = add_geometry(textured.positions, textured.normals, &textured.uvs, textured.indices);
                     break;
+                case Surface::GraphAtlas: {
+                    // Its own layout in the second set (the first stays for uv graphs to read), written as the first.
+                    const Mesh& laid = atlas_mesh(mesh);
+                    a = add_geometry(laid.positions, laid.normals, &laid.uvs2, laid.indices);
+                    break;
+                }
                 case Surface::ImageTile:
                 case Surface::ImageFit:
                     textured = with_projected_uvs(mesh, scale, [&](const glm::vec3& p, const glm::vec3& n) {
@@ -785,13 +851,19 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         const bool pictured = surface == Surface::ImageUV || surface == Surface::ImageTile || surface == Surface::ImageFit;
         // Fit stretches one copy to the edges; the model's own coordinates wrap as the material says.
         const int clamp = surface == Surface::ImageFit ? 1 : surface == Surface::ImageUV ? static_cast<int>(m.image_wrap) : 0;
-        const int texture = surface == Surface::Pattern ? texture_for(m) : pictured && m.image ? image_texture_for(m.image, clamp) : -1;
+        const bool graphed = surface == Surface::GraphTile || surface == Surface::GraphAtlas;
+        GraphTextures baked;
+        if (graphed) baked = graph_textures_for(*object, mesh, surface == Surface::GraphTile);
+        int texture = surface == Surface::Pattern ? texture_for(m) : pictured && m.image ? image_texture_for(m.image, clamp) : -1;
+        if (graphed) texture = baked.color;
         int normal_texture = surface == Surface::Pattern && m.bump > 0.0f ? normal_texture_for(m) : -1;
+        if (graphed) normal_texture = baked.normal;
         if (pictured && m.normal_map) normal_texture = image_texture_for(m.normal_map, clamp);
         const std::shared_ptr<const Image> metal_rough = pictured ? metal_rough_for(m) : nullptr;
-        const int metal_rough_texture = metal_rough ? image_texture_for(metal_rough, clamp) : -1;
+        const int metal_rough_texture = graphed ? baked.metal_rough : metal_rough ? image_texture_for(metal_rough, clamp) : -1;
         const int occlusion_texture = pictured && m.occlusion_map ? image_texture_for(m.occlusion_map, clamp) : -1;
-        const int emissive_texture = pictured && m.emission_map && m.emits() ? image_texture_for(m.emission_map, clamp) : -1;
+        const int emissive_texture = graphed ? (m.emits() ? baked.emission : -1)
+                                             : pictured && m.emission_map && m.emits() ? image_texture_for(m.emission_map, clamp) : -1;
         const glm::vec3 tint = pictured && m.image ? m.image_tint : glm::vec3(1.0f);
         // Maps laid out by the mesh's second set of uvs say so (texCoord 1).
         const int second = surface == Surface::ImageUV && geo->second.texcoord2 >= 0 ? m.second_uv_maps : 0;
@@ -819,12 +891,19 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                       occlusion_texture, emissive_texture, m.normal_strength, m.occlusion_strength, tint.r, tint.g, tint.b,
                       static_cast<int>(m.alpha_mode), m.alpha_cutoff, m.alpha_mode == AlphaMode::Opaque ? 1.0f : m.opacity,
                       m.volume_density, m.volume_anisotropy, m.volume_noise, m.volume_noise_size, volume_alpha, second);
-        auto mat = material_index.find(material_key);
+        std::string full_key = material_key;
+        if (graphed) full_key += " graph " + std::to_string(texture) + " " + std::to_string(metal_rough_texture) + " " + std::to_string(baked.emission);
+        auto mat = material_index.find(full_key);
         if (mat == material_index.end()) {
             const float opacity = m.volume_only() ? volume_alpha : m.alpha_mode == AlphaMode::Opaque ? 1.0f : std::clamp(m.opacity, 0.0f, 1.0f);
             json pbr = {{"baseColorFactor", json::array({m.base_color.r, m.base_color.g, m.base_color.b, opacity})},
                         {"metallicFactor", m.metallic},
                         {"roughnessFactor", m.roughness}};
+            if (graphed && metal_rough_texture >= 0) {
+                // The baked picture holds the whole numbers.
+                pbr["metallicFactor"] = 1.0f;
+                pbr["roughnessFactor"] = 1.0f;
+            }
             if (texture >= 0) {
                 // The colors are in the texture (a pattern's are baked into it); a picture keeps its tint.
                 pbr["baseColorFactor"] = json::array({tint.r, tint.g, tint.b, opacity});
@@ -870,7 +949,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                 material_extensions.insert("KHR_materials_ior");
             }
             materials.push_back(std::move(material));
-            mat = material_index.emplace(material_key, static_cast<int>(materials.size() - 1)).first;
+            mat = material_index.emplace(full_key, static_cast<int>(materials.size() - 1)).first;
         }
 
         auto mesh_it = mesh_index.find({geometry_key, mat->second});

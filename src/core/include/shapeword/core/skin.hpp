@@ -22,6 +22,7 @@ using ObjectId = std::uint64_t;
 // a forearm whose parent is the upper arm turns with it.
 struct Bone {
     glm::vec3 tail{0.0f, 0.0f, 0.5f};
+    bool operator==(const Bone&) const = default;
 };
 
 // How much each bone pulls on each vertex of a skinned mesh: up to four bones per vertex, their

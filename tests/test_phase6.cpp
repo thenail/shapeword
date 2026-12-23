@@ -451,7 +451,11 @@ void test_revisions() {
     CHECK(p.execute("set_transform", {{"name", "Box"}, {"location", {5, 0, 0}}, {"expected_revision", start + 1}}).ok);
     CHECK(p.execute("set_transform", {{"name", "Box"}, {"location", {6, 0, 0}}}).ok);
     CHECK(!p.execute("set_transform", {{"name", "Box"}, {"location", {6, 0, 0}}, {"expected_revision", -1}}).ok);
-    CHECK(!p.execute("set_transform", {{"name", "Box"}, {"location", {6, 0, 0}}, {"expected_revision", "3"}}).ok);
+    CHECK(!p.execute("set_transform", {{"name", "Box"}, {"location", {6, 0, 0}}, {"expected_revision", "three"}}).ok);
+    // Written as text, as a client may send it, it is still checked.
+    r = p.execute("set_transform", {{"name", "Box"}, {"location", {7, 0, 0}}, {"expected_revision", std::to_string(start)}});
+    CHECK(!r.ok && contains(error_of(r), "changed since revision") && p.scene().find_by_name("Box")->transform.translation.x == 6.0f);
+    CHECK(p.execute("set_transform", {{"name", "Box"}, {"location", {6, 0, 0}}, {"expected_revision", std::to_string(revision())}}).ok);
     // Undo is a change too.
     const std::uint64_t before_undo = revision();
     CHECK(p.execute("undo", {{"expected_revision", before_undo}}).ok && revision() == before_undo + 1);

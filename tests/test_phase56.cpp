@@ -219,6 +219,12 @@ void test_carried_bodies() {
         const glm::vec3 at = dropped_at(r, "Crate");
         std::printf("    on the lift: %.4f %.4f %.4f\n", at.x, at.y, at.z);
         CHECK(std::abs(at.z - 1.25f) < 0.003f && glm::length(glm::vec2(at)) < 0.01f);
+        // Given longer, it ends once the lift is up and the crate at rest, in the same place.
+        CHECK(p.execute("undo", json::object()).ok);
+        const CommandResult longer = run(p, "drop_objects", {{"names", {"Crate"}}, {"time", 30}});
+        const float seconds = longer.data.at("seconds").get<float>();
+        std::printf("    of 30 s, %.2f s were needed\n", seconds);
+        CHECK(seconds >= 1.0f && seconds < 3.0f && glm::length(dropped_at(longer, "Crate") - at) < 0.003f);
     }
     {
         CommandProcessor p;

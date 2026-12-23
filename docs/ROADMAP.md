@@ -206,7 +206,52 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     as bones with their animations, as in Blender (the result names `rig` for putting them on a
     character), and so does a glTF skin no mesh uses; Blender's four skeleton-only test files match
     it bone for bone, every head within 0.01% of the skeleton's size *(done)*
-62. **3MF and print checks**: `export_mesh` writes 3MF (each object a named, colored part, vertices
+62. **Node materials**: a material as a small graph the AI writes as JSON (noise, voronoi, waves,
+    gradients, checker and the seven patterns, color ramps, mixing in ten blend modes, math, map
+    range, separate and combine, hue/saturation/value and mapping, read in box, object, world or UV
+    coordinates) feeding base color, roughness, metallic, bump, emission and transparency; compiled
+    once into a short program that the path tracer and the viewer's shader both run; kept in scene
+    files and checked as untrusted input; baked to textures for glTF export (a repeating tile when the
+    graph tiles, the object's unwrapped layout otherwise); `get_material` opens any of the 31 presets
+    as a graph, and nine of them given back as graphs render as the preset does *(done)*
+63. **GPU rendering**: `render_image` with `device: "gpu"` renders on the graphics card through
+    Vulkan compute (loaded at run time, so any card with a Vulkan driver works, built-in graphics
+    included, and machines without one render on the processor), running the CPU path tracer's own
+    light paths over the scene the CPU prepares; the same picture as the CPU within the grain (8x8
+    blocks 0.03-0.21 levels apart on average), checked in CI on Mesa's software Vulkan (lavapipe).
+    It takes plain materials, glass, the patterns with their relief, node materials (every node and
+    mode checked against the CPU), pictures and texture maps, see-through and cut-out surfaces, subsurface
+    scattering, fog, volumes, every light, the skies, depth of field and motion blur (a ray index for
+    each moment of the shutter, joined to the one for what stands still). Hardware ray tracing (ray queries on RT cards) comes later,
+    tested on a card that has it *(done)*
+64. **Sculpting for an AI**: `sculpt` shapes a surface with strokes described in words rather than
+    drawn with a brush: raise, carve, inflate, smooth, flatten, pinch, crease, fold, wrinkles and
+    roughen, around a point, along a path or over faces a picker selects, with falloff and strength;
+    the surface is cut finer where strokes reach (edges halved along the surface's curve, without
+    cracks), so creatures, rocks and cloth folds can be sculpted from a primitive *(done)*
+66. **Fewer turns, a shorter tool list**: `run_tools` runs many tool calls in one call and one undo step;
+    the create tools take every `set_material` setting as one `material` object instead of listing
+    each, and arguments that many tools share are explained once *(done)*
+67. **Recipes**: objects remember the tool call that made them, face edits included, also in scene files;
+    `set_recipe` changes its arguments and rebuilds the object in place *(done)*
+68. **Relations**: objects stay on, inside, against, beside, between or facing others when those move, turn or
+    change size; `set_relations` says so without coordinates, and `place_on`, `align_objects` and
+    `distribute_objects` keep what they did *(done)*
+69. **The scene as a document**: `apply_scene` builds or changes any part of a scene from one description and
+    `get_scene_document` reads it back; agents working on different objects no longer refuse each other's
+    changes; `save_scene` can write a folder for version control *(done)*
+70. **Scattered copies stay on their ground**: copies placed by `scatter_objects` are rooted on the surface and
+    follow it when it is reshaped, moved or resized, also around a ball or crown; 5,000 stones in about 0.1 s
+    *(done)*
+71. **What was left of the scene document**: cameras that keep objects framed, piles that settle again, scatters as one
+    entry that can be scattered again, clips as text, scene folders that refer by name, relations in the scene check, and
+    a short tool list with `tool_help` for the rest *(done)*
+72. **Trees stand on their trunks, problems are told once**: scattered copies sink into a slope by what touches it, not by
+    the width of their crown; pictures name a problem of the scene check the first time only *(done)*
+73. **Rejected descriptions are kept**: `apply_scene` keeps one it could not apply, so only the correction is sent, and
+    names every wrong field or material at once; `drop_objects` beside something animated ends when that has ended and
+    everything is at rest, and poses only what moves *(done)*
+74. **3MF and print checks**: `export_mesh` writes 3MF (each object a named, colored part, vertices
     shared, millimeters) and `import_mesh` reads it (units, components and build transforms, parts in
     their own model files as Bambu Studio and OrcaSlicer write them, base materials and color groups),
     on a zip reader and writer of Shapeword's own; `check_print` reports size, volume and filament and

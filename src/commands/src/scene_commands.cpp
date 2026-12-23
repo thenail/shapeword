@@ -12,7 +12,11 @@
 #include <vector>
 
 #include "args.hpp"
+#include "layout.hpp"
+#include "recipes.hpp"
+#include "relations.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/ops/material_graph.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
 #include "shapeword/ops/scene_check.hpp"
@@ -170,8 +174,8 @@ void register_scene_commands(CommandProcessor& processor) {
             "objects (a lamp inside an opaque shade or bulb gives no light), glass without thickness, two objects that run deep into each other ("
             "'intersecting'), something standing on legs or a base that would tip over ('tips_over'), and an "
             "active camera whose view is mostly filled by one object right in front of it. Each issue names the "
-            "objects and how to fix it. capture_view, render_image and export_gltf report these as warnings too; call this after "
-            "building a scene, or to see the full list.";
+            "objects and how to fix it. apply_scene (with its picture), capture_view, render_image and export_gltf report these as warnings too, each the first time only; "
+            "call this after building a scene, or to see the full list.";
         c.input_schema = schema(R"({"type": "object", "properties": {}, "additionalProperties": false})");
         c.read_only = true;
         c.run = [](Scene& scene, const json&) {
@@ -206,7 +210,7 @@ void register_scene_commands(CommandProcessor& processor) {
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "List only these objects."},
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "List only these objects, each with the recipe that made it and its relations (see set_recipe, set_relations)."},
                 "collection": {"type": "string", "description": "List only the objects in this collection."},
                 "parent": {"type": "string", "description": "List only this object's children."},
                 "summary": {"type": "boolean", "description": "Counts only, no object details. Default false."}
@@ -233,6 +237,16 @@ void register_scene_commands(CommandProcessor& processor) {
                 brief = args.at("summary").get<bool>();
             }
             json summary = scene_summary(scene, filtered ? &only : nullptr, brief);
+            if (args.contains("names") && summary.contains("objects") && summary["objects"].is_array()) {
+                for (json& listed : summary["objects"]) {
+                    const Object* object = scene.find_by_name(listed.value("name", ""));
+                    if (object != nullptr && object->recipe_holds()) listed["recipe"] = recipe_to_json(*object);
+                    if (object != nullptr && object->scatter) {
+                        if (json arguments = scatter_arguments(scene, *object); !arguments.is_null()) listed["recipe"] = {{"tool", "scatter_objects"}, {"arguments", std::move(arguments)}};
+                    }
+                    if (object != nullptr && !object->relations.empty()) listed["relations"] = relations_to_json(scene, *object);
+                }
+            }
             if (!processor.scene_file().empty()) {
                 const std::u8string file = processor.scene_file().u8string();
                 summary["file"] = std::string(file.begin(), file.end());
@@ -251,7 +265,7 @@ void register_scene_commands(CommandProcessor& processor) {
             "radius 1 and depth 2 along Z, torus major radius 1 and minor radius 0.25 lying in the XY plane. "
             "A box has separate X, Y and Z dimensions and can have rounded edges (bevel), which looks far more "
             "realistic for furniture, devices and buildings than a sharp cube. "
-            "To rest a shape on the ground (z = 0), set its z location to half its height. Pass only the size "
+            "To rest it on the ground or on an object use set_relations 'on' or place_on; do not work out z. Pass only the size "
             "arguments that belong to the chosen shape. Returns the created object; its name may get a suffix "
             "such as .001 if the name is taken.";
         c.input_schema = schema((std::string(R"({
@@ -272,13 +286,15 @@ void register_scene_commands(CommandProcessor& processor) {
                 "minor_radius": {"type": "number", "description": "torus: tube radius. Default 0.25."},
                 "major_segments": {"type": "integer", "description": "torus: divisions around the ring. Default 48."},
                 "minor_segments": {"type": "integer", "description": "torus: divisions around the tube. Default 12."},
-                )") + kMaterialProperties + "," +
+                )") + kCreationMaterialProperties + "," +
                                  kTransformProperties + R"(
             },
             "required": ["shape"],
             "additionalProperties": false
         })")
                                     .c_str());
+        c.quiet_properties = material_quiet_properties();
+        c.makes_object = true;
         c.run = [](Scene& scene, const json& args) {
             const std::string shape = required_string(args, "shape");
             Object object;
@@ -379,7 +395,7 @@ void register_scene_commands(CommandProcessor& processor) {
                                                 " and has no surface; use set_light or set_camera");
                 }
                 if (!apply_material_args(object.material, args)) {
-                    throw std::invalid_argument("give at least one of 'material', 'color', 'roughness', 'metallic', 'emission', 'transmission' or the pattern settings");
+                    throw std::invalid_argument("give at least one of 'material', 'graph', 'color', 'roughness', 'metallic', 'emission', 'transmission' or the pattern settings");
                 }
                 if (object.material.is_volume() && object.shown_mesh() && !ops::is_closed(*object.shown_mesh())) {
                     warnings.push_back("'" + name + "' is open (like a plane), so it has no inside to fill: give a volume a closed "
@@ -389,6 +405,50 @@ void register_scene_commands(CommandProcessor& processor) {
             }
             json result = {{"updated", updated}};
             if (!warnings.empty()) result["warnings"] = warnings;
+            return CommandResult::success(result);
+        };
+        processor.add(std::move(c));
+    }
+    {
+        CommandSpec c;
+        c.name = "get_material";
+        c.description =
+            "Open a material as a node graph to change and give back with set_material 'graph': an object's (name) or a "
+            "preset's (material: brick, oak, marble, ...). Every preset is a graph you can start from. A graph is "
+            "{\"coordinates\": box|object|world|uv, \"scale\": meters per repeat (box), \"nodes\": {name: {\"type\": ..., inputs}}, "
+            "\"output\": {...}}. box (default) lays the graph on each side of the object as patterns are, tiling every 'scale' "
+            "meters (noise, voronoi and patterns tile with it); object and world are positions in meters (object moves with it); "
+            "uv the mesh's own texture coordinates. A node input is a number, a color (\"#rrggbb\" or linear [r, g, b]) or "
+            "another node's name, \"node\" for its first output or \"node.output\"; a vector input left out reads the "
+            "coordinates. Outputs: base_color, roughness, metallic, bump (a height 0..1: 1 top, 0 grooves) with bump_depth in "
+            "meters, emission (times emission_strength), alpha (with alpha_mode mask or blend); as plain numbers also "
+            "transmission, ior, subsurface, subsurface_radius. Example, weathered stone: {\"coordinates\": \"object\", "
+            "\"nodes\": {\"n\": {\"type\": \"noise\", \"scale\": 3, \"detail\": 5}, \"c\": {\"type\": \"color_ramp\", "
+            "\"fac\": \"n\", \"stops\": [[0.35, \"#4a4640\"], [0.65, \"#a09a90\"]]}}, \"output\": {\"base_color\": \"c\", "
+            "\"roughness\": 0.8, \"bump\": \"n\", \"bump_depth\": 0.004}}. Nodes:\n" +
+            ops::material_graph_reference();
+        c.input_schema = schema(R"({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "An object whose material to open."},
+                "material": {"type": "string", "description": "A preset to open instead (the names set_material's 'material' takes)."}
+            },
+            "additionalProperties": false
+        })");
+        c.read_only = true;
+        c.run = [](Scene& scene, const json& args) {
+            const std::optional<std::string> name = optional_string(args, "name");
+            const std::optional<std::string> preset = optional_string(args, "material");
+            if (name.has_value() == preset.has_value()) throw std::invalid_argument("give either 'name' (an object) or 'material' (a preset)");
+            if (preset) return CommandResult::success({{"material", *preset}, {"graph", material_graph_json(preset_material(*preset))}});
+            const Object& object = require_object(scene, *name);
+            if (object.type != ObjectType::Mesh) throw std::invalid_argument("'" + *name + "' is a " + to_string(object.type) + " and has no surface");
+            json result = {{"name", object.name}, {"graph", material_graph_json(object.material)}};
+            const Material& m = object.material;
+            if (m.image || m.has_maps()) {
+                result["note"] = "its pictures (image and maps) are not part of the graph: they stay when the graph is given back, "
+                                 "but an image gives way to a graph that drives base_color";
+            }
             return CommandResult::success(result);
         };
         processor.add(std::move(c));
@@ -444,6 +504,8 @@ void register_scene_commands(CommandProcessor& processor) {
                 copy.name = *new_name;
             }
             apply_transform_args(copy.transform, args);
+            copy.scatter.reset();  // it is not the group of those copies, nor one of them
+            copy.scattered_from = 0;
             const ObjectId id = scene.add(std::move(copy));
             return CommandResult::success({{"created", describe(scene, *scene.find(id))}});
         };

@@ -54,6 +54,8 @@ CommandResult add_generated(Scene& scene, ops::Generated generated, const json& 
         child.kind = part.kind;
         child.mesh = std::make_shared<const Mesh>(std::move(part.mesh));
         child.material = part.material;
+        child.recipe_part = part.suffix;
+        child.recipe_mesh = child.mesh;
         child.parent = root_id;
         parts.push_back(scene.find(scene.add(std::move(child)))->name);
     }
@@ -62,6 +64,7 @@ CommandResult add_generated(Scene& scene, ops::Generated generated, const json& 
         light.type = ObjectType::Light;
         light.kind = "point light";
         light.name = root_name + lamp.suffix;
+        light.recipe_part = lamp.suffix;
         light.light.type = LightType::Point;
         light.light.power = lamp.power;
         light.light.color = lamp.color;
@@ -86,6 +89,7 @@ void register_generator_commands(CommandProcessor& processor) {
     {
         CommandSpec c;
         c.name = "create_tree";
+        c.makes_object = true;
         c.description = std::string(
                             "Add a finished tree or bush: a trunk with a leafy crown (the crown is a child "
                             "object named '<name> crown'). Styles: round (a broadleaf tree), pine (tiers of "
@@ -125,6 +129,7 @@ void register_generator_commands(CommandProcessor& processor) {
     {
         CommandSpec c;
         c.name = "create_rock";
+        c.makes_object = true;
         c.description = std::string(
                             "Add a natural rock or boulder with a flat base, lumpy and mottled grey. Different "
                             "seeds give different rocks; faceted gives the low-poly look. For a rocky field, "
@@ -158,6 +163,7 @@ void register_generator_commands(CommandProcessor& processor) {
     {
         CommandSpec c;
         c.name = "create_furniture";
+        c.makes_object = true;
         c.description = std::string(
                             "Add a finished piece of furniture with realistic proportions and rounded edges: "
                             "table, chair, stool, bench, bookcase (with shelves), sofa or armchair (frame, cushions "
@@ -227,6 +233,7 @@ void register_generator_commands(CommandProcessor& processor) {
     {
         CommandSpec c;
         c.name = "create_backdrop";
+        c.makes_object = true;
         c.description =
             "Add a seamless photo-studio backdrop: a floor that curves up into a wall at the back (+Y), with no "
             "corner or horizon line behind the subject. Put products on its floor (z = 0 at its location) and "

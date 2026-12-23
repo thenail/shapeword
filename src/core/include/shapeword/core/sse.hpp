@@ -9,6 +9,11 @@
 
 #include <emmintrin.h>
 
+#elif defined(__EMSCRIPTEN__)
+
+// WebAssembly SIMD through Emscripten's own version of the header (built with -msimd128 -msse2).
+#include <emmintrin.h>
+
 #elif defined(__aarch64__) || defined(_M_ARM64)
 
 #include <arm_neon.h>
@@ -45,5 +50,5 @@ inline __m128d _mm_sub_pd(__m128d a, __m128d b) { return vsubq_f64(a, b); }
 inline __m128d _mm_mul_pd(__m128d a, __m128d b) { return vmulq_f64(a, b); }
 
 #else
-#error "Shapeword needs x86-64 (SSE2) or 64-bit ARM (NEON)"
+#error "Shapeword needs x86-64 (SSE2), 64-bit ARM (NEON) or WebAssembly SIMD"
 #endif

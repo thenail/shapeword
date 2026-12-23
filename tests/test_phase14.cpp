@@ -295,7 +295,9 @@ void test_client_setup(const std::filesystem::path& dir) {
     const std::vector<std::string> add = app::claude_code_command(entry, false);
     CHECK(app::command_line(add) == "claude mcp add --scope user shapeword -- \"C:/Program Files/Shapeword/shapeword.exe\" --mcp");
     CHECK(app::command_line(app::claude_code_command(entry, true)) == "claude mcp remove --scope user shapeword");
+#ifndef __EMSCRIPTEN__
     CHECK(!app::executable_path().empty());
+#endif
 }
 
 // Somewhere for script logs to go.

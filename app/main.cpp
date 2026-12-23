@@ -43,6 +43,7 @@ struct Options {
     std::string script_path;
     std::string output_folder;
     bool tool_docs = false;
+    bool all_tools = false;  // --mcp: list every tool in full
 };
 
 void print_usage() {
@@ -66,6 +67,8 @@ void print_usage() {
                  "  --watch      show the scene of a running AI session live (the Start menu entry does this);\n"
                  "               with several sessions it follows the busy one (Tab picks one to stay on)\n"
                  "  --headless   with --mcp: no window on screen (capture_view still renders)\n"
+                 "  --all-tools  with --mcp: list every tool with all its arguments (about five times the text;\n"
+                 "               by default the AI asks tool_help for those it needs)\n"
                  "  --window     with --setup: register Shapeword to open its own window when the AI starts it\n"
                  "               (by default it starts without one; watch it with shapeword --watch)\n"
                  "  --demo       start with the demo scene\n"
@@ -289,7 +292,7 @@ int run_mcp_server(const Options& options) {
         build_demo_scene(processor);
     }
 
-    mcp::Server server = app::make_mcp_server(processor);
+    mcp::Server server = app::make_mcp_server(processor, options.all_tools);
     app::StdinLines input;
 
     // Viewers (shapeword --watch) can follow this session.
@@ -401,7 +404,7 @@ int print_tool_docs() {
     app::use_binary_stdio();  // the same file on every system: \n line ends
     CommandProcessor processor;
     app::add_capture_command(processor, nullptr);
-    std::fputs(app::tool_reference(app::tool_definitions(processor), app::version()).c_str(), stdout);
+    std::fputs(app::tool_reference(app::tool_definitions(processor, true), app::version()).c_str(), stdout);
     return 0;
 }
 
@@ -505,6 +508,8 @@ int main(int argc, char** argv) {
             options.script_path = argv[++i];
         } else if (arg == "--out" && i + 1 < argc) {
             options.output_folder = argv[++i];
+        } else if (arg == "--all-tools") {
+            options.all_tools = true;
         } else if (arg == "--tool-docs") {
             options.tool_docs = true;
         } else if (arg == "--version") {

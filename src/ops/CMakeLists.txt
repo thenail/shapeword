@@ -10,11 +10,13 @@ add_library(shapeword_ops
     src/boolean.cpp
     src/mesh_tools.cpp
     src/modifiers.cpp
+    src/material_graph.cpp
     src/pattern.cpp
     src/physics.cpp
     src/primitives.cpp
     src/print_check.cpp
     src/remesh.cpp
+    src/sculpt.cpp
     src/rounded_extrude.cpp
     src/scene_check.cpp
     src/scene_query.cpp
@@ -31,5 +33,5 @@ target_include_directories(shapeword_ops PUBLIC include)
 target_include_directories(shapeword_ops SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)
 target_link_libraries(shapeword_ops
     PUBLIC shapeword::core
-    PRIVATE manifold mikktspace)
+    PRIVATE manifold mikktspace nlohmann_json::nlohmann_json)
 shapeword_configure_target(shapeword_ops)

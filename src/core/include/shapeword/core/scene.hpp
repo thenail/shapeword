@@ -6,11 +6,14 @@
 #include <string_view>
 #include <vector>
 
+#include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 
 #include "shapeword/core/animation.hpp"
+#include "shapeword/core/material_graph.hpp"
 #include "shapeword/core/mesh.hpp"
 #include "shapeword/core/modifier.hpp"
+#include "shapeword/core/relation.hpp"
 #include "shapeword/core/shape_keys.hpp"
 #include "shapeword/core/skin.hpp"
 #include "shapeword/core/transform.hpp"
@@ -139,7 +142,12 @@ struct Material {
     // Only the inside shows: the surface is not drawn (glass filled with a volume keeps it).
     bool volume_only() const { return is_volume() && transmission <= 0.0f; }
 
+    // A node material (ops::apply_material_graph): where it drives a channel (base color, roughness,
+    // metallic, relief, emission, alpha) it takes the place of the numbers and pattern above.
+    std::shared_ptr<const MaterialGraph> graph;
+
     bool emits() const { return emission_strength > 0.0f && (emission.r > 0.0f || emission.g > 0.0f || emission.b > 0.0f); }
+    bool operator==(const Material&) const = default;
 };
 
 enum class ObjectType { Mesh, Light, Camera, Bone };
@@ -160,6 +168,7 @@ struct Light {
     float spot_blend = 0.15f;  // 0 = hard edge, 1 = fades all the way from the center
     float size_x = 1.0f;       // area: meters
     float size_y = 1.0f;
+    bool operator==(const Light&) const = default;
 };
 
 // A camera looks along its local -Z axis with local +Y up, as in Blender and glTF.
@@ -173,6 +182,7 @@ struct Camera {
     float fstop = 0.0f;
     float focus_distance = 0.0f;
     ObjectId focus_object = 0;
+    bool operator==(const Camera&) const = default;
 };
 
 // Vertical field of view in radians for an image with the given width / height.
@@ -228,6 +238,31 @@ struct Environment {
     // the view transform from light to screen colors.
     float exposure = 0.0f;
     ViewTransform view_transform = ViewTransform::Standard;
+    bool operator==(const Environment&) const = default;
+};
+
+// How an object's own mesh was made: the create tool and the arguments that shaped it (JSON, without
+// name, placement and, for plain shapes, material), then the face edits made since, in order.
+struct Recipe {
+    struct Edit {
+        std::string arguments;           // edit_faces' arguments, without the name
+        glm::mat4 placement{1.0f};       // the object's world matrix then: edits speak of world places
+        std::size_t faces = 0;           // how many faces it picked
+    };
+    std::string tool;
+    std::string arguments = "{}";
+    glm::vec3 origin{0.0f};  // where the tool put the object's origin, in the coordinates of its points (a tube's middle)
+    std::vector<Edit> edits;
+};
+
+// How the copies in a group were scattered (scatter_objects), kept on the group: the whole of them is one
+// thing that can be scattered again otherwise. What it speaks of is kept by id, so renaming is safe.
+struct Scatter {
+    std::string arguments = "{}";  // scatter_objects' arguments, without those below, 'group' and what is said of the group itself
+    std::vector<ObjectId> sources;
+    ObjectId over = 0;
+    std::vector<ObjectId> avoid;  // 'avoid_objects' as a list
+    std::size_t placed = 0;       // how many copies it made
 };
 
 struct Object {
@@ -236,11 +271,23 @@ struct Object {
     std::string kind;                  // what made it, e.g. "cube" or "torus"
     ObjectType type = ObjectType::Mesh;
     std::shared_ptr<const Mesh> mesh;  // the object's own geometry (meshes only); shared and immutable, replace it to change
+    // The recipe of `mesh`, kept while the object still has the very mesh it made: whatever else
+    // replaces the mesh ends it, with no need to say so. The parts of a generated thing (a tree's
+    // crown) are made by their parent's recipe; `recipe_part` says which part this is.
+    std::shared_ptr<const Recipe> recipe;
+    std::string recipe_part;
+    std::weak_ptr<const Mesh> recipe_mesh;
+    bool part_holds() const { return mesh && recipe_mesh.lock() == mesh; }
+    bool recipe_holds() const { return recipe && part_holds(); }
+    std::shared_ptr<const Scatter> scatter;  // on the group of scattered copies
+    ObjectId scattered_from = 0;       // on each copy in it: what it is a copy of
     Light light;                       // used when type is Light
     Camera camera;                     // used when type is Camera
     Bone bone;                         // used when type is Bone
     Transform transform;               // relative to the parent, if there is one
     ObjectId parent = 0;               // 0: none. The object follows its parent's placement and animation.
+    std::vector<Relation> relations;   // what its placement follows from; `transform` is the solved result
+    glm::vec3 nudge{0.0f};             // meters in the world, part of `transform`: how far it is off where its relations put it
     Material material;
     bool visible = true;               // hidden objects are not drawn or exported (e.g. boolean cutters)
     std::string collection;            // the collection it belongs to, for organizing; empty for none
@@ -356,6 +403,13 @@ private:
     float time_ = 0.0f;
     ObjectId next_id_ = 1;
 };
+
+// The objects in an order in which each comes after its parent and the targets of its relations. Those
+// in a loop of dependencies cannot be ordered: they are left out and listed in `loop`.
+std::vector<ObjectId> dependency_order(const Scene& scene, std::vector<ObjectId>& loop);
+
+// Whether `object` depends on `other`, itself or through others: by parent or by relation.
+bool depends_on(const Scene& scene, ObjectId object, ObjectId other);
 
 // The object's front, for following a path and tracking: the one it was given, or -Z for cameras
 // and lights (the way they look) and -Y for anything else (the side Blender's front view sees).

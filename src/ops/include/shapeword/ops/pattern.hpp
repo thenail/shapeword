@@ -24,11 +24,17 @@ PatternImage bake_pattern(const Material& material, int size = 512, bool height_
 // The pattern's linear color at tile coordinates (u, v); one repeat spans [0, 1) and it is
 // periodic in both, so pattern_color(m, u + 1, v) == pattern_color(m, u, v).
 glm::vec3 pattern_color(const Material& material, float u, float v);
+// The same for a pattern of two given colors (a node material's pattern node).
+glm::vec3 pattern_color(Pattern pattern, const glm::vec3& base, const glm::vec3& other, float u, float v);
+// The pattern as shares of the two colors: color = clamp(x * base + y * other, 0, 1). The viewer
+// keeps these in a texture so a node material can mix any two colors with it.
+glm::vec2 pattern_weights(Pattern pattern, float u, float v);
 
 // Height of the pattern's relief at tile coordinates (u, v), periodic like pattern_color: 1 where
 // the base color is (the top), 0 in the pattern color's grooves (mortar, joints, veins), with
 // rounded edges in between. Material::bump says how deep 0 lies, in meters.
 float pattern_height(const Material& material, float u, float v);
+float pattern_height(Pattern pattern, float u, float v);
 
 // The directions (in the object's sized frame, unit length) in which pattern_uv's u and v grow on a
 // face pointing along `face_normal`.

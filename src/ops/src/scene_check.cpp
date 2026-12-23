@@ -115,6 +115,29 @@ ObjectId family_of(const Scene& scene, const Object& object) {
     return o->id;
 }
 
+// Whether it is one of many put down at random, or a tree: crowns and bushes grow into each other, stones lie
+// against each other, and nobody set them there one by one.
+bool grown(const Scene& scene, const Object& object) {
+    if (object.scattered_from != 0) return true;
+    const Object* whole = scene.find(family_of(scene, object));
+    return whole != nullptr && (whole->scattered_from != 0 || (whole->recipe && whole->recipe->tool == "create_tree"));
+}
+
+// Whether it is a scattered copy (or part of one) that stands on the other thing: rooted there, it is as deep in the
+// surface as its slope and curve ask for (leaves on a crown, stones on a hill).
+bool rooted_on(const Scene& scene, const Object& copy, const Object& other) {
+    const Object* o = &copy;
+    for (int depth = 0; depth < 64 && o != nullptr; ++depth) {
+        for (const Relation& r : o->relations) {
+            if (!r.rooted) continue;
+            const Object* surface = scene.find(r.target);
+            return surface != nullptr && family_of(scene, *surface) == family_of(scene, other);
+        }
+        o = o->parent != 0 ? scene.find(o->parent) : nullptr;
+    }
+    return false;
+}
+
 bool overlap(const Bounds& a, const Bounds& b, float margin) {
     return !a.empty && !b.empty && a.min.x <= b.max.x + margin && b.min.x <= a.max.x + margin &&
            a.min.y <= b.max.y + margin && b.min.y <= a.max.y + margin && a.min.z <= b.max.z + margin &&
@@ -425,6 +448,13 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                 const glm::vec3 p(in.world * glm::vec4(in.mesh->positions[v], 1.0f));
                 all_inside = ck.inside(out, p);
             }
+            // A pane held by its corners in a frame shows between them: the middles of its faces too.
+            const std::size_t faces = in.mesh->indices.size() / 3, face_step = std::max<std::size_t>(1, faces / 24);
+            for (std::size_t f = 0; f < faces && all_inside; f += face_step) {
+                glm::vec3 middle(0.0f);
+                for (std::size_t c = 0; c < 3; ++c) middle += in.mesh->positions[in.mesh->indices[3 * f + c]] / 3.0f;
+                all_inside = ck.inside(out, glm::vec3(in.world * glm::vec4(middle, 1.0f)));
+            }
             if (all_inside && ck.inside(out, in.bounds.center())) {
                 hidden[inner] = true;
                 add("hidden_inside", {in.object->id, out.object->id},
@@ -510,6 +540,8 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
             }
         }
         if (touching || below >= ck.shapes.size() || gap <= ck.tol * 2.0f) continue;
+        // Held there by a relation: the distance is meant.
+        if (std::any_of(a.object->relations.begin(), a.object->relations.end(), [](const Relation& r) { return (r.owns() & Relation::kZ) != 0; })) continue;
         if (gap < near_reach) {
             add("floating", {a.object->id, ck.shapes[below].object->id},
                 name(a) + " floats " + length_text(gap) + " above " + name(ck.shapes[below]) +
@@ -540,8 +572,9 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         if (hidden[i] || neighbors[i].empty()) continue;
         const float depth = std::max(0.02f, 0.25f * a.bounds.size().z);
         const ObjectId family = family_of(scene, *a.object);
+        const bool among = grown(scene, *a.object);
         // Neighbors that could cover it: not glass (water over a riverbed is fine), not part of the
-        // same thing (a trunk in its own crown), over its footprint and reaching above its lowest
+        // same thing (a trunk in its own crown) nor another tree of the forest, not what it was scattered on, over its footprint and reaching above its lowest
         // top face by more than the depth.
         std::vector<const Shape*> covers;
         for (const Shape* other : neighbors[i]) {
@@ -551,7 +584,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                 other->bounds.max.y < a.bounds.min.y - ck.tol || other->bounds.min.y > a.bounds.max.y + ck.tol) {
                 continue;
             }
-            if (family_of(scene, *other->object) == family) continue;
+            if (family_of(scene, *other->object) == family || (among && grown(scene, *other->object)) || rooted_on(scene, *a.object, *other->object)) continue;
             covers.push_back(other);
         }
         if (covers.empty()) continue;
@@ -642,7 +675,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
     }
 
     // 6. Objects run into each other: a good share of one's points inside the other (a chair leg
-    // through a table top, a book half inside a shelf). Parts of one thing, glass and things already
+    // through a table top, a book half inside a shelf). Parts of one thing, trees and scattered copies among themselves, glass and things already
     // reported hidden are left out; so are objects of very different size, where the small one is
     // likely set into the big one on purpose (a sink in a worktop, a rock bedded in terrain).
     for (const auto& [i, j] : pairs) {
@@ -652,6 +685,8 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         const Shape& q = ck.shapes[j];
         if (p.object->material.transmission > 0.5f || q.object->material.transmission > 0.5f) continue;
         if (family_of(scene, *p.object) == family_of(scene, *q.object)) continue;
+        if (grown(scene, *p.object) && grown(scene, *q.object)) continue;
+        if (rooted_on(scene, *p.object, *q.object) || rooted_on(scene, *q.object, *p.object)) continue;
         const glm::vec3 sp = p.bounds.size(), sq = q.bounds.size();
         const float vp = std::max(sp.x * sp.y * sp.z, 1e-12f), vq = std::max(sq.x * sq.y * sq.z, 1e-12f);
         if (std::max(vp, vq) > 50.0f * std::min(vp, vq)) continue;
@@ -674,6 +709,125 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                     name(in) + " runs into " + name(out) + " (about " + std::to_string(100 * inside / tested) + "% of its points are inside it): "
                     "move them apart, or set it down with place_on; if one should be set into the other, ignore this");
                 break;
+            }
+        }
+    }
+
+    // Relations that are said to hold and do not: the solver could not meet them, or the shape has gone.
+    // Boxes tell, so only what is clearly off is reported.
+    std::unordered_map<ObjectId, const Shape*> shape_of;
+    for (const Shape& s : ck.shapes) shape_of.emplace(s.object->id, &s);
+    constexpr float kOff = 0.005f;
+    const auto shapes_in = [&](ObjectId id) {
+        std::vector<const Shape*> out;
+        for (const ObjectId part : with_descendants(scene, id)) {
+            if (const auto it = shape_of.find(part); it != shape_of.end()) out.push_back(it->second);
+        }
+        return out;
+    };
+    for (const Object& o : scene.objects()) {
+        if (result.issues.size() >= max_issues) break;
+        const bool told = std::any_of(o.relations.begin(), o.relations.end(), [](const Relation& r) {
+            return !r.rooted && (r.kind == Relation::Kind::On || r.kind == Relation::Kind::Inside || r.kind == Relation::Kind::Beside);
+        });
+        if (!told || !o.visible || moves(o)) continue;
+        const std::vector<const Shape*> body = shapes_in(o.id);
+        if (body.empty()) continue;
+        Bounds own;
+        for (const Shape* s : body) own.expand(s->bounds);
+        for (const Relation& r : o.relations) {
+            if (r.rooted) continue;
+            const float room = kOff + std::abs(r.gap) + glm::length(o.nudge);
+            if (r.kind == Relation::Kind::On && r.target == 0) {
+                float low = std::numeric_limits<float>::infinity();
+                for (const Shape* s : body) {
+                    for (const glm::vec3& p : s->mesh->positions) low = std::min(low, (s->world * glm::vec4(p, 1.0f)).z);
+                }
+                const float off = low - r.gap - o.nudge.z;
+                if (std::abs(off) > kOff) {
+                    add("broken_relation", {o.id}, "'" + o.name + "' is said to be on the ground, but is " + length_text(std::abs(off)) + (off > 0.0f ? " above it" : " below it") +
+                                                       ": say it again with set_relations, or end the relation");
+                }
+                continue;
+            }
+            const Object* target = scene.find(r.target);
+            if (target == nullptr || !target->visible) continue;
+            Bounds other;
+            bool touches = false;
+            for (const Shape* s : shapes_in(r.target)) {
+                if (std::find(body.begin(), body.end(), s) != body.end()) continue;
+                other.expand(s->bounds);
+                for (const Shape* b : body) touches = touches || overlap(b->bounds, s->bounds, room);
+            }
+            if (other.empty) continue;
+            if (r.kind == Relation::Kind::On && !touches) {
+                add("broken_relation", {o.id, r.target}, "'" + o.name + "' is said to be on '" + target->name + "', but does not touch it: move it over '" + target->name +
+                                                             "', or say what it is on with set_relations");
+            } else if (r.kind == Relation::Kind::Inside && !contains(other, own.center(), room)) {
+                add("broken_relation", {o.id, r.target}, "'" + o.name + "' is said to be inside '" + target->name + "', but is not: say it again with set_relations, or end the relation");
+            } else if (r.kind == Relation::Kind::Beside && r.gap >= 0.0f && glm::length(o.nudge) == 0.0f) {
+                const glm::vec3 depth = glm::min(own.max, other.max) - glm::max(own.min, other.min);
+                if (depth[r.axis] > kOff && depth.x > kOff && depth.y > kOff && depth.z > kOff) {
+                    add("broken_relation", {o.id, r.target}, "'" + o.name + "' is said to be beside '" + target->name + "', but reaches " + length_text(depth[r.axis]) +
+                                                                 " into its box: give another 'side' or a 'gap'");
+                }
+            }
+        }
+    }
+
+    // Cameras that do not show what they are to frame: something stands in the way, or keys moved it.
+    for (std::size_t i = 0; i < scene.objects().size() && result.issues.size() < max_issues; ++i) {
+        const Object& o = scene.objects()[i];
+        if (o.type != ObjectType::Camera || moves(o)) continue;
+        for (const Relation& r : o.relations) {
+            if (r.kind != Relation::Kind::Frames) continue;
+            std::vector<const Shape*> framed;
+            r.each_target([&](ObjectId id) {
+                for (const Shape* s : shapes_in(id)) framed.push_back(s);
+            });
+            if (framed.empty()) continue;
+            const glm::vec3 eye(world[i][3]);
+            const glm::mat4 to_camera = glm::inverse(world[i]);
+            const float ty = std::tan(0.5f * vertical_fov(o.camera, 16.0f / 9.0f)) * 1.01f, tx = ty * 16.0f / 9.0f;
+            int points = 0, outside = 0, hidden_points = 0;
+            std::unordered_map<const Shape*, int> in_the_way;
+            const std::size_t each_shape = std::max<std::size_t>(1, 96 / framed.size());
+            const std::size_t skip_shapes = std::max<std::size_t>(1, framed.size() / 96);
+            for (std::size_t f = 0; f < framed.size(); f += skip_shapes) {
+                const Shape& s = *framed[f];
+                const std::size_t step = std::max<std::size_t>(1, s.mesh->positions.size() / each_shape);
+                for (std::size_t v = 0; v < s.mesh->positions.size(); v += step) {
+                    const glm::vec3 p(s.world * glm::vec4(s.mesh->positions[v], 1.0f));
+                    const glm::vec3 c(to_camera * glm::vec4(p, 1.0f));
+                    ++points;
+                    if (c.z >= 0.0f || std::abs(c.x) > -c.z * tx || std::abs(c.y) > -c.z * ty) {
+                        ++outside;
+                        continue;
+                    }
+                    const float distance = glm::distance(eye, p);
+                    const glm::vec3 direction = (p - eye) / std::max(distance, 1e-6f);
+                    if (!ck.spend(ck.shapes.size())) break;
+                    for (const Shape& b : ck.shapes) {
+                        if (b.object->material.transmission > 0.5f || std::find(framed.begin(), framed.end(), &b) != framed.end()) continue;
+                        ShapeHit hit;
+                        if (!ck.cast(b, eye, direction, distance * 0.999f, hit)) continue;
+                        ++hidden_points;
+                        ++in_the_way[&b];
+                        break;
+                    }
+                }
+            }
+            if (points == 0) continue;
+            const Object* first = scene.find(r.target);
+            const std::string what = "'" + first->name + "'" + (r.others.empty() ? "" : " and " + std::to_string(r.others.size()) + " more");
+            if (outside * 50 > points) {
+                add("not_framed", {o.id, r.target}, "camera '" + o.name + "' is to frame " + what + ", but about " + std::to_string(std::max(1, 100 * outside / points)) +
+                                                        "% of it is outside the picture: say it again with set_relations 'frames'");
+            } else if (hidden_points * 2 > points) {
+                const Shape* most = std::max_element(in_the_way.begin(), in_the_way.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
+                add("not_framed", {o.id, most->object->id}, "camera '" + o.name + "' is to frame " + what + ", but " + name(*most) + " hides about " +
+                                                                std::to_string(100 * hidden_points / points) + "% of it: look from another side ('from'), from higher up ('elevation'), or move " +
+                                                                name(*most));
             }
         }
     }

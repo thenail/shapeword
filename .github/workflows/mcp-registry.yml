@@ -1,0 +1,33 @@
+name: mcp-registry
+
+# Publishes server.json to the MCP Registry. Run by hand once a release has its .mcpb and server.json names it.
+# The registry trusts this repository through GitHub's own identity token, so there is no key to keep.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PUBLISHER_VERSION: v1.8.41
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The bundle must be the one server.json names
+        run: |
+          url=$(jq -r '.packages[0].identifier' server.json)
+          curl -sSfL "$url" -o bundle.mcpb
+          echo "$(jq -r '.packages[0].fileSha256' server.json)  bundle.mcpb" | sha256sum --check
+
+      - name: Publish
+        run: |
+          gh release download "$PUBLISHER_VERSION" -R modelcontextprotocol/registry -p mcp-publisher_linux_amd64.tar.gz
+          tar xzf mcp-publisher_linux_amd64.tar.gz mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

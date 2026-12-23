@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.32.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.34.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -30,6 +30,21 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 `shapeword --setup --dry-run` shows what setup would change without changing it, and
 `shapeword --setup --remove` takes Shapeword out of both clients again. For another MCP client,
 configure a stdio server that runs `shapeword.exe --mcp`.
+
+### Linux and macOS
+
+Download `Shapeword-1.34.0-linux-x64.tar.gz` or `Shapeword-1.34.0-macos-arm64.tar.gz` (Apple silicon), unpack it
+where it can stay, and in that folder run:
+
+```sh
+xattr -d com.apple.quarantine shapeword   # macOS only: the program is not signed by Apple, so allow it yourself
+./shapeword --setup                       # registers it with Claude Desktop and Claude Code
+```
+
+`./shapeword --watch` opens the window. MP4 video is not available on either yet (frames and GIFs are). Both pass the
+full test suite in CI, but have not been tried by hand.
+
+### In this repository
 
 When working in this repository, Claude Code also picks up the project's `.mcp.json`, which runs the
 release build (`./build.ps1 release`).
@@ -62,11 +77,23 @@ stops at the first failure. Every example is run by the tests, so they keep work
 The full reference of tools and arguments is in [docs/TOOLS.md](TOOLS.md), generated from the
 same descriptions the AI sees (`shapeword --tool-docs`).
 
+The AI does not get all of that text at once, because it is read again at every turn. In full it sees only the
+tools a scene is built with (`apply_scene`, `get_scene_document`, `run_tools`, `capture_view` and `tool_help`),
+and one line for each of the others. It asks `tool_help` for the arguments of those it needs, and for guides by
+topic (animation, characters, modeling, ...). A client that should have everything from the start can run
+`shapeword --mcp --all-tools`.
+
 ## MCP tools
 
 | Tool | What it does |
 |---|---|
-| `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names, collection or parent, or `summary` counts |
+| `apply_scene` | Builds or changes any part of the scene from one description of its objects: how each is made, its material and what it stands on |
+| `get_scene_document` | Reads the scene, or some objects, as the description `apply_scene` takes |
+| `tool_help` | The full description and arguments of the tools named, and guides by topic |
+| `run_tools` | Runs a list of tool calls in one call and one undo step, stopping at the first failure; the steps before it stay |
+| `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names (which also shows each object's recipe and relations), collection or parent, or `summary` counts |
+| `set_recipe` | Changes the arguments an object was made with and rebuilds it in place, keeping its placement, look, modifiers, animation and children |
+| `set_relations` | Says where objects stand relative to others (on, inside, against, beside, between, facing) and keeps it true when those change |
 | `create_primitive` | Adds a box (with optional rounded edges), cube, plane, uv_sphere, cylinder, cone or torus |
 | `create_extrusion` | Extrudes a flat `[x, y]` outline along Z, with optional `holes` through it (L-shapes, brackets, floor plans, washers, frames) and a rounded `bevel` on its top and bottom edges |
 | `create_lathe` | Spins a `[radius, z]` profile around Z, cornered or `smooth` through its points (vases, bottles, cups, columns) |
@@ -80,6 +107,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `boolean` | Difference, union or intersect of closed solids (Manifold); the target keeps its name |
 | `array_object` | Repeats an object's shape along a world-space offset |
 | `mirror_object` | Adds the mirror image across a world plane |
+| `sculpt` | Shapes a surface with strokes described in words: raise, carve, inflate, smooth, flatten, pinch, crease, fold, wrinkles and roughen, around a point, along a path or over picked faces, the surface growing finer where strokes reach |
 | `edit_faces` | Picks faces (by direction, box, nearest point, outermost) and insets, extrudes, scales or moves them, optionally split into a grid of cells first |
 | `add_modifier` | Adds a bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate or remesh modifier; stays adjustable |
 | `set_collection` | Puts objects (and their children) into a named collection; `set_visibility`, `delete_objects`, `export_gltf` and `get_scene` take `collection` |
@@ -94,9 +122,10 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `align_objects` / `distribute_objects` | Lines objects up by their bounding boxes and spaces them evenly or by an exact gap |
 | `place_along_path` | Places copies at even steps along a smooth or cornered path (`count` or `spacing`): fence posts and rails, street lamps beside a road (`offset`), an avenue of trees, a ring of columns; upright, leaning with the path, or as they are |
 | `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) |
-| `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, two objects that run deep into each other, something standing on feet that would tip over, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
+| `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, two objects that run deep into each other (trees and scattered copies may grow into one another, and copies into what they were scattered on), something standing on feet that would tip over, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
 | `raycast` / `measure` | What lies along a line (object, point, normal, distance); gaps and distances between two objects |
-| `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, `subsurface` scattering, or a volume inside the object (`volume_density`, `volume_anisotropy`, `volume_noise`, `volume_noise_size`): smoke, clouds, glowing gas, tinted liquid in glass |
+| `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, a node `graph` (see [Node materials](#node-materials)), `subsurface` scattering, or a volume inside the object (`volume_density`, `volume_anisotropy`, `volume_noise`, `volume_noise_size`): smoke, clouds, glowing gas, tinted liquid in glass |
+| `get_material` | A material as a node graph the AI can change and give back to `set_material` (`graph`): an object's material, or any of the 31 presets, with the reference of every node type |
 | `create_light` / `set_light` | Point, spot and area (rectangle `size` x `size_y`) lights, power in watts as in Blender, aimed with `look_at` |
 | `create_camera` / `set_camera` | Cameras with lens in mm and depth of field (`fstop`, `focus_on` an object or `focus_distance`); the active one is used by `capture_view` view `camera` |
 | `set_environment` | What surrounds the scene (`sky`: studio, a daylight sky that follows the sun, or an HDRI `image`), sun direction, color and strength, ambient strength, background or visible sky, shadows on or off, `fog` density and color, `fog_height` (ground fog that thins upward) and `fog_anisotropy` |
@@ -118,7 +147,7 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 | `clear_scene` | Deletes everything |
 | `undo` / `redo` | Steps through history (200 steps) |
 | `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `shading` draws it solid, as a wireframe or as x-ray; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
-| `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file and opens it again |
+| `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file, or a folder for version control (`folder: true`), and opens it again |
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
 | `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights (a skeleton without a mesh too), and every animation as a clip (the first one playing); with location and scale; with `rig`, only the animations, for a character already in the scene, retargeted onto other skeletons (`bone_map`, `retarget`) |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
@@ -129,6 +158,149 @@ same descriptions the AI sees (`shapeword --tool-docs`).
 `boolean`, `array_object` and `mirror_object` are one-off, destructive versions; the modifiers do the
 same thing but stay editable. Relative import and export paths are resolved against the directory
 Shapeword was started in.
+
+### Many calls in one
+
+`run_tools` takes a list of steps, each a tool and its arguments, and runs them in order. An AI that
+already knows its next ten steps then needs one turn instead of ten:
+
+```json
+{"steps": [
+  {"tool": "create_furniture", "arguments": {"kind": "table", "name": "Desk", "material": "walnut"}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Book", "dimensions": [0.15, 0.22, 0.03],
+                                             "location": [0, 0, 2], "material": {"preset": "leather", "color": "#7a2e2e"}}},
+  {"tool": "place_on", "arguments": {"names": ["Book"], "onto": "Desk"}},
+  {"tool": "capture_view"}
+]}
+```
+
+- Tool and argument names of every step are checked first; a slip there runs nothing.
+- A step that fails while running stops the call. The steps before it stay, and the result names the failed one.
+- The whole call is one undo step.
+- The result gives each step's object names and notes, the full answer of steps that only look
+  (`measure`, `raycast`, `get_scene`), every warning once, and the last picture.
+- `run_tools`, `undo` and `redo` cannot be steps.
+
+### Materials on the create tools
+
+`create_primitive`, `create_extrusion`, `create_lathe`, `create_tube` and `create_text` list only `material`,
+`color`, `roughness` and `metallic`, which keeps the tool list short. `material` is a
+[preset](#material-presets) or an object of any `set_material` arguments, with the preset under `preset`:
+`{"preset": "oak", "pattern_scale": 2}`. The other arguments also still work beside it, as in older scripts.
+
+### Changing how something was made
+
+Objects remember the create tool and arguments that made them: their recipe. `set_recipe` changes only the
+arguments given and rebuilds the object, so a table gets longer without its legs getting thicker:
+
+```json
+{"name": "Desk", "arguments": {"dimensions": [1.6, 0.8, 0.75]}}
+```
+
+- Name, placement, material, modifiers, animation, parent and children stay. `null` puts an argument back to
+  its default. A shape's place and material are not in its recipe; use `set_transform` and `set_material`.
+- `edit_faces` changes are part of the recipe and are made again on the new shape. If one of them finds no faces
+  there, nothing changes and the error says which.
+- Parts of ready-made things (a lamp's shade and light) are rebuilt with the whole. Parts that were moved,
+  restyled or deleted by hand stay that way.
+- A recipe ends when something else changes the mesh itself: `boolean`, `array_object`, applying modifiers,
+  cloth and the like. Modifiers keep it, since they stay editable.
+- Recipes are saved in `.shapeword` files. Older files open as before; their objects have no recipe.
+
+### Relations: things that stay where they belong
+
+`place_on` does not only move a vase onto the table: the vase stays on it. Make the table taller, turn it or
+move it, and the vase comes along, with whatever stands on the vase. The result lists them under `followed`.
+`set_relations` says the same in more ways, without coordinates:
+
+```json
+{"names": ["Sofa"], "on": "ground", "against": "North wall"}
+{"names": ["Lamp"], "on": "ground", "beside": {"object": "Sofa", "side": "-x", "gap": 0.1}}
+{"names": ["Vase"], "on": "Table", "at": [0.25, 0.5]}
+```
+
+| Relation | Decides | Meaning |
+|---|---|---|
+| `on` | height | Rests on the object, or on the `ground`; `tilt` leans it with the surface, `gap` keeps it clear |
+| `at` | x and y | Where on it: fractions of its top, turning with it, or flush with an edge such as `"+y"` |
+| `inside` | x, y and height | Rests within the object: a drink in a glass, a book in a bookcase |
+| `against` | x or y | Touches the object's surface from one side; two of them make a corner |
+| `beside` | x or y | Next to its box and centered on it |
+| `between` | x and y | Between the middles of two objects |
+| `facing` | the turn about Z | Its front looks at the object |
+| `frames` | all, for a camera | Stands where all the objects named fill its picture; `from` (`front`, `left`, `[x, y]`, ...), `elevation` and `margin` say how it looks at them |
+| `settle` | all | Falls from where it is and comes to rest, and falls again from there when what it lies in changes |
+
+- An object can have several, as long as each decides something else. `nudge` adds a last offset in meters.
+- `align_objects` with `to` and `distribute_objects` with `gap` also set relations; `keep: false` on these and
+  on `place_on` moves things just once.
+- Moving an object by hand on something a relation decides ends that relation, and the result says so. A cup
+  slid across the table stays on the table; lifted, it is free.
+- Without `at`, an object on a support keeps its place as the support moves and turns, and is brought in from
+  the edge when the support shrinks. A book stays on its shelf when the bookcase grows.
+- Copies placed by `scatter_objects` stay rooted: raise the hills under a forest and every tree stands on them
+  again at its own spot, sunk in on a slope as when it was scattered. They move, turn and grow with the ground,
+  and leaves scattered all around a crown stay on their side of it. A copy moved sideways stands on the ground
+  there; lifted, it is free. Moving the group sets its copies down on the ground at their new spots, so to lift them
+  all, move the ground. Copies whose ground is gone stay where
+  they are, and the result says how many. Copies made by `place_along_path` follow nothing.
+- A camera with `frames` steps back when the table it shows gets longer, and turns with nothing else: the
+  picture (4:3 or 16:9) keeps all of it, with `margin` (default 0.08 of the picture) free on each side. It looks from
+  where it stood unless told otherwise. Moving the camera by hand ends it.
+- Fruit told to `settle` in a bowl (or dropped with `drop_objects` and `keep: true`) is carried along when the bowl
+  only moves, and falls anew when the bowl changes shape, the table under it grows, or something in the heap is
+  changed. Things whose falls can meet fall together. Changes elsewhere leave it alone.
+- `check_scene` names relations that do not hold (`broken_relation`) and framed objects that are out of the
+  picture or hidden behind something (`not_framed`).
+- Deleting what an object relates to ends the relation; the object stays where it is.
+- Relations hold at rest. To carry something along in an animation, use `set_parent`.
+- Relations that depend on each other in a loop are refused, naming the objects. They are saved in
+  `.shapeword` files.
+
+### The scene as a document
+
+`apply_scene` takes a whole scene, or any part of one, as a description in one call and one undo step:
+
+```json
+{"objects": {
+  "Floor": {"make": {"shape": "box", "dimensions": [5, 4, 0.1]}, "material": "oak", "location": [0, 0, -0.05]},
+  "Table": {"make": {"furniture": "table"}, "material": "walnut", "on": "Floor", "location": [0, 1]},
+  "Vase": {"make": {"lathe": [[0, 0], [0.05, 0], [0.07, 0.1], [0.03, 0.22]]}, "on": "Table", "at": [0.3, 0.5]},
+  "Lamp": {"light": {"type": "area", "power": 60}, "location": [1, -1, 2.5], "look_at": "Table"}
+}, "environment": {"sky": "sky"}}
+```
+
+- Names that do not exist are created. Existing objects get only the fields given:
+  `{"Table": {"make": {"dimensions": [1.6, 0.9, 0.95]}}}` makes the table taller, and the vase follows.
+  `null` for an entry deletes the object, `null` for a field puts it back to its default.
+- `make` names a kind (`shape`, `extrusion`, `lathe`, `tube`, `text`, `furniture`, `tree`, `rock`,
+  `backdrop`, or `copy` of another object) with its create tool's arguments. `scatter` makes a group of copies:
+  `{"Wood": {"make": {"scatter": ["Oak", "Birch"], "over": "Hill", "count": 200}}}`. The other fields are
+  `light`, `camera`, `material`, `location`, `rotation`, `scale`, `look_at`, the relations above (`rooted` for
+  scattered copies), `parent`,
+  `collection`, `visible`, `modifiers`, `edits` (of faces) and `animation`.
+- A scatter is one entry however many copies it has. Change its `count`, `seed` or spacing (here, or with
+  `set_recipe` on the group) and the copies are scattered again; change the source and its copies become the same,
+  except where a copy was changed itself. Copies deleted or changed by hand are told of under `not_shown`, and
+  scattering again brings them back. What was attached to a copy stays where it is.
+- `clips` holds the animation clips: `{"Wave": {"length": 1, "tracks": {"Arm": [{"time": 0, "rotation": [0, 0, 0]}]},
+  "plays": [{"start": 0, "repeat": 4}]}}`. Given `tracks` replace those of the objects named, `plays` the whole list,
+  and `null` deletes a clip. A clip of more than 400 keys (an imported walk) is read as its length, number of keys and
+  plays only.
+- An object that was told to `settle` has the place it falls from as its `location`.
+- The order of the entries does not matter. If anything in it is wrong, nothing is changed.
+- A rejected description is kept, and the result gives its number. Send that as `again` with only what to correct:
+  `{"again": 3, "objects": {"Roof": {"material": {"bump": 0.05}}}}`. `null` takes a field or an object out of the
+  description. The last 8 are kept until they are applied or Shapeword closes. The same goes for a `dry_run`:
+  `{"again": 3, "dry_run": false}` applies it.
+- `mode: "replace"` makes the scene exactly the document: what is not listed is deleted. `dry_run: true`
+  reports what would happen.
+- The result comes with a picture through the scene's camera and what `check_scene` finds, so a change and a look
+  at it are one call; `capture` takes `capture_view`'s arguments for another view, or `false`. Each problem is
+  written out the first time only; after that `known_problems` says how many are still there.
+- `get_scene_document` writes the same description of what is there; applying it again changes nothing.
+  Imported meshes show as `mesh`, which can be read but not written. What the document has no words for
+  (bones, skins, shape keys, `set_ik`, seams) is listed under `not_shown` and has its own tools.
 
 ## Modifiers
 
@@ -257,6 +429,39 @@ Touching faces move together as one region (the corner between them stays square
 distance out) unless `individual` is set. All values are in world meters, whatever the object's rotation
 and scale. The result is tidied so walls that continue a side join it into one face, so a bevel modifier
 still rounds every edge. Modifiers stay on the object and apply on top of the edited shape.
+
+## Sculpting
+
+`sculpt` shapes a surface the way a sculptor's brush does, with each stroke said in words rather than
+drawn with a mouse: what it does, where, how far it reaches and how strongly. Strokes run in order.
+
+| Tool | Does | Strength |
+|---|---|---|
+| `raise` / `carve` | pushes the surface out or in along its average facing there: a bump, a horn, a brow; a hollow, an eye socket | meters |
+| `inflate` | swells each point along its own normal: rounds a shape out | meters |
+| `smooth` | relaxes bumps and noise, `passes` times (default 3) | 0..1 |
+| `flatten` | pulls toward the average plane of the reach: a worn face, a cut | 0..1 |
+| `pinch` | draws the surface toward the point or path: tightens a ridge or a crease | 0..1 |
+| `crease` | a sharp groove along the path (a dimple at a point) | meters deep |
+| `fold` | a soft ridge with a dip on each side, as cloth folds | meters high |
+| `wrinkles` | fine parallel grooves along the path, `spacing` apart | meters deep |
+| `roughen` | bumps of fractal noise `spacing` across: stone, bark, worn clay; `seed` picks another pattern | meters |
+
+A stroke works around a point (`at`), along a path of points joined by straight lines (`path`: a brow, a
+seam, a fold line), over faces picked as `edit_faces` picks them (`faces`: `{"facing": "up"}`), or over
+the whole surface when none is given. It reaches `radius` meters (default 0.2) and fades toward its edge by
+`falloff`: smooth, linear, sharp, sphere or constant. `direction` pushes raise, carve, crease, fold and
+wrinkles one world way instead of along the surface. Points come from `raycast` or `measure`, on or near
+the surface.
+
+The surface gets finer where strokes reach: edges longer than `detail` (default the radius / 6, finer
+for crease, wrinkles and roughen) are cut in half, the new points following the curve of the surface,
+so a ball stays round as it is cut and a box keeps its sharp edges. Tall strokes are made in steps, cut
+finer between them, so a horn does not stretch a few triangles into spikes. Start from a plain
+primitive: a ball becomes a head, a box a rock. The result reports how many vertices each stroke moved
+and how far; a stroke that reached nothing warns. The object's own shape changes (welded into one
+surface; texture coordinates are dropped, and images then lie as `fit` places them); its modifiers stay
+on top, and `undo` takes the strokes back.
 
 ## Bones and posing
 
@@ -490,6 +695,43 @@ tile gaps are grooves, marble veins and noise become shallow dents. The surface 
 light follows the relief, in the viewer, in renders and in glTF export (as a baked normal map, which
 Blender reads).
 
+## Node materials
+
+A material can be a small graph of nodes, written as JSON in `set_material`'s `graph`, as Blender's
+shader nodes are drawn: noise, voronoi cells, waves, gradients, checker, the seven patterns, color ramps,
+mixing (mix, multiply, screen, overlay and the other blend modes), math, map range, separate and
+combine, hue/saturation/value, invert and mapping, fed by texture coordinates, and feeding base color,
+roughness, metallic, bump, emission and alpha. Settings that are one number for the whole surface
+(bump depth, emission strength, transmission, ior, subsurface, alpha cutoff) go in `output` too.
+
+```json
+{"coordinates": "box", "scale": 0.5,
+ "nodes": {"n": {"type": "noise", "scale": 4, "detail": 5},
+           "r": {"type": "color_ramp", "fac": "n", "stops": [[0.3, "#5a4632"], [0.7, "#a08060"]]}},
+ "output": {"base_color": "r", "roughness": 0.7, "bump": "n", "bump_depth": 0.004}}
+```
+
+An input is a number, a color (`"#rrggbb"`), a vector (`[x, y, z]`), or another node by name
+(`"n"`, or `"n.color"` for one of its outputs); a color read as a number is its brightness, as in
+Blender. `coordinates` says where the graph reads the surface: `box` (default) lays it on the object's
+sides as patterns are, in repeats of `scale` meters, and its noise and cells repeat seamlessly there;
+`object` and `world` read the 3D point (meters in the object's own sized frame, or in the world);
+`uv` reads the mesh's texture coordinates. The `coordinates` node gives all of them, and the surface's
+normal, inside one graph. Mistakes come back with what was wrong and what would do: an unknown node type
+with the list of types, a loop between nodes, an input of the wrong kind.
+
+`get_material` returns a material as a graph: an object's own (`name`), or a preset (`material: "brick"`),
+so the AI can open one of the 31 presets, change a color stop or the scale of its noise, and give it back
+to `set_material`. Presets given back as graphs render as they did (renders of nine of them, from
+brick and oak to glass and wax, match the preset to the level). The graph is compiled once into a short
+program that the path tracer runs for each ray and the viewer runs in its fragment shader, so the two
+show the same surface; it is kept in scene files (and checked when read, as untrusted input), and glTF
+export bakes it to textures: one repeating tile when it reads only box coordinates (512 pixels, on the
+box-projected texture coordinates), otherwise a 1024-pixel picture over the object's own unwrapped
+layout, with base color, roughness and metallic, emission and a normal map from the bump. Giving
+`color`, `roughness` or `metallic` that the graph sets is refused (change the graph instead); a pattern
+or an image replaces the graph.
+
 ## Text, images, lights and animation
 
 - **Text** uses fonts installed on the computer (only the system font folders are read). Missing glyphs
@@ -626,6 +868,16 @@ Saves write a temporary file first, so a failed save never damages the old one. 
 treated as untrusted and fully checked. `shapeword scene.shapeword` or `shapeword --mcp scene.shapeword`
 starts with a saved scene; the window title marks unsaved changes with `*`.
 
+With `folder: true` the scene is saved as a folder of that name instead, to keep in git. `scene.json` holds
+everything but the bulk data, one field a line; meshes, pictures and other data are files in `assets/`, named
+by their content, so changing a color touches one line and no asset. Files in `assets/` that the scene no longer
+uses are removed when it is saved; other files are left alone. `open_scene` opens the folder as it does a file.
+Objects refer to each other by name, and to meshes, pictures and recipes by a name made from their content, so
+adding or deleting an object changes no lines but its own, and git merges two such changes by itself. If one side
+deleted what the other still speaks of, `open_scene` says which name is missing. The objects of a folder come back in
+the order of their names. Folders saved by earlier versions still open. The folder is written file by file,
+`scene.json` last.
+
 A child's location, rotation and scale are relative to its parent, and it follows the parent's movement
 and animation. `set_parent` keeps children where they are by default. Deleting a parent keeps its
 children in place. Exported glTF files keep the hierarchy; a hidden parent becomes an empty node.
@@ -697,8 +949,8 @@ normals by the angles between faces.
 
 ## Final rendering
 
-`render_image` path-traces the scene on the CPU, using all cores and no GPU, so it also works with
-`--headless`. Every lamp casts soft shadows (lamps have Blender's 10 cm radius and the sun a 1.5 degree
+`render_image` path-traces the scene on the CPU, using all cores, so it also works with
+`--headless` (or on the graphics card: see [On the graphics card](#on-the-graphics-card)). Every lamp casts soft shadows (lamps have Blender's 10 cm radius and the sun a 1.5 degree
 disk), light bounces between surfaces, and metals and glossy surfaces reflect the other objects. Materials,
 patterns, images, the environment and light units are the viewer's, so a render looks like a cleaner
 version of `capture_view`. Samples per pixel trade time for noise: 16 for a quick look, 64 by default,
@@ -726,6 +978,37 @@ its shadow from the smooth surface, not from the facets (Hanika's shadow termina
 of its lit side does not show steps. Renders larger than 2048 pixels are saved to a PNG and returned
 shrunk. While a render runs, the MCP server and its window wait for it.
 
+### On the graphics card
+
+`render_image` with `device: "gpu"` renders on the graphics card through Vulkan compute shaders, so
+it runs on any card with a Vulkan driver: NVIDIA, AMD and Intel, built-in graphics included. It takes the
+CPU renderer's light paths line for line (the same materials, lights, sky sampling, glass and depth of
+field, the same Sobol sampling of the first bounces), and the processor still prepares the scene,
+samples adaptively and denoises, so the picture is the CPU's, give or take the grain: the tests render
+the same scenes on both and compare them block by block, in CI on Mesa's software Vulkan (lavapipe).
+The card takes plain materials (color, roughness, metallic, glow, glass), the patterns with their
+relief (checker, stripes, bricks, tiles, wood, marble, noise), node materials (every node, all four
+kinds of coordinates, relief and glow), pictures and texture maps (color, normal, roughness, metallic and
+emission; tiled, fitted or on either set of uvs), see-through and cut-out surfaces with their shadows (by
+a picture's alpha, `opacity` or a node material's `alpha`), subsurface scattering, every kind of light (sun, point, spot, area,
+glowing surfaces), the studio, the daylight sky and HDRI pictures, depth of field, fog (even or lying
+on the ground, with the beams and shadows in it), volumes (smoke, fire, clouds, murky liquids) and motion
+blur, of things and of the camera. Scenes with volumes so folded that one ray crosses their surfaces more
+than 63 times, or with more than 8 million moving triangles (counted once for each moment of the motion
+blur), render on the processor, and the result's `gpu_note` says which object or setting kept them
+there; so do machines without Vulkan. `device:
+"auto"` uses the card when it can. The result's `device` names the card that rendered. Even built-in
+graphics help: on an Intel UHD 730 a room with lamps, glass and metal (640x480, 64 samples) took 14 s
+against 25 s on the processor beside it, a scene where every surface is a node material 23-30 s against
+62-65 s, a ball and floor under five 2048-pixel maps 4 s against 7 s, a tree of 4,000 cut-out
+leaves 1.8 s against 3.1 s, a metal wheel and a box blurred by their motion 3.6 s against 6.5 s, smoke, a fire and a murky glass 12 s against 13 s, lamps in fog 7 s against
+11 s, and the processor stays free for other work meanwhile.
+The first render on the card after installing or updating takes longer while the driver compiles the
+renderer (about 10 s on the UHD 730, and 10-30 s more the first time a scene has node materials, pictures,
+see-through surfaces, subsurface scattering, fog or volumes, the longest with several of them); the
+driver keeps the result. Hardware ray tracing (ray queries on RT cards) is to come as a faster
+path over the same design, tested on a card that has it.
+
 `set_environment` `exposure` brightens or darkens the picture in stops, like a camera (+1 doubles the
 light), in renders and the viewer alike. `view_transform` chooses how light becomes screen colors:
 `standard` (default) clips everything brighter than white, and `agx`, Blender's default view, rolls
@@ -739,7 +1022,8 @@ which of these to change.
 - **Glowing surfaces** (`emission` color, `emission_strength`) are light sources in renders: a light
   panel, a lamp shade or a neon ring lights what is around it. Light from them is found both by aiming
   at them and by bouncing (combined with multiple importance sampling), so small and large glowing
-  surfaces both render cleanly. In the viewer they glow but do not light other objects.
+  surfaces both render cleanly. Cut-away parts give no light and see-through parts give their share. In
+  the viewer they glow but do not light other objects.
 - **Glass** (`transmission` 1, `ior` 1.0-3.0, 1.45 by default) refracts and reflects by its Fresnel
   term; `color` tints the light passing through and `roughness` frosts it (a GGX microfacet model).
   Shadows of glass are lighter and tinted. The viewer draws glass see-through and tinted, without
@@ -846,7 +1130,8 @@ Agents place things best when they do not have to compute heights and spacings t
   by area, at least `min_distance` apart, not under other objects (`uncovered_only`) and not into
   them (`avoid_objects`: every object, or only the ones named, such as a path or a house), and only where the surface holds them up, not over an edge or on a rim (fruit lands in a crate, not on its walls). When copies do not fit, the warning names what covered or blocked the spots. Objects attached to the source (its children) are copied with it, so a tree
   built from a trunk and a crown scatters whole. The copies share the original's meshes and hang from
-  one group object, so a thousand trees are cheap and move as one. The same `seed` always gives the same layout.
+  one group object, so a thousand trees are cheap and move as one. They follow the surface when it changes
+  (see `set_relations` above). The same `seed` always gives the same layout.
   `source` may be a list (three different trees, two rocks): the count is shared between them, they keep
   apart from each other too, all hang from one group, and the result says how many of each were placed.
 - `place_along_path` places copies at even steps along a path through `points`: smooth by default,
@@ -956,9 +1241,11 @@ then replaces the mesh, smooth-shaded, with any modifiers applied.
 
 Commands run one at a time, so agents that share a connection (for example Claude Code subagents) never
 interleave half-done changes. Every result reports the scene's `revision`, which goes up with each
-change. A changing command can pass `expected_revision`: if the scene changed since that revision, the
-command does nothing and fails, so the agent can call `get_scene` and decide again instead of overwriting
-another agent's work. Undo history and the animation time are shared by all agents.
+change. A changing command can pass `expected_revision`, the revision its plan is based on. If the command
+would change an object, or the environment, that has changed since then, it does nothing and names it, so
+the agent can look again and decide instead of overwriting another agent's work. Changes to different objects
+go through, and an object that only follows another one (a vase on a table that grows) does not count as
+changed by the command. `run_tools`, `undo`, `redo` and commands that replace the whole scene need the exact revision. Undo history and the animation time are shared by all agents.
 
 Every command checks its arguments and either succeeds completely or changes nothing.
 Error messages are written for the AI: they name the bad argument and what was expected.
@@ -1113,9 +1400,16 @@ to five runs on one desktop CPU:
 | Import a tree of 4,000 leaf cards cut out of a PNG (glTF) | 0.22 s | 8.1 s |
 | Render that tree at 640x480, 64 samples (Cycles CPU) | 5.6 s | 10.3 s |
 | Render ground fog, a spot light's beam, smoke, glowing gas and water in glass at 640x480, 64 samples (Cycles CPU) | 7.5 s | 23 s |
+| Render a glass bottle in a studio at 600x750, 256 samples, on the built-in Intel UHD 730 graphics (`device: "gpu"`; Cycles CPU) | 34 s | 66 s |
+| Render a room lit by a lamp and a window at 640x480, 256 samples, on the same graphics (Cycles CPU) | 25 s | 80 s |
+| Render a field of 300k-triangle rocks with a chrome ball at 640x480, 256 samples, on the same graphics (Cycles CPU) | 8.1 s | 45 s |
+| Make a table 20 cm taller with 199 things on it, which follow (a script that moves each in Blender) | 8 ms | 3 ms |
 | Drape a 2 m cotton tablecloth (4,225 vertices) over a table (Blender cloth, 5 s at quality 5) | 5.2 s | 23 s |
 
-The render rows were measured with 1.25. 1.26 and later sample better (Owen-scrambled Sobol points and energy
+The three graphics card rows were measured with 1.33 (`bench/render.py --gpu`, every pixel taking every
+sample, no denoiser); on the processor beside it the same renders took 68 s, 62 s and 29 s, and at the
+same samples the noise is the processor's: lower than Cycles' in the bottle and the room, higher in
+the rocks. The other render rows were measured with 1.25. 1.26 and later sample better (Owen-scrambled Sobol points and energy
 compensation): at the same samples a render takes about 12% longer and has 23% less noise, so it
 reaches the same noise about 1.27 times sooner. The boolean, glTF, drop, bevel and skinning rows were run
 against 1.26 side by side, alternating, and 1.27 was as fast or faster in each; the machine was busy, so
@@ -1149,12 +1443,14 @@ characters included) match their plain versions to 0.4 mm.
 ```
 src/core       Mesh, Bounds, Transform, Scene, lights, cameras, keyframe animation. Pure data, no GPU or I/O.
 src/ops        Geometry operations: primitives, box/extrusion/lathe/tube, text, booleans, bevel,
-               subdivision, pattern baking, modifier evaluation, BVH and scene ray queries.
+               subdivision, pattern baking, node material graphs (compiler and interpreter),
+               sculpting, modifier evaluation, BVH and scene ray queries.
 src/io         glTF: binary export with textures, lights, cameras, hierarchy and animation; import of
                .glb and .gltf (untrusted input, bounds-checked); STL, 3MF and OBJ in and out; .shapeword
                scene files; PNG/JPEG decoding; system font discovery.
-src/render     CPU path tracer: metallic-roughness BRDF, glass, glowing surfaces as lights, soft
-               lamp and sun shadows, multi-threaded, and the edge-aware denoiser.
+src/render     Path tracer: metallic-roughness BRDF, glass, glowing surfaces as lights, soft
+               lamp and sun shadows, multi-threaded, and the edge-aware denoiser; its GPU twin in
+               shaders/trace.comp (Vulkan compute, compiled to SPIR-V at build time) and gpu.cpp.
 src/commands   Named commands with JSON arguments, validation and undo/redo.
 src/mcp        MCP (JSON-RPC 2.0) protocol handling, independent of transport.
 src/viewer     GLFW window, orbit camera, OpenGL 3.3 renderer with sun shadows, lamps and textures,

@@ -7,13 +7,13 @@
     "url": "https://github.com/thenail/shapeword",
     "source": "github"
   },
-  "websiteUrl": "https://nagel.se/shapeword",
-  "version": "1.32.0",
+  "websiteUrl": "https://shapeword.app",
+  "version": "1.33.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/thenail/shapeword/releases/download/v1.32.0/shapeword-mcp-1.32.0.mcpb",
-      "fileSha256": "ae5bb4659e2208032f478102f7d3af2122f45def742d98a24b2f8acaa765008f",
+      "identifier": "https://github.com/thenail/shapeword/releases/download/v1.33.0/shapeword-mcp-1.33.0.mcpb",
+      "fileSha256": "bdc64a2329df9b0d9fab2e58c06c449e0d1678e07c3e6cb8c2302cb87095bf27",
       "transport": {
         "type": "stdio"
       }

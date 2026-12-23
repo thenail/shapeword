@@ -1,0 +1,349 @@
+import { createShapewordWorker } from "./shapeword/shapeword.js";
+import { SceneView } from "./view.js";
+import { offerTools } from "./webmcp.js";
+
+const $ = (id) => document.getElementById(id);
+// The page starts with the first. Those with `file` are finished scenes in scenes/; the others are built
+// step by step from examples/. Each has a rendered picture in pictures/.
+const EXAMPLES = {
+    village: { title: "Village", file: true }, desk: { title: "Studio desk", file: true },
+    bathroom: { title: "Bathroom", file: true }, sign: { title: "Neon sign" }, pile: { title: "Falling things" },
+    walk: { title: "Walking figure" }, race: { title: "Race track" }, still_life: { title: "Still life" },
+    forest: { title: "Forest" }, street: { title: "Street" }, turntable: { title: "Turntable" },
+};
+// What the examples do with files and pictures is the desktop's business; here the page shows them.
+const SKIPPED = new Set(["render_image", "capture_view", "save_scene", "export_gltf"]);
+const VIEW_CAMERA = "Page view";
+
+let sw;
+let commands = [];
+let busy = 0;
+const view = new SceneView($("view"));
+view.ignoredCameras.add(VIEW_CAMERA).add(VIEW_CAMERA.replaceAll(" ", "_"));  // three.js changes the spaces
+
+function element(tag, text, className) {
+    const e = document.createElement(tag);
+    if (text !== undefined) e.textContent = text;
+    if (className) e.className = className;
+    return e;
+}
+
+function status(text) {
+    $("status").textContent = text ?? "";
+    $("status").hidden = !text;
+}
+
+function setBusy(on) {
+    busy += on ? 1 : -1;
+    for (const button of document.querySelectorAll("header button, #examples button, aside button")) button.disabled = busy > 0;
+}
+
+// Runs what a button does, one at a time, with its errors in the status line.
+async function task(action) {
+    if (busy) return;
+    setBusy(true);
+    try {
+        status(await action());
+    } catch (error) {
+        status(error.message);
+    } finally {
+        setBusy(false);
+    }
+}
+
+function log(name, args, result, milliseconds) {
+    const item = element("li", undefined, result.ok ? "" : "failed");
+    const details = element("details");
+    const summary = element("summary");
+    summary.append(element("span", name), element("span", result.ok ? `${Math.round(milliseconds)} ms` : "failed"));
+    details.append(summary, element("pre", `${JSON.stringify(args, null, 1)}\n\n${JSON.stringify(result.data, null, 1)}`));
+    item.append(details);
+    $("log").prepend(item);
+    while ($("log").children.length > 200) $("log").lastChild.remove();
+}
+
+// Every command goes through here: it is logged, and the view follows the scene.
+async function run(name, args = {}) {
+    const start = performance.now();
+    const result = await sw.execute(name, args);
+    log(name, args, result, performance.now() - start);
+    if (result.ok && !commands.find((c) => c.name === name)?.readOnly) refresh();
+    return result;
+}
+
+async function must(name, args) {
+    const result = await run(name, args);
+    if (!result.ok) throw new Error(`${name}: ${result.data.error}`);
+    return result;
+}
+
+// Shows the scene as it is now. Calls made while one is under way are answered by a single later one,
+// so a long build is not held up by its preview.
+let refreshing = null;
+let stale = false;
+function refresh() {
+    stale = true;
+    refreshing ??= (async () => {
+        try {
+            while (stale) {
+                stale = false;
+                const aspect_ratio = Math.min(10, Math.max(0.1, view.aspect));  // so its cameras fit the page
+                const { ok } = await sw.execute("export_gltf", { path: "view.glb", overwrite: true, aspect_ratio });
+                await view.show(ok ? await sw.readFile("view.glb") : null);
+            }
+            await listCameras();
+        } catch (error) {
+            status(`the scene could not be shown: ${error.message}`);
+        } finally {
+            refreshing = null;
+        }
+    })();
+    return refreshing;
+}
+
+async function listCameras() {
+    const { data } = await sw.execute("get_scene");
+    const chosen = $("render-camera").value;
+    const names = (data.objects ?? []).filter((o) => o.type === "camera" && o.name !== VIEW_CAMERA).map((o) => o.name);
+    const option = (value, text) => Object.assign(element("option", text), { value });
+    $("render-camera").replaceChildren(option("", "This view"), ...names.map((n) => option(n, n)));
+    if (names.includes(chosen)) $("render-camera").value = chosen;
+}
+
+// Shows an example, with its rendered picture in front until the scene is ready.
+async function showExample(id) {
+    for (const button of $("examples").children) button.setAttribute("aria-pressed", button.dataset.id === id);
+    $("poster").src = `pictures/${id}.jpg`;
+    $("poster").hidden = false;
+    try {
+        return await (EXAMPLES[id].file ? openExample(id) : buildExample(id));
+    } finally {
+        $("poster").hidden = true;
+    }
+}
+
+async function openExample(id) {
+    const { title } = EXAMPLES[id];
+    status(`Opening ${title}`);
+    const response = await fetch(`scenes/${id}.shapeword`);
+    if (!response.ok) throw new Error("the example could not be loaded");
+    await openFile(new File([await response.arrayBuffer()], `${id}.shapeword`));
+    return `${title}: made by an AI with Shapeword's tools. Drag to look around, or press Render`;
+}
+
+async function buildExample(id) {
+    const { title } = EXAMPLES[id];
+    const response = await fetch(`examples/${id}.json`);
+    if (!response.ok) throw new Error("the example could not be loaded");
+    const steps = (await response.json()).steps.filter((s) => !SKIPPED.has(s.tool));
+    closePicture();
+    view.moved = false;
+    await must("clear_scene");
+    for (const [i, { tool, arguments: args }] of steps.entries()) {
+        $("poster").hidden = true;  // from here the scene itself is worth watching
+        status(`${title}: step ${i + 1} of ${steps.length}, ${tool}`);
+        await must(tool, args);
+    }
+    await refreshing;
+    return `${title}: built in ${steps.length} steps`;
+}
+
+let pictureUrl = null;
+function closePicture() {
+    $("picture").hidden = true;
+}
+
+// `camera`: a camera's name, or nothing for the page's own view.
+async function render({ camera, width, samples }) {
+    const height = Math.max(16, Math.round(width / view.aspect));
+    if (!camera) {
+        const { data } = await sw.execute("get_scene");
+        const { lens, ...place } = view.camera();
+        if ((data.objects ?? []).some((o) => o.name === VIEW_CAMERA)) {
+            await must("set_transform", { name: VIEW_CAMERA, ...place });
+            await must("set_camera", { name: VIEW_CAMERA, lens });
+        } else {
+            await must("create_camera", { name: VIEW_CAMERA, lens, ...place });
+        }
+        await refreshing;
+    }
+    const start = performance.now();
+    const seconds = () => ((performance.now() - start) / 1000).toFixed(0);
+    const timer = setInterval(() => status(`Rendering, ${seconds()} s`), 500);
+    status("Rendering");
+    try {
+        const result = await run("render_image", { camera: camera || VIEW_CAMERA, width, height, samples, max_seconds: 60 });
+        if (result.ok) {
+            URL.revokeObjectURL(pictureUrl);
+            pictureUrl = URL.createObjectURL(new Blob([result.images[0].bytes], { type: result.images[0].mimeType }));
+            $("picture-image").src = $("picture-save").href = pictureUrl;
+            $("picture-text").textContent = `${width} × ${height}, ${seconds()} s`;
+            $("picture").hidden = false;
+        }
+        return result;
+    } finally {
+        clearInterval(timer);
+        status("");
+    }
+}
+
+function download(bytes, name) {
+    const url = URL.createObjectURL(new Blob([bytes]));
+    Object.assign(document.createElement("a"), { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function openFile(file) {
+    const extension = file.name.split(".").pop().toLowerCase();
+    const command = { shapeword: "open_scene", glb: "import_gltf", gltf: "import_gltf", fbx: "import_gltf",
+                      obj: "import_mesh", stl: "import_mesh", ply: "import_mesh" }[extension];
+    if (!command) throw new Error(`.${extension} files cannot be opened here`);
+    const path = `import/${file.name}`;
+    status(`Opening ${file.name}`);
+    await sw.writeFile(path, await file.arrayBuffer());
+    closePicture();
+    view.moved = false;
+    try {
+        await must(command, { path });
+    } finally {
+        await sw.removeFile(path);
+    }
+    await refreshing;
+    return `Opened ${file.name}`;
+}
+
+function showCommand() {
+    const command = commands.find((c) => c.name === $("command").value);
+    const { properties = {}, required = [] } = command.inputSchema;
+    $("command-text").textContent = command.description;
+    const start = command.name === "create_primitive"
+        ? { shape: "box", name: "Box", dimensions: [1, 1, 1], bevel: 0.08, material: "walnut", location: [0, 0, 0.5] }
+        : Object.fromEntries(required.map((name) => {
+            const { type, enum: values } = properties[name] ?? {};
+            return [name, values ? values[0] : { array: [], object: {}, number: 0, integer: 0, boolean: false }[type] ?? ""];
+        }));
+    const lines = Object.entries(start).map(([key, value]) => `  ${JSON.stringify(key)}: ${JSON.stringify(value)}`);
+    $("arguments").value = lines.length ? `{\n${lines.join(",\n")}\n}` : "{}";
+    $("command-arguments").replaceChildren(...Object.entries(properties).flatMap(([name, p]) => [
+        element("dt", `${name}${required.includes(name) ? " (required)" : ""}: ${p.enum ? p.enum.join(" | ") : [p.type ?? "any"].flat().join(" | ")}`),
+        element("dd", p.description ?? ""),
+    ]));
+}
+
+function connectPage() {
+    const onSubmit = (id, action) => $(id).addEventListener("submit", (event) => {
+        event.preventDefault();
+        task(action);
+    });
+    const onClick = (id, action) => $(id).addEventListener("click", () => task(action));
+
+    onSubmit("render-form", async () => {
+        const result = await render({ camera: $("render-camera").value, width: +$("render-width").value, samples: +$("render-samples").value });
+        if (!result.ok) throw new Error(result.data.error);
+    });
+    onSubmit("command-form", async () => {
+        const name = $("command").value;
+        let args;
+        try {
+            args = JSON.parse($("arguments").value || "{}");
+        } catch (error) {
+            throw new Error(`The arguments are not valid JSON: ${error.message}`);
+        }
+        const result = await must(name, args);
+        await refreshing;
+        return result.data.message ?? `${name}: done`;
+    });
+    onClick("undo", async () => (await must("undo")).data.message);
+    onClick("redo", async () => (await must("redo")).data.message);
+    onClick("clear", async () => {
+        closePicture();
+        await must("clear_scene");
+        return "Cleared. Undo brings it back";
+    });
+    onClick("save-glb", async () => {
+        await must("export_gltf", { path: "shapeword.glb", overwrite: true });
+        download(await sw.readFile("shapeword.glb"), "shapeword.glb");
+    });
+    onClick("save-scene", async () => {
+        await must("save_scene", { path: "scene.shapeword", overwrite: true });
+        download(await sw.readFile("scene.shapeword"), "scene.shapeword");
+    });
+    $("open").addEventListener("click", () => $("file").click());
+    $("file").addEventListener("change", () => {
+        const [file] = $("file").files;
+        if (file) task(() => openFile(file));
+        $("file").value = "";
+    });
+    $("frame").addEventListener("click", () => view.frame());
+    $("picture-close").addEventListener("click", closePicture);
+    $("command").addEventListener("change", showCommand);
+
+    const stage = $("stage");
+    stage.addEventListener("dragover", (event) => {
+        event.preventDefault();
+        stage.classList.add("drop");
+    });
+    stage.addEventListener("dragleave", () => stage.classList.remove("drop"));
+    stage.addEventListener("drop", (event) => {
+        event.preventDefault();
+        stage.classList.remove("drop");
+        const [file] = event.dataTransfer.files;
+        if (file) task(() => openFile(file));
+    });
+}
+
+// An agent's calls wait their turn and keep the buttons off meanwhile, as a user's do.
+function forAgents(action) {
+    let last = Promise.resolve();
+    return (...args) => {
+        const turn = last.then(async () => {
+            while (busy) await new Promise((resolve) => setTimeout(resolve, 50));
+            setBusy(true);
+            try {
+                return await action(...args);
+            } finally {
+                setBusy(false);
+            }
+        });
+        last = turn.catch(() => {});
+        return turn;
+    };
+}
+
+async function start() {
+    for (const [id, { title }] of Object.entries(EXAMPLES)) {
+        const button = Object.assign(element("button"), { type: "button" });
+        button.dataset.id = id;
+        button.append(Object.assign(element("img"), { src: `pictures/${id}_small.jpg`, alt: "", width: 104, height: 65 }), element("span", title));
+        button.addEventListener("click", () => task(() => showExample(id)));
+        $("examples").append(button);
+    }
+    connectPage();
+    setBusy(true);
+    try {
+        sw = await createShapewordWorker();
+        const font = await fetch("fonts/DejaVuSans.ttf");
+        if (font.ok) await sw.addFont(new Uint8Array(await font.arrayBuffer()));
+        commands = await sw.commands();
+        $("command").append(...commands.map((c) => element("option", c.name)));
+        $("command").value = "create_primitive";
+        showCommand();
+        await listCameras();
+        globalThis.shapeword = sw;  // to try things in the browser's console
+    } catch (error) {
+        status(`Shapeword could not start: ${error.message}`);
+        return;  // the buttons stay off: there is nothing for them to act on
+    }
+    setBusy(false);
+    task(() => showExample(Object.keys(EXAMPLES)[0]));
+
+    const none = "This browser has no WebMCP, the experimental API that lets an AI agent in the browser use a page's tools. Everything else here works without it.";
+    try {
+        const count = await offerTools({ commands, run: forAgents(run), render: forAgents(render) });
+        $("agents").textContent = count ? `An AI agent in this browser can build here: ${count} tools are registered through WebMCP.` : none;
+    } catch (error) {
+        $("agents").textContent = `The WebMCP tools could not be registered: ${error.message}`;
+    }
+}
+
+start();

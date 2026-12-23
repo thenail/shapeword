@@ -83,6 +83,10 @@ set(DRACO_JS_GLUE OFF CACHE BOOL "" FORCE)
 set(DRACO_TESTS OFF CACHE BOOL "" FORCE)
 set(DRACO_INSTALL OFF CACHE BOOL "" FORCE)
 set(DRACO_TRANSCODER_SUPPORTED OFF CACHE BOOL "" FORCE)
+if(EMSCRIPTEN AND NOT DEFINED ENV{EMSCRIPTEN})
+    # Draco stops unless this names Emscripten's folder, though only its own JavaScript build uses it.
+    set(ENV{EMSCRIPTEN} "${EMSCRIPTEN_ROOT_PATH}")
+endif()
 FetchContent_MakeAvailable(draco)
 # Its target does not carry its include folders: the sources, and the top build folder, where it
 # writes draco/draco_features.h.
@@ -101,4 +105,47 @@ target_include_directories(mikktspace SYSTEM PUBLIC ${mikktspace_SOURCE_DIR})
 set_target_properties(mikktspace PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
     target_compile_options(mikktspace PRIVATE /W0)
+endif()
+
+if(EMSCRIPTEN)
+    # These use std::back_inserter, std::istream and std::all_of without including their headers, which
+    # Emscripten's newer libc++ no longer brings in by itself.
+    foreach(_target Clipper2 manifold draco_io draco_points_enc)
+        target_compile_options(${_target} PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include algorithm -include istream -include iterator>")
+    endforeach()
+else()
+    # The GPU renderer (Vulkan compute). Vulkan-Headers (Apache-2.0/MIT) and volk (MIT), which loads the
+    # Vulkan driver at run time, so shapeword runs (rendering on the processor) where there is none.
+    FetchContent_Declare(vulkan_headers
+        GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+        GIT_TAG vulkan-sdk-1.4.335.0
+        GIT_SHALLOW TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(vulkan_headers)
+    set(VOLK_PULL_IN_VULKAN ON CACHE BOOL "" FORCE)
+    set(VOLK_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(volk
+        GIT_REPOSITORY https://github.com/zeux/volk.git
+        GIT_TAG vulkan-sdk-1.4.335.0
+        GIT_SHALLOW TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(volk)
+
+    # glslang (BSD-3-Clause and others): only its command-line compiler, run at build time to turn the
+    # renderer's GLSL into SPIR-V; nothing of it is linked into shapeword.
+    set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_GLSLANG_BINARIES ON CACHE BOOL "" FORCE)
+    set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+    set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
+    set(ENABLE_CTEST OFF CACHE BOOL "" FORCE)
+    set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(glslang
+        GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git
+        GIT_TAG vulkan-sdk-1.4.335.0
+        GIT_SHALLOW TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(glslang)
 endif()

@@ -43,6 +43,7 @@ struct Keyframe {
     float time = 0.0f;  // seconds
     glm::vec3 value{0.0f};
     Interpolation interpolation = Interpolation::Smooth;  // toward the next key
+    bool operator==(const Keyframe&) const = default;
 };
 
 using ObjectId = std::uint64_t;
@@ -63,6 +64,7 @@ struct PathMotion {
     // Keeps its up the way the path carries it (parallel transport), so it goes upside down through
     // a loop, as a roller coaster does; false: stays upright, turning only about the vertical.
     bool follow_up = false;
+    bool operator==(const PathMotion&) const = default;
 };
 
 // A live reach (inverse kinematics) on a bone: at every moment the chain of bones ending at it
@@ -81,6 +83,7 @@ struct IkConstraint {
     // the keyed pose, as the chain bends: a foot stays flat on the ground (Blender: the IK's rotation,
     // or a Copy Rotation on the foot).
     bool keep_rotation = false;
+    bool operator==(const IkConstraint&) const = default;
 };
 
 // Keyed weights of an object's shape keys, by the key's name (the weight is the value's x).
@@ -117,6 +120,7 @@ struct ClipPlay {
     float blend = 0.0f;
 
     float end() const { return start + (speed > 0.0f ? length * repeat / speed : 0.0f); }
+    bool operator==(const ClipPlay&) const = default;
 };
 
 // Keyframed transform channels of one object, each sorted by time. A channel without keys leaves
@@ -141,6 +145,7 @@ struct Animation {
     bool keyed() const { return !location.empty() || !rotation.empty() || !scale.empty() || !shapes.empty() || !plays.empty(); }
     bool empty() const { return !keyed() && !has_path() && track == 0 && ik.target == 0; }
     float end_time() const;  // time of the last key or the path's end, 0 if there are none
+    bool operator==(const Animation&) const = default;
 };
 
 // Where the object is along its path at `time`, as a distance from the path's start.
