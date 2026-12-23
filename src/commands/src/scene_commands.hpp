@@ -14,6 +14,7 @@ void register_scene_commands(CommandProcessor& processor);
 void register_recipe_commands(CommandProcessor& processor);
 void register_relation_commands(CommandProcessor& processor);
 void register_document_commands(CommandProcessor& processor);
+void register_help_command(CommandProcessor& processor);  // last: it tells of all others
 void register_modeling_commands(CommandProcessor& processor);
 
 // Registers add_modifier, set_modifier, remove_modifier, move_modifier, apply_modifiers and set_visibility.

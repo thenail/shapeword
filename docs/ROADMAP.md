@@ -220,3 +220,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 70. **Scattered copies stay on their ground**: copies placed by `scatter_objects` are rooted on the surface and
     follow it when it is reshaped, moved or resized, also around a ball or crown; 5,000 stones in about 0.1 s
     *(done)*
+71. **What was left of the scene document**: cameras that keep objects framed, piles that settle again, scatters as one
+    entry that can be scattered again, clips as text, scene folders that refer by name, relations in the scene check, and
+    a short tool list with `tool_help` for the rest *(done)*

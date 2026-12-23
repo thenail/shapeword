@@ -2,9 +2,12 @@
 
 // Relations between objects (Relation): keeping them true after every change, and the tools that set them.
 
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <glm/mat4x4.hpp>
 #include <nlohmann/json.hpp>
 
 #include "shapeword/core/scene.hpp"
@@ -25,6 +28,13 @@ SolveReport solve_relations(Scene& scene, const Scene& before);
 // Gives the object a relation it already satisfies, in place of those that decide the same things.
 // Returns false, with a note, if the target already depends on the object.
 bool keep_relation(Scene& scene, ObjectId object, const Relation& relation, nlohmann::json& notes);
+
+// Keeps objects that fell from these places and came to rest falling again from there when what they lie
+// in or among changes.
+void keep_settled(Scene& scene, const std::vector<std::pair<ObjectId, glm::mat4>>& starts);
+
+// Where an object that is kept settled falls from; nothing if it is not.
+std::optional<glm::mat4> settle_start(const Scene& scene, const Object& object);
 
 // Stands scattered copies on their surface by their own shapes, which modifiers may have made different
 // from the source's (a displacement is in meters, whatever the size of the copy). Updates the modifiers.

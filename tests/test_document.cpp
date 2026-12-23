@@ -287,7 +287,7 @@ void test_folder() {
     CommandProcessor q;
     q.set_export_directory(work);
     CHECK(q.execute("open_scene", {{"path", "room.shapeword"}}).ok);
-    CHECK(io::save_scene(q.scene(), "x") == io::save_scene(p.scene(), "x"));
+    CHECK(document(q) == document(p) && q.scene().objects().size() == p.scene().objects().size());
 
     // A new color is a small change to the text and to no other file; saving again keeps it a folder.
     CHECK(apply(p, R"({"Vase": {"color": "#ff0000"}})").ok);

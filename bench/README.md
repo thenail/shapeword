@@ -38,6 +38,7 @@ median time and the triangle count of the result, so you can check that both sid
 | `rig_import` | That capsule with two seconds of keys on all 16 bones, exported as `.glb` and imported: `import_gltf` against Blender's glTF importer, on the same file (the Shapeword run writes it, so run it first) |
 | `clip_sequence` | That file's animation as a clip, four times through and then four times at double speed blended in over 0.3 s, baked into a `.glb`: `play_clip` and `export_gltf` against NLA strips and Blender's glTF exporter (scene animation); after `rig_import` |
 | `morph_import` | A 32k-vertex ball with eight shape keys pulled out of it, their weights keyed over two seconds, exported as `.glb` (morph targets) and imported: `import_gltf` against Blender's glTF importer, on the same file (the Shapeword run writes it) |
+| `table_edit` | A 0.7 m high table with 199 boxes on it made 20 cm taller: one `apply_scene` with the table's new dimensions, the boxes following, against a script that raises the top's vertices, finds what stands on it and moves each |
 | `scatter_5000`, `check_scene_5000`, `capture_5000`, `command_latency` | Shapeword only: 5,000 stones scattered on a field, the scene check over them, a 1024x768 `capture_view`, and a small edit in that scene |
 
 ## Importers against Blender's own test files: `blender_io.py`
@@ -190,6 +191,27 @@ The same six scenes since then, building and changing together, again one run ea
 - `apply_scene` did not save tokens over the build before it: the four smaller scenes took 14% fewer,
   the forest and the village 68% more. Most of the cost is the tool list, read again each turn, so what counts is the number of turns.
 - In the forest, `scatter_objects` set no relations, so raising the hills meant placing every tree again. Since
-  then scattered copies follow the ground; the scenes have not been run again.
+  then scattered copies follow the ground: see the next table.
 - Between the two runs `drive.py` learned to count heights inside `apply_scene`. After the last run one more
   fix went in (naming an object's kind again keeps its other arguments), which these numbers do not include.
+
+With the short tool list and `tool_help`, scattered copies that follow the ground, and cameras that frame things
+(`drives/kept.json`, one run each, 2026-12-23), against the `apply_scene` run above:
+
+| Scene | Calls: before | Now | Input tokens: before | Now |
+|---|---|---|---|---|
+| Living room | 15 | 24 | 863k | 567k |
+| Forest | 41 | 31 | 1,760k | 665k |
+| Product shot | 9 | 8 | 562k | 295k |
+| Village | 51 | 21 | 1,720k | 776k |
+| Bathroom | 7 | 19 | 562k | 675k |
+| Desk | 6 | 14 | 532k | 346k |
+| **Sum** | **129** | **117** | **5,999k** | **3,325k** |
+
+- The first turn is about 12,500 tokens; it was about 62,800. That is where most of the saving comes from: there were
+  74 turns against 63. The cost at API prices was $4.81 against $6.25. The bathroom took more than before (19 calls against 7).
+- The forest change took 11 calls and the village change 4: the plants came along when the hills rose.
+- Typed heights were 181 against 190, so no real change. Placement warnings were 18 against 197, and nearly all the difference is the forest.
+- 16 calls failed, against 4. Nine were tools listed without their arguments, called with lists and numbers written as
+  text; four gave `look_at` inside `light` or `camera`; two put a camera on the ground; one gave no pattern as null. All of these are accepted now, after
+  this run, so its numbers include the failures.

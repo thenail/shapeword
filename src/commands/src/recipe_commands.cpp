@@ -10,6 +10,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "args.hpp"
+#include "layout.hpp"
 #include "recipes.hpp"
 #include "scene_commands.hpp"
 #include "shapeword/ops/modifiers.hpp"
@@ -78,6 +79,21 @@ void require_recipe(const Scene& scene, ObjectId id) {
 
 CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const json& args) {
     const ObjectId id = require_object(scene, required_string(args, "name")).id;
+    if (scene.find(id)->scatter) {
+        json arguments = scatter_arguments(scene, *scene.find(id));
+        if (arguments.is_null()) throw std::invalid_argument("what '" + scene.find(id)->name + "' was scattered from or over is gone: use scatter_objects");
+        if (!args.at("arguments").is_object() || args.at("arguments").empty()) throw std::invalid_argument("'arguments' must be an object with at least one argument to change");
+        for (const auto& [key, value] : args.at("arguments").items()) {
+            if (key == "group" || key == "hide_source") throw std::invalid_argument("'" + key + "' is not part of the recipe");
+            if (value.is_null()) arguments.erase(key);
+            else arguments[key] = value;
+        }
+        const CommandSpec* spec = processor.find("scatter_objects");
+        if (const std::string problem = check_arguments(spec->input_schema, arguments, spec->quiet_properties); !problem.empty()) throw std::invalid_argument(problem);
+        CommandResult result = scatter_again(scene, id, arguments);
+        if (result.ok) result.data["recipe"] = {{"tool", "scatter_objects"}, {"arguments", std::move(arguments)}};
+        return result;
+    }
     require_recipe(scene, id);
     const Recipe old = *scene.find(id)->recipe;
     const CommandSpec* maker = processor.find(old.tool);
@@ -310,7 +326,7 @@ void register_recipe_commands(CommandProcessor& processor) {
         "Change how an object was made and rebuild it in place: a table's dimensions, a box's bevel, a text's words, a "
         "tree's seed, a vase's profile. Use this instead of scaling (which stretches details) or deleting and "
         "making it again: its name, placement, material, modifiers, animation and children stay, and edit_faces "
-        "changes are made again on the new shape. Works on anything a create tool made; get_scene with 'names' "
+        "changes are made again on the new shape. On the group of scatter_objects' copies it scatters them again. Works on anything a create tool made; get_scene with 'names' "
         "shows each object's recipe. What it stands on and what stands on it (place_on, set_relations) stays true; "
         "other shapes centered on their location grow both ways.";
     c.input_schema = json::parse(R"({

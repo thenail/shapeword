@@ -3,7 +3,8 @@
 // Checks a scene for mistakes that are easy to make without seeing it: faces of two objects in the
 // same plane (they flicker, "z-fighting", in viewers and in Blender), objects floating just above
 // what they should stand on, objects hidden inside others or partly buried under terrain, lamps and
-// cameras inside objects, and glass without thickness. Uses the shown meshes, which must be up to date (evaluate_modifiers).
+// cameras inside objects, glass without thickness, relations that do not hold (not on what it is said to
+// be on), and cameras that do not show what they are to frame. Uses the shown meshes, which must be up to date (evaluate_modifiers).
 
 #include <optional>
 #include <string>
@@ -15,7 +16,8 @@ namespace shapeword::ops {
 
 struct SceneIssue {
     std::string kind;              // "coplanar_faces", "floating", "hidden_inside", "buried",
-                                   // "light_inside", "camera_inside" or "thin_glass"
+                                   // "light_inside", "camera_inside", "thin_glass", "intersecting",
+                                   // "tips_over", "broken_relation" or "not_framed"
     std::vector<ObjectId> objects; // the objects involved, the one to change first
     std::string message;           // what is wrong and how to fix it, naming the objects
 };

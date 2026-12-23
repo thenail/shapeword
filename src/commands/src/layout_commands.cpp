@@ -550,6 +550,713 @@ void add_pieces(const Mesh& mesh, const glm::mat4& world, std::vector<std::vecto
 
 }  // namespace
 
+CommandResult drop_objects(Scene& scene, const json& args) {
+    ops::DropSettings settings;
+    settings.friction = number_in(args, "friction", 0.5f, 0.0f, 2.0f);
+    settings.bounce = number_in(args, "bounce", 0.0f, 0.0f, 1.0f);
+    settings.rolling = number_in(args, "rolling", 0.05f, 0.0f, 0.5f);
+    settings.max_time = number_in(args, "time", 10.0f, 0.1f, 60.0f);
+    settings.ground = boolean(args, "ground", true);
+    const bool animate = boolean(args, "animate", false);
+    const float start = number_in(args, "start", 0.0f, 0.0f, 3600.0f - 60.0f);
+    const float fps = number_in(args, "fps", 24.0f, 1.0f, 60.0f);
+    if (!animate && args.contains("fps")) throw std::invalid_argument("'fps' goes with animate: true");
+    if (animate) settings.record_rate = fps;
+    const bool compound = boolean(args, "compound", true);
+    const bool keep = boolean(args, "keep", false);
+    if (keep) {
+        for (const auto& [key, unused] : args.items()) {
+            if (key != "names" && key != "collection" && key != "keep") throw std::invalid_argument("'keep' goes with the default settings: '" + key + "' would be lost when they fall again");
+        }
+    }
+    const json each = args.contains("each") ? args.at("each") : json::object();
+    if (!each.is_object()) throw std::invalid_argument("'each' must be an object of settings by object name");
+
+    // What falls: the named objects, without those already riding on another named one.
+    std::vector<ObjectId> ids = target_objects(scene, args);
+    const std::unordered_set<ObjectId> named(ids.begin(), ids.end());
+    json warnings = json::array();
+    std::vector<Object*> falling;
+    std::unordered_set<ObjectId> moving;
+    ops::evaluate_modifiers(scene);
+    std::vector<ops::DropBody> shapes;
+    std::unordered_set<std::string> used_each;
+    for (const ObjectId id : ids) {
+        Object& o = *scene.find(id);
+        bool riding = false;
+        for (const Object* p = o.parent != 0 ? scene.find(o.parent) : nullptr; p != nullptr; p = p->parent != 0 ? scene.find(p->parent) : nullptr) {
+            riding = riding || named.count(p->id) > 0;
+        }
+        if (riding) continue;
+        if (o.animation.has_path() || o.animation.track != 0) {
+            throw std::invalid_argument("'" + o.name + "' follows a path or tracks an object: remove that first (follow_path remove, track_object stop)");
+        }
+        ops::DropBody body;
+        body.friction = settings.friction;
+        body.bounce = settings.bounce;
+        body.rolling = settings.rolling;
+        std::vector<glm::vec3> points;
+        for (const ObjectId part : ops::with_descendants(scene, id)) {
+            const Object* d = scene.find(part);
+            if (d == nullptr || !d->visible || d->type != ObjectType::Mesh || !d->shown_mesh()) continue;
+            const glm::mat4 world = scene.world_matrix(*d);
+            if (compound) add_pieces(*d->shown_mesh(), world, body.pieces);
+            for (const glm::vec3& v : d->shown_mesh()->positions) points.emplace_back(world * glm::vec4(v, 1.0f));
+        }
+        // Too many pieces in all: one outline, which is quicker and nearly the same.
+        if (!compound || body.pieces.size() > 4 * kMaxPieces || body.pieces.empty()) body.pieces = {points};
+        if (each.contains(o.name)) {
+            const json& own = each.at(o.name);
+            if (!own.is_object()) throw std::invalid_argument("'each' for '" + o.name + "' must be an object");
+            for (const auto& [key, value] : own.items()) {
+                if (key != "friction" && key != "bounce" && key != "rolling" && key != "density" && key != "velocity" && key != "spin") {
+                    throw std::invalid_argument("'each' for '" + o.name + "': unknown setting '" + key + "' (friction, bounce, rolling, density, velocity or spin)");
+                }
+            }
+            body.friction = number_in(own, "friction", body.friction, 0.0f, 2.0f);
+            body.bounce = number_in(own, "bounce", body.bounce, 0.0f, 1.0f);
+            body.rolling = number_in(own, "rolling", body.rolling, 0.0f, 0.5f);
+            body.density = number_in(own, "density", 1.0f, 0.001f, 1000.0f);
+            if (auto v = optional_vec3(own, "velocity")) {
+                if (glm::length(*v) > 100.0f) throw std::invalid_argument("'velocity' for '" + o.name + "' must be under 100 m/s");
+                body.velocity = *v;
+            }
+            if (auto s = optional_vec3(own, "spin")) {
+                if (glm::length(*s) > 3600.0f) throw std::invalid_argument("'spin' for '" + o.name + "' must be under 3600 degrees per second");
+                body.spin = glm::radians(*s);
+            }
+            used_each.insert(o.name);
+        }
+        if (points.empty()) {
+            warnings.push_back("'" + o.name + "' has no shape to fall with, so it stays where it is");
+            continue;
+        }
+        for (const ObjectId part : ops::with_descendants(scene, id)) moving.insert(part);
+        falling.push_back(&o);
+        shapes.push_back(std::move(body));
+    }
+    for (const auto& [name, value] : each.items()) {
+        if (used_each.count(name) == 0) throw std::invalid_argument("'each' names '" + name + "', which is not one of the objects that fall");
+    }
+    if (falling.empty()) throw std::invalid_argument("none of them has a shape that can fall");
+    if (falling.size() > kMaxFalling) {
+        throw std::invalid_argument("at most " + std::to_string(kMaxFalling) + " objects can fall at once");
+    }
+
+    // What moves from 'start' on (keys, a path, clips, bones: a paddle, a conveyor, a character)
+    // pushes and carries them; everything else that is visible holds them up. Both collide as
+    // their exact triangles.
+    const Scene at_start = posed(scene, start);
+    const std::vector<ObjectId> animated =
+        ops::moving_objects(scene, start, settings.max_time, [&](const Object& o) { return moving.count(o.id) == 0; });
+    const std::unordered_set<ObjectId> animated_ids(animated.begin(), animated.end());
+    const ops::SceneGeometry moving_start(at_start, [&](const Object& o) { return animated_ids.count(o.id) != 0; });
+    if (moving_start.triangle_count() > kMaxMovingTriangles) {
+        throw std::invalid_argument("the moving objects have too many triangles (" + std::to_string(moving_start.triangle_count()) +
+                                    ") for things to collide with");
+    }
+    const ops::MovingSurface pushing = ops::moving_surface(scene, start, animated);
+    const ops::SceneGeometry rest(at_start, [&](const Object& o) { return moving.count(o.id) == 0 && animated_ids.count(o.id) == 0; });
+    if (rest.triangle_count() > kMaxStaticTriangles) {
+        throw std::invalid_argument("the scene has too many triangles (" + std::to_string(rest.triangle_count()) + ") for objects to fall onto");
+    }
+    std::vector<glm::vec3> corners;
+    corners.reserve(rest.triangle_count() * 3);
+    for (std::size_t t = 0; t < rest.triangle_count(); ++t) {
+        const std::array<glm::vec3, 3> tri = rest.corners(t);
+        corners.insert(corners.end(), tri.begin(), tri.end());
+    }
+    const ops::Bvh statics(std::move(corners));
+
+    ops::DropResult result;
+    try {
+        result = ops::simulate_drop(shapes, &statics, settings, pushing.triangle_count > 0 ? &pushing : nullptr);
+    } catch (const std::invalid_argument& e) {
+        // "body N ..." names an object instead.
+        const std::string text = e.what();
+        std::size_t index = SIZE_MAX;
+        if (text.rfind("body ", 0) == 0) index = static_cast<std::size_t>(std::strtoull(text.c_str() + 5, nullptr, 10));
+        if (index < falling.size()) {
+            throw std::invalid_argument("'" + falling[index]->name + "' cannot fall: it is too thin to have an inside");
+        }
+        throw;
+    }
+
+    json dropped = json::array();
+    std::size_t still_moving = 0;
+    std::vector<std::pair<ObjectId, glm::mat4>> starts;
+    for (std::size_t i = 0; i < falling.size(); ++i) {
+        Object& o = *falling[i];
+        const glm::mat4 before = scene.world_matrix(o);
+        if (keep && !result.fell_away[i] && !o.animation.keyed()) starts.emplace_back(o.id, before);
+        const glm::mat4 parent_inverse = glm::inverse(scene.parent_matrix(o));
+        if (animate) {
+            const bool had = !o.animation.location.empty() || !o.animation.rotation.empty();
+            o.animation.location.clear();
+            o.animation.rotation.clear();
+            glm::vec3 previous = o.transform.rotation;
+            for (std::size_t f = 0; f < result.frame_times.size(); ++f) {
+                const Transform t = transform_from_matrix(parent_inverse * result.frames[i][f] * before);
+                previous = f == 0 ? o.transform.rotation : nearest_euler(t.rotation, previous);
+                const float time = start + result.frame_times[f];
+                set_keyframe(o.animation.location, Keyframe{time, f == 0 ? o.transform.translation : t.translation, Interpolation::Linear});
+                set_keyframe(o.animation.rotation, Keyframe{time, previous, Interpolation::Linear});
+            }
+            if (had) warnings.push_back("'" + o.name + "' had location or rotation keys; the fall replaced them");
+        } else if (o.animation.keyed()) {
+            warnings.push_back("'" + o.name + "' has keyframes, which override where it settled");
+        }
+        const glm::vec3 rotation = o.transform.rotation;
+        if (!set_world_matrix(scene, o, result.motion[i] * before)) {
+            warnings.push_back("'" + o.name + "' could not keep its exact shape: its parent is scaled unevenly");
+        }
+        o.transform.rotation = nearest_euler(o.transform.rotation, animate && !o.animation.rotation.empty() ? o.animation.rotation.back().value : rotation);
+        json entry = {{"name", o.name},
+                      {"location", to_json(o.transform.translation)},
+                      {"rotation", to_json(o.transform.rotation)},
+                      {"moved", rounded(glm::length(glm::vec3(scene.world_matrix(o)[3]) - glm::vec3(before[3])))}};
+        if (result.fell_away[i]) {
+            entry["fell_away"] = true;
+            warnings.push_back("'" + o.name + "' fell with nothing below to land on; it is far below the scene now");
+        } else if (!result.settled[i]) {
+            entry["still_moving"] = true;
+            ++still_moving;
+        }
+        dropped.push_back(entry);
+    }
+    if (still_moving > 0) {
+        warnings.push_back(std::to_string(still_moving) + " of them were still moving after " + meters(result.time) +
+                           " s; give a longer 'time' to let them settle");
+    }
+    ops::evaluate_modifiers(scene);
+    keep_settled(scene, starts);
+    json out = {{"dropped", dropped}, {"seconds", rounded(result.time)}};
+    if (!animated.empty()) {
+        json names = json::array();
+        for (const ObjectId id : animated) names.push_back(scene.find(id)->name);
+        out["moving"] = names;
+    }
+    if (animate) {
+        out["keys"] = result.frame_times.size();
+        out["animation_end"] = scene.animation_end();
+    }
+    if (!warnings.empty()) out["warnings"] = warnings;
+    return CommandResult::success(out);
+}
+
+namespace {
+
+// ---- scattering ----
+
+CommandResult scatter_one(Scene& scene, const json& args) {
+    ops::evaluate_modifiers(scene);
+    const Object& source_object = require_object(scene, required_string(args, "source"));
+    const Object& target_object = require_object(scene, required_string(args, "target"));
+    if (source_object.id == target_object.id) throw std::invalid_argument("'source' and 'target' must be different objects");
+    // The source with everything attached to it (a trunk with its crown, a chair with its legs).
+    const std::vector<ObjectId> source_body = ops::with_descendants(scene, source_object.id);
+    const BodyShape form = body_shape(scene, source_body);
+    const Bounds& local = form.box;
+    if (source_object.type != ObjectType::Mesh || local.empty) {
+        throw std::invalid_argument("'" + source_object.name + "' has no shape to copy (nor do the objects attached to it)");
+    }
+    const ObjectId source_id = source_object.id, target_id = target_object.id;
+    const int count = optional_integer(args, "count").value_or(0);
+    if (count < 1 || count > kMaxScatter) throw std::invalid_argument("'count' must be between 1 and " + std::to_string(kMaxScatter));
+    if (static_cast<std::size_t>(count) * source_body.size() > kMaxScatterObjects) {
+        throw std::invalid_argument("'" + source_object.name + "' has " + std::to_string(source_body.size()) +
+                                    " parts, so at most " + std::to_string(kMaxScatterObjects / source_body.size()) +
+                                    " copies fit in one scatter");
+    }
+    const int seed = optional_integer(args, "seed").value_or(1);
+    if (seed < 0) throw std::invalid_argument("'seed' must be 0 or more");
+    const float min_distance = number_in(args, "min_distance", 0.0f, 0.0f, 1.0e4f);
+    const float max_slope = number_in(args, "max_slope", 45.0f, 0.0f, 180.0f);
+    const float rotation_random = number_in(args, "rotation_random", 360.0f, 0.0f, 360.0f);
+    glm::vec2 scale_range(1.0f);
+    if (args.contains("scale_range")) {
+        const json& range = args.at("scale_range");
+        if (!range.is_array() || range.size() != 2 || !range[0].is_number() || !range[1].is_number()) {
+            throw std::invalid_argument("'scale_range' must be [smallest, largest]");
+        }
+        scale_range = glm::vec2(range[0].get<float>(), range[1].get<float>());
+        if (!(scale_range.x > 0.0f && scale_range.y >= scale_range.x && scale_range.y <= 100.0f)) {
+            throw std::invalid_argument("'scale_range' must be two factors with 0 < smallest <= largest <= 100");
+        }
+    }
+    const bool align = boolean(args, "align_to_normal", false);
+    const bool keep_apart = boolean(args, "keep_apart", true);
+    const bool uncovered_only = boolean(args, "uncovered_only", true);
+    // true: keep clear of every other object; a list: only of these (and their parts).
+    bool avoid_objects = true;
+    std::unordered_set<ObjectId> avoid_only;
+    if (args.contains("avoid_objects") && args.at("avoid_objects").is_array()) {
+        for (const json& name : args.at("avoid_objects")) {
+            if (!name.is_string()) throw std::invalid_argument("'avoid_objects' must be true, false or a list of object names");
+            for (const ObjectId id : ops::with_descendants(scene, require_object(scene, name.get<std::string>()).id)) avoid_only.insert(id);
+        }
+    } else {
+        avoid_objects = boolean(args, "avoid_objects", true);
+    }
+    const bool hide_source = boolean(args, "hide_source", false);
+
+    // The target's surface, in the world, by area; only parts facing up enough.
+    const ops::SceneGeometry surface(scene, [&](const Object& o) { return o.id == target_id; });
+    if (surface.empty()) throw std::invalid_argument("'" + target_object.name + "' has no visible surface to scatter on");
+    const float min_up = std::cos(glm::radians(max_slope));
+    std::vector<std::size_t> faces;
+    std::vector<float> cdf;
+    float total = 0.0f;
+    for (std::size_t t = 0; t < surface.triangle_count(); ++t) {
+        const std::array<glm::vec3, 3> c = surface.corners(t);
+        const glm::vec3 cross = glm::cross(c[1] - c[0], c[2] - c[0]);
+        const float area = 0.5f * glm::length(cross);
+        if (!(area > 0.0f) || cross.z / (2.0f * area) < min_up - 1e-6f) continue;
+        total += area;
+        faces.push_back(t);
+        cdf.push_back(total);
+    }
+    if (faces.empty()) {
+        throw std::invalid_argument("no part of '" + target_object.name + "' faces up within max_slope " + meters(max_slope) +
+                                    " degrees; raise max_slope");
+    }
+    // Everything else, to see whether a spot is covered.
+    const std::unordered_set<ObjectId> skip(source_body.begin(), source_body.end());
+    const ops::SceneGeometry everything(scene, [&](const Object& o) { return skip.count(o.id) == 0; });
+    const float top = everything.bounds().max.z + 1.0f;
+    // Boxes of the other objects, for avoid_objects.
+    std::vector<Bounds> obstacles;
+    std::vector<ObjectId> obstacle_ids;
+    if (avoid_objects) {
+        for (const Object& o : scene.objects()) {
+            if (o.id == target_id || skip.count(o.id) != 0 || !o.visible || o.type != ObjectType::Mesh) continue;
+            if (!avoid_only.empty() && avoid_only.count(o.id) == 0) continue;
+            const Bounds b = scene.world_bounds(o);
+            if (!b.empty) {
+                obstacles.push_back(b);
+                obstacle_ids.push_back(o.id);
+            }
+        }
+    }
+    // Their shapes too: the box of a road or path that follows hilly ground spans all its
+    // heights, so a copy standing on a rise beside it would clear the box but overhang it.
+    const std::unordered_set<ObjectId> obstacle_set(obstacle_ids.begin(), obstacle_ids.end());
+    const ops::SceneGeometry obstacle_shapes(scene, [&](const Object& o) { return obstacle_set.count(o.id) != 0; });
+    const float tolerance = 1e-4f * (1.0f + glm::length(everything.bounds().size()));
+    // What the copies stay on when it changes: the whole thing, if the target is a part of it.
+    const Object* whole = &target_object;
+    while (!whole->recipe_part.empty() && scene.find(whole->parent) != nullptr) whole = scene.find(whole->parent);
+    const ObjectId whole_id = whole->id;
+    const ops::SceneGeometry standing(scene, [&](const Object& o) { return skip.count(o.id) == 0 && is_part_of(scene, o, whole_id); });
+    // What turned spots away, to say so when copies do not fit.
+    std::map<ObjectId, int> covered_by, blocked_by;
+    int unsupported = 0;
+
+    // The group the copies hang from.
+    const std::string group_name = optional_string(args, "group").value_or(source_object.name + " scatter");
+    if (group_name.empty()) throw std::invalid_argument("'group' must not be empty");
+    ObjectId group_id = 0;
+    if (const Object* existing = scene.find_by_name(group_name)) {
+        if (existing->type != ObjectType::Mesh || existing->mesh || existing->parent != 0 ||
+            glm::length(world_location(scene, *existing)) > 0.0f || existing->transform.rotation != glm::vec3(0.0f) ||
+            existing->transform.scale != glm::vec3(1.0f)) {
+            throw std::invalid_argument("'" + group_name + "' already exists and is not an unmoved scatter group; choose another 'group'");
+        }
+        group_id = existing->id;
+    } else {
+        Object group;
+        group.name = group_name;
+        group.kind = "group";
+        group_id = scene.add(std::move(group));
+    }
+
+    // Copied: adding objects moves them. Parents come before their children.
+    std::vector<Object> body;
+    for (const ObjectId part_id : source_body) body.push_back(*scene.find(part_id));
+    const Object& source = body.front();
+    Random random(static_cast<std::uint32_t>(seed));
+    std::vector<glm::vec3> spots;
+    // The copies placed so far, by their base points in a grid of cells as wide as two of
+    // them can reach each other: each with its footprint radius (a little under half its
+    // width, so crowns may brush).
+    struct Placed {
+        glm::vec3 point;
+        float radius;
+    };
+    std::vector<Placed> placed;
+    const glm::vec3 local_size = local.size() * glm::abs(source.transform.scale) * scale_range.y;
+    const float widest = 0.7f * glm::length(local_size);  // more than any copy's radius, however turned
+    const float cell = std::max({min_distance, keep_apart ? 2.0f * widest : 0.0f, 1e-3f});
+    std::unordered_map<std::int64_t, std::vector<std::uint32_t>> grid;
+    const auto cell_key = [&](const glm::vec3& p, int dx, int dy, int dz) {
+        const glm::ivec3 c = glm::ivec3(glm::floor(p / cell)) + glm::ivec3(dx, dy, dz);
+        return (static_cast<std::int64_t>(c.x & 0x1fffff) << 42) | (static_cast<std::int64_t>(c.y & 0x1fffff) << 21) | static_cast<std::int64_t>(c.z & 0x1fffff);
+    };
+    const auto near_placed = [&](const glm::vec3& p, const auto& test) {
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const auto it = grid.find(cell_key(p, dx, dy, dz));
+                    if (it == grid.end()) continue;
+                    for (const std::uint32_t k : it->second) {
+                        if (test(placed[k])) return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+    int crowded_out = 0;
+    std::vector<ObjectId> copies;
+    json created = json::array();
+    const int attempts = count * 30 + 100;
+    for (int attempt = 0; attempt < attempts && static_cast<int>(spots.size()) < count; ++attempt) {
+        const float pick = random.uniform() * total;
+        const std::size_t f = static_cast<std::size_t>(std::upper_bound(cdf.begin(), cdf.end(), pick) - cdf.begin());
+        const std::array<glm::vec3, 3> c = surface.corners(faces[std::min(f, faces.size() - 1)]);
+        float a = random.uniform(), b = random.uniform();
+        const float yaw = random.uniform() * rotation_random;
+        const float size = random.between(scale_range.x, scale_range.y);
+        if (a + b > 1.0f) {
+            a = 1.0f - a;
+            b = 1.0f - b;
+        }
+        const glm::vec3 point = c[0] + a * (c[1] - c[0]) + b * (c[2] - c[0]);
+        const glm::vec3 normal = glm::normalize(glm::cross(c[1] - c[0], c[2] - c[0]));
+        if (min_distance > 0.0f && near_placed(point, [&](const Placed& p) { return glm::distance(p.point, point) < min_distance; })) continue;
+        if (uncovered_only) {
+            const glm::vec3 from(point.x, point.y, std::max(top, point.z + 1.0f));
+            const std::optional<ops::SceneHit> first = everything.cast(from, glm::vec3(0, 0, -1), kFar);
+            if (!first || first->object != target_id || std::abs(first->point.z - point.z) > tolerance * 10.0f) {
+                if (first && first->object != target_id) ++covered_by[first->object];
+                continue;
+            }
+        }
+        // Turn and size it, then stand its bottom on the spot.
+        Transform shape;
+        shape.rotation = source.transform.rotation;
+        shape.scale = source.transform.scale * size;
+        const glm::mat4 turned = glm::rotate(glm::mat4(1.0f), glm::radians(yaw), glm::vec3(0, 0, 1)) * shape.matrix();
+        const glm::vec3 up = align ? normal : glm::vec3(0, 0, 1);
+        const glm::mat4 lean = align ? rotation_between(glm::vec3(0, 0, 1), normal) : glm::mat4(1.0f);
+        const Footing footing = footing_of(form, lean * turned, up, align);
+        glm::mat4 world = glm::translate(glm::mat4(1.0f), point - up * footing.bottom) * lean * turned;
+        Bounds box;
+        for (int k = 0; k < 8; ++k) {
+            const glm::vec3 corner((k & 1) ? local.max.x : local.min.x, (k & 2) ? local.max.y : local.min.y, (k & 4) ? local.max.z : local.min.z);
+            box.expand(glm::vec3(world * glm::vec4(corner, 1.0f)));
+        }
+        // Held up under its footprint, not hanging over an edge or perched on a rim: the
+        // surface under points around it must lie near the spot's height.
+        if (!drop_under(everything, footing, point, true)) {
+            ++unsupported;
+            continue;
+        }
+        // Upright on a slope: down to where the surface falls away under its footprint,
+        // so its low side does not float (the high side sinks into the slope instead).
+        if (!align) {
+            const glm::vec3 sink = up * std::min(*drop_under(standing, footing, point, false), 0.5f * footing.extent.z);
+            world = glm::translate(glm::mat4(1.0f), -sink) * world;
+            box.min -= sink;
+            box.max -= sink;
+        }
+        // Clear of the copies already placed.
+        const float radius = 0.4f * glm::length(glm::vec2(box.size()));
+        if (keep_apart && near_placed(point, [&](const Placed& p) { return glm::distance(p.point, point) < p.radius + radius; })) {
+            ++crowded_out;
+            continue;
+        }
+        if (avoid_objects) {
+            // Shrunk a little, so resting on the target or touching is not running into things.
+            const glm::vec3 margin = box.size() * 0.02f;
+            box.min += margin;
+            box.max -= margin;
+            bool blocked = false;
+            for (std::size_t k = 0; k < obstacles.size(); ++k) {
+                const Bounds& other = obstacles[k];
+                if (glm::all(glm::lessThan(box.min, other.max)) && glm::all(glm::greaterThan(box.max, other.min))) {
+                    blocked = true;
+                    ++blocked_by[obstacle_ids[k]];
+                    break;
+                }
+            }
+            // Anything to avoid under or inside the copy's footprint, down to a little below
+            // its base (what it would stand on or overhang), looked for with vertical rays.
+            if (!blocked && !obstacle_shapes.empty()) {
+                const float below = std::clamp(0.25f * box.size().z, 0.1f, 2.0f);
+                const float floor_z = box.min.z - below;
+                for (int i = 0; i < 6 && !blocked; ++i) {  // edges included
+                    for (int j = 0; j < 6 && !blocked; ++j) {
+                        const glm::vec3 from(box.min.x + (box.max.x - box.min.x) * static_cast<float>(i) / 5.0f,
+                                             box.min.y + (box.max.y - box.min.y) * static_cast<float>(j) / 5.0f,
+                                             box.max.z);
+                        if (const auto hit = obstacle_shapes.cast(from, glm::vec3(0.0f, 0.0f, -1.0f), from.z - floor_z)) {
+                            blocked = true;
+                            ++blocked_by[hit->object];
+                        }
+                    }
+                }
+            }
+            if (blocked) continue;
+        }
+        std::unordered_map<ObjectId, ObjectId> copied;  // source part -> its copy
+        ObjectId id = 0;
+        for (const Object& part : body) {
+            Object copy = part;
+            copy.relations.clear();
+            copy.visible = true;
+            copy.scattered_from = part.id;
+            copy.scatter.reset();
+            if (part.id == source_id) {
+                copy.parent = group_id;
+                copy.animation = {};
+                copy.transform = transform_from_matrix(world);
+                Relation r;  // it stays rooted where it was put when the target changes
+                r.target = whole_id;
+                r.rooted = true;
+                r.tilt = align;
+                r.turn = glm::normalize(glm::quat_cast(glm::mat3(lean)));
+                copy.relations.push_back(r);
+            } else {
+                copy.parent = copied.at(part.parent);  // keeps its place on the copy
+            }
+            const ObjectId new_id = scene.add(std::move(copy));
+            copied[part.id] = new_id;
+            if (part.id == source_id) id = new_id;
+        }
+        copies.push_back(id);
+        spots.push_back(point);
+        grid[cell_key(point, 0, 0, 0)].push_back(static_cast<std::uint32_t>(placed.size()));
+        placed.push_back({point, radius});
+        if (created.size() < 20) created.push_back(scene.find(id)->name);
+    }
+    if (hide_source) {
+        for (const ObjectId part_id : source_body) scene.find(part_id)->visible = false;
+    }
+    if (std::any_of(body.begin(), body.end(), [](const Object& part) { return !part.modifiers.empty(); })) settle_scattered(scene, copies);
+    json result = {{"group", group_name}, {"placed", spots.size()}, {"requested", count}, {"first_copies", created}};
+    if (static_cast<int>(spots.size()) < count) {
+        // Name the objects that turned the most spots away.
+        const auto most = [&](const std::map<ObjectId, int>& counts) {
+            std::vector<std::pair<int, ObjectId>> sorted;
+            for (const auto& [id, n] : counts) sorted.push_back({n, id});
+            std::sort(sorted.rbegin(), sorted.rend());
+            std::string names;
+            for (std::size_t k = 0; k < sorted.size() && k < 3; ++k) {
+                names += (k == 0 ? "'" : ", '") + object_name(scene, sorted[k].second) + "'";
+            }
+            return names;
+        };
+        std::string why;
+        if (!covered_by.empty()) {
+            why += "; spots were covered by " + most(covered_by) + " (uncovered_only false places copies under them)";
+        }
+        if (unsupported > 0) why += "; some spots were too near an edge or rim to hold a copy";
+        if (crowded_out > 0) why += "; copies would run into each other (keep_apart false lets them overlap)";
+        if (!blocked_by.empty()) {
+            why += "; copies would run into " + most(blocked_by) + " (avoid_objects false or a list of names allows overlaps)";
+        }
+        result["warnings"] = json::array({"only " + std::to_string(spots.size()) + " of " + std::to_string(count) +
+                                          " copies fit: lower min_distance or count, or raise max_slope" + why});
+    }
+    return CommandResult::success(result);
+}
+
+// Several sources: the count shared between them, each placed in turn into one group, so
+// later kinds keep clear of the copies before them (avoid_objects).
+CommandResult scatter_all(Scene& scene, const json& args) {
+    if (!args.contains("source") || !args.at("source").is_array()) return scatter_one(scene, args);
+    const json& sources = args.at("source");
+    if (sources.empty() || sources.size() > 32) throw std::invalid_argument("'source' must name 1 to 32 objects");
+    std::vector<std::string> names;
+    for (const json& s : sources) {
+        if (!s.is_string()) throw std::invalid_argument("'source' must be a name or a list of names");
+        names.push_back(s.get<std::string>());
+        require_object(scene, names.back());
+    }
+    const int count = optional_integer(args, "count").value_or(0);
+    if (count < static_cast<int>(names.size())) throw std::invalid_argument("'count' must be at least the number of sources");
+    const int seed = optional_integer(args, "seed").value_or(1);
+    const std::string group = optional_string(args, "group").value_or(names.front() + " scatter");
+    json total = {{"group", group}, {"placed", 0}, {"requested", count}, {"first_copies", json::array()}, {"by_source", json::object()}};
+    json warnings = json::array();
+    const int n = static_cast<int>(names.size());
+    for (int i = 0; i < n; ++i) {
+        json one = args;
+        one["source"] = names[static_cast<std::size_t>(i)];
+        one["count"] = count / n + (i < count % n ? 1 : 0);
+        one["seed"] = seed + 7919 * i;
+        one["group"] = group;
+        const CommandResult r = scatter_one(scene, one);
+        if (!r.ok) return r;
+        total["placed"] = total["placed"].get<int>() + r.data.at("placed").get<int>();
+        total["by_source"][names[static_cast<std::size_t>(i)]] = r.data.at("placed");
+        for (const json& name : r.data.at("first_copies")) {
+            if (total["first_copies"].size() < 20) total["first_copies"].push_back(name);
+        }
+        if (r.data.contains("warnings")) {
+            for (const json& w : r.data.at("warnings")) warnings.push_back("'" + names[static_cast<std::size_t>(i)] + "': " + w.get<std::string>());
+        }
+    }
+    if (!warnings.empty()) total["warnings"] = warnings;
+    return CommandResult::success(total);
+}
+
+// The copies in a group: its children that scatter_objects made.
+std::vector<ObjectId> copies_in(const Scene& scene, ObjectId group) {
+    std::vector<ObjectId> out;
+    for (const Object& o : scene.objects()) {
+        if (o.parent == group && o.scattered_from != 0) out.push_back(o.id);
+    }
+    return out;
+}
+
+// scatter_objects: notes on the group how its copies came to be. Two scatters in one group are not one
+// that can be made again: those are just objects.
+CommandResult scatter_objects(Scene& scene, const json& args) {
+    std::vector<ObjectId> sources;
+    const json& source = args.at("source");
+    for (const json& name : source.is_array() ? source : json::array({source})) {
+        if (name.is_string()) sources.push_back(require_object(scene, name.get<std::string>()).id);
+    }
+    const std::string group_name = optional_string(args, "group").value_or(sources.empty() ? "" : scene.find(sources.front())->name + " scatter");
+    const Object* had = scene.find_by_name(group_name);
+    const bool first = had == nullptr || copies_in(scene, had->id).empty();
+    CommandResult result = scatter_all(scene, args);
+    if (!result.ok) return result;
+    Object& group = *scene.find_by_name(group_name);
+    if (!first) {
+        group.scatter.reset();
+        return result;
+    }
+    auto scatter = std::make_shared<Scatter>();
+    json kept = args;
+    for (const char* key : {"source", "target", "group", "hide_source"}) kept.erase(key);
+    if (args.contains("avoid_objects") && args.at("avoid_objects").is_array()) {
+        for (const json& name : args.at("avoid_objects")) scatter->avoid.push_back(require_object(scene, name.get<std::string>()).id);
+        kept.erase("avoid_objects");
+    }
+    scatter->arguments = kept.dump();
+    scatter->sources = std::move(sources);
+    scatter->over = require_object(scene, required_string(args, "target")).id;
+    scatter->placed = result.data.at("placed").get<std::size_t>();
+    group.scatter = std::move(scatter);
+    return result;
+}
+
+}  // namespace
+
+json scatter_arguments(const Scene& scene, const Object& group) {
+    if (!group.scatter) return nullptr;
+    const auto names = [&](const std::vector<ObjectId>& ids, json& out) {
+        for (const ObjectId id : ids) {
+            const Object* o = scene.find(id);
+            if (o == nullptr) return false;
+            out.push_back(o->name);
+        }
+        return true;
+    };
+    json arguments = json::parse(group.scatter->arguments), sources = json::array(), avoid = json::array();
+    const Object* over = scene.find(group.scatter->over);
+    if (over == nullptr || !names(group.scatter->sources, sources) || !names(group.scatter->avoid, avoid)) return nullptr;
+    arguments["source"] = sources.size() == 1 ? sources[0] : std::move(sources);
+    arguments["target"] = over->name;
+    if (!avoid.empty()) arguments["avoid_objects"] = std::move(avoid);
+    return arguments;
+}
+
+ObjectId scatter_group_of(const Scene& scene, const Object& object) {
+    const Object* o = &object;
+    for (int depth = 0; depth < 1000 && o != nullptr && o->scattered_from != 0; ++depth) o = scene.find(o->parent);
+    if (o == nullptr || o->id == object.id || !o->scatter || scene.find(o->scatter->over) == nullptr) return 0;
+    const auto there = [&](ObjectId id) { return scene.find(id) != nullptr; };
+    const Scatter& s = *o->scatter;
+    return std::all_of(s.sources.begin(), s.sources.end(), there) && std::all_of(s.avoid.begin(), s.avoid.end(), there) ? o->id : 0;
+}
+
+CommandResult scatter_again(Scene& scene, ObjectId group, const json& arguments) {
+    for (const ObjectId copy : copies_in(scene, group)) {
+        // With its parts; what was attached to it since stays where it is, in the group.
+        std::vector<ObjectId> body = ops::with_descendants(scene, copy);
+        std::reverse(body.begin(), body.end());
+        for (const ObjectId id : body) {
+            if (id == copy || scene.find(id)->scattered_from != 0) scene.remove(id);
+        }
+    }
+    json args = arguments;
+    args["group"] = scene.find(group)->name;
+    // Copies are placed in the world: a group that was moved is put back under them afterwards.
+    const Transform placed = scene.find(group)->transform;
+    const ObjectId parent = scene.find(group)->parent;
+    const std::vector<ObjectId> guests = scene.children(group);
+    std::vector<glm::mat4> guest_worlds;
+    for (const ObjectId id : guests) guest_worlds.push_back(scene.world_matrix(*scene.find(id)));
+    scene.find(group)->transform = Transform{};
+    scene.find(group)->parent = 0;
+    CommandResult result = scatter_objects(scene, args);
+    if (!result.ok) return result;
+    std::vector<ObjectId> moved = copies_in(scene, group);
+    std::vector<glm::mat4> worlds;
+    for (const ObjectId id : moved) worlds.push_back(scene.find(id)->transform.matrix());
+    scene.find(group)->transform = placed;
+    scene.find(group)->parent = parent;
+    if (parent != 0 || !(placed == Transform{})) {
+        for (std::size_t i = 0; i < moved.size(); ++i) set_world_matrix(scene, *scene.find(moved[i]), worlds[i]);
+        for (std::size_t i = 0; i < guests.size(); ++i) set_world_matrix(scene, *scene.find(guests[i]), guest_worlds[i]);
+    }
+    return result;
+}
+
+bool refresh_copies(Scene& scene, const Scene& before, ObjectId group) {
+    struct Change {
+        const Object* was;
+        const Object* now;
+        bool root;
+    };
+    std::unordered_map<ObjectId, Change> changes;
+    const std::shared_ptr<const Scatter> scatter = scene.find(group)->scatter;
+    for (const ObjectId source : scatter->sources) {
+        if (before.find(source) == nullptr) return false;
+        const std::vector<ObjectId> now = ops::with_descendants(scene, source), then = ops::with_descendants(before, source);
+        if (now.size() != then.size()) return false;
+        for (const ObjectId id : now) {
+            const Object *n = scene.find(id), *w = before.find(id);
+            if (w == nullptr || (id != source && w->parent != n->parent)) return false;
+            const bool same = w->mesh == n->mesh && w->material == n->material && w->modifiers == n->modifiers &&
+                              (id == source ? w->transform.scale == n->transform.scale : w->transform == n->transform);
+            if (!same) changes.emplace(id, Change{w, n, id == source});
+        }
+    }
+    if (changes.empty()) return true;
+    std::vector<ObjectId> copies;
+    for (const ObjectId copy : copies_in(scene, group)) {
+        const std::vector<ObjectId> body = ops::with_descendants(scene, copy);
+        copies.insert(copies.end(), body.begin(), body.end());
+    }
+    for (const ObjectId id : copies) {
+        Object& copy = *scene.find(id);
+        const auto it = changes.find(copy.scattered_from);
+        if (it == changes.end()) continue;
+        const auto& [was, now, root] = it->second;
+        if (copy.mesh == was->mesh) {
+            copy.mesh = now->mesh;
+            copy.recipe = now->recipe;
+            copy.recipe_mesh = now->recipe_mesh;
+            copy.kind = now->kind;
+        }
+        if (copy.material == was->material) copy.material = now->material;
+        if (copy.modifiers == was->modifiers) copy.modifiers = now->modifiers;
+        copy.evaluated.reset();
+        if (!root && copy.transform == was->transform) copy.transform = now->transform;
+        if (!root) continue;
+        for (int a = 0; a < 3; ++a) {
+            if (std::abs(was->transform.scale[a]) > 1e-9f) copy.transform.scale[a] *= now->transform.scale[a] / was->transform.scale[a];
+        }
+    }
+    ops::evaluate_modifiers(scene);
+    return true;
+}
+
 void register_layout_commands(CommandProcessor& processor) {
     {
         CommandSpec c;
@@ -565,7 +1272,8 @@ void register_layout_commands(CommandProcessor& processor) {
             "inside a bowl or under a table. Whatever moves from 'start' on (keyframes, a path, clips, a character bent by its bones: "
             "a swinging paddle, a moving platform, a kicking foot) pushes and carries them, and is not pushed back. 'each' sets per object how it grips, bounces and weighs, and "
             "how it is thrown. animate: true "
-            "also records the fall as keyframes from 'start', to play or render. For neat placement on one "
+            "also records the fall as keyframes from 'start', to play or render. keep: true lets them fall again from the same "
+            "places when what they lie in or on changes. For neat placement on one "
             "surface place_on is quicker.";
         c.input_schema = schema(std::string(R"({
             "type": "object",
@@ -578,6 +1286,7 @@ void register_layout_commands(CommandProcessor& processor) {
                 "animate": {"type": "boolean", "description": "Record the fall as location and rotation keys (replacing those they have), from 'start'. Default false: they just end up settled."},
                 "start": {"type": "number", "minimum": 0, "description": "When the fall begins on the scene's timeline, in seconds: animated objects are where they are then and move on from there; with animate, the keys start there. Default 0."},
                 "fps": {"type": "number", "minimum": 1, "maximum": 60, "description": "With animate: keys per second. Default 24."},
+                "keep": {"type": "boolean", "description": "Keep them settled: they fall again whenever what they lie in, on or among moves or changes shape (a fuller bowl, a wider shelf). Default false."},
                 "compound": {"type": "boolean", "description": "Each part and separate piece of an object collides as its own outline (default true). false: one outline around all of it, as Blender's default convex hull."},
                 "each": {"type": "object", "description": "Per object, by name: {\"friction\", \"bounce\", \"rolling\" (as above, instead of the shared values), \"density\" (relative weight, default 1: 8 for iron among wooden blocks, 0.1 for a balloon), \"velocity\" [x, y, z] m/s and \"spin\" [x, y, z] degrees per second at the start (a throw, a rolled die)}. Where two meet, friction is between theirs and bounce the livelier.",
                          "additionalProperties": {"type": "object", "properties": {
@@ -591,190 +1300,7 @@ void register_layout_commands(CommandProcessor& processor) {
             },
             "additionalProperties": false
         })");
-        c.run = [](Scene& scene, const json& args) {
-            ops::DropSettings settings;
-            settings.friction = number_in(args, "friction", 0.5f, 0.0f, 2.0f);
-            settings.bounce = number_in(args, "bounce", 0.0f, 0.0f, 1.0f);
-            settings.rolling = number_in(args, "rolling", 0.05f, 0.0f, 0.5f);
-            settings.max_time = number_in(args, "time", 10.0f, 0.1f, 60.0f);
-            settings.ground = boolean(args, "ground", true);
-            const bool animate = boolean(args, "animate", false);
-            const float start = number_in(args, "start", 0.0f, 0.0f, 3600.0f - 60.0f);
-            const float fps = number_in(args, "fps", 24.0f, 1.0f, 60.0f);
-            if (!animate && args.contains("fps")) throw std::invalid_argument("'fps' goes with animate: true");
-            if (animate) settings.record_rate = fps;
-            const bool compound = boolean(args, "compound", true);
-            const json each = args.contains("each") ? args.at("each") : json::object();
-            if (!each.is_object()) throw std::invalid_argument("'each' must be an object of settings by object name");
-
-            // What falls: the named objects, without those already riding on another named one.
-            std::vector<ObjectId> ids = target_objects(scene, args);
-            const std::unordered_set<ObjectId> named(ids.begin(), ids.end());
-            json warnings = json::array();
-            std::vector<Object*> falling;
-            std::unordered_set<ObjectId> moving;
-            ops::evaluate_modifiers(scene);
-            std::vector<ops::DropBody> shapes;
-            std::unordered_set<std::string> used_each;
-            for (const ObjectId id : ids) {
-                Object& o = *scene.find(id);
-                bool riding = false;
-                for (const Object* p = o.parent != 0 ? scene.find(o.parent) : nullptr; p != nullptr; p = p->parent != 0 ? scene.find(p->parent) : nullptr) {
-                    riding = riding || named.count(p->id) > 0;
-                }
-                if (riding) continue;
-                if (o.animation.has_path() || o.animation.track != 0) {
-                    throw std::invalid_argument("'" + o.name + "' follows a path or tracks an object: remove that first (follow_path remove, track_object stop)");
-                }
-                ops::DropBody body;
-                body.friction = settings.friction;
-                body.bounce = settings.bounce;
-                body.rolling = settings.rolling;
-                std::vector<glm::vec3> points;
-                for (const ObjectId part : ops::with_descendants(scene, id)) {
-                    const Object* d = scene.find(part);
-                    if (d == nullptr || !d->visible || d->type != ObjectType::Mesh || !d->shown_mesh()) continue;
-                    const glm::mat4 world = scene.world_matrix(*d);
-                    if (compound) add_pieces(*d->shown_mesh(), world, body.pieces);
-                    for (const glm::vec3& v : d->shown_mesh()->positions) points.emplace_back(world * glm::vec4(v, 1.0f));
-                }
-                // Too many pieces in all: one outline, which is quicker and nearly the same.
-                if (!compound || body.pieces.size() > 4 * kMaxPieces || body.pieces.empty()) body.pieces = {points};
-                if (each.contains(o.name)) {
-                    const json& own = each.at(o.name);
-                    if (!own.is_object()) throw std::invalid_argument("'each' for '" + o.name + "' must be an object");
-                    for (const auto& [key, value] : own.items()) {
-                        if (key != "friction" && key != "bounce" && key != "rolling" && key != "density" && key != "velocity" && key != "spin") {
-                            throw std::invalid_argument("'each' for '" + o.name + "': unknown setting '" + key + "' (friction, bounce, rolling, density, velocity or spin)");
-                        }
-                    }
-                    body.friction = number_in(own, "friction", body.friction, 0.0f, 2.0f);
-                    body.bounce = number_in(own, "bounce", body.bounce, 0.0f, 1.0f);
-                    body.rolling = number_in(own, "rolling", body.rolling, 0.0f, 0.5f);
-                    body.density = number_in(own, "density", 1.0f, 0.001f, 1000.0f);
-                    if (auto v = optional_vec3(own, "velocity")) {
-                        if (glm::length(*v) > 100.0f) throw std::invalid_argument("'velocity' for '" + o.name + "' must be under 100 m/s");
-                        body.velocity = *v;
-                    }
-                    if (auto s = optional_vec3(own, "spin")) {
-                        if (glm::length(*s) > 3600.0f) throw std::invalid_argument("'spin' for '" + o.name + "' must be under 3600 degrees per second");
-                        body.spin = glm::radians(*s);
-                    }
-                    used_each.insert(o.name);
-                }
-                if (points.empty()) {
-                    warnings.push_back("'" + o.name + "' has no shape to fall with, so it stays where it is");
-                    continue;
-                }
-                for (const ObjectId part : ops::with_descendants(scene, id)) moving.insert(part);
-                falling.push_back(&o);
-                shapes.push_back(std::move(body));
-            }
-            for (const auto& [name, value] : each.items()) {
-                if (used_each.count(name) == 0) throw std::invalid_argument("'each' names '" + name + "', which is not one of the objects that fall");
-            }
-            if (falling.empty()) throw std::invalid_argument("none of them has a shape that can fall");
-            if (falling.size() > kMaxFalling) {
-                throw std::invalid_argument("at most " + std::to_string(kMaxFalling) + " objects can fall at once");
-            }
-
-            // What moves from 'start' on (keys, a path, clips, bones: a paddle, a conveyor, a character)
-            // pushes and carries them; everything else that is visible holds them up. Both collide as
-            // their exact triangles.
-            const Scene at_start = posed(scene, start);
-            const std::vector<ObjectId> animated =
-                ops::moving_objects(scene, start, settings.max_time, [&](const Object& o) { return moving.count(o.id) == 0; });
-            const std::unordered_set<ObjectId> animated_ids(animated.begin(), animated.end());
-            const ops::SceneGeometry moving_start(at_start, [&](const Object& o) { return animated_ids.count(o.id) != 0; });
-            if (moving_start.triangle_count() > kMaxMovingTriangles) {
-                throw std::invalid_argument("the moving objects have too many triangles (" + std::to_string(moving_start.triangle_count()) +
-                                            ") for things to collide with");
-            }
-            const ops::MovingSurface pushing = ops::moving_surface(scene, start, animated);
-            const ops::SceneGeometry rest(at_start, [&](const Object& o) { return moving.count(o.id) == 0 && animated_ids.count(o.id) == 0; });
-            if (rest.triangle_count() > kMaxStaticTriangles) {
-                throw std::invalid_argument("the scene has too many triangles (" + std::to_string(rest.triangle_count()) + ") for objects to fall onto");
-            }
-            std::vector<glm::vec3> corners;
-            corners.reserve(rest.triangle_count() * 3);
-            for (std::size_t t = 0; t < rest.triangle_count(); ++t) {
-                const std::array<glm::vec3, 3> tri = rest.corners(t);
-                corners.insert(corners.end(), tri.begin(), tri.end());
-            }
-            const ops::Bvh statics(std::move(corners));
-
-            ops::DropResult result;
-            try {
-                result = ops::simulate_drop(shapes, &statics, settings, pushing.triangle_count > 0 ? &pushing : nullptr);
-            } catch (const std::invalid_argument& e) {
-                // "body N ..." names an object instead.
-                const std::string text = e.what();
-                std::size_t index = SIZE_MAX;
-                if (text.rfind("body ", 0) == 0) index = static_cast<std::size_t>(std::strtoull(text.c_str() + 5, nullptr, 10));
-                if (index < falling.size()) {
-                    throw std::invalid_argument("'" + falling[index]->name + "' cannot fall: it is too thin to have an inside");
-                }
-                throw;
-            }
-
-            json dropped = json::array();
-            std::size_t still_moving = 0;
-            for (std::size_t i = 0; i < falling.size(); ++i) {
-                Object& o = *falling[i];
-                const glm::mat4 before = scene.world_matrix(o);
-                const glm::mat4 parent_inverse = glm::inverse(scene.parent_matrix(o));
-                if (animate) {
-                    const bool had = !o.animation.location.empty() || !o.animation.rotation.empty();
-                    o.animation.location.clear();
-                    o.animation.rotation.clear();
-                    glm::vec3 previous = o.transform.rotation;
-                    for (std::size_t f = 0; f < result.frame_times.size(); ++f) {
-                        const Transform t = transform_from_matrix(parent_inverse * result.frames[i][f] * before);
-                        previous = f == 0 ? o.transform.rotation : nearest_euler(t.rotation, previous);
-                        const float time = start + result.frame_times[f];
-                        set_keyframe(o.animation.location, Keyframe{time, f == 0 ? o.transform.translation : t.translation, Interpolation::Linear});
-                        set_keyframe(o.animation.rotation, Keyframe{time, previous, Interpolation::Linear});
-                    }
-                    if (had) warnings.push_back("'" + o.name + "' had location or rotation keys; the fall replaced them");
-                } else if (o.animation.keyed()) {
-                    warnings.push_back("'" + o.name + "' has keyframes, which override where it settled");
-                }
-                const glm::vec3 rotation = o.transform.rotation;
-                if (!set_world_matrix(scene, o, result.motion[i] * before)) {
-                    warnings.push_back("'" + o.name + "' could not keep its exact shape: its parent is scaled unevenly");
-                }
-                o.transform.rotation = nearest_euler(o.transform.rotation, animate && !o.animation.rotation.empty() ? o.animation.rotation.back().value : rotation);
-                json entry = {{"name", o.name},
-                              {"location", to_json(o.transform.translation)},
-                              {"rotation", to_json(o.transform.rotation)},
-                              {"moved", rounded(glm::length(glm::vec3(scene.world_matrix(o)[3]) - glm::vec3(before[3])))}};
-                if (result.fell_away[i]) {
-                    entry["fell_away"] = true;
-                    warnings.push_back("'" + o.name + "' fell with nothing below to land on; it is far below the scene now");
-                } else if (!result.settled[i]) {
-                    entry["still_moving"] = true;
-                    ++still_moving;
-                }
-                dropped.push_back(entry);
-            }
-            if (still_moving > 0) {
-                warnings.push_back(std::to_string(still_moving) + " of them were still moving after " + meters(result.time) +
-                                   " s; give a longer 'time' to let them settle");
-            }
-            ops::evaluate_modifiers(scene);
-            json out = {{"dropped", dropped}, {"seconds", rounded(result.time)}};
-            if (!animated.empty()) {
-                json names = json::array();
-                for (const ObjectId id : animated) names.push_back(scene.find(id)->name);
-                out["moving"] = names;
-            }
-            if (animate) {
-                out["keys"] = result.frame_times.size();
-                out["animation_end"] = scene.animation_end();
-            }
-            if (!warnings.empty()) out["warnings"] = warnings;
-            return CommandResult::success(out);
-        };
+        c.run = [](Scene& scene, const json& args) { return drop_objects(scene, args); };
         processor.add(std::move(c));
     }
     {
@@ -1046,7 +1572,8 @@ void register_layout_commands(CommandProcessor& processor) {
             "trunk, a shade on a lamp) are copied with it, so build multi-part things as a parent with children "
             "and scatter the parent. Copies share the original's meshes and are attached to a "
             "group object ('group'), which you can move or hide (set_visibility) as one, and stay on the surface when "
-            "it is reshaped, moved or resized: no need to scatter again. The original stays "
+            "it is reshaped, moved or resized: no need to scatter again. To change the scatter itself (count, seed, spacing) use set_recipe "
+            "on the group. The original stays "
             "where it is (hide it and its parts with 'hide_source').";
         c.input_schema = schema(R"({
             "type": "object",
@@ -1069,356 +1596,7 @@ void register_layout_commands(CommandProcessor& processor) {
             "required": ["source", "target", "count"],
             "additionalProperties": false
         })");
-        const auto scatter_one = [](Scene& scene, const json& args) -> CommandResult {
-            ops::evaluate_modifiers(scene);
-            const Object& source_object = require_object(scene, required_string(args, "source"));
-            const Object& target_object = require_object(scene, required_string(args, "target"));
-            if (source_object.id == target_object.id) throw std::invalid_argument("'source' and 'target' must be different objects");
-            // The source with everything attached to it (a trunk with its crown, a chair with its legs).
-            const std::vector<ObjectId> source_body = ops::with_descendants(scene, source_object.id);
-            const BodyShape form = body_shape(scene, source_body);
-            const Bounds& local = form.box;
-            if (source_object.type != ObjectType::Mesh || local.empty) {
-                throw std::invalid_argument("'" + source_object.name + "' has no shape to copy (nor do the objects attached to it)");
-            }
-            const ObjectId source_id = source_object.id, target_id = target_object.id;
-            const int count = optional_integer(args, "count").value_or(0);
-            if (count < 1 || count > kMaxScatter) throw std::invalid_argument("'count' must be between 1 and " + std::to_string(kMaxScatter));
-            if (static_cast<std::size_t>(count) * source_body.size() > kMaxScatterObjects) {
-                throw std::invalid_argument("'" + source_object.name + "' has " + std::to_string(source_body.size()) +
-                                            " parts, so at most " + std::to_string(kMaxScatterObjects / source_body.size()) +
-                                            " copies fit in one scatter");
-            }
-            const int seed = optional_integer(args, "seed").value_or(1);
-            if (seed < 0) throw std::invalid_argument("'seed' must be 0 or more");
-            const float min_distance = number_in(args, "min_distance", 0.0f, 0.0f, 1.0e4f);
-            const float max_slope = number_in(args, "max_slope", 45.0f, 0.0f, 180.0f);
-            const float rotation_random = number_in(args, "rotation_random", 360.0f, 0.0f, 360.0f);
-            glm::vec2 scale_range(1.0f);
-            if (args.contains("scale_range")) {
-                const json& range = args.at("scale_range");
-                if (!range.is_array() || range.size() != 2 || !range[0].is_number() || !range[1].is_number()) {
-                    throw std::invalid_argument("'scale_range' must be [smallest, largest]");
-                }
-                scale_range = glm::vec2(range[0].get<float>(), range[1].get<float>());
-                if (!(scale_range.x > 0.0f && scale_range.y >= scale_range.x && scale_range.y <= 100.0f)) {
-                    throw std::invalid_argument("'scale_range' must be two factors with 0 < smallest <= largest <= 100");
-                }
-            }
-            const bool align = boolean(args, "align_to_normal", false);
-            const bool keep_apart = boolean(args, "keep_apart", true);
-            const bool uncovered_only = boolean(args, "uncovered_only", true);
-            // true: keep clear of every other object; a list: only of these (and their parts).
-            bool avoid_objects = true;
-            std::unordered_set<ObjectId> avoid_only;
-            if (args.contains("avoid_objects") && args.at("avoid_objects").is_array()) {
-                for (const json& name : args.at("avoid_objects")) {
-                    if (!name.is_string()) throw std::invalid_argument("'avoid_objects' must be true, false or a list of object names");
-                    for (const ObjectId id : ops::with_descendants(scene, require_object(scene, name.get<std::string>()).id)) avoid_only.insert(id);
-                }
-            } else {
-                avoid_objects = boolean(args, "avoid_objects", true);
-            }
-            const bool hide_source = boolean(args, "hide_source", false);
-
-            // The target's surface, in the world, by area; only parts facing up enough.
-            const ops::SceneGeometry surface(scene, [&](const Object& o) { return o.id == target_id; });
-            if (surface.empty()) throw std::invalid_argument("'" + target_object.name + "' has no visible surface to scatter on");
-            const float min_up = std::cos(glm::radians(max_slope));
-            std::vector<std::size_t> faces;
-            std::vector<float> cdf;
-            float total = 0.0f;
-            for (std::size_t t = 0; t < surface.triangle_count(); ++t) {
-                const std::array<glm::vec3, 3> c = surface.corners(t);
-                const glm::vec3 cross = glm::cross(c[1] - c[0], c[2] - c[0]);
-                const float area = 0.5f * glm::length(cross);
-                if (!(area > 0.0f) || cross.z / (2.0f * area) < min_up - 1e-6f) continue;
-                total += area;
-                faces.push_back(t);
-                cdf.push_back(total);
-            }
-            if (faces.empty()) {
-                throw std::invalid_argument("no part of '" + target_object.name + "' faces up within max_slope " + meters(max_slope) +
-                                            " degrees; raise max_slope");
-            }
-            // Everything else, to see whether a spot is covered.
-            const std::unordered_set<ObjectId> skip(source_body.begin(), source_body.end());
-            const ops::SceneGeometry everything(scene, [&](const Object& o) { return skip.count(o.id) == 0; });
-            const float top = everything.bounds().max.z + 1.0f;
-            // Boxes of the other objects, for avoid_objects.
-            std::vector<Bounds> obstacles;
-            std::vector<ObjectId> obstacle_ids;
-            if (avoid_objects) {
-                for (const Object& o : scene.objects()) {
-                    if (o.id == target_id || skip.count(o.id) != 0 || !o.visible || o.type != ObjectType::Mesh) continue;
-                    if (!avoid_only.empty() && avoid_only.count(o.id) == 0) continue;
-                    const Bounds b = scene.world_bounds(o);
-                    if (!b.empty) {
-                        obstacles.push_back(b);
-                        obstacle_ids.push_back(o.id);
-                    }
-                }
-            }
-            // Their shapes too: the box of a road or path that follows hilly ground spans all its
-            // heights, so a copy standing on a rise beside it would clear the box but overhang it.
-            const std::unordered_set<ObjectId> obstacle_set(obstacle_ids.begin(), obstacle_ids.end());
-            const ops::SceneGeometry obstacle_shapes(scene, [&](const Object& o) { return obstacle_set.count(o.id) != 0; });
-            const float tolerance = 1e-4f * (1.0f + glm::length(everything.bounds().size()));
-            // What the copies stay on when it changes: the whole thing, if the target is a part of it.
-            const Object* whole = &target_object;
-            while (!whole->recipe_part.empty() && scene.find(whole->parent) != nullptr) whole = scene.find(whole->parent);
-            const ObjectId whole_id = whole->id;
-            const ops::SceneGeometry standing(scene, [&](const Object& o) { return skip.count(o.id) == 0 && is_part_of(scene, o, whole_id); });
-            // What turned spots away, to say so when copies do not fit.
-            std::map<ObjectId, int> covered_by, blocked_by;
-            int unsupported = 0;
-
-            // The group the copies hang from.
-            const std::string group_name = optional_string(args, "group").value_or(source_object.name + " scatter");
-            if (group_name.empty()) throw std::invalid_argument("'group' must not be empty");
-            ObjectId group_id = 0;
-            if (const Object* existing = scene.find_by_name(group_name)) {
-                if (existing->type != ObjectType::Mesh || existing->mesh || existing->parent != 0 ||
-                    glm::length(world_location(scene, *existing)) > 0.0f || existing->transform.rotation != glm::vec3(0.0f) ||
-                    existing->transform.scale != glm::vec3(1.0f)) {
-                    throw std::invalid_argument("'" + group_name + "' already exists and is not an unmoved scatter group; choose another 'group'");
-                }
-                group_id = existing->id;
-            } else {
-                Object group;
-                group.name = group_name;
-                group.kind = "group";
-                group_id = scene.add(std::move(group));
-            }
-
-            // Copied: adding objects moves them. Parents come before their children.
-            std::vector<Object> body;
-            for (const ObjectId part_id : source_body) body.push_back(*scene.find(part_id));
-            const Object& source = body.front();
-            Random random(static_cast<std::uint32_t>(seed));
-            std::vector<glm::vec3> spots;
-            // The copies placed so far, by their base points in a grid of cells as wide as two of
-            // them can reach each other: each with its footprint radius (a little under half its
-            // width, so crowns may brush).
-            struct Placed {
-                glm::vec3 point;
-                float radius;
-            };
-            std::vector<Placed> placed;
-            const glm::vec3 local_size = local.size() * glm::abs(source.transform.scale) * scale_range.y;
-            const float widest = 0.7f * glm::length(local_size);  // more than any copy's radius, however turned
-            const float cell = std::max({min_distance, keep_apart ? 2.0f * widest : 0.0f, 1e-3f});
-            std::unordered_map<std::int64_t, std::vector<std::uint32_t>> grid;
-            const auto cell_key = [&](const glm::vec3& p, int dx, int dy, int dz) {
-                const glm::ivec3 c = glm::ivec3(glm::floor(p / cell)) + glm::ivec3(dx, dy, dz);
-                return (static_cast<std::int64_t>(c.x & 0x1fffff) << 42) | (static_cast<std::int64_t>(c.y & 0x1fffff) << 21) | static_cast<std::int64_t>(c.z & 0x1fffff);
-            };
-            const auto near_placed = [&](const glm::vec3& p, const auto& test) {
-                for (int dz = -1; dz <= 1; ++dz) {
-                    for (int dy = -1; dy <= 1; ++dy) {
-                        for (int dx = -1; dx <= 1; ++dx) {
-                            const auto it = grid.find(cell_key(p, dx, dy, dz));
-                            if (it == grid.end()) continue;
-                            for (const std::uint32_t k : it->second) {
-                                if (test(placed[k])) return true;
-                            }
-                        }
-                    }
-                }
-                return false;
-            };
-            int crowded_out = 0;
-            std::vector<ObjectId> copies;
-            json created = json::array();
-            const int attempts = count * 30 + 100;
-            for (int attempt = 0; attempt < attempts && static_cast<int>(spots.size()) < count; ++attempt) {
-                const float pick = random.uniform() * total;
-                const std::size_t f = static_cast<std::size_t>(std::upper_bound(cdf.begin(), cdf.end(), pick) - cdf.begin());
-                const std::array<glm::vec3, 3> c = surface.corners(faces[std::min(f, faces.size() - 1)]);
-                float a = random.uniform(), b = random.uniform();
-                const float yaw = random.uniform() * rotation_random;
-                const float size = random.between(scale_range.x, scale_range.y);
-                if (a + b > 1.0f) {
-                    a = 1.0f - a;
-                    b = 1.0f - b;
-                }
-                const glm::vec3 point = c[0] + a * (c[1] - c[0]) + b * (c[2] - c[0]);
-                const glm::vec3 normal = glm::normalize(glm::cross(c[1] - c[0], c[2] - c[0]));
-                if (min_distance > 0.0f && near_placed(point, [&](const Placed& p) { return glm::distance(p.point, point) < min_distance; })) continue;
-                if (uncovered_only) {
-                    const glm::vec3 from(point.x, point.y, std::max(top, point.z + 1.0f));
-                    const std::optional<ops::SceneHit> first = everything.cast(from, glm::vec3(0, 0, -1), kFar);
-                    if (!first || first->object != target_id || std::abs(first->point.z - point.z) > tolerance * 10.0f) {
-                        if (first && first->object != target_id) ++covered_by[first->object];
-                        continue;
-                    }
-                }
-                // Turn and size it, then stand its bottom on the spot.
-                Transform shape;
-                shape.rotation = source.transform.rotation;
-                shape.scale = source.transform.scale * size;
-                const glm::mat4 turned = glm::rotate(glm::mat4(1.0f), glm::radians(yaw), glm::vec3(0, 0, 1)) * shape.matrix();
-                const glm::vec3 up = align ? normal : glm::vec3(0, 0, 1);
-                const glm::mat4 lean = align ? rotation_between(glm::vec3(0, 0, 1), normal) : glm::mat4(1.0f);
-                const Footing footing = footing_of(form, lean * turned, up, align);
-                glm::mat4 world = glm::translate(glm::mat4(1.0f), point - up * footing.bottom) * lean * turned;
-                Bounds box;
-                for (int k = 0; k < 8; ++k) {
-                    const glm::vec3 corner((k & 1) ? local.max.x : local.min.x, (k & 2) ? local.max.y : local.min.y, (k & 4) ? local.max.z : local.min.z);
-                    box.expand(glm::vec3(world * glm::vec4(corner, 1.0f)));
-                }
-                // Held up under its footprint, not hanging over an edge or perched on a rim: the
-                // surface under points around it must lie near the spot's height.
-                if (!drop_under(everything, footing, point, true)) {
-                    ++unsupported;
-                    continue;
-                }
-                // Upright on a slope: down to where the surface falls away under its footprint,
-                // so its low side does not float (the high side sinks into the slope instead).
-                if (!align) {
-                    const glm::vec3 sink = up * std::min(*drop_under(standing, footing, point, false), 0.5f * footing.extent.z);
-                    world = glm::translate(glm::mat4(1.0f), -sink) * world;
-                    box.min -= sink;
-                    box.max -= sink;
-                }
-                // Clear of the copies already placed.
-                const float radius = 0.4f * glm::length(glm::vec2(box.size()));
-                if (keep_apart && near_placed(point, [&](const Placed& p) { return glm::distance(p.point, point) < p.radius + radius; })) {
-                    ++crowded_out;
-                    continue;
-                }
-                if (avoid_objects) {
-                    // Shrunk a little, so resting on the target or touching is not running into things.
-                    const glm::vec3 margin = box.size() * 0.02f;
-                    box.min += margin;
-                    box.max -= margin;
-                    bool blocked = false;
-                    for (std::size_t k = 0; k < obstacles.size(); ++k) {
-                        const Bounds& other = obstacles[k];
-                        if (glm::all(glm::lessThan(box.min, other.max)) && glm::all(glm::greaterThan(box.max, other.min))) {
-                            blocked = true;
-                            ++blocked_by[obstacle_ids[k]];
-                            break;
-                        }
-                    }
-                    // Anything to avoid under or inside the copy's footprint, down to a little below
-                    // its base (what it would stand on or overhang), looked for with vertical rays.
-                    if (!blocked && !obstacle_shapes.empty()) {
-                        const float below = std::clamp(0.25f * box.size().z, 0.1f, 2.0f);
-                        const float floor_z = box.min.z - below;
-                        for (int i = 0; i < 6 && !blocked; ++i) {  // edges included
-                            for (int j = 0; j < 6 && !blocked; ++j) {
-                                const glm::vec3 from(box.min.x + (box.max.x - box.min.x) * static_cast<float>(i) / 5.0f,
-                                                     box.min.y + (box.max.y - box.min.y) * static_cast<float>(j) / 5.0f,
-                                                     box.max.z);
-                                if (const auto hit = obstacle_shapes.cast(from, glm::vec3(0.0f, 0.0f, -1.0f), from.z - floor_z)) {
-                                    blocked = true;
-                                    ++blocked_by[hit->object];
-                                }
-                            }
-                        }
-                    }
-                    if (blocked) continue;
-                }
-                std::unordered_map<ObjectId, ObjectId> copied;  // source part -> its copy
-                ObjectId id = 0;
-                for (const Object& part : body) {
-                    Object copy = part;
-                    copy.relations.clear();
-                    copy.visible = true;
-                    if (part.id == source_id) {
-                        copy.parent = group_id;
-                        copy.animation = {};
-                        copy.transform = transform_from_matrix(world);
-                        Relation r;  // it stays rooted where it was put when the target changes
-                        r.target = whole_id;
-                        r.rooted = true;
-                        r.tilt = align;
-                        r.turn = glm::normalize(glm::quat_cast(glm::mat3(lean)));
-                        copy.relations.push_back(r);
-                    } else {
-                        copy.parent = copied.at(part.parent);  // keeps its place on the copy
-                    }
-                    const ObjectId new_id = scene.add(std::move(copy));
-                    copied[part.id] = new_id;
-                    if (part.id == source_id) id = new_id;
-                }
-                copies.push_back(id);
-                spots.push_back(point);
-                grid[cell_key(point, 0, 0, 0)].push_back(static_cast<std::uint32_t>(placed.size()));
-                placed.push_back({point, radius});
-                if (created.size() < 20) created.push_back(scene.find(id)->name);
-            }
-            if (hide_source) {
-                for (const ObjectId part_id : source_body) scene.find(part_id)->visible = false;
-            }
-            if (std::any_of(body.begin(), body.end(), [](const Object& part) { return !part.modifiers.empty(); })) settle_scattered(scene, copies);
-            json result = {{"group", group_name}, {"placed", spots.size()}, {"requested", count}, {"first_copies", created}};
-            if (static_cast<int>(spots.size()) < count) {
-                // Name the objects that turned the most spots away.
-                const auto most = [&](const std::map<ObjectId, int>& counts) {
-                    std::vector<std::pair<int, ObjectId>> sorted;
-                    for (const auto& [id, n] : counts) sorted.push_back({n, id});
-                    std::sort(sorted.rbegin(), sorted.rend());
-                    std::string names;
-                    for (std::size_t k = 0; k < sorted.size() && k < 3; ++k) {
-                        names += (k == 0 ? "'" : ", '") + object_name(scene, sorted[k].second) + "'";
-                    }
-                    return names;
-                };
-                std::string why;
-                if (!covered_by.empty()) {
-                    why += "; spots were covered by " + most(covered_by) + " (uncovered_only false places copies under them)";
-                }
-                if (unsupported > 0) why += "; some spots were too near an edge or rim to hold a copy";
-                if (crowded_out > 0) why += "; copies would run into each other (keep_apart false lets them overlap)";
-                if (!blocked_by.empty()) {
-                    why += "; copies would run into " + most(blocked_by) + " (avoid_objects false or a list of names allows overlaps)";
-                }
-                result["warnings"] = json::array({"only " + std::to_string(spots.size()) + " of " + std::to_string(count) +
-                                                  " copies fit: lower min_distance or count, or raise max_slope" + why});
-            }
-            return CommandResult::success(result);
-        };
-        // Several sources: the count shared between them, each placed in turn into one group, so
-        // later kinds keep clear of the copies before them (avoid_objects).
-        c.run = [scatter_one](Scene& scene, const json& args) {
-            if (!args.contains("source") || !args.at("source").is_array()) return scatter_one(scene, args);
-            const json& sources = args.at("source");
-            if (sources.empty() || sources.size() > 32) throw std::invalid_argument("'source' must name 1 to 32 objects");
-            std::vector<std::string> names;
-            for (const json& s : sources) {
-                if (!s.is_string()) throw std::invalid_argument("'source' must be a name or a list of names");
-                names.push_back(s.get<std::string>());
-                require_object(scene, names.back());
-            }
-            const int count = optional_integer(args, "count").value_or(0);
-            if (count < static_cast<int>(names.size())) throw std::invalid_argument("'count' must be at least the number of sources");
-            const int seed = optional_integer(args, "seed").value_or(1);
-            const std::string group = optional_string(args, "group").value_or(names.front() + " scatter");
-            json total = {{"group", group}, {"placed", 0}, {"requested", count}, {"first_copies", json::array()}, {"by_source", json::object()}};
-            json warnings = json::array();
-            const int n = static_cast<int>(names.size());
-            for (int i = 0; i < n; ++i) {
-                json one = args;
-                one["source"] = names[static_cast<std::size_t>(i)];
-                one["count"] = count / n + (i < count % n ? 1 : 0);
-                one["seed"] = seed + 7919 * i;
-                one["group"] = group;
-                const CommandResult r = scatter_one(scene, one);
-                if (!r.ok) return r;
-                total["placed"] = total["placed"].get<int>() + r.data.at("placed").get<int>();
-                total["by_source"][names[static_cast<std::size_t>(i)]] = r.data.at("placed");
-                for (const json& name : r.data.at("first_copies")) {
-                    if (total["first_copies"].size() < 20) total["first_copies"].push_back(name);
-                }
-                if (r.data.contains("warnings")) {
-                    for (const json& w : r.data.at("warnings")) warnings.push_back("'" + names[static_cast<std::size_t>(i)] + "': " + w.get<std::string>());
-                }
-            }
-            if (!warnings.empty()) total["warnings"] = warnings;
-            return CommandResult::success(total);
-        };
+        c.run = [](Scene& scene, const json& args) { return scatter_objects(scene, args); };
         processor.add(std::move(c));
     }
     {

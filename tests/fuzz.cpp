@@ -511,9 +511,9 @@ json document_entries(shapeword::CommandProcessor& p, Random& r) {
     const std::vector<std::string> names = object_names(p.scene());
     if (names.empty()) return {{"Box", {{"make", {{"shape", "box"}}}, {"on", "ground"}}}};
     const json all = p.execute("get_scene_document", json::object()).data.value("objects", json::object());
-    static const std::vector<json> makes = {{{"shape", "box"}, {"dimensions", {1, 0.5, 0.2}}}, {{"furniture", "table"}}, {{"furniture", "floor_lamp"}}, {{"text", "Ab"}},
-                                            {{"lathe", {{0, 0}, {0.3, 0}, {0.2, 0.5}}}}, {{"rock", 0.5}}, {{"shape", "sphere"}, {"text", "x"}}, json::object()};
-    static const std::vector<std::string> places = {"on", "inside", "against", "beside", "between", "facing", "parent", "look_at"};
+    const std::vector<json> makes = {{{"shape", "box"}, {"dimensions", {1, 0.5, 0.2}}}, {{"furniture", "table"}}, {{"furniture", "floor_lamp"}}, {{"text", "Ab"}},
+                                            {{"lathe", {{0, 0}, {0.3, 0}, {0.2, 0.5}}}}, {{"rock", 0.5}}, {{"scatter", names.front()}, {"over", r.pick(names)}, {"count", 5}}, {{"count", 3}}, {{"shape", "sphere"}, {"text", "x"}}, json::object()};
+    static const std::vector<std::string> places = {"on", "inside", "against", "beside", "between", "facing", "parent", "look_at", "frames"};
     json out = json::object();
     const std::size_t count = 1 + r.below(5);
     for (std::size_t i = 0; i < count; ++i) {
@@ -531,7 +531,7 @@ json document_entries(shapeword::CommandProcessor& p, Random& r) {
                 case 0: entry[r.pick(places)] = to; break;
                 case 1: entry["location"] = {number_for(json::object(), "x", r, false), 0.5}; break;
                 case 2: entry[r.pick(places)] = {{"object", to}, {"side", r.pick(std::vector<std::string>{"left", "front", "top"})}, {"gap", 0.1}}; break;
-                case 3: entry[r.pick(std::vector<std::string>{"at", "tilt", "nudge", "scale", "material", "modifiers", "edits", "animation", "light", "camera", "visible"})] = random_value(r, 3); break;
+                case 3: entry[r.pick(std::vector<std::string>{"at", "tilt", "nudge", "scale", "material", "modifiers", "edits", "animation", "light", "camera", "visible", "settle", "from", "margin"})] = random_value(r, 3); break;
                 case 4: if (!entry.empty()) entry[std::next(entry.begin(), static_cast<std::ptrdiff_t>(r.below(entry.size()))).key()] = r.chance(0.5) ? json() : random_value(r, 2); break;
                 default: entry["material"] = r.pick(std::vector<std::string>{"oak", "glass", "none"}); break;
             }
@@ -565,6 +565,11 @@ Stats run_commands(std::uint64_t seed, std::size_t first, std::size_t count, con
             json args = from_schema(spec.input_schema, "", r, object_names(p->scene()), 0);
             if (!args.is_object()) args = json::object();  // what a non-object becomes anyway
             if (spec.name == "apply_scene" && r.chance(0.9)) args["objects"] = document_entries(*p, r);
+            if (spec.name == "apply_scene" && !p->scene().objects().empty() && r.chance(0.2)) {
+                json track = json::object();
+                track[r.pick(object_names(p->scene()))] = r.chance(0.5) ? json::array({{{"time", 0}, {"location", {0, 0, 0}}}, {{"time", 1}, {"rotation", {0, 9, 0}}}}) : random_value(r, 3);
+                args["clips"] = {{r.pick(std::vector<std::string>{"C1", "C2"}), r.chance(0.2) ? json() : json{{"length", 1}, {"tracks", track}, {"plays", r.chance(0.7) ? json::array({{{"start", 0}}}) : random_value(r, 2)}}}};
+            }
             if (spec.name == "simulate_cloth") {
                 // Kept short and coarse: a long fine simulation is valid but takes seconds.
                 args["time"] = 0.1;
@@ -574,6 +579,11 @@ Stats run_commands(std::uint64_t seed, std::size_t first, std::size_t count, con
                 // Left out, these default to a full-size image (1024 x 768, 64 samples, up to 60 s).
                 for (const auto& [key, value] : {std::pair<const char*, int>{"width", 32}, {"height", 24}, {"samples", 1}, {"max_seconds", 1}}) {
                     if (!args.contains(key)) args[key] = value;
+                }
+            }
+            if (r.chance(0.1)) {  // as text, the way a client sends what it does not know the type of
+                for (auto& [key, value] : args.items()) {
+                    if (!value.is_string()) value = value.dump(-1, ' ', false, json::error_handler_t::replace);
                 }
             }
             shapeword::CommandResult result;

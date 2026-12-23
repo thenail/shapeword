@@ -65,6 +65,7 @@ add_executable(shapeword_tests
     test_recipes.cpp
     test_relations.cpp
     test_document.cpp
+    test_kept.cpp
     test_fuzz.cpp
     fuzz.cpp
     test_mcp.cpp

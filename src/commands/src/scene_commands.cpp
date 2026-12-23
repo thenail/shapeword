@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "args.hpp"
+#include "layout.hpp"
 #include "recipes.hpp"
 #include "relations.hpp"
 #include "shapeword/commands/command_processor.hpp"
@@ -239,6 +240,9 @@ void register_scene_commands(CommandProcessor& processor) {
                 for (json& listed : summary["objects"]) {
                     const Object* object = scene.find_by_name(listed.value("name", ""));
                     if (object != nullptr && object->recipe_holds()) listed["recipe"] = recipe_to_json(*object);
+                    if (object != nullptr && object->scatter) {
+                        if (json arguments = scatter_arguments(scene, *object); !arguments.is_null()) listed["recipe"] = {{"tool", "scatter_objects"}, {"arguments", std::move(arguments)}};
+                    }
                     if (object != nullptr && !object->relations.empty()) listed["relations"] = relations_to_json(scene, *object);
                 }
             }
@@ -455,6 +459,8 @@ void register_scene_commands(CommandProcessor& processor) {
                 copy.name = *new_name;
             }
             apply_transform_args(copy.transform, args);
+            copy.scatter.reset();  // it is not the group of those copies, nor one of them
+            copy.scattered_from = 0;
             const ObjectId id = scene.add(std::move(copy));
             return CommandResult::success({{"created", describe(scene, *scene.find(id))}});
         };

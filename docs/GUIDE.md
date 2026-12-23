@@ -61,12 +61,19 @@ stops at the first failure. Every example is run by the tests, so they keep work
 The full reference of tools and arguments is in [docs/TOOLS.md](TOOLS.md), generated from the
 same descriptions the AI sees (`shapeword --tool-docs`).
 
+The AI does not get all of that text at once, because it is read again at every turn. In full it sees only the
+tools a scene is built with (`apply_scene`, `get_scene_document`, `run_tools`, `capture_view` and `tool_help`),
+and one line for each of the others. It asks `tool_help` for the arguments of those it needs, and for guides by
+topic (animation, characters, modeling, ...). A client that should have everything from the start can run
+`shapeword --mcp --all-tools`.
+
 ## MCP tools
 
 | Tool | What it does |
 |---|---|
 | `apply_scene` | Builds or changes any part of the scene from one description of its objects: how each is made, its material and what it stands on |
 | `get_scene_document` | Reads the scene, or some objects, as the description `apply_scene` takes |
+| `tool_help` | The full description and arguments of the tools named, and guides by topic |
 | `run_tools` | Runs a list of tool calls in one call and one undo step, stopping at the first failure; the steps before it stay |
 | `get_scene` | Lists objects with location, rotation, scale, material and dimensions, plus scene bounds; filters by names (which also shows each object's recipe and relations), collection or parent, or `summary` counts |
 | `set_recipe` | Changes the arguments an object was made with and rebuilds it in place, keeping its placement, look, modifiers, animation and children |
@@ -202,6 +209,8 @@ move it, and the vase comes along, with whatever stands on the vase. The result 
 | `beside` | x or y | Next to its box and centered on it |
 | `between` | x and y | Between the middles of two objects |
 | `facing` | the turn about Z | Its front looks at the object |
+| `frames` | all, for a camera | Stands where all the objects named fill its picture; `from` (`front`, `left`, `[x, y]`, ...), `elevation` and `margin` say how it looks at them |
+| `settle` | all | Falls from where it is and comes to rest, and falls again from there when what it lies in changes |
 
 - An object can have several, as long as each decides something else. `nudge` adds a last offset in meters.
 - `align_objects` with `to` and `distribute_objects` with `gap` also set relations; `keep: false` on these and
@@ -216,6 +225,14 @@ move it, and the vase comes along, with whatever stands on the vase. The result 
   there; lifted, it is free. Moving the group sets its copies down on the ground at their new spots, so to lift them
   all, move the ground. Copies whose ground is gone stay where
   they are, and the result says how many. Copies made by `place_along_path` follow nothing.
+- A camera with `frames` steps back when the table it shows gets longer, and turns with nothing else: the
+  picture (4:3 or 16:9) keeps all of it, with `margin` (default 0.08 of the picture) free on each side. It looks from
+  where it stood unless told otherwise. Moving the camera by hand ends it.
+- Fruit told to `settle` in a bowl (or dropped with `drop_objects` and `keep: true`) is carried along when the bowl
+  only moves, and falls anew when the bowl changes shape, the table under it grows, or something in the heap is
+  changed. Things whose falls can meet fall together. Changes elsewhere leave it alone.
+- `check_scene` names relations that do not hold (`broken_relation`) and framed objects that are out of the
+  picture or hidden behind something (`not_framed`).
 - Deleting what an object relates to ends the relation; the object stays where it is.
 - Relations hold at rest. To carry something along in an animation, use `set_parent`.
 - Relations that depend on each other in a loop are refused, naming the objects. They are saved in
@@ -238,10 +255,20 @@ move it, and the vase comes along, with whatever stands on the vase. The result 
   `{"Table": {"make": {"dimensions": [1.6, 0.9, 0.95]}}}` makes the table taller, and the vase follows.
   `null` for an entry deletes the object, `null` for a field puts it back to its default.
 - `make` names a kind (`shape`, `extrusion`, `lathe`, `tube`, `text`, `furniture`, `tree`, `rock`,
-  `backdrop`, or `copy` of another object) with its create tool's arguments. The other fields are
+  `backdrop`, or `copy` of another object) with its create tool's arguments. `scatter` makes a group of copies:
+  `{"Wood": {"make": {"scatter": ["Oak", "Birch"], "over": "Hill", "count": 200}}}`. The other fields are
   `light`, `camera`, `material`, `location`, `rotation`, `scale`, `look_at`, the relations above (`rooted` for
   scattered copies), `parent`,
   `collection`, `visible`, `modifiers`, `edits` (of faces) and `animation`.
+- A scatter is one entry however many copies it has. Change its `count`, `seed` or spacing (here, or with
+  `set_recipe` on the group) and the copies are scattered again; change the source and its copies become the same,
+  except where a copy was changed itself. Copies deleted or changed by hand are told of under `not_shown`, and
+  scattering again brings them back. What was attached to a copy stays where it is.
+- `clips` holds the animation clips: `{"Wave": {"length": 1, "tracks": {"Arm": [{"time": 0, "rotation": [0, 0, 0]}]},
+  "plays": [{"start": 0, "repeat": 4}]}}`. Given `tracks` replace those of the objects named, `plays` the whole list,
+  and `null` deletes a clip. A clip of more than 400 keys (an imported walk) is read as its length, number of keys and
+  plays only.
+- An object that was told to `settle` has the place it falls from as its `location`.
 - The order of the entries does not matter. If anything in it is wrong, nothing is changed.
 - `mode: "replace"` makes the scene exactly the document: what is not listed is deleted. `dry_run: true`
   reports what would happen.
@@ -249,7 +276,7 @@ move it, and the vase comes along, with whatever stands on the vase. The result 
   at it are one call; `capture` takes `capture_view`'s arguments for another view, or `false`.
 - `get_scene_document` writes the same description of what is there; applying it again changes nothing.
   Imported meshes show as `mesh`, which can be read but not written. What the document has no words for
-  (bones, skins, shape keys, clips, `set_ik`, seams) is listed under `not_shown` and has its own tools.
+  (bones, skins, shape keys, `set_ik`, seams) is listed under `not_shown` and has its own tools.
 
 ## Modifiers
 
@@ -751,8 +778,11 @@ With `folder: true` the scene is saved as a folder of that name instead, to keep
 everything but the bulk data, one field a line; meshes, pictures and other data are files in `assets/`, named
 by their content, so changing a color touches one line and no asset. Files in `assets/` that the scene no longer
 uses are removed when it is saved; other files are left alone. `open_scene` opens the folder as it does a file.
-Objects refer to each other by their number in the list, so adding or deleting one changes more lines than
-its own, and a merge of two such changes needs care. The folder is written file by file, `scene.json` last.
+Objects refer to each other by name, and to meshes, pictures and recipes by a name made from their content, so
+adding or deleting an object changes no lines but its own, and git merges two such changes by itself. If one side
+deleted what the other still speaks of, `open_scene` says which name is missing. The objects of a folder come back in
+the order of their names. Folders saved by earlier versions still open. The folder is written file by file,
+`scene.json` last.
 
 A child's location, rotation and scale are relative to its parent, and it follows the parent's movement
 and animation. `set_parent` keeps children where they are by default. Deleting a parent keeps its
@@ -1216,6 +1246,7 @@ to five runs on one desktop CPU:
 | Import a tree of 4,000 leaf cards cut out of a PNG (glTF) | 0.22 s | 8.1 s |
 | Render that tree at 640x480, 64 samples (Cycles CPU) | 5.6 s | 10.3 s |
 | Render ground fog, a spot light's beam, smoke, glowing gas and water in glass at 640x480, 64 samples (Cycles CPU) | 7.5 s | 23 s |
+| Make a table 20 cm taller with 199 things on it, which follow (a script that moves each in Blender) | 8 ms | 3 ms |
 | Drape a 2 m cotton tablecloth (4,225 vertices) over a table (Blender cloth, 5 s at quality 5) | 5.2 s | 23 s |
 
 The render rows were measured with 1.25. 1.26 and later sample better (Owen-scrambled Sobol points and energy

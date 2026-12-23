@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/vec3.hpp>
@@ -21,6 +22,8 @@ struct Relation {
         Between,  // its middle at `t` between the middles of the target and `second`, seen from above
         Align,    // the `side` of its box in line with the target's, along `axes`
         Facing,   // turned about Z so its front faces the target
+        Frames,   // a camera: stands where the target and `others` fill its picture, seen as `view` says
+        Settle,   // fell from `start` and came to rest; falls again when what it lies on or among changes
     };
     enum class At : std::uint8_t { Anywhere, Spot, Edge };
 
@@ -44,6 +47,11 @@ struct Relation {
     // On, for scattered copies: the point under its origin is on the target's surface, on whichever side of
     // it, and it is sunk in until its low side touches (a tree on a slope); with `tilt`, leaning with it.
     bool rooted = false;
+    std::vector<ObjectId> others;  // Frames: what else is to be in the picture
+    glm::vec3 view{0.0f};          // Frames: which way it stands from them (degrees from +x), how high (degrees), and the margin (share of the picture)
+    glm::vec3 start{0.0f};         // Settle: where it falls from, in the world
+    glm::quat start_turn{1.0f, 0.0f, 0.0f, 0.0f};
+    bool fallen = false;  // Settle: it has fallen from there and lies where it came to rest
 
     unsigned owns() const {
         switch (kind) {
@@ -54,8 +62,19 @@ struct Relation {
             case Kind::Between: return kX | kY;
             case Kind::Align: return axes;
             case Kind::Facing: return kTurn;
+            case Kind::Frames:
+            case Kind::Settle: return kX | kY | kZ | kTurn;
         }
         return 0;
+    }
+    // Decides all of where its object is, so it goes with no other.
+    bool whole() const { return kind == Kind::Frames || kind == Kind::Settle; }
+    // Every object it speaks of (0 for the ground).
+    template <typename Visit>
+    void each_target(const Visit& visit) const {
+        visit(target);
+        if (second != 0) visit(second);
+        for (const ObjectId id : others) visit(id);
     }
     bool operator==(const Relation&) const = default;
 };

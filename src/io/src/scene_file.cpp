@@ -65,7 +65,7 @@ constexpr std::size_t kMaxShapeKeys = 1'000;  // per object
 constexpr std::size_t kMaxNameLength = 1024;
 constexpr std::size_t kMaxFaceEdits = 10'000;  // per recipe
 constexpr std::size_t kMaxRelations = 16;       // per object
-constexpr const char* kRelationKinds[] = {"on", "inside", "against", "beside", "between", "align", "facing"};  // as Relation::Kind
+constexpr const char* kRelationKinds[] = {"on", "inside", "against", "beside", "between", "align", "facing", "frames", "settle"};  // as Relation::Kind
 
 // ---- writing ----
 
@@ -376,6 +376,125 @@ static void blocks_to_assets(json& value, BinaryWriter& binary, std::map<std::st
     }
 }
 
+// In a file, things refer to each other by their place in its lists. In a folder they do by name, so that
+// adding or deleting one changes its own lines only: objects by theirs, meshes, images and recipes by their content.
+constexpr const char* kShared[] = {"meshes", "images", "recipes"};
+
+// Visits everything in `object` (an entry of 'objects') that refers to another entry of the file:
+// visit(value, list), the list being "objects" or one of kShared.
+template <typename Visit>
+void each_reference(json& object, const Visit& visit) {
+    const auto one = [&](json& holder, const char* key, const char* list) {
+        if (holder.is_object() && holder.contains(key) && !holder[key].is_null()) visit(holder[key], list);
+    };
+    const auto many = [&](json& holder, const char* key, const char* list) {
+        if (!holder.is_object() || !holder.contains(key) || !holder[key].is_array()) return;
+        for (json& value : holder[key]) visit(value, list);
+    };
+    const auto within = [](json& holder, const char* key) -> json& {
+        static json none;
+        none = nullptr;
+        return holder.is_object() && holder.contains(key) ? holder[key] : none;
+    };
+    one(object, "mesh", "meshes");
+    one(object, "recipe", "recipes");
+    for (const char* key : {"parent", "scattered_from"}) one(object, key, "objects");
+    json& material = within(object, "material");
+    for (const char* key : {"image", "normal_map", "roughness_map", "metallic_map", "occlusion_map", "emission_map"}) one(material, key, "images");
+    one(within(object, "camera"), "focus_object", "objects");
+    json& scatter = within(object, "scatter");
+    one(scatter, "over", "objects");
+    many(scatter, "sources", "objects");
+    many(scatter, "avoid", "objects");
+    many(within(object, "skin"), "bones", "objects");
+    if (json& list = within(object, "relations"); list.is_array()) {
+        for (json& r : list) {
+            one(r, "target", "objects");
+            one(r, "second", "objects");
+            many(r, "others", "objects");
+        }
+    }
+    if (json& list = within(object, "modifiers"); list.is_array()) {
+        for (json& m : list) one(m, "tool", "objects");
+    }
+    json& animation = within(object, "animation");
+    one(animation, "track", "objects");
+    if (animation.is_object() && animation.contains("ik")) {
+        one(animation["ik"], "target", "objects");
+        one(animation["ik"], "pole", "objects");
+    }
+}
+
+template <typename Visit>
+void each_scene_reference(json& document, const Visit& visit) {
+    if (document.contains("active_camera")) visit(document["active_camera"], "objects");
+    if (!document.contains("clips") || !document["clips"].is_array()) return;
+    for (json& clip : document["clips"]) {
+        if (!clip.is_object() || !clip.contains("tracks") || !clip["tracks"].is_array()) continue;
+        for (json& track : clip["tracks"]) {
+            if (track.is_object() && track.contains("object")) visit(track["object"], "objects");
+        }
+    }
+}
+
+static void numbers_to_names(json& document) {
+    std::map<std::string, std::vector<std::string>> names;
+    for (const char* list : kShared) {
+        if (!document.contains(list)) continue;
+        json named = json::object();
+        for (json& entry : document[list]) {
+            const std::string text = entry.dump(-1, ' ', false, json::error_handler_t::replace);
+            const std::string name = content_name(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()).substr(0, 16);
+            names[list].push_back(name);
+            named[name] = std::move(entry);
+        }
+        document[list] = std::move(named);
+    }
+    for (const json& object : document["objects"]) names["objects"].push_back(object["name"].get<std::string>());
+    const auto visit = [&](json& value, const char* list) {
+        if (value.is_number_unsigned()) value = names[list].at(value.get<std::size_t>());
+    };
+    json objects = json::object();
+    each_scene_reference(document, visit);
+    for (json& object : document["objects"]) {
+        each_reference(object, visit);
+        std::string name = object["name"].get<std::string>();
+        object.erase("name");
+        objects[std::move(name)] = std::move(object);
+    }
+    document["objects"] = std::move(objects);
+}
+
+// Back again; a folder that has them by number is read as it is. Anything unexpected is left for the reader to refuse.
+static void names_to_numbers(json& document) {
+    std::map<std::string, std::map<std::string, std::size_t>> places;
+    for (const char* list : {"meshes", "images", "recipes", "objects"}) {
+        if (!document.contains(list) || !document[list].is_object()) continue;
+        json numbered = json::array();
+        for (auto& [name, entry] : document[list].items()) {
+            places[list].emplace(name, numbered.size());
+            if (std::string(list) == "objects") {
+                if (!entry.is_object()) bad("an object's entry must be an object");
+                entry["name"] = name;
+            }
+            numbered.push_back(std::move(entry));
+        }
+        document[list] = std::move(numbered);
+    }
+    if (places.empty() || !document.contains("objects") || !document["objects"].is_array()) return;
+    const auto visit = [&](json& value, const char* list) {
+        if (!value.is_string()) return;
+        const auto known = places.find(list);
+        const auto it = known == places.end() ? std::map<std::string, std::size_t>::const_iterator{} : known->second.find(value.get<std::string>());
+        if (known == places.end() || it == known->second.end()) {
+            bad("scene.json refers to '" + value.get<std::string>() + "', which is not in its " + list + "; after a merge, one side may have deleted it");
+        }
+        value = it->second;
+    };
+    each_scene_reference(document, visit);
+    for (json& object : document["objects"]) each_reference(object, visit);
+}
+
 static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::string& generator, LiveSceneWriter::State* live, SceneFolder* folder = nullptr) {
     BinaryWriter binary;
     std::map<const Mesh*, std::size_t> mesh_index;
@@ -450,6 +569,18 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
                 json entry = {{"kind", kRelationKinds[static_cast<std::size_t>(r.kind)]}, {"at", static_cast<int>(r.at)}, {"spot", vec3_json(r.spot)},
                               {"axis", r.axis}, {"positive", r.positive}, {"centered", r.centered}, {"axes", r.axes}, {"side", r.side}, {"t", r.t},
                               {"gap", r.gap}, {"tilt", r.tilt}, {"turn", {r.turn.x, r.turn.y, r.turn.z, r.turn.w}}};
+                if (r.kind == Relation::Kind::Frames) {
+                    json others = json::array();
+                    for (const ObjectId id : r.others) {
+                        if (const auto it = object_index.find(id); it != object_index.end()) others.push_back(it->second);
+                    }
+                    entry["others"] = std::move(others);
+                    entry["view"] = vec3_json(r.view);
+                }
+                if (r.kind == Relation::Kind::Settle) {
+                    entry["start"] = vec3_json(r.start);
+                    entry["turn"] = {r.start_turn.x, r.start_turn.y, r.start_turn.z, r.start_turn.w};
+                }
                 for (const auto& [key, id] : {std::pair{"target", r.target}, std::pair{"second", r.second}}) {
                     if (const auto it = object_index.find(id); id != 0 && it != object_index.end()) entry[key] = it->second;
                 }
@@ -458,6 +589,22 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             object["relations"] = std::move(relations);
             object["nudge"] = vec3_json(o.nudge);
         }
+        if (!live && o.scatter) {
+            const auto list = [&](const std::vector<ObjectId>& ids) {
+                json out = json::array();
+                for (const ObjectId id : ids) {
+                    if (const auto it = object_index.find(id); it != object_index.end()) out.push_back(it->second);
+                }
+                return out;
+            };
+            // One whose sources are gone can no longer be scattered again: the copies are just objects.
+            const bool whole = object_index.count(o.scatter->over) != 0 && list(o.scatter->sources).size() == o.scatter->sources.size();
+            if (whole) {
+                object["scatter"] = {{"arguments", json::parse(o.scatter->arguments)}, {"sources", list(o.scatter->sources)}, {"over", object_index.at(o.scatter->over)},
+                                     {"avoid", list(o.scatter->avoid)}, {"placed", o.scatter->placed}};
+            }
+        }
+        if (const auto it = object_index.find(o.scattered_from); !live && o.scattered_from != 0 && it != object_index.end()) object["scattered_from"] = it->second;
         if (!live && !o.recipe_part.empty()) {
             object["recipe_part"] = o.recipe_part;
             object["recipe_part_holds"] = o.part_holds();
@@ -694,6 +841,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         for (auto& [key, value] : document.items()) {
             if (key != "recipes") blocks_to_assets(value, binary, folder->assets);
         }
+        numbers_to_names(document);
         folder->description = document.dump(1, ' ', false, json::error_handler_t::replace) + "\n";
         return {};
     }
@@ -859,6 +1007,13 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     std::vector<ObjectId> ids;
     std::vector<std::size_t> parent_indices;  // SIZE_MAX for none
     std::vector<std::vector<std::size_t>> tool_indices;  // per object, per modifier; SIZE_MAX for none
+    std::vector<std::vector<std::vector<std::size_t>>> other_indices;  // per object and relation: what else it frames
+    struct ScatterIndices {
+        std::shared_ptr<Scatter> scatter;
+        std::vector<std::size_t> sources, avoid;
+        std::size_t over = 0, from = SIZE_MAX;
+    };
+    std::vector<ScatterIndices> scatter_indices;
     std::vector<std::vector<std::pair<std::size_t, std::size_t>>> relation_indices;  // per object and relation: its targets
     std::vector<std::size_t> focus_indices;              // per object: what a camera focuses on; SIZE_MAX for none
     std::vector<std::size_t> track_indices;              // per object: what it keeps facing; SIZE_MAX for none
@@ -883,6 +1038,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         }
         // Relations (added later: optional). Their targets are known once all objects are there.
         std::vector<std::pair<std::size_t, std::size_t>> relation_targets;
+        std::vector<std::vector<std::size_t>> relation_others;
         if (j.contains("relations")) {
             const json& list = j.at("relations");
             if (!list.is_array() || list.size() > kMaxRelations) bad("an object's 'relations' must be a list of at most 16");
@@ -908,6 +1064,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                     if (r.tilt) read_turn();
                     o.relations.push_back(r);
                     relation_targets.emplace_back(index_field(rj.at("target"), object_list.size(), "relation's target"), SIZE_MAX);
+                    relation_others.emplace_back();
                     continue;
                 }
                 r.at = static_cast<Relation::At>(static_cast<int>(index_field(field(rj, "at"), 3, "relation's place")));
@@ -922,9 +1079,25 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
                 r.gap = number_field(rj, "gap", -1000.0f, 1000.0f);
                 r.tilt = bool_field(rj, "tilt");
                 read_turn();
+                std::vector<std::size_t> others;
+                if (r.kind == Relation::Kind::Frames) {
+                    const json& list_json = field(rj, "others");
+                    if (!list_json.is_array() || list_json.size() > 1000) bad("what a camera frames must be a list of at most 1000");
+                    for (const json& other : list_json) others.push_back(index_field(other, object_list.size(), "framed object"));
+                    r.view = vec3_field(rj, "view");
+                    if (std::abs(r.view.x) > 360.0f || std::abs(r.view.y) > 89.0f || !(r.view.z >= 0.0f && r.view.z <= 0.45f)) bad("a camera's view of what it frames is out of range");
+                    if (o.type != ObjectType::Camera) bad("only a camera frames objects");
+                }
+                if (r.kind == Relation::Kind::Settle) {
+                    r.start = vec3_field(rj, "start");
+                    r.start_turn = r.turn;
+                    r.fallen = true;
+                    r.turn = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                }
+                relation_others.push_back(std::move(others));
                 const std::size_t target = rj.contains("target") ? index_field(rj.at("target"), object_list.size(), "relation's target") : SIZE_MAX;
                 const std::size_t second = rj.contains("second") ? index_field(rj.at("second"), object_list.size(), "relation's target") : SIZE_MAX;
-                if (target == SIZE_MAX && r.kind != Relation::Kind::On) bad("a relation has no target");
+                if (target == SIZE_MAX && r.kind != Relation::Kind::On && r.kind != Relation::Kind::Settle) bad("a relation has no target");
                 if ((second != SIZE_MAX) != (r.kind == Relation::Kind::Between)) bad("only 'between' relates to two objects");
                 if (r.at == Relation::At::Edge && r.axis > 1) bad("a relation's edge must be along x or y");
                 o.relations.push_back(r);
@@ -933,6 +1106,27 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             o.nudge = vec3_field(j, "nudge");
         }
         relation_indices.push_back(std::move(relation_targets));
+        other_indices.push_back(std::move(relation_others));
+        ScatterIndices scattered;
+        if (j.contains("scatter")) {
+            const json& sj = j.at("scatter");
+            if (!sj.is_object()) bad("a scatter must be an object");
+            auto scatter = std::make_shared<Scatter>();
+            const json& arguments = field(sj, "arguments");
+            if (!arguments.is_object()) bad("a scatter's arguments must be an object");
+            scatter->arguments = arguments.dump(-1, ' ', false, json::error_handler_t::replace);
+            for (const auto& [key, out] : {std::pair{"sources", &scattered.sources}, std::pair{"avoid", &scattered.avoid}}) {
+                const json& list = field(sj, key);
+                if (!list.is_array() || list.size() > object_list.size()) bad("a scatter's objects must be a list");
+                for (const json& of : list) out->push_back(index_field(of, object_list.size(), "scattered object"));
+            }
+            if (scattered.sources.empty() || scattered.sources.size() > 32) bad("a scatter needs 1 to 32 sources");
+            scattered.over = index_field(field(sj, "over"), object_list.size(), "scattered surface");
+            scatter->placed = index_field(field(sj, "placed"), object_list.size() + 1, "number of scattered copies");
+            scattered.scatter = std::move(scatter);
+        }
+        if (j.contains("scattered_from")) scattered.from = index_field(j.at("scattered_from"), object_list.size(), "scattered object");
+        scatter_indices.push_back(std::move(scattered));
         if (j.contains("recipe_part")) {
             o.recipe_part = string_field(j, "recipe_part");
             if (bool_field(j, "recipe_part_holds")) o.recipe_mesh = o.mesh;
@@ -1326,7 +1520,15 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             const auto [target, second] = relation_indices[i][k];
             if (target != SIZE_MAX) o.relations[k].target = ids[target];
             if (second != SIZE_MAX) o.relations[k].second = ids[second];
+            for (const std::size_t other : other_indices[i][k]) o.relations[k].others.push_back(ids[other]);
         }
+        if (const ScatterIndices& s = scatter_indices[i]; s.scatter) {
+            for (const std::size_t source : s.sources) s.scatter->sources.push_back(ids[source]);
+            for (const std::size_t avoid : s.avoid) s.scatter->avoid.push_back(ids[avoid]);
+            s.scatter->over = ids[s.over];
+            o.scatter = s.scatter;
+        }
+        if (scatter_indices[i].from != SIZE_MAX) o.scattered_from = ids[scatter_indices[i].from];
         if (focus_indices[i] != SIZE_MAX && focus_indices[i] != i) o.camera.focus_object = ids[focus_indices[i]];
         if (track_indices[i] != SIZE_MAX && track_indices[i] != i) o.animation.track = ids[track_indices[i]];
         if (const auto [target, pole] = ik_indices[i]; target != SIZE_MAX && target != i && o.type == ObjectType::Bone) {
@@ -1454,6 +1656,7 @@ LoadedScene load_scene_folder(const std::string& description, const std::functio
         throw std::invalid_argument("scene.json is not valid JSON; after a merge, look for conflict markers in it");
     }
     if (!document.is_object()) bad("wrong format name");
+    names_to_numbers(document);
     std::vector<std::uint8_t> binary;
     std::map<std::string, std::size_t> offsets;
     const std::function<void(json&)> gather = [&](json& value) {

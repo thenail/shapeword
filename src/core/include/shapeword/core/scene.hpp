@@ -250,6 +250,16 @@ struct Recipe {
     std::vector<Edit> edits;
 };
 
+// How the copies in a group were scattered (scatter_objects), kept on the group: the whole of them is one
+// thing that can be scattered again otherwise. What it speaks of is kept by id, so renaming is safe.
+struct Scatter {
+    std::string arguments = "{}";  // scatter_objects' arguments, without those below, 'group' and what is said of the group itself
+    std::vector<ObjectId> sources;
+    ObjectId over = 0;
+    std::vector<ObjectId> avoid;  // 'avoid_objects' as a list
+    std::size_t placed = 0;       // how many copies it made
+};
+
 struct Object {
     ObjectId id = 0;
     std::string name;
@@ -264,6 +274,8 @@ struct Object {
     std::weak_ptr<const Mesh> recipe_mesh;
     bool part_holds() const { return mesh && recipe_mesh.lock() == mesh; }
     bool recipe_holds() const { return recipe && part_holds(); }
+    std::shared_ptr<const Scatter> scatter;  // on the group of scattered copies
+    ObjectId scattered_from = 0;       // on each copy in it: what it is a copy of
     Light light;                       // used when type is Light
     Camera camera;                     // used when type is Camera
     Bone bone;                         // used when type is Bone

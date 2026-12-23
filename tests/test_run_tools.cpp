@@ -113,10 +113,15 @@ void test_material_object() {
 void test_tool_list_size() {
     test::context = "tool list size";
     CommandProcessor p;
-    std::size_t total = 0;
-    for (const CommandSpec& c : p.commands()) total += c.name.size() + c.description.size() + c.input_schema.dump().size();
-    std::printf("  tool list: %zu characters\n", total);
-    CHECK(total < 145'000);  // 136,000 when run_tools came; 1.32 had about 200,000
+    std::size_t total = 0, brief = 0;
+    for (const CommandSpec& c : p.commands()) {
+        const std::size_t whole = c.name.size() + c.description.size() + c.input_schema.dump().size();
+        total += whole;
+        brief += listed_whole(c.name) ? whole : c.name.size() + first_sentence(c.description).size() + 17;  // {"type":"object"}
+    }
+    std::printf("  tool list: %zu characters as an AI gets it, %zu in full\n", brief, total);
+    CHECK(brief < 30'000);
+    CHECK(total < 160'000);  // with --all-tools
 }
 
 }  // namespace

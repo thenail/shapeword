@@ -20,7 +20,46 @@ namespace {
 
 constexpr const char* kExpectedRevision = "expected_revision";
 
-// Puts right a common slip in the arguments, then checks them. Returns what is wrong, or "".
+// The types of value a property takes, as far as its schema says.
+std::vector<std::string> types_of(const json& schema) {
+    std::vector<std::string> out;
+    const auto add = [&](const json& type) {
+        if (type.is_string()) out.push_back(type.get<std::string>());
+    };
+    if (!schema.is_object()) return out;
+    if (const auto type = schema.find("type"); type != schema.end()) {
+        if (type->is_array()) std::for_each(type->begin(), type->end(), add);
+        else add(*type);
+    }
+    if (const auto any = schema.find("anyOf"); any != schema.end()) {
+        for (const json& one : *any) {
+            const std::vector<std::string> more = types_of(one);
+            out.insert(out.end(), more.begin(), more.end());
+        }
+    }
+    return out;
+}
+
+// A value written as text, "[0, 0, 1]" or "0.5": what an AI's client sends for a tool that is listed without its
+// arguments (see listed_whole), as it cannot know their types. Read as what the tool takes there; text stays text
+// where the tool takes text, unless it is a whole list or object.
+void read_text_values(const json& properties, json& arguments) {
+    for (auto& [key, value] : arguments.items()) {
+        if (!value.is_string() || !properties.contains(key)) continue;
+        const std::vector<std::string> types = types_of(properties.at(key));
+        const auto takes = [&](const char* type) { return std::find(types.begin(), types.end(), type) != types.end(); };
+        const std::string& text = value.get_ref<const std::string&>();
+        const std::size_t first = text.find_first_not_of(" \t\r\n");
+        if (types.empty() || first == std::string::npos) continue;
+        if (takes("string") && text[first] != '[' && text[first] != '{') continue;
+        json read = json::parse(text, nullptr, false);
+        const bool fits = (read.is_array() && takes("array")) || (read.is_object() && takes("object")) || (read.is_boolean() && takes("boolean")) ||
+                          (read.is_number() && takes("number")) || (read.is_number_integer() && takes("integer")) || (read.is_null() && takes("null"));
+        if (fits) value = std::move(read);
+    }
+}
+
+// Puts right common slips in the arguments, then checks them. Returns what is wrong, or "".
 std::string prepare_arguments(const CommandSpec& spec, json& arguments) {
     // A single object given as 'name' to a command that takes a list of 'names' (set_material, place_on, ...):
     // the commands differ, and this slip only costs the model a turn.
@@ -30,6 +69,7 @@ std::string prepare_arguments(const CommandSpec& spec, json& arguments) {
         arguments["names"] = json::array({arguments.at("name")});
         arguments.erase("name");
     }
+    read_text_values(spec.input_schema.value("properties", json::object()), arguments);
     return detail::check_arguments(spec.input_schema, arguments, spec.quiet_properties);
 }
 
@@ -84,7 +124,7 @@ void add_solved(const detail::SolveReport& report, json& data) {
 // Whether something was said of the object itself: with `followed`, being moved along does not count.
 bool object_differs(const Object& a, const Object& b, bool followed) {
     if (!followed && !(a.transform == b.transform)) return true;
-    return a.name != b.name || a.mesh != b.mesh || a.recipe != b.recipe || a.parent != b.parent || a.relations != b.relations || a.nudge != b.nudge ||
+    return a.name != b.name || a.mesh != b.mesh || a.recipe != b.recipe || a.parent != b.parent || a.relations != b.relations || a.nudge != b.nudge || a.scatter != b.scatter ||
            a.visible != b.visible || a.collection != b.collection || !(a.material == b.material) || a.modifiers != b.modifiers ||
            !(a.animation == b.animation) || !(a.light == b.light) || !(a.camera == b.camera) || !(a.bone == b.bone) || a.shapes != b.shapes ||
            a.shape_values != b.shape_values || a.skin.bones != b.skin.bones;
@@ -125,6 +165,7 @@ CommandProcessor::CommandProcessor() {
     detail::register_recipe_commands(*this);
     detail::register_relation_commands(*this);
     detail::register_document_commands(*this);
+    detail::register_help_command(*this);
 
     const json steps_schema = json::parse(R"({
         "type": "object",

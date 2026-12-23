@@ -232,8 +232,9 @@ template <typename Visit>
 void for_each_dependency(const Object& o, const Visit& visit) {
     if (o.parent != 0) visit(o.parent);
     for (const Relation& r : o.relations) {
-        if (r.target != 0) visit(r.target);
-        if (r.second != 0) visit(r.second);
+        r.each_target([&](ObjectId id) {
+            if (id != 0) visit(id);
+        });
     }
 }
 }  // namespace

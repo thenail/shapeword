@@ -72,6 +72,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [set_relations](#set_relations)
 - [apply_scene](#apply_scene)
 - [get_scene_document](#get_scene_document)
+- [tool_help](#tool_help)
 - [undo](#undo)
 - [redo](#redo)
 - [run_tools](#run_tools)
@@ -898,7 +899,7 @@ Read-only: it does not change the scene.
 
 ## drop_objects
 
-Let objects fall under gravity and settle where they come to rest, tumbling, sliding and piling onto each other and onto everything else: fruit into a bowl, a heap of rocks or crates, books tipped over on a shelf, pillows on a sofa, dice thrown on a table. Raise or turn them first (set_transform, scatter_objects) so they fall from where you want; they start at rest unless 'each' throws them. Each one (with everything attached to it) collides as the convex outlines of its parts and separate pieces, so a chair stands on four legs, but a cup cannot catch anything inside it; everything else that is visible stays put and collides as its exact shape, so things can land inside a bowl or under a table. Whatever moves from 'start' on (keyframes, a path, clips, a character bent by its bones: a swinging paddle, a moving platform, a kicking foot) pushes and carries them, and is not pushed back. 'each' sets per object how it grips, bounces and weighs, and how it is thrown. animate: true also records the fall as keyframes from 'start', to play or render. For neat placement on one surface place_on is quicker.
+Let objects fall under gravity and settle where they come to rest, tumbling, sliding and piling onto each other and onto everything else: fruit into a bowl, a heap of rocks or crates, books tipped over on a shelf, pillows on a sofa, dice thrown on a table. Raise or turn them first (set_transform, scatter_objects) so they fall from where you want; they start at rest unless 'each' throws them. Each one (with everything attached to it) collides as the convex outlines of its parts and separate pieces, so a chair stands on four legs, but a cup cannot catch anything inside it; everything else that is visible stays put and collides as its exact shape, so things can land inside a bowl or under a table. Whatever moves from 'start' on (keyframes, a path, clips, a character bent by its bones: a swinging paddle, a moving platform, a kicking foot) pushes and carries them, and is not pushed back. 'each' sets per object how it grips, bounces and weighs, and how it is thrown. animate: true also records the fall as keyframes from 'start', to play or render. keep: true lets them fall again from the same places when what they lie in or on changes. For neat placement on one surface place_on is quicker.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -911,6 +912,7 @@ Let objects fall under gravity and settle where they come to rest, tumbling, sli
 | `fps` | number (1 to 60) |  | With animate: keys per second. Default 24. |
 | `friction` | number (0 to 2) |  | How much they grip what they touch: 0 ice, 0.5 (default) wood or plastic, 1 rubber. |
 | `ground` | boolean |  | The ground plane z = 0 catches them. Default true. |
+| `keep` | boolean |  | Keep them settled: they fall again whenever what they lie in, on or among moves or changes shape (a fuller bowl, a wider shelf). Default false. |
 | `names` | string[] |  | Objects by name. |
 | `rolling` | number (0 to 0.5) |  | Rolling resistance: how soon rolled or spun things stop turning. 0.005 a ball that should roll far (bowling, billiards), 0.05 (default) settles within seconds like a wooden floor, 0.2 carpet, grass or sand. |
 | `start` | number (at least 0) |  | When the fall begins on the scene's timeline, in seconds: animated objects are where they are then and move on from there; with animate, the keys start there. Default 0. |
@@ -960,7 +962,7 @@ Space objects evenly along a world axis by their bounding boxes, in their curren
 
 ## scatter_objects
 
-Scatter copies of an object over the surface of another: trees on terrain, rocks on a beach, flowers in a bed, books on a table, crowds on a square. Copies rest on the surface with their bottom, get random turns about their up axis and random sizes, keep 'min_distance' apart, and by default only go where the surface faces up within 'max_slope' and is not covered by other objects, and only where the surface holds them up (not hanging over an edge or perched on a rim). The same 'seed' gives the same result. Objects attached to the source (set_parent: a crown on a trunk, a shade on a lamp) are copied with it, so build multi-part things as a parent with children and scatter the parent. Copies share the original's meshes and are attached to a group object ('group'), which you can move or hide (set_visibility) as one, and stay on the surface when it is reshaped, moved or resized: no need to scatter again. The original stays where it is (hide it and its parts with 'hide_source').
+Scatter copies of an object over the surface of another: trees on terrain, rocks on a beach, flowers in a bed, books on a table, crowds on a square. Copies rest on the surface with their bottom, get random turns about their up axis and random sizes, keep 'min_distance' apart, and by default only go where the surface faces up within 'max_slope' and is not covered by other objects, and only where the surface holds them up (not hanging over an edge or perched on a rim). The same 'seed' gives the same result. Objects attached to the source (set_parent: a crown on a trunk, a shade on a lamp) are copied with it, so build multi-part things as a parent with children and scatter the parent. Copies share the original's meshes and are attached to a group object ('group'), which you can move or hide (set_visibility) as one, and stay on the surface when it is reshaped, moved or resized: no need to scatter again. To change the scatter itself (count, seed, spacing) use set_recipe on the group. The original stays where it is (hide it and its parts with 'hide_source').
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1162,7 +1164,7 @@ Make objects cloth and let them fall, drape and fold over everything else: a tab
 
 ## set_recipe
 
-Change how an object was made and rebuild it in place: a table's dimensions, a box's bevel, a text's words, a tree's seed, a vase's profile. Use this instead of scaling (which stretches details) or deleting and making it again: its name, placement, material, modifiers, animation and children stay, and edit_faces changes are made again on the new shape. Works on anything a create tool made; get_scene with 'names' shows each object's recipe. What it stands on and what stands on it (place_on, set_relations) stays true; other shapes centered on their location grow both ways.
+Change how an object was made and rebuild it in place: a table's dimensions, a box's bevel, a text's words, a tree's seed, a vase's profile. Use this instead of scaling (which stretches details) or deleting and making it again: its name, placement, material, modifiers, animation and children stay, and edit_faces changes are made again on the new shape. On the group of scatter_objects' copies it scatters them again. Works on anything a create tool made; get_scene with 'names' shows each object's recipe. What it stands on and what stands on it (place_on, set_relations) stays true; other shapes centered on their location grow both ways.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1180,14 +1182,19 @@ Say where objects stand relative to others, instead of giving coordinates, and k
 | `at` | any |  | Where on it: [x, y] as fractions of its top ([0.5, 0.5] the middle, [0, 0] its left front corner), or "+x", "-x", "+y", "-y" flush with that edge. With 'inside': [x, y, z], z the height to settle down from. Default: where they are; inside, the middle. |
 | `beside` | any |  | Next to this object's box and centered on it: a name or {"object", "side", "gap", "centered"}. |
 | `between` | string[2] |  | Between the middles of two objects, seen from above. |
+| `elevation` | number |  | With 'frames': degrees above level it looks down from. Default: as it stands. |
 | `expected_revision` | integer (at least 0) |  |  |
 | `facing` | string |  | Turn about Z so their front (-Y, see track_object) faces this object. |
-| `gap` | number |  | Meters kept clear of what they are on or inside. Default 0. |
+| `frames` | string[] |  | A camera: stand where all of these fill its picture, and keep it so when they move or change. |
+| `from` | any |  | With 'frames', the side it looks from: front (-Y), back, left, right, or a direction [x, y]. Default: the side it is on. |
+| `gap` | number |  | Meters kept clear of what they are on or inside. Default 0. For a camera or light, its height above it: needed. |
 | `inside` | string |  | Rest within this object: liquid in a glass, a book on a shelf of a bookcase. |
+| `margin` | number (0 to 0.45) |  | With 'frames': the share of the picture kept free on each side. Default 0.08. |
 | `names` | string[] | yes | Objects to place; each gets the same relations. |
 | `nudge` | number[3] |  | Meters off from where the relations put them, in the world. |
 | `on` | string |  | Rest on top of this object, or "ground" for z = 0. Beside it, they are first moved over its middle. |
-| `remove` | `on`, `inside`, `against`, `beside`, `between`, `aligned`, `facing`, `all`[] |  | Relations to end; they stay where they are. |
+| `remove` | `on`, `inside`, `against`, `beside`, `between`, `aligned`, `facing`, `frames`, `settle`, `all`[] |  | Relations to end; they stay where they are. |
+| `settle` | boolean |  | Fall from where it is and come to rest, as drop_objects does; it and what fell with it fall again when what they lie in changes. false ends it. |
 | `t` | number (0 to 1) |  | With 'between': 0 at the first, 1 at the second. Default 0.5. |
 | `tilt` | boolean |  | Lean with the surface under them (rocks on a slope). Default false. |
 
@@ -1198,7 +1205,10 @@ An entry's fields:
 make: the kind and its create tool's arguments: {"shape": "box", "dimensions": [x, y, z], "bevel": 0.01} (create_primitive), {"furniture": "table", ...}, {"extrusion": points, "height": 1}, {"lathe": profile}, {"tube": points, "radius": 0.02}, {"text": "HELLO", "size": 0.3}, {"tree": "pine", "height": 5}, {"rock": size}, {"backdrop": width}, or {"copy": "Chair"} for another like it. On an existing object only the arguments given change, and the kind can be left out.
 light, camera: instead of make, create_light's or create_camera's settings: {"light": {"type": "area", "power": 60}}; aim with look_at.
 material: a preset name, or set_material's fields with 'preset'; only the fields given change.
-on, at, inside, against, beside, between, facing, tilt, gap, nudge: as in set_relations; they give the height, so say "on" for everything that rests on something ("ground" for z = 0) and leave z out of location: [x, y].
+on, at, inside, against, beside, between, facing, tilt, gap, nudge: as in set_relations; they give the height, so say "on" for everything that rests on something ("ground" for z = 0) and leave z out of location: [x, y]. A camera or light goes on something with gap, its height above it.
+settle: true lets it fall from its location and come to rest, again whenever what it fell into or onto changes (fruit in a bowl, a heap of books).
+frames (cameras): [names] to fill the picture with, now and after changes; with from (front, back, left, right or [x, y]), elevation in degrees and margin. Then give no location or look_at.
+make {"scatter": "Tree" or [several], "over": "Hill", "count": 200, ...} (scatter_objects' arguments): the entry is the group of all copies; change count, seed or spacing there and they are scattered again; copies follow changes of the source.
 location, rotation, scale: as in set_transform, for what no relation decides; relative to 'parent' if it has one.
 modifiers: the whole list, each with its type and add_modifier's settings. edits: the whole list of edit_faces' arguments, with places as if the object stood unturned at the origin.
 parent, collection, visible; animation: {"keys": [set_keyframe's arguments], "path": follow_path's, "track": name}.
@@ -1206,6 +1216,7 @@ parent, collection, visible; animation: {"keys": [set_keyframe's arguments], "pa
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `capture` | boolean or object |  | The picture: capture_view's arguments, e.g. {"view": "perspective", "focus": ["Desk"]}; false for none. Default: the scene's camera, or perspective. |
+| `clips` | object |  | Animation clips by name: {"Wave": {"length": 1, "tracks": {"Arm": [{"time": 0, "rotation": [0, 0, 0]}, {"time": 0.5, "rotation": [0, 40, 0]}]}, "plays": [{"start": 0, "repeat": 4}]}}. A key takes time (from the clip's start), location, rotation, scale, shapes and interpolation. null deletes a clip. |
 | `dry_run` | boolean |  | Work it out and report without changing the scene. Default false. |
 | `environment` | object |  | set_environment's settings to change. |
 | `expected_revision` | integer (at least 0) |  |  |
@@ -1223,6 +1234,17 @@ Read-only: it does not change the scene.
 | `collection` | string |  | Only the objects in this collection. |
 | `names` | string[] |  | Only these objects. |
 | `solved` | boolean |  | Also where each came to stand, in the world: location and box (min, max). Default false. |
+
+## tool_help
+
+The full description and arguments of tools, before you use one whose arguments you do not know, and guides by topic. The tool list says only what each tool is for. Ask for all you will need in one call. Without arguments: every tool in a line, and the topics.
+
+Read-only: it does not change the scene.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `tools` | string[] |  | Tool names, e.g. ["edit_faces", "set_keyframe"]. apply_scene's 'make', 'modifiers' and 'keys' take these tools' arguments too. |
+| `topics` | `ready_made`, `modeling`, `materials`, `glass_and_glow`, `volumes`, `images`, `light_and_camera`, `animation`, `characters`, `clips`, `shape_keys`, `layout`, `checking`, `structure`, `saving`, `final_images`, `large_scenes`, `several_agents`[] |  | Guides: how to go about it, and with which tools. |
 
 ## undo
 

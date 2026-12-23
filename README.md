@@ -48,8 +48,8 @@ Mac or Linux machine to try them on by hand: [reports are very welcome](https://
   things where they belong. Ready-made trees, rocks and furniture arrive finished.
 - **Nothing is lost.** Modifiers stay adjustable. Undo goes back 200 steps. Several agents can work
   on one scene without overwriting each other.
-- **The tools describe themselves.** Each of the 73 tools carries the description the model reads,
-  and [docs/TOOLS.md](docs/TOOLS.md) is generated from those descriptions.
+- **The tools describe themselves.** The AI starts with a short list of the 74 tools and asks `tool_help`
+  for the arguments of those it needs. [docs/TOOLS.md](docs/TOOLS.md) is generated from the same descriptions.
 
 ## Quick start
 
@@ -98,7 +98,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 73 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Made for** | An AI, through 74 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 5 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64 released; Linux and macOS build and pass the tests in CI | Windows, macOS, Linux |
 | **License** | MIT | GPL |
@@ -129,7 +129,11 @@ through bpy. The table shows a selection of results, as medians on one desktop C
 | Bind a 32k-vertex mesh to 16 bones with automatic weights | 0.07 s | 3.2 s |
 | Render 48 motion-blurred frames to an `.mp4` (Cycles CPU) | 20 s | 60 s |
 | Render fog, smoke, glowing gas and water in glass, 64 samples (Cycles CPU) | 7.5 s | 23 s |
+| Make a table with 199 things on it taller, the things following (Blender: a script that moves each) | 8 ms | 3 ms |
 | Drape a cotton tablecloth over a table | 5.2 s | 23 s |
+
+The table edit is a loss in computing time: Shapeword finds out by itself what stands on the table, where the
+Blender side is a script written for exactly that change. What it saves an AI is writing the script.
 
 The render rows were measured with 1.25. 1.26 and later sample better: at the same samples a render takes
 about 12% longer and has 23% less noise, so it reaches the same noise about 1.27 times sooner.

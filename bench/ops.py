@@ -56,6 +56,10 @@ PILE = [{"cube": i % 3 != 0,
          "rotation": [i * 37 % 90, i * 53 % 90, i * 71 % 90]} for i in range(100)]
 
 
+# table_edit: where the 199 things stand on a 6 x 3 m table.
+ON_TABLE = [((i % 20) * 0.28 - 2.66, (i // 20) * 0.28 - 1.26) for i in range(199)]
+
+
 # ---------------------------------------------------------------- Shapeword over MCP
 class Shapeword:
     name = "shapeword"
@@ -267,6 +271,18 @@ class Shapeword:
         self.tool("create_primitive", shape="uv_sphere", name="Stone", radius=0.3, location=[0, 0, 50])
         return self.timed("scatter_objects", source="Stone", target="Field", count=5000, uncovered_only=False), 0
 
+    def table_edit(self):
+        """A table with 199 things on it made 20 cm taller: one field, and everything on it follows."""
+        objects = {"Table": {"make": {"shape": "box", "dimensions": [6, 3, 0.7]}, "on": "ground"}}
+        for i, (x, y) in enumerate(ON_TABLE):
+            objects[f"Thing{i}"] = {"make": {"shape": "box", "dimensions": [0.1, 0.1, 0.1]}, "on": "Table", "location": [x, y]}
+        self.tool("apply_scene", objects=objects, capture=False)
+        dt = self.timed("apply_scene", objects={"Table": {"make": {"dimensions": [6, 3, 0.9]}}}, capture=False)
+        for i in (0, 198):
+            thing = self.tool("get_scene", names=[f"Thing{i}"])["objects"][0]
+            assert abs(thing["location"][2] - 0.95) < 1e-3, thing
+        return dt, 200 * 12
+
     def command_latency(self):
         """200 small edits in a 5000-object scene: the cost of one AI step."""
         self.scatter_5000()
@@ -389,6 +405,37 @@ class Blender:
         w = bar.modifiers.new("Weld", "WELD")
         w.merge_threshold = 0.0001
         return self.evaluate(bar)
+
+    def table_edit(self):
+        """The same change as a script makes it: raise the top's vertices, then every thing that stands on it."""
+        bpy = self.bpy
+        bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0.35))
+        table = bpy.context.object
+        table.dimensions = (6, 3, 0.7)
+        bpy.ops.object.transform_apply(location=True, scale=True)
+        mesh = table.data.copy()
+        for i, (x, y) in enumerate(ON_TABLE):
+            thing = bpy.data.objects.new(f"Thing{i}", bpy.data.meshes.new_from_object(table) if i == 0 else first)
+            if i == 0:
+                first = thing.data
+                for v, c in zip(first.vertices, mesh.vertices):
+                    v.co = [0.05 if a > (0.35 if k == 2 else 0) else -0.05 for k, a in enumerate(c.co)]
+            thing.location = (x, y, 0.75)
+            bpy.context.scene.collection.objects.link(thing)
+        bpy.context.view_layer.update()
+        t = time.perf_counter()
+        top = max(v.co.z for v in table.data.vertices)
+        for v in table.data.vertices:
+            if v.co.z > top - 1e-4:
+                v.co.z += 0.2
+        table.data.update()
+        for o in bpy.context.scene.objects:
+            if o != table and abs(o.location.z - 0.05 - top) < 1e-3:
+                o.location.z += 0.2
+        bpy.context.view_layer.update()
+        dt = time.perf_counter() - t
+        assert abs(bpy.data.objects["Thing198"].matrix_world.translation.z - 0.95) < 1e-3
+        return dt, 200 * 12
 
     def extrude_cap(self):
         """The same cap through bmesh, as edit mode does it: inset the region, extrude it, move it out."""
@@ -620,7 +667,7 @@ class Blender:
 
 
 CASES = ["boolean_40", "boolean_live_edit", "bevel_after_boolean", "decimate_sphere", "weld_array", "remesh_boolean", "extrude_cap", "skin_bind", "skin_pose", "rig_import", "clip_sequence", "morph_import", "drop_pile", "cloth_drape", "subdivision_torus", "array_1000", "terrain", "gltf_export_import",
-         "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
+         "table_edit", "scatter_5000", "command_latency", "check_scene_5000", "capture_5000"]
 
 
 def main(argv):

@@ -71,12 +71,12 @@ const Maker* maker_in(const json& make) {
 const std::set<std::string>& entry_fields() {
     static const std::set<std::string> fields = {
         "make",   "edits", "modifiers", "material", "location", "rotation", "scale",   "look_at", "rooted", "on",     "at",         "tilt",    "gap",   "inside", "against",
-        "beside", "between", "t",       "facing",   "aligned",  "nudge",    "parent",  "collection", "visible", "light", "camera", "animation", "mesh", "solved"};
+        "beside", "between", "t",       "facing",   "aligned",  "frames",   "from",     "elevation", "margin", "settle",  "nudge",    "parent",  "collection", "visible", "light", "camera", "animation", "mesh", "solved"};
     return fields;
 }
 
 const std::vector<std::string>& relation_kinds() {
-    static const std::vector<std::string> kinds = {"on", "rooted", "inside", "against", "beside", "between", "facing", "aligned"};
+    static const std::vector<std::string> kinds = {"on", "rooted", "inside", "against", "beside", "between", "facing", "aligned", "frames", "settle"};
     return kinds;
 }
 
@@ -194,20 +194,61 @@ json modifier_fields(const Scene& scene, const Object& object) {
     return out;
 }
 
+// Channels of keys as a list of set_keyframe's arguments; `shapes` for a clip's shape key weights.
+json key_list(const std::vector<Keyframe>& location, const std::vector<Keyframe>& rotation, const std::vector<Keyframe>& scale, const ShapeChannels* shapes) {
+    std::map<std::pair<long long, int>, json> at;  // by time and easing: one call can set several channels
+    const auto entry_at = [&](const Keyframe& k) -> json& {
+        json& entry = at[{std::llround(static_cast<double>(k.time) * 10000.0), static_cast<int>(k.interpolation)}];
+        entry["time"] = round4(k.time);
+        if (k.interpolation != Interpolation::Smooth) entry["interpolation"] = to_string(k.interpolation);
+        return entry;
+    };
+    for (const auto& [name, channel] : {std::pair{"location", &location}, std::pair{"rotation", &rotation}, std::pair{"scale", &scale}}) {
+        for (const Keyframe& k : *channel) entry_at(k)[name] = to_json(k.value);
+    }
+    if (shapes != nullptr) {
+        for (const auto& [name, channel] : *shapes) {
+            for (const Keyframe& k : channel) entry_at(k)["shapes"][name] = round4(k.value.x);
+        }
+    }
+    json keys = json::array();
+    for (auto& [unused, entry] : at) keys.push_back(std::move(entry));
+    return keys;
+}
+
+constexpr std::size_t kClipKeysShown = 400;  // a longer one (an imported walk of 60 bones) is told of, not written out
+
+// The scene's clips by name: how long, the keys of what they move, and when they play.
+json clip_fields(const Scene& scene) {
+    json out = json::object();
+    for (const Clip& clip : scene.clips()) {
+        json entry = {{"length", round4(clip.length)}};
+        json tracks = json::object();
+        std::size_t keys = 0;
+        const std::vector<ClipPlay>* plays = nullptr;
+        for (const auto& [id, track] : clip.tracks) {
+            const Object* o = scene.find(id);
+            if (o == nullptr || !track) continue;
+            if (std::any_of(o->animation.plays.begin(), o->animation.plays.end(), [&](const ClipPlay& p) { return p.clip == clip.name; })) plays = &o->animation.plays;
+            keys += track->location.size() + track->rotation.size() + track->scale.size();
+            for (const auto& [unused, channel] : track->shapes) keys += channel.size();
+            if (keys <= kClipKeysShown) tracks[o->name] = key_list(track->location, track->rotation, track->scale, &track->shapes);
+        }
+        if (keys <= kClipKeysShown) entry["tracks"] = std::move(tracks);
+        else entry["keys"] = keys;
+        entry["plays"] = json::array();
+        for (const ClipPlay& p : plays != nullptr ? *plays : std::vector<ClipPlay>{}) {
+            if (p.clip == clip.name) entry["plays"].push_back({{"start", round4(p.start)}, {"repeat", round4(p.repeat)}, {"speed", round4(p.speed)}, {"blend", round4(p.blend)}});
+        }
+        out[clip.name] = std::move(entry);
+    }
+    return out;
+}
+
 json animation_fields(const Scene& scene, const Object& object) {
     const Animation& a = object.animation;
     json out = json::object();
-    json keys = json::array();
-    std::map<std::pair<long long, int>, json> at;  // by time and easing: one call can set several channels
-    for (const auto& [name, channel] : {std::pair{"location", &a.location}, std::pair{"rotation", &a.rotation}, std::pair{"scale", &a.scale}}) {
-        for (const Keyframe& k : *channel) {
-            json& entry = at[{std::llround(static_cast<double>(k.time) * 10000.0), static_cast<int>(k.interpolation)}];
-            entry["time"] = round4(k.time);
-            entry[name] = to_json(k.value);
-            if (k.interpolation != Interpolation::Smooth) entry["interpolation"] = to_string(k.interpolation);
-        }
-    }
-    for (auto& [unused, entry] : at) keys.push_back(std::move(entry));
+    json keys = key_list(a.location, a.rotation, a.scale, nullptr);
     if (!keys.empty()) out["keys"] = std::move(keys);
     if (a.has_path()) {
         json points = json::array();
@@ -231,7 +272,7 @@ json beyond_words(const Object& o) {
     if (o.type == ObjectType::Bone) out.push_back("bone");
     if (o.skin.bound()) out.push_back("skin");
     if (o.shapes) out.push_back("shape keys");
-    if (!o.animation.plays.empty()) out.push_back("clips");
+    if (!o.animation.shapes.empty()) out.push_back("shape key weights over time");
     if (o.animation.ik.target != 0) out.push_back("reach (set_ik)");
     if (std::any_of(o.modifiers.begin(), o.modifiers.end(), [](const Modifier& m) { return !m.uv_seams.empty(); })) out.push_back("uv seams");
     return out;
@@ -302,6 +343,16 @@ private:
     std::map<std::string, std::unique_ptr<Made>> made_;
 };
 
+// scatter_objects' arguments as the 'make' of the copies' group.
+json scatter_make(json arguments) {
+    if (arguments.is_null()) return arguments;
+    arguments["scatter"] = std::move(arguments["source"]);
+    arguments["over"] = std::move(arguments["target"]);
+    arguments.erase("source");
+    arguments.erase("target");
+    return arguments;
+}
+
 json entry_of(const Scene& scene, const Object& o, FreshBuilds& fresh) {
     json entry = json::object();
     const Object* parent = scene.find(o.parent);
@@ -313,7 +364,9 @@ json entry_of(const Scene& scene, const Object& o, FreshBuilds& fresh) {
             const Object* made = fresh.of(*parent, o.recipe_part);
             if (made == nullptr || material_fields(made->material) != material_fields(o.material)) entry["material"] = material_fields(o.material);
         } else {
-            if (maker != nullptr) {
+            if (json scattered = o.scatter ? scatter_make(scatter_arguments(scene, o)) : json(); !scattered.is_null()) {
+                entry["make"] = std::move(scattered);
+            } else if (maker != nullptr) {
                 entry["make"] = make_fields(*o.recipe);
                 if (!o.recipe->edits.empty()) entry["edits"] = edit_fields(*o.recipe);
             } else if (o.mesh) {
@@ -339,7 +392,15 @@ json entry_of(const Scene& scene, const Object& o, FreshBuilds& fresh) {
         if (made == nullptr || glm::length(made->transform.translation - t.translation) > 1e-4f) entry["location"] = to_json(t.translation);
         if (made == nullptr || glm::length(made->transform.rotation - t.rotation) > 1e-3f) entry["rotation"] = to_json(t.rotation);
         if (made == nullptr || glm::length(made->transform.scale - t.scale) > 1e-4f) entry["scale"] = to_json(t.scale);
+    } else if (const auto start = settle_start(scene, o)) {
+        // Where it falls from: where it lies follows from that.
+        const Transform from = transform_from_matrix(glm::inverse(scene.parent_matrix(o)) * *start);
+        entry["location"] = to_json(from.translation);
+        if (glm::length(from.rotation) > 1e-4f) entry["rotation"] = to_json(from.rotation);
+        if (glm::length(t.scale - glm::vec3(1.0f)) > 1e-5f) entry["scale"] = to_json(t.scale);
+        if (parent != nullptr) entry["parent"] = parent->name;
     } else {
+        const bool framing = std::any_of(o.relations.begin(), o.relations.end(), [](const Relation& r) { return r.kind == Relation::Kind::Frames; });
         if ((axes & 7u) != 7u) {  // a height a relation gives is not said: [x, y]
             json at = to_json(t.translation);
             // Said for scattered copies: it tells which side of the surface they are on.
@@ -355,7 +416,7 @@ json entry_of(const Scene& scene, const Object& o, FreshBuilds& fresh) {
             rotation = transform_from_matrix(turned).rotation;
         }
         if ((axes & Relation::kTurn) != 0) rotation.z = 0.0f;  // facing decides it
-        if (glm::length(rotation) > 1e-4f) entry["rotation"] = to_json(rotation);
+        if (glm::length(rotation) > 1e-4f && !framing) entry["rotation"] = to_json(rotation);
         if (glm::length(t.scale - glm::vec3(1.0f)) > 1e-5f) entry["scale"] = to_json(t.scale);
         if (parent != nullptr) entry["parent"] = parent->name;
     }
@@ -448,6 +509,14 @@ void tidy(json& entry) {
             take_look(make);
         }
     }
+    for (const char* own : {"light", "camera"}) {  // where it stands and looks belongs beside its settings
+        if (!entry.contains(own) || !entry[own].is_object()) continue;
+        for (const char* key : {"location", "rotation", "look_at"}) {
+            if (!entry[own].contains(key)) continue;
+            if (!entry.contains(key)) entry[key] = entry[own][key];
+            entry[own].erase(key);
+        }
+    }
     if (!look.empty()) {
         json& material = entry["material"];
         if (material.is_string()) material = {{"preset", material}};
@@ -467,6 +536,7 @@ void tidy(json& entry) {
         for (const std::string& f : entry_fields()) list += (list.empty() ? "" : ", ") + f;
         throw std::invalid_argument("unknown field '" + key + "'" + (hint.empty() ? " (an entry takes " + list + ")" : hint));
     }
+    if (entry.contains("settle") && entry["settle"] == json(false)) entry["settle"] = nullptr;
     if (entry.contains("at") && entry["at"].is_object() && entry["at"].contains("edge")) entry["at"] = json(entry["at"]["edge"]);
 }
 
@@ -495,13 +565,17 @@ public:
             entries_ = args["objects"];
         }
         if (args.contains("environment")) environment_ = args["environment"];
+        if (args.contains("clips")) {
+            clips_ = args["clips"];
+            if (!clips_.is_object() || clips_.size() > 200) throw std::invalid_argument("'clips' must be an object of at most 200 clips by name");
+        }
         const std::string mode = optional_string(args, "mode").value_or("merge");
         if (mode != "merge" && mode != "replace") throw std::invalid_argument("'mode' must be \"merge\" or \"replace\"");
         replace_ = mode == "replace";
         if (args.contains("dry_run") && !args["dry_run"].is_boolean()) throw std::invalid_argument("'dry_run' must be true or false");
         dry_ = args.value("dry_run", false);
         if (replace_ && !args.contains("objects")) throw std::invalid_argument("mode \"replace\" needs 'objects': everything else is deleted");
-        if (!args.contains("objects") && environment_.is_null()) throw std::invalid_argument("give 'objects', 'environment' or both");
+        if (!args.contains("objects") && environment_.is_null() && clips_.is_null()) throw std::invalid_argument("give 'objects', 'environment' or 'clips'");
     }
 
     CommandResult apply() {
@@ -511,6 +585,7 @@ public:
         }
         each([&](const std::string&, json& entry) { tidy(entry); });
         resolve_copies();
+        each([&](const std::string& name, json& entry) { take_scatter(name, entry); });
         remove();
         create();
         // What stands already: what the document says of it, less what is so already.
@@ -528,12 +603,15 @@ public:
             object(name).visible = entry["visible"].is_null() || entry["visible"].get<bool>();
         });
         light_up();
-        const SolveReport report = solve();
+        refresh_scatters();
+        SolveReport report = solve();
+        scatter_and_frame(report);
         // Aimed last, at things where they came to stand.
         each([&](const std::string& name, json& entry) {
-            if (entry.contains("look_at")) run_("set_transform", {{"name", name}, {"look_at", entry["look_at"]}});
+            if (entry.contains("look_at") && !(entry.contains("frames") && !entry["frames"].is_null())) run_("set_transform", {{"name", name}, {"look_at", entry["look_at"]}});
             if (entry.contains("animation")) animate(name, entry["animation"]);
         });
+        if (!clips_.is_null()) apply_clips();
         return result(report);
     }
 
@@ -622,15 +700,24 @@ private:
                 const Object* parent = scene_.find(o.parent);
                 const bool part = !o.recipe_part.empty() && parent != nullptr && entries_.contains(parent->name);
                 const bool hair = o.kind == "hair" && parent != nullptr && entries_.contains(parent->name);
-                if (!entries_.contains(o.name) && !part && !hair) going.insert(o.id);
+                const Object* group = scene_.find(scatter_group_of(scene_, o));
+                const bool copy = group != nullptr && entries_.contains(group->name) && !entries_[group->name].is_null();
+                if (!entries_.contains(o.name) && !part && !hair && !copy) going.insert(o.id);
             }
         }
         // The parts a recipe made go with it.
         for (const Object& o : before_.objects()) {
             if (!o.recipe_part.empty() && going.count(o.parent) != 0 && !(entries_.contains(o.name) && !entries_[o.name].is_null())) going.insert(o.id);
         }
+        for (const Object& o : before_.objects()) {  // and scattered copies with their group
+            if (o.scattered_from != 0 && going.count(scatter_group_of(before_, o)) != 0) going.insert(o.id);
+        }
         for (const Object& o : before_.objects()) {
             if (going.count(o.id) == 0) continue;
+            if (o.scattered_from != 0 && going.count(scatter_group_of(before_, o)) != 0) {
+                scene_.remove(o.id);
+                continue;
+            }
             if (o.recipe_part.empty() || going.count(o.parent) == 0) deleted_.push_back(o.name);
             scene_.remove(o.id);
         }
@@ -673,7 +760,211 @@ private:
         return value.size() == 3 ? value : json{value[0], value[1], 0.0};
     }
 
+    // "make": {"scatter": "Tree", "over": "Hill", "count": 200}: a group of copies, made when all else stands.
+    void take_scatter(const std::string& name, json& entry) {
+        const Object* o = scene_.find_by_name(name);
+        if (!entry.contains("make") || !entry["make"].is_object()) return;
+        const json& make = entry["make"];
+        const bool named = make.contains("scatter");
+        if (!named && (o == nullptr || !o->scatter || maker_in(make) != nullptr || make.contains("copy"))) return;
+        if (o != nullptr && !o->scatter && (o->mesh || o->type != ObjectType::Mesh)) throw std::invalid_argument("it exists and is not a group of scattered copies: choose another name");
+        if (maker_in(make) != nullptr) throw std::invalid_argument("'make' names two kinds, 'scatter' and another");
+        const json now = o != nullptr && o->scatter ? scatter_arguments(scene_, *o) : json();
+        json arguments = now.is_object() && !(replace_ && named) ? now : json::object();
+        for (const auto& [key, value] : make.items()) {
+            if (key == "source" || key == "target" || key == "group") throw std::invalid_argument("a scatter's 'make' is {\"scatter\": what, \"over\": surface, \"count\": number, ...}; the entry's name is the group's");
+            const std::string argument = key == "scatter" ? "source" : key == "over" ? "target" : key;
+            if (value.is_null()) arguments.erase(argument);
+            else arguments[argument] = value;
+        }
+        if (!arguments.contains("source") || !arguments.contains("target") || !arguments.contains("count")) throw std::invalid_argument("a scatter needs 'scatter', 'over' and 'count'");
+        if (arguments["source"].is_array() && arguments["source"].size() == 1) arguments["source"] = json(arguments["source"][0]);
+        const CommandSpec* spec = processor_.find("scatter_objects");
+        if (const std::string problem = check_arguments(spec->input_schema, arguments, spec->quiet_properties); !problem.empty()) throw std::invalid_argument(problem);
+        if (arguments.contains("hide_source")) {
+            if (arguments["hide_source"] == json(true)) hide_sources_.insert(name);
+            arguments.erase("hide_source");
+        }
+        entry.erase("make");
+        if (arguments != now || hide_sources_.count(name) != 0) scatters_[name] = std::move(arguments);
+    }
+
+    // Copies become what their sources became; where those have other parts now, all are scattered again.
+    void refresh_scatters() {
+        std::vector<ObjectId> groups;
+        for (const Object& o : scene_.objects()) {
+            if (o.scatter && scatters_.count(o.name) == 0 && !scatter_arguments(scene_, o).is_null()) groups.push_back(o.id);
+        }
+        for (const ObjectId id : groups) {
+            if (!refresh_copies(scene_, before_, id)) scatters_[scene_.find(id)->name] = scatter_arguments(scene_, *scene_.find(id));
+        }
+    }
+
+    // Copies are scattered over surfaces that stand where they belong, and cameras frame what is there then.
+    void scatter_and_frame(SolveReport& report) {
+        bool framing = false;
+        each([&](const std::string&, json& entry) {
+            for (const char* key : {"frames", "from", "elevation", "margin"}) framing = framing || (entry.contains(key) && !entry[key].is_null());
+        });
+        if (scatters_.empty() && !framing) return;
+        ops::evaluate_modifiers(scene_);
+        const Scene standing = scene_;
+        // One that speaks of another's copies comes after it.
+        std::map<std::string, json> left = scatters_;
+        while (!left.empty()) {
+            auto next = left.begin();
+            for (auto it = left.begin(); it != left.end(); ++it) {
+                const std::vector<std::string> said = targets_of({{"on", {it->second["source"], it->second["target"], it->second.value("avoid_objects", json())}}});
+                if (std::none_of(said.begin(), said.end(), [&](const std::string& other) { return other != it->first && left.count(other) != 0; })) {
+                    next = it;
+                    break;
+                }
+            }
+            const auto& [name, arguments] = *next;
+            try {
+                CommandResult result = scatter_again(scene_, object(name).id, arguments);
+                if (!result.ok) throw std::invalid_argument(result.data.value("error", "it failed"));
+                run_.note(result.data);
+                scattered_[name] = {{"placed", result.data["placed"]}, {"requested", result.data["requested"]}};
+                if (hide_sources_.count(name) != 0) {
+                    const std::vector<ObjectId> sources = object(name).scatter ? object(name).scatter->sources : std::vector<ObjectId>{};
+                    for (const ObjectId source : sources) {
+                        for (const ObjectId part : ops::with_descendants(scene_, source)) scene_.find(part)->visible = false;
+                    }
+                }
+            } catch (const std::exception& e) {
+                throw std::invalid_argument("'" + name + "': " + e.what() + "; nothing was changed");
+            }
+            if (!is_new(name) && std::find(changed_.begin(), changed_.end(), name) == changed_.end()) changed_.push_back(name);
+            left.erase(next);
+        }
+        ops::evaluate_modifiers(scene_);
+        each([&](const std::string& name, json& entry) {
+            json arguments = json::object();
+            for (const char* key : {"frames", "from", "elevation", "margin"}) {
+                if (entry.contains(key) && !entry[key].is_null()) arguments[key] = entry[key];
+            }
+            if (arguments.empty()) return;
+            arguments["names"] = {name};
+            run_("set_relations", arguments);
+        });
+        ops::evaluate_modifiers(scene_);
+        const SolveReport after = solve_relations(scene_, standing);
+        for (const auto& [from, to] : {std::pair{&after.followed, &report.followed}, std::pair{&after.notes, &report.notes}, std::pair{&after.warnings, &report.warnings}}) {
+            for (const std::string& text : *from) {
+                if (std::find(to->begin(), to->end(), text) == to->end()) to->push_back(text);
+            }
+        }
+    }
+
+    static std::vector<Keyframe>& channel_of(ClipTrack& track, const std::string& key) {
+        return key == "location" ? track.location : key == "rotation" ? track.rotation : track.scale;
+    }
+
+    static std::shared_ptr<const ClipTrack> read_track(const json& keys, float& last, std::size_t& count) {
+        if (!keys.is_array()) throw std::invalid_argument("a track must be a list of keys: {\"time\", \"location\", \"rotation\", \"scale\", \"shapes\", \"interpolation\"}");
+        auto track = std::make_shared<ClipTrack>();
+        for (const json& key : keys) {
+            if (!key.is_object()) throw std::invalid_argument("each key must be an object with a 'time'");
+            const auto time = optional_number(key, "time");
+            if (!time || !(*time >= 0.0f && *time <= 3600.0f)) throw std::invalid_argument("a key needs a 'time' from 0 to 3600 seconds, from the clip's start");
+            last = std::max(last, *time);
+            Keyframe k;
+            k.time = *time;
+            if (const auto name = optional_string(key, "interpolation")) k.interpolation = interpolation_named(*name);
+            for (const auto& [field, value] : key.items()) {
+                if (field == "time" || field == "interpolation") continue;
+                if (++count > 100000) throw std::invalid_argument("a clip can have at most 100000 keys");
+                if (field == "location" || field == "rotation" || field == "scale") {
+                    k.value = *optional_vec3(key, field.c_str());
+                    set_keyframe(channel_of(*track, field), k);
+                } else if (field == "shapes" && value.is_object()) {
+                    for (const auto& [shape, weight] : value.items()) {
+                        if (!weight.is_number() || !(std::abs(weight.get<float>()) <= 1000.0f)) throw std::invalid_argument("'shapes' must be weights by shape key name");
+                        k.value = {weight.get<float>(), 0.0f, 0.0f};
+                        set_keyframe(track->shapes[shape], k);
+                    }
+                } else {
+                    throw std::invalid_argument("unknown key field '" + field + "' (time, location, rotation, scale, shapes, interpolation)");
+                }
+            }
+        }
+        return track;
+    }
+
+    void apply_clips() {
+        const json now = clip_fields(scene_);
+        std::vector<std::string> names;
+        if (replace_) {
+            for (const auto& [name, unused] : now.items()) {
+                if (!clips_.contains(name)) clips_[name] = nullptr;
+            }
+        }
+        for (const auto& [name, unused] : clips_.items()) names.push_back(name);
+        for (const std::string& name : names) {
+            const json& given = clips_[name];
+            try {
+                if (name.empty() || name.size() > 200) throw std::invalid_argument("a clip's name must be 1 to 200 characters");
+                if (given.is_null()) {
+                    if (!scene_.remove_clip(name)) throw std::invalid_argument("there is no such clip to delete");
+                    changed_clips_.push_back(name);
+                    continue;
+                }
+                if (!given.is_object()) throw std::invalid_argument("a clip must be {\"length\", \"tracks\", \"plays\"}");
+                for (const auto& [key, unused] : given.items()) {
+                    if (key != "length" && key != "tracks" && key != "plays" && key != "keys") throw std::invalid_argument("unknown field '" + key + "' (a clip takes length, tracks and plays)");
+                }
+                const Clip* had = scene_.find_clip(name);
+                Clip clip;
+                if (had != nullptr) clip = *had;
+                clip.name = name;
+                json was = now.value(name, json::object());
+                bool same = had != nullptr;
+                for (const char* key : {"length", "tracks", "plays"}) same = same && (!given.contains(key) || given[key] == was.value(key, json()));
+                if (same) continue;
+                float last = 0.0f;
+                std::size_t count = 0;
+                if (given.contains("tracks")) {
+                    if (!given["tracks"].is_object()) throw std::invalid_argument("'tracks' must be lists of keys by object name");
+                    if (replace_) clip.tracks.clear();
+                    for (const auto& [object_name, keys] : given["tracks"].items()) {
+                        const ObjectId id = object(object_name).id;
+                        if (keys.is_null()) clip.tracks.erase(id);
+                        else clip.tracks[id] = read_track(keys, last, count);
+                    }
+                }
+                if (clip.tracks.empty()) throw std::invalid_argument("it needs 'tracks': lists of keys by object name");
+                if (const auto length = optional_number(given, "length")) clip.length = *length;
+                else clip.length = std::max(clip.length, last);
+                if (!(clip.length > 0.0f && clip.length <= 3600.0f)) throw std::invalid_argument("'length' must be above 0 and at most 3600 seconds");
+                if (last > clip.length + 1e-3f) throw std::invalid_argument("it has keys after its 'length'");
+                const json plays = given.contains("plays") ? given["plays"] : was.value("plays", json::array());
+                if (!plays.is_array() || plays.size() > 1000) throw std::invalid_argument("'plays' must be a list of {\"start\", \"repeat\", \"speed\", \"blend\"}");
+                if (had != nullptr) scene_.remove_clip(name);
+                scene_.add_clip(std::move(clip));
+                for (const json& play : plays) {
+                    if (!play.is_object()) throw std::invalid_argument("each of 'plays' must be an object such as {\"start\": 0, \"repeat\": 4}");
+                    json arguments = play;
+                    if (arguments.contains("clip") || arguments.contains("clear")) throw std::invalid_argument("a play takes start, repeat or until, speed and blend");
+                    arguments["clip"] = name;
+                    run_("play_clip", arguments);
+                }
+                changed_clips_.push_back(name);
+            } catch (const std::exception& e) {
+                throw std::invalid_argument("clip '" + name + "': " + e.what() + "; nothing was changed");
+            }
+        }
+    }
+
     void create() {
+        for (const auto& [name, unused] : scatters_) {
+            if (scene_.find_by_name(name) != nullptr) continue;
+            Object group;
+            group.name = name;
+            group.kind = "group";
+            scene_.add(std::move(group));
+            created_.push_back(name);
+        }
         each([&](const std::string& name, json& entry) {
             if (scene_.find_by_name(name) != nullptr) return;
             const bool made = entry.contains("make") && entry["make"].is_object();
@@ -839,6 +1130,22 @@ private:
     }
 
     void place(const std::string& name, json& entry) {
+        {
+            // Said anew where a settled object lies: that is where it falls from. A camera put somewhere no longer frames.
+            Object& o = object(name);
+            if (const auto start = settle_start(scene_, o); start && (entry.contains("location") || entry.contains("rotation")) && !(entry.contains("settle") && entry["settle"].is_null())) {
+                set_world_matrix(scene_, o, *start);
+                o.relations.clear();
+                entry["settle"] = true;
+            }
+            const bool framed = !o.relations.empty() && o.relations.front().kind == Relation::Kind::Frames;
+            const auto says = [&](std::initializer_list<const char*> keys) { return std::any_of(keys.begin(), keys.end(), [&](const char* key) { return entry.contains(key) && !entry[key].is_null(); }); };
+            if (framed && says({"location", "rotation", "look_at"}) && !says({"frames", "from", "elevation", "margin"})) {
+                o.relations.clear();
+                o.nudge = glm::vec3(0.0f);
+                run_.note({{"warnings", {"'" + name + "' was placed: it no longer frames what it did"}}});
+            }
+        }
         // Relations that end, before the place that may take over from them.
         for (const std::string& kind : relation_kinds()) {
             if (!entry.contains(kind) || !entry[kind].is_null()) continue;
@@ -890,6 +1197,8 @@ private:
             case Relation::Kind::Between: return "between";
             case Relation::Kind::Align: return "aligned";
             case Relation::Kind::Facing: return "facing";
+            case Relation::Kind::Frames: return "frames";
+            case Relation::Kind::Settle: return "settle";
         }
         return "";
     }
@@ -901,6 +1210,7 @@ private:
             json fields = entry["material"].is_string() ? json{{"preset", entry["material"]}} : entry["material"];
             if (!fields.is_null() && !fields.is_object()) throw std::invalid_argument("'material' must be a preset name or an object of set_material's fields");
             if (o.type != ObjectType::Mesh) throw std::invalid_argument("a light or camera has no material");
+            if (fields.is_object() && fields.contains("pattern") && fields["pattern"].is_null()) fields["pattern"] = "none";
             if (fields.is_null() || (replace_ && std::find(changed_.begin(), changed_.end(), name) != changed_.end())) {
                 o.material = Material{};
                 o.material.base_color = glm::vec3(0.6038f);
@@ -981,7 +1291,7 @@ private:
             }
             if (elsewhere) std::erase_if(object(name).relations, [](const Relation& r) { return r.kind == Relation::Kind::On || r.kind == Relation::Kind::Inside; });
         }
-        for (const char* key : {"against", "beside", "between", "t", "facing"}) {
+        for (const char* key : {"against", "beside", "between", "t", "facing", "settle"}) {
             if (entry.contains(key) && !entry[key].is_null()) arguments[key] = entry[key];
         }
         if (arguments.contains("t") && !arguments.contains("between")) {
@@ -1098,6 +1408,8 @@ private:
         if (!changed_.empty()) out["changed"] = list(changed_);
         if (!deleted_.empty()) out["deleted"] = list(deleted_);
         if (environment_changed_) out["environment"] = "changed";
+        if (!changed_clips_.empty()) out["clips"] = list(changed_clips_);
+        if (!scattered_.empty()) out["scattered"] = scattered_;
         json placed = json::object();
         for (const std::vector<std::string>* names : {&created_, &changed_}) {
             for (const std::string& name : *names) {
@@ -1112,7 +1424,7 @@ private:
         for (const std::string& w : report.warnings) warnings.push_back(w);
         while (warnings.size() > 30) warnings.erase(warnings.size() - 1);
         if (!warnings.empty()) out["warnings"] = std::move(warnings);
-        const bool same = created_.empty() && changed_.empty() && deleted_.empty() && !environment_changed_;
+        const bool same = created_.empty() && changed_.empty() && deleted_.empty() && !environment_changed_ && changed_clips_.empty();
         if (same) out["message"] = "the scene is already as the document says";
         if (dry_) out["dry_run"] = "nothing was changed: this is what would happen";
         CommandResult r = CommandResult::success(std::move(out));
@@ -1126,7 +1438,11 @@ private:
     Runner run_;
     FreshBuilds fresh_;
     json entries_ = json::object();
-    json environment_;
+    json environment_, clips_;
+    std::map<std::string, json> scatters_;  // by group: scatter_objects' arguments
+    std::set<std::string> hide_sources_;
+    json scattered_ = json::object();
+    std::vector<std::string> changed_clips_;
     bool replace_ = false, dry_ = false, environment_changed_ = false;
     std::vector<std::string> order_, created_, changed_, deleted_, to_hide_;
     std::map<std::string, json> late_focus_;
@@ -1165,9 +1481,23 @@ json scene_document(const CommandProcessor& processor, Scene& scene, const std::
     ops::evaluate_modifiers(scene);
     FreshBuilds fresh(processor);
     json objects = json::object();
+    struct Copies {
+        std::size_t count = 0, changed = 0;
+    };
+    std::map<ObjectId, Copies> copies;  // by their group
     for (const Object& o : scene.objects()) {
+        if (o.scatter) copies.try_emplace(o.id);
         const bool asked = only != nullptr;
         if (asked && std::find(only->begin(), only->end(), o.id) == only->end()) continue;
+        // Scattered copies follow from their group's entry.
+        const ObjectId group = asked ? 0 : scatter_group_of(scene, o);
+        if (group != 0) {
+            Copies& c = copies[group];
+            const Object* source = scene.find(o.scattered_from);
+            if (o.parent == group) ++c.count;
+            if (source == nullptr || source->mesh != o.mesh || !(source->material == o.material) || source->modifiers != o.modifiers) ++c.changed;
+            continue;
+        }
         json entry = entry_of(scene, o, fresh);
         // An untouched part follows from its parent's recipe; hair is grown again with grow_hair.
         const Object* parent = scene.find(o.parent);
@@ -1178,8 +1508,17 @@ json scene_document(const CommandProcessor& processor, Scene& scene, const std::
         if (solved) entry["solved"] = solved_fields(scene, o);
         objects[o.name] = std::move(entry);
     }
+    if (beyond != nullptr && only == nullptr) {
+        for (const auto& [id, c] : copies) {
+            const Object& group = *scene.find(id);
+            if (!group.scatter || scatter_arguments(scene, group).is_null()) continue;
+            if (c.count < group.scatter->placed) (*beyond)[group.name].push_back(std::to_string(group.scatter->placed - c.count) + " of its copies were deleted");
+            if (c.changed > 0) (*beyond)[group.name].push_back(std::to_string(c.changed) + " of its copies were changed by themselves");
+        }
+    }
     json document = {{"objects", std::move(objects)}};
     if (only == nullptr) document["environment"] = environment_fields(scene.environment());
+    if (only == nullptr && !scene.clips().empty()) document["clips"] = clip_fields(scene);
     return document;
 }
 
@@ -1202,7 +1541,10 @@ void register_document_commands(CommandProcessor& processor) {
             "light, camera: instead of make, create_light's or create_camera's settings: {\"light\": {\"type\": \"area\", \"power\": 60}}; aim with look_at.\n"
             "material: a preset name, or set_material's fields with 'preset'; only the fields given change.\n"
             "on, at, inside, against, beside, between, facing, tilt, gap, nudge: as in set_relations; they give the height, so say \"on\" "
-            "for everything that rests on something (\"ground\" for z = 0) and leave z out of location: [x, y].\n"
+            "for everything that rests on something (\"ground\" for z = 0) and leave z out of location: [x, y]. A camera or light goes on something with gap, its height above it.\n"
+            "settle: true lets it fall from its location and come to rest, again whenever what it fell into or onto changes (fruit in a bowl, a heap of books).\n"
+            "frames (cameras): [names] to fill the picture with, now and after changes; with from (front, back, left, right or [x, y]), elevation in degrees and margin. Then give no location or look_at.\n"
+            "make {\"scatter\": \"Tree\" or [several], \"over\": \"Hill\", \"count\": 200, ...} (scatter_objects' arguments): the entry is the group of all copies; change count, seed or spacing there and they are scattered again; copies follow changes of the source.\n"
             "location, rotation, scale: as in set_transform, for what no relation decides; relative to 'parent' if it has one.\n"
             "modifiers: the whole list, each with its type and add_modifier's settings. edits: the whole list of edit_faces' arguments, "
             "with places as if the object stood unturned at the origin.\n"
@@ -1212,6 +1554,7 @@ void register_document_commands(CommandProcessor& processor) {
             "properties": {
                 "objects": {"type": "object", "description": "Entries by name, e.g. {\"Floor\": {\"make\": {\"shape\": \"box\", \"dimensions\": [5, 4, 0.1]}, \"material\": \"oak\", \"location\": [0, 0, -0.05]}, \"Table\": {\"make\": {\"furniture\": \"table\"}, \"material\": \"walnut\", \"on\": \"Floor\", \"location\": [0, 1]}, \"Vase\": {\"make\": {\"lathe\": [[0, 0], [0.05, 0], [0.07, 0.1], [0.03, 0.22]]}, \"material\": {\"color\": \"#2f5d8a\", \"roughness\": 0.2}, \"on\": \"Table\", \"at\": [0.3, 0.5]}, \"Old chair\": null}."},
                 "environment": {"type": "object", "description": "set_environment's settings to change."},
+                "clips": {"type": "object", "description": "Animation clips by name: {\"Wave\": {\"length\": 1, \"tracks\": {\"Arm\": [{\"time\": 0, \"rotation\": [0, 0, 0]}, {\"time\": 0.5, \"rotation\": [0, 40, 0]}]}, \"plays\": [{\"start\": 0, \"repeat\": 4}]}}. A key takes time (from the clip's start), location, rotation, scale, shapes and interpolation. null deletes a clip."},
                 "mode": {"type": "string", "enum": ["merge", "replace"], "description": "merge (default) changes only what is listed. replace makes the scene exactly this document: objects not listed are deleted, fields not given go back to their default."},
                 "capture": {"type": ["boolean", "object"], "description": "The picture: capture_view's arguments, e.g. {\"view\": \"perspective\", \"focus\": [\"Desk\"]}; false for none. Default: the scene's camera, or perspective."},
                 "dry_run": {"type": "boolean", "description": "Work it out and report without changing the scene. Default false."}

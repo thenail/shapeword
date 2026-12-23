@@ -46,8 +46,27 @@ const char* name_of(Kind kind) {
         case Kind::Between: return "between";
         case Kind::Align: return "aligned to";
         case Kind::Facing: return "facing";
+        case Kind::Frames: return "framing";
+        case Kind::Settle: return "settled on";
     }
     return "on";
+}
+
+// As set_relations and the document call it.
+const char* key_of(Kind kind) {
+    switch (kind) {
+        case Kind::Align: return "aligned";
+        case Kind::Frames: return "frames";
+        case Kind::Settle: return "settle";
+        default: return name_of(kind);
+    }
+}
+
+const Relation* relation_of(const Object& o, Kind kind) {
+    for (const Relation& r : o.relations) {
+        if (r.kind == kind) return &r;
+    }
+    return nullptr;
 }
 
 std::string quoted_name(const Scene& scene, ObjectId id) {
@@ -59,12 +78,16 @@ std::string quoted_name(const Scene& scene, ObjectId id) {
 std::string words(const Scene& scene, const Relation& r) {
     std::string text = std::string(name_of(r.kind)) + " " + quoted_name(scene, r.target);
     if (r.kind == Kind::Between) text += " and " + quoted_name(scene, r.second);
+    if (!r.others.empty()) text += " and " + std::to_string(r.others.size()) + " more";
     return text;
 }
 
 float tolerance(const glm::vec3& p) {
     return kMoved + 1e-5f * std::max({std::abs(p.x), std::abs(p.y), std::abs(p.z)});
 }
+
+// Takes along where a settled object fell from.
+void move_start(Relation& r, const glm::mat4& motion);
 
 bool same_matrix(const glm::mat4& a, const glm::mat4& b) {
     for (int c = 0; c < 4; ++c) {
@@ -83,6 +106,11 @@ glm::mat3 rotation_of(const glm::mat4& m) {
     if (glm::length(y) < 1e-9f) return glm::mat3(1.0f);
     y = glm::normalize(y);
     return glm::mat3(x, y, glm::cross(x, y));
+}
+
+void move_start(Relation& r, const glm::mat4& motion) {
+    r.start = glm::vec3(motion * glm::vec4(r.start, 1.0f));
+    r.start_turn = glm::normalize(glm::quat_cast(rotation_of(motion)) * r.start_turn);
 }
 
 // Turned square to the world: the corners of its box are where its box in the world is.
@@ -145,6 +173,12 @@ void turn_about_z(Scene& scene, Object& object, float angle) {
 }
 
 bool usable(const Scene& scene, const Relation& r) {
+    if (r.kind == Kind::Settle) return true;
+    if (r.kind == Kind::Frames) {  // what is hidden is left out
+        bool any = false;
+        r.each_target([&](ObjectId id) { any = any || (scene.find(id) != nullptr && scene.find(id)->visible); });
+        return any;
+    }
     for (const ObjectId id : {r.target, r.second}) {
         if (id == 0) continue;
         const Object* o = scene.find(id);
@@ -375,11 +409,68 @@ void root(Scene& scene, Object& o, Relation& r, const Scene* was, bool carry, Su
     seat(scene, o, r, base, supports);
 }
 
+// ---- Cameras that frame objects ----
+
+glm::vec3 direction_of(const Relation& r) {  // from what it frames toward the camera
+    const float turn = glm::radians(r.view.x), up = glm::radians(r.view.y);
+    return {std::cos(up) * std::cos(turn), std::cos(up) * std::sin(turn), std::sin(up)};
+}
+
+// Stands the camera at the least distance at which everything it frames is in its picture, with the
+// margin around it. The picture may be 4:3 or 16:9: across, both show the same; up and down the wider shows less.
+void frame(Scene& scene, Object& camera, const Relation& r) {
+    const glm::vec3 back = direction_of(r);
+    const glm::vec3 right = glm::normalize(glm::cross(glm::vec3(0, 0, 1), back));
+    const glm::vec3 up = glm::cross(back, right);
+    const float room = 1.0f - 2.0f * r.view.z;
+    const float tx = std::tan(0.5f * vertical_fov(camera.camera, 16.0f / 9.0f)) * (16.0f / 9.0f) * room, ty = tx * 9.0f / 16.0f;
+    constexpr float kFar = std::numeric_limits<float>::infinity();
+    // At depth e along `back`, x fits if e * tx reaches from the camera's x to every point's x + tx * its depth.
+    float x_most = -kFar, x_least = kFar, y_most = -kFar, y_least = kFar, nearest = -kFar;
+    const auto add = [&](const glm::vec3& p) {
+        const float x = glm::dot(p, right), y = glm::dot(p, up), z = glm::dot(p, back);
+        x_most = std::max(x_most, x + tx * z);
+        x_least = std::min(x_least, x - tx * z);
+        y_most = std::max(y_most, y + ty * z);
+        y_least = std::min(y_least, y - ty * z);
+        nearest = std::max(nearest, z);
+    };
+    r.each_target([&](ObjectId id) {
+        if (scene.find(id) == nullptr || !scene.find(id)->visible) return;
+        for (const ObjectId part : ops::with_descendants(scene, id)) {
+            const Object& o = *scene.find(part);
+            if (!o.visible || o.type != ObjectType::Mesh || !o.shown_mesh()) continue;
+            const glm::mat4 world = scene.world_matrix(o);
+            const std::vector<glm::vec3>& points = o.shown_mesh()->positions;
+            if (points.size() <= 20000) {
+                for (const glm::vec3& p : points) add(glm::vec3(world * glm::vec4(p, 1.0f)));
+            } else {
+                const Bounds b = o.shown_mesh()->bounds();
+                for (int k = 0; k < 8; ++k) {
+                    add(glm::vec3(world * glm::vec4((k & 1) ? b.max.x : b.min.x, (k & 2) ? b.max.y : b.min.y, (k & 4) ? b.max.z : b.min.z, 1.0f)));
+                }
+            }
+        }
+    });
+    if (nearest == -kFar) throw std::invalid_argument("none of what it frames has a visible shape");
+    float depth = std::max((x_most - x_least) / (2.0f * tx), (y_most - y_least) / (2.0f * ty));
+    depth = std::max(depth, nearest + 1.05f * camera.camera.clip_start);
+    const glm::vec3 at = right * (0.5f * (x_most + x_least)) + up * (0.5f * (y_most + y_least)) + back * depth;
+    set_world_matrix(scene, camera, glm::mat4(glm::vec4(right, 0.0f), glm::vec4(up, 0.0f), glm::vec4(back, 0.0f), glm::vec4(at, 1.0f)));
+}
+
 // Places one object where its relations say. With `was`, the scene before the change that made this
 // necessary, it keeps its place on its support as that moves (`carry`), turns and changes size;
 // without, it comes from above. Throws if a relation cannot be met.
 void place(Scene& scene, ObjectId id, const Scene* was, bool carry, bool turned_by_hand, Supports& supports) {
     Object& o = *scene.find(id);  // nothing is added or removed here, so this stays valid
+    if (relation_of(o, Kind::Settle) != nullptr) return;  // see settle_piles
+    if (const Relation* framing = relation_of(o, Kind::Frames); framing != nullptr) {
+        if (!usable(scene, *framing)) return;
+        frame(scene, o, *framing);
+        move_world(scene, o, o.nudge);
+        return;
+    }
     Relation* const scattered = rooted_relation(o);
     if (!o.visible && scattered == nullptr) return;
     if (scattered != nullptr && o.relations.size() == 1) {
@@ -539,7 +630,9 @@ void place(Scene& scene, ObjectId id, const Scene* was, bool carry, bool turned_
                 }
                 break;
             }
-            case Kind::Facing: break;
+            case Kind::Facing:
+            case Kind::Frames:
+            case Kind::Settle: break;
         }
     };
     const auto settle = [&](Relation& r) {
@@ -550,6 +643,14 @@ void place(Scene& scene, ObjectId id, const Scene* was, bool carry, bool turned_
         }
         if (r.rooted) {
             seat(scene, o, r, base_of(scene, o, r, supports), supports);
+            return;
+        }
+        if (own.size() == glm::vec3(0.0f)) {  // a camera or light: its origin, that far above the surface below it
+            const ops::SceneGeometry* surface = supports.of(scene, r.target, id);
+            const float top = target_bounds(scene, r.target, id, true).max.z, from = top + 1.0f + 0.01f * std::abs(top);
+            const auto hit = surface == nullptr ? std::nullopt : surface->cast({own.min.x, own.min.y, from}, kDown, 1e6f, true);
+            if (!hit) throw std::invalid_argument("there is nothing of " + quoted_name(scene, r.target) + " under it");
+            shift(2, hit->point.z + r.gap - own.min.z);
             return;
         }
         const Bounds target = target_bounds(scene, r.target, id, true);
@@ -612,7 +713,7 @@ std::unordered_set<ObjectId> changed_objects(const Scene& scene, const Scene& be
         const auto it = index.find(o.id);
         if (it != index.end()) {
             const Object& b = before.objects()[it->second];
-            if (o.shown_mesh() == b.shown_mesh() && o.visible == b.visible && same_matrix(now[i], then[it->second])) continue;
+            if (o.shown_mesh() == b.shown_mesh() && o.visible == b.visible && (o.type != ObjectType::Camera || o.camera.lens == b.camera.lens) && same_matrix(now[i], then[it->second])) continue;
         }
         for (const Object* up = &o; up != nullptr && changed.insert(up->id).second;) up = scene.find(up->parent);
     }
@@ -678,9 +779,10 @@ void settle_scattered(Scene& scene, const std::vector<ObjectId>& copies) {
     }
 }
 
-SolveReport solve_relations(Scene& scene, const Scene& before) {
-    SolveReport report;
-    if (std::none_of(scene.objects().begin(), scene.objects().end(), [](const Object& o) { return !o.relations.empty(); })) return report;
+namespace {
+
+void solve_placements(Scene& scene, const Scene& before, SolveReport& report) {
+    if (std::none_of(scene.objects().begin(), scene.objects().end(), [](const Object& o) { return !o.relations.empty(); })) return;
 
     // A copy keeps standing on what it stands on; whatever else was said of the original is not true of it.
     std::vector<ObjectId> fresh;
@@ -728,7 +830,18 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
 
     // Relations to what was deleted end.
     for (Object& o : scene.objects_for_update()) {
-        std::erase_if(o.relations, [&](const Relation& r) {
+        std::erase_if(o.relations, [&](Relation& r) {
+            if (r.kind == Kind::Settle) {  // falls again: see settle_piles
+                if (r.target != 0 && scene.find(r.target) == nullptr) r.target = 0;
+                return false;
+            }
+            if (r.kind == Kind::Frames) {  // it frames what is left
+                std::erase_if(r.others, [&](ObjectId id) { return scene.find(id) == nullptr; });
+                if (scene.find(r.target) == nullptr && !r.others.empty()) {
+                    r.target = r.others.front();
+                    r.others.erase(r.others.begin());
+                }
+            }
             for (const ObjectId id : {r.target, r.second}) {
                 if (id == 0 || scene.find(id) != nullptr) continue;
                 if (r.rooted) {
@@ -759,7 +872,7 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
                                     "; remove a relation (set_relations 'remove') or a parent first");
     }
     std::erase_if(order, [&](ObjectId id) { return scene.find(id)->relations.empty(); });
-    if (order.empty()) return report;
+    if (order.empty()) return;
 
     std::unordered_set<ObjectId> changed = changed_objects(scene, before);
     // What lost a part it may have stood on is set down anew.
@@ -770,10 +883,12 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
     const auto touched = [&](ObjectId id) {
         const Object& o = *scene.find(id);
         return changed.count(id) != 0 || std::any_of(o.relations.begin(), o.relations.end(), [&](const Relation& r) {
-                   return changed.count(r.target) != 0 || changed.count(r.second) != 0;
+                   bool any = false;
+                   r.each_target([&](ObjectId target) { any = any || changed.count(target) != 0; });
+                   return any;
                });
     };
-    if (std::none_of(order.begin(), order.end(), touched)) return report;  // most changes: nothing to copy or solve
+    if (std::none_of(order.begin(), order.end(), touched)) return;  // most changes: nothing to copy or solve
     const Scene start = scene;  // as the command left it
     Scene last = before;        // what the current pass compares with
     std::unordered_set<ObjectId> told;
@@ -787,11 +902,20 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
             const bool set_now = pass == 0 && (was == nullptr || was->relations != start.find(id)->relations || was->nudge != o.nudge);
             const std::unordered_set<ObjectId>& dirt = set_now ? solved : changed;
             bool dirty = dirt.count(id) != 0;
-            for (const Relation& r : o.relations) dirty = dirty || dirt.count(r.target) != 0 || dirt.count(r.second) != 0;
+            for (const Relation& r : o.relations) r.each_target([&](ObjectId target) { dirty = dirty || dirt.count(target) != 0; });
             if (!dirty) continue;
+            Relation* settled = nullptr;
+            for (Relation& r : o.relations) settled = r.kind == Kind::Settle ? &r : settled;
+            if (settled != nullptr) {  // settle_piles lets it fall again; here only what was done to it by hand
+                if (pass > 0 || set_now || was == nullptr) continue;
+                bool turned = false;
+                if (o.parent != was->parent || !(o.transform == was->transform)) release_moved(scene, before, o, *was, true, turned, report.notes);
+                else if (!same_matrix(scene.world_matrix(o), before.world_matrix(*was))) move_start(*settled, scene.world_matrix(o) * glm::inverse(before.world_matrix(*was)));
+                continue;
+            }
 
             const Relation* scattered = rooted_relation(o);
-            if (scattered != nullptr && (o.animation.has_path() || !o.animation.location.empty())) continue;  // its keys decide where it is
+            if ((scattered != nullptr || relation_of(o, Kind::Frames) != nullptr) && (o.animation.has_path() || !o.animation.location.empty())) continue;  // its keys decide where it is
             const ObjectId ground = scattered != nullptr ? scattered->target : 0;
             bool put = false;  // moved by hand, or with its group
             const Scene& reference = set_now ? start : last;
@@ -851,11 +975,258 @@ SolveReport solve_relations(Scene& scene, const Scene& before) {
         report.warnings.push_back(copies(count) + (count == 1 ? " has" : " have") + " nothing of " + quoted_name(scene, id) +
                                   " under them any more and stay where they were: delete them, or scatter again");
     }
+}
+
+// ---- Things that fell and settled ----
+
+struct Fallen {
+    ObjectId id = 0;
+    Bounds region;  // where it fell from and where it lies
+    bool dirty = false;    // it changed itself
+    bool fresh = false;    // it has not fallen yet
+    bool carried = false;  // it came along with its parent
+    std::size_t pile = 0;
+};
+
+bool meet(const Bounds& a, const Bounds& b, float room) {
+    return !a.empty && !b.empty && glm::all(glm::lessThanEqual(a.min - room, b.max)) && glm::all(glm::greaterThanEqual(a.max + room, b.min));
+}
+
+// Where an object with this relation stands before it falls.
+glm::mat4 start_matrix(const Scene& scene, const Object& o, const Relation& r) {
+    const glm::mat4 now = scene.world_matrix(o);
+    const glm::mat3 turn = glm::mat3_cast(r.start_turn) * glm::transpose(rotation_of(now));
+    return glm::translate(glm::mat4(1.0f), r.start) * glm::mat4(turn) * glm::translate(glm::mat4(1.0f), -glm::vec3(now[3])) * now;
+}
+
+// Notes what a pile that has come to rest lies in or on: what most of it is above.
+void note_base(Scene& scene, const std::vector<ObjectId>& pile) {
+    std::unordered_set<ObjectId> own;
+    for (const Object& o : scene.objects()) {
+        if (relation_of(o, Kind::Settle) == nullptr) continue;
+        for (const ObjectId part : ops::with_descendants(scene, o.id)) own.insert(part);
+    }
+    const ops::SceneGeometry under(scene, [&](const Object& o) { return own.count(o.id) == 0; });
+    std::map<ObjectId, int> votes;
+    for (const ObjectId id : pile) {
+        const auto hit = under.cast(own_bounds(scene, *scene.find(id)).center(), kDown, 1e6f, true);
+        const Object* on = hit ? scene.find(hit->object) : nullptr;
+        while (on != nullptr && !on->recipe_part.empty() && scene.find(on->parent) != nullptr) on = scene.find(on->parent);
+        ++votes[on != nullptr ? on->id : 0];
+    }
+    const auto most = std::max_element(votes.begin(), votes.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    for (const ObjectId id : pile) {
+        for (Relation& r : scene.find(id)->relations) {
+            if (r.kind != Kind::Settle) continue;
+            r.fallen = true;
+            r.target = most->first != 0 && !depends_on(scene, most->first, id) ? most->first : 0;
+        }
+    }
+}
+
+// Lets piles whose surroundings or members changed since `before` fall again from where they started.
+// Those that only came along with what they lie in stay as they lay. Returns whether anything moved.
+bool settle_piles(Scene& scene, const Scene& before, SolveReport& report) {
+    std::vector<Fallen> bodies;
+    std::unordered_set<ObjectId> falling;
+    for (const Object& o : scene.objects()) {
+        const Relation* r = relation_of(o, Kind::Settle);
+        if (r == nullptr || !o.visible || o.animation.has_path() || !o.animation.location.empty()) continue;
+        Fallen body;
+        body.id = o.id;
+        const Bounds own = own_bounds(scene, o);
+        body.region = own;
+        const glm::mat4 back = start_matrix(scene, o, *r) * glm::inverse(scene.world_matrix(o));
+        for (int k = 0; k < 8; ++k) {
+            body.region.expand(glm::vec3(back * glm::vec4((k & 1) ? own.max.x : own.min.x, (k & 2) ? own.max.y : own.min.y, (k & 4) ? own.max.z : own.min.z, 1.0f)));
+        }
+        const Object* was = before.find(o.id);
+        body.fresh = !r->fallen;
+        body.dirty = body.fresh || was == nullptr || was->transform.scale != o.transform.scale || !was->visible;
+        body.carried = !body.fresh && was != nullptr && !same_matrix(scene.world_matrix(o), before.world_matrix(*was));
+        for (const ObjectId part : ops::with_descendants(scene, o.id)) {
+            falling.insert(part);
+            const Object* then = before.find(part);
+            body.dirty = body.dirty || then == nullptr || then->shown_mesh() != scene.find(part)->shown_mesh();
+        }
+        bodies.push_back(body);
+    }
+    if (bodies.empty()) return false;
+
+    // Those that can meet on the way fall together.
+    for (std::size_t i = 0; i < bodies.size(); ++i) bodies[i].pile = i;
+    const auto root_of = [&](std::size_t i) {
+        while (bodies[i].pile != i) i = bodies[i].pile;
+        return i;
+    };
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        for (std::size_t j = i + 1; j < bodies.size(); ++j) {
+            if (meet(bodies[i].region, bodies[j].region, 0.02f)) bodies[root_of(j)].pile = root_of(i);
+        }
+    }
+    std::map<std::size_t, std::vector<std::size_t>> piles;
+    for (std::size_t i = 0; i < bodies.size(); ++i) piles[root_of(i)].push_back(i);
+
+    // What else changed: its box before and now.
+    struct Other {
+        const Object* now = nullptr;
+        const Object* was = nullptr;
+        Bounds before, after;
+    };
+    std::vector<Other> others;
+    const std::vector<glm::mat4> worlds = scene.world_matrices();
+    const auto solid = [](const Object* o) { return o != nullptr && o->visible && o->type == ObjectType::Mesh && o->shown_mesh(); };
+    for (std::size_t i = 0; i < scene.objects().size(); ++i) {
+        const Object& o = scene.objects()[i];
+        const Object* was = before.find(o.id);
+        if (falling.count(o.id) != 0 || (!solid(&o) && !solid(was))) continue;
+        if (was != nullptr && was->shown_mesh() == o.shown_mesh() && was->visible == o.visible && same_matrix(worlds[i], before.world_matrix(*was))) continue;
+        Other other{&o, was, {}, {}};
+        if (solid(was)) other.before = before.world_bounds(*was);
+        if (solid(&o)) other.after = scene.world_bounds(o);
+        others.push_back(other);
+    }
+    for (const Object& was : before.objects()) {
+        if (scene.find(was.id) == nullptr && solid(&was)) others.push_back({nullptr, &was, before.world_bounds(was), {}});
+    }
+
+    bool any = false;
+    for (const auto& [unused, members] : piles) {
+        bool dirty = false, disturbed = false, carried = true, any_carried = false;
+        ObjectId base = relation_of(*scene.find(bodies[members.front()].id), Kind::Settle)->target;
+        for (const std::size_t i : members) {
+            dirty = dirty || bodies[i].dirty;
+            carried = carried && bodies[i].carried;
+            any_carried = any_carried || bodies[i].carried;
+            if (relation_of(*scene.find(bodies[i].id), Kind::Settle)->target != base) base = 0;
+        }
+        const bool same_base = base != 0 && scene.find(base) != nullptr && before.find(base) != nullptr;
+        const std::optional<glm::mat4> level = same_base ? level_motion(scene, before, base) : std::nullopt;
+        bool together = level.has_value();
+        for (const Other& other : others) {
+            const bool near = std::any_of(members.begin(), members.end(), [&](std::size_t i) { return meet(bodies[i].region, other.before, 0.02f) || meet(bodies[i].region, other.after, 0.02f); });
+            if (!near) continue;
+            disturbed = true;
+            // Moved along with what they lie in (the table under the bowl), nothing among them changes.
+            together = together && other.now != nullptr && other.was != nullptr && other.now->shown_mesh() == other.was->shown_mesh() && other.now->visible == other.was->visible;
+            if (!together) continue;
+            const glm::mat4 expected = *level * before.world_matrix(*other.was), is = scene.world_matrix(*other.now);
+            for (int c = 0; c < 4; ++c) together = together && glm::length(glm::vec3(expected[c] - is[c])) < 1e-4f * (1.0f + glm::length(glm::vec3(is[c])));
+        }
+        if (!dirty && !disturbed && !any_carried) continue;
+        if (!dirty && carried && (together || !disturbed)) continue;  // already where they belong
+        std::vector<std::pair<Transform, std::vector<Relation>>> kept;
+        for (const std::size_t i : members) kept.emplace_back(scene.find(bodies[i].id)->transform, scene.find(bodies[i].id)->relations);
+        const auto settle_of = [&](Object& o) -> Relation& { return *std::find_if(o.relations.begin(), o.relations.end(), [](const Relation& r) { return r.kind == Kind::Settle; }); };
+        if (!dirty && together && !any_carried) {
+            for (const std::size_t i : members) {
+                Object& o = *scene.find(bodies[i].id);
+                set_world_matrix(scene, o, *level * scene.world_matrix(o));
+                move_start(settle_of(o), *level);
+                report.followed.push_back(o.name);
+            }
+            any = true;
+            continue;
+        }
+        // It moved or was remade: they fall from as far above it as before.
+        glm::mat4 along(1.0f);
+        if (same_base) {
+            const glm::mat4 m0 = before.world_matrix(*before.find(base)), m1 = scene.world_matrix(*scene.find(base));
+            if (level) {
+                along = *level;
+            } else if (same_matrix(m0, m1)) {
+                along = glm::translate(along, {0.0f, 0.0f, own_bounds(scene, *scene.find(base)).max.z - own_bounds(before, *before.find(base)).max.z});
+            } else {
+                along = glm::translate(glm::mat4(1.0f), glm::vec3(m1[3])) * glm::mat4(rotation_of(m1) * glm::transpose(rotation_of(m0))) * glm::translate(glm::mat4(1.0f), -glm::vec3(m0[3]));
+            }
+        }
+        json names = json::array();
+        for (const std::size_t i : members) {
+            Object& o = *scene.find(bodies[i].id);
+            // One told to fall just now does from where it is, above the thing as it now is.
+            if (!bodies[i].fresh && !bodies[i].carried) move_start(settle_of(o), along);
+            set_world_matrix(scene, o, start_matrix(scene, o, settle_of(o)));
+            names.push_back(o.name);
+        }
+        json data;
+        try {
+            data = drop_objects(scene, {{"names", names}}).data;
+        } catch (const std::exception& e) {
+            for (std::size_t k = 0; k < members.size(); ++k) {
+                Object& o = *scene.find(bodies[members[k]].id);
+                o.transform = kept[k].first;
+                o.relations = kept[k].second;
+                settle_of(o).fallen = true;  // not tried again at every change
+            }
+            report.warnings.push_back("'" + scene.find(bodies[members.front()].id)->name + "' and what fell with it could not fall again: " + e.what() + "; they stay where they were");
+            continue;
+        }
+        for (const json& w : data.value("warnings", json::array())) report.warnings.push_back(w.get<std::string>());
+        std::vector<ObjectId> ids;
+        for (std::size_t k = 0; k < members.size(); ++k) {
+            const Object& o = *scene.find(bodies[members[k]].id);
+            ids.push_back(o.id);
+            if (glm::distance(o.transform.translation, kept[k].first.translation) > kMoved) report.followed.push_back(o.name);
+        }
+        note_base(scene, ids);
+        any = true;
+    }
+    return any;
+}
+
+}  // namespace
+
+std::optional<glm::mat4> settle_start(const Scene& scene, const Object& object) {
+    const Relation* r = relation_of(object, Kind::Settle);
+    if (r == nullptr) return std::nullopt;
+    return start_matrix(scene, object, *r);
+}
+
+void keep_settled(Scene& scene, const std::vector<std::pair<ObjectId, glm::mat4>>& starts) {
+    std::vector<ObjectId> ids;
+    for (const auto& [id, from] : starts) {
+        Object& o = *scene.find(id);
+        o.relations.clear();
+        o.nudge = glm::vec3(0.0f);
+        Relation r;
+        r.kind = Kind::Settle;
+        r.start = glm::vec3(from[3]);
+        r.start_turn = glm::normalize(glm::quat_cast(rotation_of(from)));
+        o.relations.push_back(r);
+        ids.push_back(id);
+    }
+    if (!ids.empty()) note_base(scene, ids);
+}
+
+SolveReport solve_relations(Scene& scene, const Scene& before) {
+    SolveReport report;
+    solve_placements(scene, before, report);
+    if (std::any_of(scene.objects().begin(), scene.objects().end(), [](const Object& o) { return relation_of(o, Kind::Settle) != nullptr; })) {
+        const Scene placed = scene;
+        if (settle_piles(scene, before, report)) {
+            ops::evaluate_modifiers(scene);
+            // What stands by them or frames them, as they now lie. They themselves were not moved by hand.
+            Scene reference = placed;
+            for (Object& o : reference.objects_for_update()) {
+                const Object* now = scene.find(o.id);
+                if (now == nullptr || relation_of(*now, Kind::Settle) == nullptr) continue;
+                o.relations.clear();  // as if only now told to settle, which leaves them alone
+            }
+            solve_placements(scene, reference, report);
+        }
+    }
+    std::vector<std::string> once;
+    for (std::string& name : report.followed) {
+        if (std::find(once.begin(), once.end(), name) == once.end()) once.push_back(std::move(name));
+    }
+    report.followed = std::move(once);
     return report;
 }
 
 bool keep_relation(Scene& scene, ObjectId object, const Relation& relation, json& notes) {
-    for (const ObjectId id : {relation.target, relation.second}) {
+    std::vector<ObjectId> targets;
+    relation.each_target([&](ObjectId id) { targets.push_back(id); });
+    for (const ObjectId id : targets) {
         if (id != 0 && depends_on(scene, id, object)) {
             notes.push_back("'" + scene.find(object)->name + "' is not kept " + words(scene, relation) + ", because " + quoted_name(scene, id) +
                             " is itself placed by or attached to it");
@@ -876,6 +1247,14 @@ bool keep_relation(Scene& scene, ObjectId object, const Relation& relation, json
     o.nudge = glm::vec3(0.0f);
     return true;
 }
+
+namespace {
+struct Side {
+    const char* name;
+    float degrees;
+};
+constexpr Side kSides[] = {{"front", -90.0f}, {"back", 90.0f}, {"left", 180.0f}, {"right", 0.0f}};
+}  // namespace
 
 json relations_to_json(const Scene& scene, const Object& object) {
     if (object.relations.empty()) return nullptr;
@@ -923,6 +1302,21 @@ json relations_to_json(const Scene& scene, const Object& object) {
                 break;
             }
             case Kind::Facing: out["facing"] = name(r.target); break;
+            case Kind::Frames: {
+                json names = json::array();
+                r.each_target([&](ObjectId id) { names.push_back(name(id)); });
+                out["frames"] = std::move(names);
+                const float turn = glm::radians(r.view.x);
+                json from = {rounded(std::cos(turn)), rounded(std::sin(turn))};
+                for (const Side& s : kSides) {
+                    if (std::abs(std::remainder(r.view.x - s.degrees, 360.0f)) < 0.01f) from = s.name;
+                }
+                out["from"] = std::move(from);
+                out["elevation"] = rounded(r.view.y);
+                out["margin"] = rounded(r.view.z);
+                break;
+            }
+            case Kind::Settle: out["settle"] = true; break;
         }
     }
     if (object.nudge != glm::vec3(0.0f)) out["nudge"] = to_json(object.nudge);
@@ -1039,6 +1433,59 @@ Relation read_rooted(const Scene& scene, const json& value) {
 
 namespace {
 
+// 'frames' with 'from', 'elevation' and 'margin'; those not given stay as they were, or as the camera stands.
+Relation read_frames(const Scene& scene, const Object& camera, const json& args) {
+    if (camera.type != ObjectType::Camera) throw std::invalid_argument("'frames' is for cameras, and '" + camera.name + "' is none");
+    const Relation* had = relation_of(camera, Kind::Frames);
+    if (had == nullptr && !args.contains("frames")) throw std::invalid_argument("'from', 'elevation' and 'margin' go with 'frames'");
+    Relation r;
+    if (had != nullptr) r = *had;
+    r.kind = Kind::Frames;
+    if (args.contains("frames")) {
+        const json list = args.at("frames").is_array() ? args.at("frames") : json::array({args.at("frames")});
+        if (list.empty() || list.size() > 1000) throw std::invalid_argument("'frames' must name 1 to 1000 objects");
+        r.others.clear();
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const ObjectId id = read_target(scene, list[i], "frames");
+            if (i == 0) r.target = id;
+            else if (id != r.target && std::find(r.others.begin(), r.others.end(), id) == r.others.end()) r.others.push_back(id);
+        }
+    }
+    if (had == nullptr) {  // seen as from where it is
+        Bounds all;
+        r.each_target([&](ObjectId id) { all.expand(own_bounds(scene, *scene.find(id))); });
+        const glm::vec3 from = world_location(scene, camera) - all.center();
+        const float across = glm::length(glm::vec2(from));
+        r.view = {across > 1e-3f ? glm::degrees(std::atan2(from.y, from.x)) : -60.0f, 0.0f, 0.08f};
+        const float up = glm::degrees(std::atan2(from.z, std::max(across, 1e-3f)));
+        r.view.y = up < 2.0f ? 15.0f : std::min(up, 85.0f);
+    }
+    if (args.contains("from")) {
+        const json& from = args.at("from");
+        bool known = false;
+        for (const Side& s : kSides) {
+            if (from != json(s.name)) continue;
+            r.view.x = s.degrees;
+            known = true;
+        }
+        if (!known) {
+            if (!from.is_array() || from.size() != 2 || !from[0].is_number() || !from[1].is_number() || !(std::hypot(from[0].get<float>(), from[1].get<float>()) > 1e-4f)) {
+                throw std::invalid_argument("'from' must be front, back, left, right or a direction [x, y] from the objects to the camera");
+            }
+            r.view.x = glm::degrees(std::atan2(from[1].get<float>(), from[0].get<float>()));
+        }
+    }
+    if (const auto elevation = optional_number(args, "elevation")) {
+        if (!(std::abs(*elevation) <= 89.0f)) throw std::invalid_argument("'elevation' must be between -89 and 89 degrees");
+        r.view.y = *elevation;
+    }
+    if (const auto margin = optional_number(args, "margin")) {
+        if (!(*margin >= 0.0f && *margin <= 0.45f)) throw std::invalid_argument("'margin' must be between 0 and 0.45, a share of the picture");
+        r.view.z = *margin;
+    }
+    return r;
+}
+
 CommandResult set_relations(Scene& scene, const json& args) {
     const std::vector<std::string> names = required_names(args, "names");
     ops::evaluate_modifiers(scene);
@@ -1057,8 +1504,10 @@ CommandResult set_relations(Scene& scene, const json& args) {
             Relation r;
             r.kind = args.contains("on") ? Kind::On : Kind::Inside;
             r.target = args.contains("on") ? read_target(scene, args.at("on"), "on", true) : read_target(scene, args.at("inside"), "inside");
-            if (own_bounds(scene, o).size() == glm::vec3(0.0f)) throw std::invalid_argument("'" + name + "' has no shape to rest with: place_on puts cameras and lights at a height");
             r.gap = read_gap(args);
+            if (own_bounds(scene, o).size() == glm::vec3(0.0f) && (r.kind == Kind::Inside || r.gap <= 0.0f)) {
+                throw std::invalid_argument("'" + name + "' has no shape to rest with: give 'on' with 'gap', its height above it");
+            }
             if (args.contains("at")) {
                 if (r.target == 0) throw std::invalid_argument("'at' needs an object to be on, not the ground");
                 read_spot(args.at("at"), r);
@@ -1115,20 +1564,34 @@ CommandResult set_relations(Scene& scene, const json& args) {
             r.target = read_target(scene, args.at("facing"), "facing");
             added.push_back(r);
         }
+        if (args.contains("frames") || args.contains("from") || args.contains("elevation") || args.contains("margin")) added.push_back(read_frames(scene, o, args));
+        if (args.contains("settle")) {
+            if (!args.at("settle").is_boolean()) throw std::invalid_argument("'settle' must be true or false");
+            std::erase_if(o.relations, [](const Relation& r) { return r.kind == Kind::Settle; });
+            if (args.at("settle").get<bool>()) {
+                if (own_bounds(scene, o).size() == glm::vec3(0.0f)) throw std::invalid_argument("'" + name + "' has no shape to fall with");
+                Relation r;
+                r.kind = Kind::Settle;
+                const glm::mat4 world = scene.world_matrix(o);
+                r.start = glm::vec3(world[3]);
+                r.start_turn = glm::normalize(glm::quat_cast(rotation_of(world)));
+                added.push_back(r);
+            }
+        }
         // Removed ones first, then those given again replace the ones of their kind.
         if (args.contains("remove")) {
             const json list = args.at("remove").is_array() ? args.at("remove") : json::array({args.at("remove")});
             for (const json& entry : list) {
                 const std::string what = entry.is_string() ? entry.get<std::string>() : std::string();
                 const std::size_t count = std::erase_if(o.relations, [&](const Relation& r) {
-                    return what == "all" || what == (r.kind == Kind::Align ? "aligned" : name_of(r.kind));
+                    return what == "all" || what == key_of(r.kind);
                 });
                 if (count == 0 && what != "all") throw std::invalid_argument("'" + name + "' has no relation '" + what + "' to remove");
             }
         }
         for (const Relation& r : added) {
             std::erase_if(o.relations, [&](const Relation& old) {
-                return old.kind == r.kind || (rests && (old.kind == Kind::On || old.kind == Kind::Inside));
+                return old.kind == r.kind || r.whole() || old.whole() || (rests && (old.kind == Kind::On || old.kind == Kind::Inside));
             });
         }
         for (const Relation& r : added) {
@@ -1142,7 +1605,9 @@ CommandResult set_relations(Scene& scene, const json& args) {
                                                 (axes.empty() ? "direction" : axes) + " (use 'remove' to give one up, or another side)");
                 }
             }
-            for (const ObjectId id : {r.target, r.second}) {
+            std::vector<ObjectId> targets;
+            r.each_target([&](ObjectId id) { targets.push_back(id); });
+            for (const ObjectId id : targets) {
                 if (id != 0 && depends_on(scene, id, o.id)) {
                     throw std::invalid_argument("'" + name + "' cannot be " + words(scene, r) + ": " +
                                                 (id == o.id ? "that is the object itself" : quoted_name(scene, id) + " is itself placed by or attached to '" + name + "'"));
@@ -1152,6 +1617,7 @@ CommandResult set_relations(Scene& scene, const json& args) {
         }
         if (const auto nudge = optional_vec3(args, "nudge")) {
             if (o.relations.empty()) throw std::invalid_argument("'nudge' needs a relation to be off from; use set_transform");
+            if (relation_of(o, Kind::Settle) != nullptr) throw std::invalid_argument("'nudge' does not go with 'settle': move what it falls from");
             move_world(scene, o, *nudge - o.nudge);
             o.nudge = *nudge;
         }
@@ -1203,15 +1669,20 @@ void register_relation_commands(CommandProcessor& processor) {
             "on": {"type": "string", "description": "Rest on top of this object, or \"ground\" for z = 0. Beside it, they are first moved over its middle."},
             "at": {"description": "Where on it: [x, y] as fractions of its top ([0.5, 0.5] the middle, [0, 0] its left front corner), or \"+x\", \"-x\", \"+y\", \"-y\" flush with that edge. With 'inside': [x, y, z], z the height to settle down from. Default: where they are; inside, the middle."},
             "tilt": {"type": "boolean", "description": "Lean with the surface under them (rocks on a slope). Default false."},
-            "gap": {"type": "number", "description": "Meters kept clear of what they are on or inside. Default 0."},
+            "gap": {"type": "number", "description": "Meters kept clear of what they are on or inside. Default 0. For a camera or light, its height above it: needed."},
             "inside": {"type": "string", "description": "Rest within this object: liquid in a glass, a book on a shelf of a bookcase."},
             "against": {"description": "Touch this object's surface from the side: a name, {\"object\", \"side\", \"gap\"}, or two of them for a corner. side is which side of it they stand on: \"+x\", \"-x\", \"+y\", \"-y\" (default: the one they are on)."},
             "beside": {"description": "Next to this object's box and centered on it: a name or {\"object\", \"side\", \"gap\", \"centered\"}."},
             "between": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2, "description": "Between the middles of two objects, seen from above."},
             "t": {"type": "number", "minimum": 0, "maximum": 1, "description": "With 'between': 0 at the first, 1 at the second. Default 0.5."},
             "facing": {"type": "string", "description": "Turn about Z so their front (-Y, see track_object) faces this object."},
+            "frames": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "A camera: stand where all of these fill its picture, and keep it so when they move or change."},
+            "from": {"description": "With 'frames', the side it looks from: front (-Y), back, left, right, or a direction [x, y]. Default: the side it is on."},
+            "elevation": {"type": "number", "description": "With 'frames': degrees above level it looks down from. Default: as it stands."},
+            "margin": {"type": "number", "minimum": 0, "maximum": 0.45, "description": "With 'frames': the share of the picture kept free on each side. Default 0.08."},
+            "settle": {"type": "boolean", "description": "Fall from where it is and come to rest, as drop_objects does; it and what fell with it fall again when what they lie in changes. false ends it."},
             "nudge": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Meters off from where the relations put them, in the world."},
-            "remove": {"type": "array", "items": {"type": "string", "enum": ["on", "inside", "against", "beside", "between", "aligned", "facing", "all"]}, "description": "Relations to end; they stay where they are."}
+            "remove": {"type": "array", "items": {"type": "string", "enum": ["on", "inside", "against", "beside", "between", "aligned", "facing", "frames", "settle", "all"]}, "description": "Relations to end; they stay where they are."}
         },
         "required": ["names"],
         "additionalProperties": false

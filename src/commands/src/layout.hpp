@@ -12,6 +12,7 @@
 #include <glm/vec3.hpp>
 #include <nlohmann/json.hpp>
 
+#include "shapeword/commands/command_processor.hpp"
 #include "shapeword/core/scene.hpp"
 #include "shapeword/ops/scene_query.hpp"
 
@@ -46,6 +47,19 @@ Contact find_contact(const Scene& scene, const Object& object, const glm::vec3& 
 // Returns the turn it made about the object's origin.
 glm::mat4 tilt_to_surface(Scene& scene, Object& object, const glm::vec3& direction, std::optional<ObjectId> onto, bool ground,
                           nlohmann::json& warnings);
+
+// The drop_objects tool: also lets what is to stay settled fall again.
+CommandResult drop_objects(Scene& scene, const nlohmann::json& args);
+
+// Scatters the copies in a group again with these arguments (scatter_objects', without 'group').
+CommandResult scatter_again(Scene& scene, ObjectId group, const nlohmann::json& arguments);
+// scatter_objects' arguments of the group's copies; null if it holds none, or what they were made of is gone.
+nlohmann::json scatter_arguments(const Scene& scene, const Object& group);
+// The group of a scatter that can be made again which this object belongs to, as one of its copies or a part of one; else 0.
+ObjectId scatter_group_of(const Scene& scene, const Object& object);
+// Gives the copies in a group what their sources have become since `before`, leaving what was changed on a copy
+// itself. Returns false if they have other parts now, so the copies must be scattered again.
+bool refresh_copies(Scene& scene, const Scene& before, ObjectId group);
 
 // The turn that takes unit vector `from` onto unit vector `to`.
 glm::mat4 rotation_between(const glm::vec3& from, const glm::vec3& to);

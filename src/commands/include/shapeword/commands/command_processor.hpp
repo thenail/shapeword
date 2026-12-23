@@ -49,6 +49,12 @@ struct CommandSpec {
     std::function<CommandResult(Scene& scene, const nlohmann::json& args)> run;
 };
 
+// What a tool is for: its description's first sentence, or as much of a long one as makes sense by itself.
+std::string first_sentence(const std::string& text);
+
+// The tools a scene is built with, listed whole; the others say what they are for and leave the rest to tool_help.
+bool listed_whole(const std::string& name);
+
 // Runs named commands against one scene, with argument checking and undo/redo.
 // A command that changes the scene either succeeds completely or leaves it untouched.
 class CommandProcessor {

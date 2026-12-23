@@ -687,6 +687,125 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         }
     }
 
+    // Relations that are said to hold and do not: the solver could not meet them, or the shape has gone.
+    // Boxes tell, so only what is clearly off is reported.
+    std::unordered_map<ObjectId, const Shape*> shape_of;
+    for (const Shape& s : ck.shapes) shape_of.emplace(s.object->id, &s);
+    constexpr float kOff = 0.005f;
+    const auto shapes_in = [&](ObjectId id) {
+        std::vector<const Shape*> out;
+        for (const ObjectId part : with_descendants(scene, id)) {
+            if (const auto it = shape_of.find(part); it != shape_of.end()) out.push_back(it->second);
+        }
+        return out;
+    };
+    for (const Object& o : scene.objects()) {
+        if (result.issues.size() >= max_issues) break;
+        const bool told = std::any_of(o.relations.begin(), o.relations.end(), [](const Relation& r) {
+            return !r.rooted && (r.kind == Relation::Kind::On || r.kind == Relation::Kind::Inside || r.kind == Relation::Kind::Beside);
+        });
+        if (!told || !o.visible || moves(o)) continue;
+        const std::vector<const Shape*> body = shapes_in(o.id);
+        if (body.empty()) continue;
+        Bounds own;
+        for (const Shape* s : body) own.expand(s->bounds);
+        for (const Relation& r : o.relations) {
+            if (r.rooted) continue;
+            const float room = kOff + std::abs(r.gap) + glm::length(o.nudge);
+            if (r.kind == Relation::Kind::On && r.target == 0) {
+                float low = std::numeric_limits<float>::infinity();
+                for (const Shape* s : body) {
+                    for (const glm::vec3& p : s->mesh->positions) low = std::min(low, (s->world * glm::vec4(p, 1.0f)).z);
+                }
+                const float off = low - r.gap - o.nudge.z;
+                if (std::abs(off) > kOff) {
+                    add("broken_relation", {o.id}, "'" + o.name + "' is said to be on the ground, but is " + length_text(std::abs(off)) + (off > 0.0f ? " above it" : " below it") +
+                                                       ": say it again with set_relations, or end the relation");
+                }
+                continue;
+            }
+            const Object* target = scene.find(r.target);
+            if (target == nullptr || !target->visible) continue;
+            Bounds other;
+            bool touches = false;
+            for (const Shape* s : shapes_in(r.target)) {
+                if (std::find(body.begin(), body.end(), s) != body.end()) continue;
+                other.expand(s->bounds);
+                for (const Shape* b : body) touches = touches || overlap(b->bounds, s->bounds, room);
+            }
+            if (other.empty) continue;
+            if (r.kind == Relation::Kind::On && !touches) {
+                add("broken_relation", {o.id, r.target}, "'" + o.name + "' is said to be on '" + target->name + "', but does not touch it: move it over '" + target->name +
+                                                             "', or say what it is on with set_relations");
+            } else if (r.kind == Relation::Kind::Inside && !contains(other, own.center(), room)) {
+                add("broken_relation", {o.id, r.target}, "'" + o.name + "' is said to be inside '" + target->name + "', but is not: say it again with set_relations, or end the relation");
+            } else if (r.kind == Relation::Kind::Beside && r.gap >= 0.0f && glm::length(o.nudge) == 0.0f) {
+                const glm::vec3 depth = glm::min(own.max, other.max) - glm::max(own.min, other.min);
+                if (depth[r.axis] > kOff && depth.x > kOff && depth.y > kOff && depth.z > kOff) {
+                    add("broken_relation", {o.id, r.target}, "'" + o.name + "' is said to be beside '" + target->name + "', but reaches " + length_text(depth[r.axis]) +
+                                                                 " into its box: give another 'side' or a 'gap'");
+                }
+            }
+        }
+    }
+
+    // Cameras that do not show what they are to frame: something stands in the way, or keys moved it.
+    for (std::size_t i = 0; i < scene.objects().size() && result.issues.size() < max_issues; ++i) {
+        const Object& o = scene.objects()[i];
+        if (o.type != ObjectType::Camera || moves(o)) continue;
+        for (const Relation& r : o.relations) {
+            if (r.kind != Relation::Kind::Frames) continue;
+            std::vector<const Shape*> framed;
+            r.each_target([&](ObjectId id) {
+                for (const Shape* s : shapes_in(id)) framed.push_back(s);
+            });
+            if (framed.empty()) continue;
+            const glm::vec3 eye(world[i][3]);
+            const glm::mat4 to_camera = glm::inverse(world[i]);
+            const float ty = std::tan(0.5f * vertical_fov(o.camera, 16.0f / 9.0f)) * 1.01f, tx = ty * 16.0f / 9.0f;
+            int points = 0, outside = 0, hidden_points = 0;
+            std::unordered_map<const Shape*, int> in_the_way;
+            const std::size_t each_shape = std::max<std::size_t>(1, 96 / framed.size());
+            const std::size_t skip_shapes = std::max<std::size_t>(1, framed.size() / 96);
+            for (std::size_t f = 0; f < framed.size(); f += skip_shapes) {
+                const Shape& s = *framed[f];
+                const std::size_t step = std::max<std::size_t>(1, s.mesh->positions.size() / each_shape);
+                for (std::size_t v = 0; v < s.mesh->positions.size(); v += step) {
+                    const glm::vec3 p(s.world * glm::vec4(s.mesh->positions[v], 1.0f));
+                    const glm::vec3 c(to_camera * glm::vec4(p, 1.0f));
+                    ++points;
+                    if (c.z >= 0.0f || std::abs(c.x) > -c.z * tx || std::abs(c.y) > -c.z * ty) {
+                        ++outside;
+                        continue;
+                    }
+                    const float distance = glm::distance(eye, p);
+                    const glm::vec3 direction = (p - eye) / std::max(distance, 1e-6f);
+                    if (!ck.spend(ck.shapes.size())) break;
+                    for (const Shape& b : ck.shapes) {
+                        if (b.object->material.transmission > 0.5f || std::find(framed.begin(), framed.end(), &b) != framed.end()) continue;
+                        ShapeHit hit;
+                        if (!ck.cast(b, eye, direction, distance * 0.999f, hit)) continue;
+                        ++hidden_points;
+                        ++in_the_way[&b];
+                        break;
+                    }
+                }
+            }
+            if (points == 0) continue;
+            const Object* first = scene.find(r.target);
+            const std::string what = "'" + first->name + "'" + (r.others.empty() ? "" : " and " + std::to_string(r.others.size()) + " more");
+            if (outside * 50 > points) {
+                add("not_framed", {o.id, r.target}, "camera '" + o.name + "' is to frame " + what + ", but about " + std::to_string(std::max(1, 100 * outside / points)) +
+                                                        "% of it is outside the picture: say it again with set_relations 'frames'");
+            } else if (hidden_points * 2 > points) {
+                const Shape* most = std::max_element(in_the_way.begin(), in_the_way.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->first;
+                add("not_framed", {o.id, most->object->id}, "camera '" + o.name + "' is to frame " + what + ", but " + name(*most) + " hides about " +
+                                                                std::to_string(100 * hidden_points / points) + "% of it: look from another side ('from'), from higher up ('elevation'), or move " +
+                                                                name(*most));
+            }
+        }
+    }
+
     // 7. Objects that would tip over: resting on their lowest points, with their middle (the
     // middle of their surface) beyond what those points stand on (a lamp leaning on nothing, a
     // plank stood on its edge at a slant, a chair on two legs).
