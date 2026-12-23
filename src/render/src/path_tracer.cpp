@@ -26,6 +26,7 @@
 #include <glm/vec4.hpp>
 
 #include "denoise.hpp"
+#include "oidn.hpp"
 #include "gpu.hpp"
 #include "shapeword/core/job.hpp"
 #include "shapeword/core/cores.hpp"
@@ -3063,9 +3064,19 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
         const float length = glm::length(normal[i]);
         input.normal[i] = length > 0.0f ? normal[i] / length : glm::vec3(0.0f);
     }
-    const std::vector<glm::vec3> image = settings.denoise && done > 0 ? detail::denoise(input) : input.color;
-
     RenderResult result;
+    std::vector<glm::vec3> image;
+    if (settings.denoise && done > 0) {
+        if (std::optional<detail::OidnResult> smooth = detail::denoise_with_oidn(input, result.denoiser_note)) {
+            image = std::move(smooth->image);
+            result.denoiser = "Open Image Denoise " + smooth->version;
+        } else {
+            image = detail::denoise(input);
+            result.denoiser = "built-in";
+        }
+    } else {
+        image = input.color;
+    }
     result.width = width;
     result.height = height;
     result.samples = done;

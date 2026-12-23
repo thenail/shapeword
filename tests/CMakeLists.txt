@@ -77,6 +77,7 @@ add_executable(shapeword_tests
     test_pointing.cpp
     test_jobs.cpp
     test_surfaces.cpp
+    test_denoiser.cpp
     ${PROJECT_SOURCE_DIR}/app/client_setup.cpp
     ${PROJECT_SOURCE_DIR}/app/scripts.cpp
     ${PROJECT_SOURCE_DIR}/app/live_link.cpp

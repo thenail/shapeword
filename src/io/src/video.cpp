@@ -20,9 +20,68 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <wrl/client.h>
+#elif !defined(__EMSCRIPTEN__)
+#include <cerrno>
+#include <csignal>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
+
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifdef __APPLE__
+#include <crt_externs.h>
+#define environ (*_NSGetEnviron())
+#endif
 #endif
 
 namespace shapeword::io {
+
+#ifndef __EMSCRIPTEN__
+namespace {
+
+// The size of the video for frames of a size, the same with every encoder.
+struct Layout {
+    int width = 0, height = 0;          // of the frames given
+    int out_width = 0, out_height = 0;  // of the video
+    int factor = 1;                     // tiny frames are scaled up: encoders need more than 32 pixels
+};
+
+Layout lay_out(int width, int height, double fps) {
+    if (width < 2 || height < 2 || width > 4096 || height > 4096) throw std::invalid_argument("video frames must be 2 to 4096 pixels on a side");
+    if (!(fps >= 1.0 && fps <= 240.0)) throw std::invalid_argument("the video's frame rate must be from 1 to 240");
+    Layout l;
+    l.width = width;
+    l.height = height;
+    while (std::min(width, height) * l.factor < 64) ++l.factor;
+    l.out_width = width * l.factor + ((width * l.factor) & 1);
+    l.out_height = height * l.factor + ((height * l.factor) & 1);
+    return l;
+}
+
+// Where the video is written until it is finished: beside its place.
+std::filesystem::path partial_path(const std::filesystem::path& path) {
+    std::filesystem::path partial = path;
+    partial.replace_filename(path.stem().u8string() + u8".partial" + path.extension().u8string());
+    return partial;
+}
+
+void move_into_place(const std::filesystem::path& from, const std::filesystem::path& to) {
+    std::error_code error;
+    std::filesystem::rename(from, to, error);
+    if (!error) return;
+    const std::string why = error.message();
+    std::filesystem::remove(from, error);
+    throw std::runtime_error("could not move the finished video into place: " + why);
+}
+
+}  // namespace
+#endif
 
 #ifdef _WIN32
 namespace {
@@ -72,14 +131,11 @@ private:
 
 }  // namespace
 
-struct VideoWriter::State {
+struct VideoWriter::State : Layout {
     MediaSession session;
     ComPtr<IMFSinkWriter> writer;
     DWORD stream = 0;
     std::filesystem::path path, temporary;
-    int width = 0, height = 0;          // of the frames given
-    int out_width = 0, out_height = 0;  // of the video
-    int factor = 1;                     // tiny frames are scaled up: the encoder needs more than 32 pixels
     double fps = 24.0;
     int frames = 0;
     std::uint32_t bitrate = 0;
@@ -88,16 +144,9 @@ struct VideoWriter::State {
 
 VideoWriter::VideoWriter(const std::filesystem::path& path, int width, int height, double fps) : state_(std::make_unique<State>()) {
     State& s = *state_;
-    if (width < 2 || height < 2 || width > 4096 || height > 4096) throw std::invalid_argument("video frames must be 2 to 4096 pixels on a side");
-    if (!(fps >= 1.0 && fps <= 240.0)) throw std::invalid_argument("the video's frame rate must be from 1 to 240");
+    static_cast<Layout&>(s) = lay_out(width, height, fps);
     s.path = path;
-    s.temporary = path;
-    s.temporary.replace_filename(path.stem().u8string() + u8".partial" + path.extension().u8string());
-    s.width = width;
-    s.height = height;
-    while (std::min(width, height) * s.factor < 64) ++s.factor;
-    s.out_width = width * s.factor + ((width * s.factor) & 1);
-    s.out_height = height * s.factor + ((height * s.factor) & 1);
+    s.temporary = partial_path(path);
     s.fps = fps;
     // About a sixth of a bit per pixel: clean for renders, which are smooth and change little
     // between frames.
@@ -185,12 +234,7 @@ void VideoWriter::finish() {
     check(s.writer->Finalize(), "finish the video file");
     s.writer.Reset();
     s.finished = true;
-    std::error_code error;
-    std::filesystem::rename(s.temporary, s.path, error);
-    if (error) {
-        std::filesystem::remove(s.temporary, error);
-        throw std::runtime_error("could not move the finished video into place: " + error.message());
-    }
+    move_into_place(s.temporary, s.path);
 }
 
 int VideoWriter::width() const { return state_->out_width; }
@@ -294,6 +338,313 @@ DecodedVideo read_video(const std::filesystem::path& path) {
         }
         video.frames.push_back(std::move(rgb));
         if (video.frames.size() > 100000) throw std::runtime_error("the video has too many frames");
+    }
+    return video;
+}
+
+#elif !defined(__EMSCRIPTEN__)
+
+// Linux and macOS: the ffmpeg program, when it is installed, encodes and decodes in a process of its
+// own. Raw frames go to it over a socket, so nothing is written but the video.
+namespace {
+
+// Looked for where the user's own shell would find it, and where package managers put it: programs
+// started from the desktop often get a short PATH.
+std::filesystem::path find_ffmpeg() {
+    std::string folders = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
+    folders += ":/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/usr/bin";
+    std::size_t start = 0;
+    while (start <= folders.size()) {
+        const std::size_t end = std::min(folders.find(':', start), folders.size());
+        const std::filesystem::path file = std::filesystem::path(folders.substr(start, end - start)) / "ffmpeg";
+        std::error_code error;
+        if (file.is_absolute() && std::filesystem::is_regular_file(file, error) && ::access(file.c_str(), X_OK) == 0) return file;
+        start = end + 1;
+    }
+    return {};
+}
+
+std::filesystem::path need_ffmpeg() {
+    std::filesystem::path file = find_ffmpeg();
+    if (file.empty()) {
+        throw std::runtime_error("MP4 video needs the ffmpeg program on this computer: install it (macOS: brew install ffmpeg; "
+                                 "Ubuntu: sudo apt install ffmpeg) and render again. PNG frames and GIF work without it");
+    }
+    return file;
+}
+
+class File {
+public:
+    explicit File(int fd = -1) : fd_(fd) {
+        if (fd_ >= 0) ::fcntl(fd_, F_SETFD, FD_CLOEXEC);  // no other program inherits it
+    }
+    ~File() { close(); }
+    File(const File&) = delete;
+    File& operator=(const File&) = delete;
+    int get() const { return fd_; }
+    void close() {
+        if (fd_ >= 0) ::close(fd_);
+        fd_ = -1;
+    }
+    void reset(int fd) {
+        close();
+        fd_ = fd;
+        if (fd_ >= 0) ::fcntl(fd_, F_SETFD, FD_CLOEXEC);
+    }
+
+private:
+    int fd_ = -1;
+};
+
+// ffmpeg at work. One end of a socket is its input or its output; what it says goes to a nameless file.
+class Ffmpeg {
+public:
+    Ffmpeg(const std::vector<std::string>& arguments, bool feed) {
+        const std::filesystem::path program = need_ffmpeg();
+        int ends[2];
+        if (::socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0) throw std::runtime_error("could not talk to ffmpeg");
+        pipe_.reset(ends[0]);
+        File theirs(ends[1]);
+#ifdef SO_NOSIGPIPE
+        const int on = 1;
+        ::setsockopt(pipe_.get(), SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+        log_ = std::tmpfile();
+        if (log_ == nullptr) throw std::runtime_error("could not make a temporary file for ffmpeg");
+        ::fcntl(::fileno(log_), F_SETFD, FD_CLOEXEC);
+
+        std::vector<std::string> words = {program.string()};
+        words.insert(words.end(), arguments.begin(), arguments.end());
+        std::vector<char*> argv;
+        for (std::string& word : words) argv.push_back(word.data());
+        argv.push_back(nullptr);
+        posix_spawn_file_actions_t files;
+        ::posix_spawn_file_actions_init(&files);
+        // Shapeword's own output carries messages to the AI app: ffmpeg must never write there.
+        if (feed) {
+            ::posix_spawn_file_actions_adddup2(&files, theirs.get(), 0);
+            ::posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
+        } else {
+            ::posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+            ::posix_spawn_file_actions_adddup2(&files, theirs.get(), 1);
+        }
+        ::posix_spawn_file_actions_adddup2(&files, ::fileno(log_), 2);
+        const int error = ::posix_spawn(&process_, program.c_str(), &files, nullptr, argv.data(), environ);
+        ::posix_spawn_file_actions_destroy(&files);
+        if (error != 0) {
+            process_ = -1;
+            std::fclose(log_);
+            log_ = nullptr;
+            throw std::runtime_error("could not start " + program.string() + ": " + std::strerror(error));
+        }
+    }
+    ~Ffmpeg() {
+        if (process_ > 0) {
+            ::kill(process_, SIGKILL);
+            wait();
+        }
+        if (log_ != nullptr) std::fclose(log_);
+    }
+    Ffmpeg(const Ffmpeg&) = delete;
+    Ffmpeg& operator=(const Ffmpeg&) = delete;
+
+    bool write(const std::uint8_t* data, std::size_t size) {
+#ifdef MSG_NOSIGNAL
+        constexpr int flags = MSG_NOSIGNAL;
+#else
+        constexpr int flags = 0;  // macOS: SO_NOSIGPIPE above
+#endif
+        while (size > 0) {
+            const ssize_t n = ::send(pipe_.get(), data, size, flags);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return false;
+            data += n;
+            size -= static_cast<std::size_t>(n);
+        }
+        return true;
+    }
+
+    // Everything it writes, until it ends or `limit` bytes are there.
+    std::vector<std::uint8_t> read_all(std::size_t limit) {
+        std::vector<std::uint8_t> data;
+        std::vector<std::uint8_t> block(1 << 16);
+        while (data.size() < limit) {
+            const ssize_t n = ::recv(pipe_.get(), block.data(), block.size(), 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            data.insert(data.end(), block.begin(), block.begin() + n);
+        }
+        return data;
+    }
+
+    // Ends its input and waits for it. Whether it did its work.
+    bool finish() {
+        pipe_.close();
+        return process_ > 0 && wait() == 0;
+    }
+
+    // What it said, the last part.
+    std::string said() {
+        std::string text;
+        std::fflush(log_);
+        std::rewind(log_);
+        char block[4096];
+        while (const std::size_t n = std::fread(block, 1, sizeof block, log_)) text.append(block, n);
+        while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) text.pop_back();
+        return text;
+    }
+
+private:
+    int wait() {
+        int status = 0;
+        while (::waitpid(process_, &status, 0) < 0 && errno == EINTR) {}
+        process_ = -1;
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+
+    File pipe_;
+    pid_t process_ = -1;
+    std::FILE* log_ = nullptr;
+};
+
+std::string last_line(const std::string& text) {
+    const std::size_t at = text.find_last_of('\n');
+    return at == std::string::npos ? text : text.substr(at + 1);
+}
+
+// The best H.264 encoder this ffmpeg has: some builds leave x264 out for its license.
+std::string h264_encoder() {
+    Ffmpeg ffmpeg({"-hide_banner", "-loglevel", "error", "-encoders"}, false);
+    const std::vector<std::uint8_t> bytes = ffmpeg.read_all(1 << 20);
+    const std::string list(bytes.begin(), bytes.end());
+    for (const char* name : {"libx264", "h264_videotoolbox", "libopenh264"}) {
+        if (list.find(std::string(" ") + name + " ") != std::string::npos) return name;
+    }
+    throw std::runtime_error("the ffmpeg on this computer cannot write H.264 video; install a full build. PNG frames and GIF work without it");
+}
+
+// As a "file:" address, so that no name is taken for an option or a protocol.
+std::string file_argument(const std::filesystem::path& path) {
+    return "file:" + std::filesystem::absolute(path).string();
+}
+
+}  // namespace
+
+bool video_supported() {
+    return !find_ffmpeg().empty();
+}
+
+struct VideoWriter::State : Layout {
+    std::unique_ptr<Ffmpeg> ffmpeg;
+    std::filesystem::path path, temporary;
+    std::vector<std::uint8_t> frame;
+    double bitrate = 0.0;
+    int frames = 0;
+    bool finished = false;
+};
+
+VideoWriter::VideoWriter(const std::filesystem::path& path, int width, int height, double fps) : state_(std::make_unique<State>()) {
+    State& s = *state_;
+    static_cast<Layout&>(s) = lay_out(width, height, fps);
+    s.path = path;
+    s.temporary = partial_path(path);
+    s.frame.resize(static_cast<std::size_t>(s.out_width) * static_cast<std::size_t>(s.out_height) * 3);
+    // As on Windows: about a sixth of a bit per pixel.
+    s.bitrate = std::clamp(0.16 * s.out_width * s.out_height * fps, 400'000.0, 60'000'000.0);
+    const std::string encoder = h264_encoder();
+    // Whole numbers only: a decimal point would depend on the language set on the computer.
+    const std::string rate = std::to_string(std::lround(fps * 1000.0)) + "/1000";
+    std::vector<std::string> arguments = {"-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pixel_format", "rgb24",
+                                          "-video_size", std::to_string(s.out_width) + "x" + std::to_string(s.out_height), "-framerate", rate,
+                                          "-i", "pipe:0", "-an",
+                                          // The colors of HD video, said in the file too, so that players show them as drawn.
+                                          "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709",
+                                          "-color_primaries", "bt709", "-color_trc", "bt709", "-c:v", encoder};
+    if (encoder == "libx264") {
+        arguments.insert(arguments.end(), {"-crf", "18", "-preset", "medium"});
+    } else {
+        arguments.insert(arguments.end(), {"-b:v", std::to_string(std::lround(s.bitrate))});
+    }
+    arguments.insert(arguments.end(), {"-movflags", "+faststart", "-f", "mp4", file_argument(s.temporary)});
+    std::error_code error;
+    std::filesystem::remove(s.temporary, error);
+    s.ffmpeg = std::make_unique<Ffmpeg>(arguments, true);
+}
+
+VideoWriter::~VideoWriter() {
+    if (state_ && !state_->finished) {
+        state_->ffmpeg.reset();
+        std::error_code error;
+        std::filesystem::remove(state_->temporary, error);
+    }
+}
+
+void VideoWriter::add_frame(const std::uint8_t* rgb) {
+    State& s = *state_;
+    if (s.finished) throw std::logic_error("the video is already finished");
+    std::uint8_t* to = s.frame.data();
+    for (int y = 0; y < s.out_height; ++y) {
+        const std::uint8_t* row = rgb + static_cast<std::size_t>(std::min(y / s.factor, s.height - 1)) * static_cast<std::size_t>(s.width) * 3;
+        for (int x = 0; x < s.out_width; ++x) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(std::min(x / s.factor, s.width - 1)) * 3;
+            to = std::copy(p, p + 3, to);
+        }
+    }
+    if (!s.ffmpeg->write(s.frame.data(), s.frame.size())) {
+        s.ffmpeg->finish();
+        throw std::runtime_error("ffmpeg stopped while encoding the video: " + last_line(s.ffmpeg->said()));
+    }
+    ++s.frames;
+}
+
+void VideoWriter::finish() {
+    State& s = *state_;
+    if (s.finished) return;
+    if (s.frames == 0) throw std::logic_error("a video needs at least one frame");
+    if (!s.ffmpeg->finish()) throw std::runtime_error("ffmpeg could not finish the video: " + last_line(s.ffmpeg->said()));
+    s.finished = true;
+    move_into_place(s.temporary, s.path);
+}
+
+int VideoWriter::width() const { return state_->out_width; }
+int VideoWriter::height() const { return state_->out_height; }
+int VideoWriter::frames() const { return state_->frames; }
+double VideoWriter::megabits_per_second() const { return state_->bitrate / 1e6; }
+
+DecodedVideo read_video(const std::filesystem::path& path) {
+    // As PPM pictures one after the other, each with its size in front.
+    Ffmpeg ffmpeg({"-hide_banner", "-nostats", "-protocol_whitelist", "file,pipe", "-i", file_argument(path), "-an", "-f", "image2pipe", "-c:v",
+                   "ppm", "pipe:1"},
+                  false);
+    const std::vector<std::uint8_t> data = ffmpeg.read_all(std::size_t{1} << 31);
+    const bool worked = ffmpeg.finish();
+    const std::string said = ffmpeg.said();
+    if (!worked) throw std::runtime_error("could not decode the video: " + last_line(said));
+    DecodedVideo video;
+    int hours = 0, minutes = 0, seconds = 0, hundredths = 0;
+    const std::size_t at = said.find("Duration: ");
+    if (at != std::string::npos && std::sscanf(said.c_str() + at, "Duration: %d:%d:%d.%d", &hours, &minutes, &seconds, &hundredths) == 4) {
+        video.seconds = 3600.0 * hours + 60.0 * minutes + seconds + hundredths / 100.0;
+    }
+    std::size_t i = 0;
+    const auto number = [&] {
+        while (i < data.size() && (data[i] == ' ' || data[i] == '\n')) ++i;
+        int value = 0;
+        while (i < data.size() && data[i] >= '0' && data[i] <= '9' && value < 100000) value = value * 10 + (data[i++] - '0');
+        return value;
+    };
+    while (i + 2 < data.size()) {
+        if (data[i] != 'P' || data[i + 1] != '6') throw std::runtime_error("could not decode the video");
+        i += 2;
+        video.width = number();
+        video.height = number();
+        number();
+        ++i;
+        const std::size_t size = static_cast<std::size_t>(video.width) * static_cast<std::size_t>(video.height) * 3;
+        if (size == 0 || i > data.size() || size > data.size() - i) throw std::runtime_error("could not decode the video");
+        const auto first = data.begin() + static_cast<std::ptrdiff_t>(i);
+        video.frames.emplace_back(first, first + static_cast<std::ptrdiff_t>(size));
+        i += size;
     }
     return video;
 }

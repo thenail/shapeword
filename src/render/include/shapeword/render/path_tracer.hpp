@@ -52,6 +52,8 @@ struct RenderResult {
     bool out_of_time = false;       // stopped before the samples asked for to stay within max_seconds
     double seconds = 0.0;
     bool denoised = false;
+    std::string denoiser;           // what removed the grain: "built-in" or "Open Image Denoise 2.5.1"; empty without
+    std::string denoiser_note;      // Open Image Denoise was asked for but could not be used: why
     std::size_t triangles = 0;
     float focus_distance = 0.0f;    // meters along the view kept sharp; 0 without depth of field
     int motion_steps = 0;           // with motion blur: the moments rendered; 0 without

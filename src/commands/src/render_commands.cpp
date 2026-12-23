@@ -284,6 +284,7 @@ void register_render_commands(CommandProcessor& processor) {
             int moments = 0;          // for the motion blur report
             std::size_t moving = 0;   // the most objects moving in one frame
             bool camera_moved = false;
+            std::string denoiser, denoiser_note;
             std::string device, gpu_note;  // where the frames were rendered; the processor when any were
             for (int k = 0; k < count; ++k) {
                 settings.time = static_cast<float>(first + k) / fps;
@@ -297,6 +298,8 @@ void register_render_commands(CommandProcessor& processor) {
                     ++rendered;
                     if (device.empty() || image.device == "cpu") device = image.device;
                     if (gpu_note.empty()) gpu_note = image.gpu_note;
+                    denoiser = image.denoiser;
+                    denoiser_note = image.denoiser_note;
                 }
                 if (gif) gif->add_frame(image.rgb.data());
                 if (video) video->add_frame(image.rgb.data());
@@ -323,6 +326,8 @@ void register_render_commands(CommandProcessor& processor) {
                            {"files", files}};
             if (!device.empty()) result["device"] = device;
             if (!gpu_note.empty()) result["gpu_note"] = gpu_note;
+            if (!denoiser.empty()) result["denoiser"] = denoiser;
+            if (!denoiser_note.empty()) result["denoiser_note"] = denoiser_note;
             if (settings.shutter > 0.0f && rendered > 0) result["motion_blur"] = motion_json(settings, moments, moving, camera_moved);
             if (skip_existing) {
                 result["rendered"] = rendered;
@@ -374,6 +379,8 @@ void register_render_commands(CommandProcessor& processor) {
                        {"time", settings.time},
                        {"device", image.device}};
         if (!image.gpu_note.empty()) result["gpu_note"] = image.gpu_note;
+        if (!image.denoiser.empty()) result["denoiser"] = image.denoiser;
+        if (!image.denoiser_note.empty()) result["denoiser_note"] = image.denoiser_note;
         if (settings.shutter > 0.0f) result["motion_blur"] = motion_json(settings, image.motion_steps, image.moving_objects, image.camera_moves);
         if (image.focus_distance > 0.0f) result["focus_distance"] = std::round(image.focus_distance * 1000.0f) / 1000.0f;
         if (image.out_of_time) {

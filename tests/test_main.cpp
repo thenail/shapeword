@@ -121,6 +121,7 @@ int main(int argc, char** argv) {
     run("pointing", run_pointing_tests);
     run("jobs", run_job_tests);
     run("loft and terrain", run_surface_tests);
+    run("denoiser", run_denoiser_tests);
     run("fuzz", run_fuzz_tests);
     if (!ran) {
         std::fprintf(stderr, "no tests named '%s'\n", only);
