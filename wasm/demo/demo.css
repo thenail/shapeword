@@ -22,7 +22,8 @@ h1 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.01em; }
 h1 a { color: var(--spectrum-heading-color); text-decoration: none; }
 aside h2.spectrum-Heading { margin: 0 0 12px; }
 .group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-header .group:last-of-type { margin-left: auto; }
+h1 { margin-right: auto; }
+aside .group + .group { margin-top: 8px; }
 
 /* The render button has the gradient Adobe's Spectrum 2 gives its "genai" button */
 .spectrum-Button { text-decoration: none; }
@@ -46,15 +47,17 @@ header .group:last-of-type { margin-left: auto; }
 #examples [aria-pressed="true"] { font-weight: 700; color: var(--spectrum-heading-color); }
 #examples [aria-pressed="true"] img { outline: 2px solid var(--spectrum-focus-indicator-color); outline-offset: 2px; }
 
-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 376px; gap: 16px; padding: 4px 20px 20px; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 4px 20px 20px; }
+main:has(> aside:not([hidden])) { grid-template-columns: minmax(0, 1fr) 376px; }
 #stage { position: relative; min-width: 0; min-height: 0; border-radius: 16px; background: var(--spectrum-gray-200); overflow: hidden; }
 #view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 #poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 #status {
-  position: absolute; left: 16px; bottom: 16px; margin: 0; max-width: calc(100% - 140px);
+  position: absolute; left: 16px; top: 16px; margin: 0; max-width: calc(100% - 140px);
   padding: 6px 16px; border-radius: 16px; background: #1b1b1b; color: #fff; font-variant-numeric: tabular-nums;
 }
-#frame { position: absolute; right: 16px; bottom: 16px; }
+#frame { position: absolute; right: 16px; top: 16px; }
+#render-now { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); white-space: nowrap; box-shadow: 0 8px 32px rgb(0 0 0 / 0.35); }
 #stage.drop::after { content: "Drop to open"; position: absolute; inset: 12px; display: grid; place-items: center;
   border: 2px dashed var(--spectrum-focus-indicator-color); border-radius: 10px; font-size: 22px; font-weight: 700; color: #131313; background: #ffffffb0; }
 #picture { position: absolute; inset: 0; margin: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px; background: #000; }
@@ -67,8 +70,7 @@ aside > section { padding: 20px; border-bottom: 1px solid var(--line); }
 aside > section:last-child { border-bottom: 0; }
 #render-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
 #render-form label { display: grid; }
-#render-form label:first-child, #render-form button { grid-column: 1 / -1; }
-#render-form button { margin-top: 8px; }
+#render-form label:first-child { grid-column: 1 / -1; }
 #command-form { display: grid; }
 #command-form .spectrum-Button { margin: 14px 0 10px; }
 /* Spectrum's picker, on the browser's own select */
@@ -100,5 +102,4 @@ dd { margin: 0; color: var(--soft); }
   header, #examples { padding-left: 12px; padding-right: 12px; }
   #stage { height: 60dvh; }
   aside { margin-top: 16px; }
-  header .group:last-of-type { margin-left: 0; }
 }

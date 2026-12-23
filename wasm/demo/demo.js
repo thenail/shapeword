@@ -35,7 +35,7 @@ function status(text) {
 
 function setBusy(on) {
     busy += on ? 1 : -1;
-    for (const button of document.querySelectorAll("header button, #examples button, aside button")) button.disabled = busy > 0;
+    for (const button of document.querySelectorAll("#examples button, #render-now, aside button")) button.disabled = busy > 0;
 }
 
 // Runs what a button does, one at a time, with its errors in the status line.
@@ -145,7 +145,7 @@ async function buildExample(id) {
     await view.setSky(sky ? `scenes/${sky}` : null);
     for (const [i, { tool, arguments: args }] of steps.entries()) {
         $("poster").hidden = true;  // from here the scene itself is worth watching
-        status(`${title}: step ${i + 1} of ${steps.length}, ${tool}`);
+        status(`Building, ${i + 1} of ${steps.length}`);
         await must(tool, args);
     }
     await refreshing;
@@ -281,6 +281,12 @@ function connectPage() {
         $("file").value = "";
     });
     $("frame").addEventListener("click", () => view.frame());
+    $("tools-toggle").addEventListener("click", () => {
+        $("tools").hidden = !$("tools").hidden;
+        $("tools-toggle").setAttribute("aria-expanded", !$("tools").hidden);
+        $("tools-toggle").firstElementChild.textContent = $("tools").hidden ? "More tools" : "Hide tools";
+        if (!$("tools").hidden && matchMedia("(max-width: 800px)").matches) $("tools").scrollIntoView({ behavior: "smooth" });
+    });
     $("picture-close").addEventListener("click", closePicture);
     $("command").addEventListener("change", showCommand);
 
