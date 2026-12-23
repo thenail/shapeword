@@ -257,3 +257,20 @@ sculpting were merged in):
 - The forest change took 12 calls against 27: no tree had to be set down again.
 - 77 of the warnings are the forest's, nearly all of them crowns that grow into each other, each named once. The other
   five scenes gave 11, against 50.
+
+With crowns that may grow into each other, and `main` merged in (`drives/crowns.json`, 2026-12-23, one run each):
+
+| | `once.json` | `crowns.json` |
+|---|---|---|
+| Calls (failed) | 105 (1) | 100 (0) |
+| Turns | 65 | 63 |
+| Input tokens | 2,954k | 2,957k |
+| Output tokens | 86.2k | 87.5k |
+| Cost at API prices | $4.75 | $4.96 |
+| Typed heights | 163 | 165 |
+| Placement warnings | 88 | 19 |
+
+- The forest gave 2 warnings against 77. 13 of the 19 left are the desk's, nearly all about the leaves of its potted
+  plant: they were scattered over a crown that was not itself scattered or made by `create_tree`.
+- Fewer warnings did not make the scenes cheaper: tokens and cost are the same within what one run differs from the next.
+- The merge brought node materials and sculpting. The village opened one material as a graph; nothing was sculpted.
