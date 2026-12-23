@@ -161,7 +161,7 @@ the window shows on screen for a few seconds).
 
 **What's new in this version**
 
-> A whole scene in one call, objects that follow what they stand on, node materials, sculpting and rendering on the graphics card.
+> Click something in the window and tell your AI what to change about it. Doors that swing open when clicked, models that come apart and go back together, smooth car bodies and hulls, and landscapes worn by water. 3MF files and checks for 3D printing. Renders can be stopped.
 
 **Features**
 
