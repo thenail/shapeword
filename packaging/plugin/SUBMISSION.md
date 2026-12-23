@@ -34,7 +34,7 @@ If the reviewer asks:
 
 ## Gemini CLI (extension gallery)
 
-Listed since 2026-12-23. There is no form: the gallery looks daily for public repositories with `gemini-extension.json` in the root, the
+Tagged for it on 2026-12-23 (not seen in the gallery yet). There is no form: the gallery looks daily for public repositories with `gemini-extension.json` in the root, the
 topic `gemini-cli-extension` and a tag. Tested with Gemini CLI 0.74.1: installing, connecting, building a scene and rendering it,
 with a stand-in for Google's model.
 
