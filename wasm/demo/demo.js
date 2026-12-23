@@ -7,8 +7,8 @@ const $ = (id) => document.getElementById(id);
 // examples/, Shapeword's own example scripts.
 const EXAMPLES = {
     robot: { title: "Tin robot", steps: true }, noodlebar: { title: "Noodle bar", steps: true },
-    lander: { title: "Moon lander", steps: true }, watch: { title: "Watch movement", steps: true },
-    camera: { title: "Camera", steps: true }, walk: { title: "Walking figure" }, race: { title: "Race track" },
+    seascape: { title: "Rocky islands", steps: true }, lander: { title: "Moon lander", steps: true },
+    watch: { title: "Watch movement", steps: true }, camera: { title: "Camera", steps: true }, walk: { title: "Walking figure" }, race: { title: "Race track" },
     pile: { title: "Falling things" },
 };
 // What the examples do with files and pictures is the desktop's business; here the page shows them.
@@ -132,9 +132,9 @@ async function buildExample(id) {
     const { title, steps: own } = EXAMPLES[id];
     const response = await fetch(`${own ? "scenes" : "examples"}/${id}.json`);
     if (!response.ok) throw new Error("the example could not be loaded");
-    const { steps: all, files = [] } = await response.json();
+    const { steps: all, files = [], sky } = await response.json();
     const steps = all.filter((s) => !SKIPPED.has(s.tool));
-    for (const name of files) {  // the pictures its materials use
+    for (const name of files) {  // the pictures and meshes it uses
         const picture = await fetch(`scenes/${name}`);
         if (!picture.ok) throw new Error("the example could not be loaded");
         await sw.writeFile(name, await picture.arrayBuffer());
@@ -142,6 +142,7 @@ async function buildExample(id) {
     closePicture();
     view.moved = false;
     await must("clear_scene");
+    await view.setSky(sky ? `scenes/${sky}` : null);
     for (const [i, { tool, arguments: args }] of steps.entries()) {
         $("poster").hidden = true;  // from here the scene itself is worth watching
         status(`${title}: step ${i + 1} of ${steps.length}, ${tool}`);
@@ -208,6 +209,7 @@ async function openFile(file) {
     view.moved = false;
     try {
         await must(command, { path });
+        if (command === "open_scene") await view.setSky(null);
     } finally {
         await sw.removeFile(path);
     }
@@ -261,6 +263,7 @@ function connectPage() {
     onClick("clear", async () => {
         closePicture();
         await must("clear_scene");
+        await view.setSky(null);
         return "Cleared. Undo brings it back";
     });
     onClick("save-glb", async () => {
