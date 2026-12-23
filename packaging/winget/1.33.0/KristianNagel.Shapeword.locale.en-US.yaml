@@ -1,13 +1,13 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: KristianNagel.Shapeword
-PackageVersion: 1.32.0
+PackageVersion: 1.33.0
 PackageLocale: en-US
 Publisher: Kristian Nagel
 PublisherUrl: https://github.com/thenail
 PublisherSupportUrl: https://github.com/thenail/shapeword/issues
 Author: Kristian Nagel
 PackageName: Shapeword
-PackageUrl: https://nagel.se/shapeword
+PackageUrl: https://shapeword.app
 License: MIT
 LicenseUrl: https://github.com/thenail/shapeword/blob/main/LICENSE
 ShortDescription: A 3D engine your AI drives over MCP. One exe, no Python, no API key.
@@ -27,6 +27,6 @@ Tags:
 - mcp-server
 - path-tracer
 - rendering
-ReleaseNotesUrl: https://github.com/thenail/shapeword/releases/tag/v1.32.0
+ReleaseNotesUrl: https://github.com/thenail/shapeword/releases/tag/v1.33.0
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0

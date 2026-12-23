@@ -296,6 +296,21 @@ With scattered copies that may touch what they were scattered on (`drives/leaves
   copied program took 46 s here, later ones 0.3 s, and a session waits 60 s. Start a new build once by hand before
   the drives.
 
+With rejected descriptions kept for correction (`drives/again.json`, 2026-12-23, one run each):
+
+| | `leaves.json` | `again.json` |
+|---|---|---|
+| Calls (failed) | 102 (5) | 91 (0) |
+| Turns | 64 | 57 |
+| Input tokens | 2,818k | 2,528k |
+| Output tokens | 93.7k | 81.4k |
+| Cost at API prices | $4.78 | $4.42 |
+| Placement warnings | 5 | 2 |
+
+- No call was rejected, so none was corrected: what a correction saves was only tried by hand. The village description
+  rejected in `leaves.json` took 110 characters to correct instead of 7,215 to send again.
+- Four sessions that began on a busy computer got no tools; `drive.py` now starts such a session again.
+
 ### Typed heights, counted again
 
 The counts above include calls that were rejected, so a description sent twice counted twice, and places relative to
@@ -313,6 +328,7 @@ parent by themselves. The same logs counted this way (`drive.py --recount`; the 
 | `once.json` | 163 | 45 | 94 |
 | `crowns.json` | 165 | 83 | 82 |
 | `leaves.json` | 203 | 73 | 98 |
+| `again.json` | | 73 | 90 |
 
 - Free heights are down from 195 to between 38 and 83 since `apply_scene`. The runs since then differ by chance more
   than by what was changed between them.

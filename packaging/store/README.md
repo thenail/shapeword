@@ -70,7 +70,7 @@ never changes. The manifest's `Properties/DisplayName` has to be one of the name
        tools* would also fit.
      - Privacy policy URL: `https://github.com/thenail/shapeword/blob/main/PRIVACY.md`
        ([PRIVACY.md](../../PRIVACY.md); it has to be on `main` before the submission).
-     - Website: `https://github.com/thenail/shapeword`
+     - Website: `https://shapeword.app`
      - Support contact info: `https://github.com/thenail/shapeword/issues`
      - Product declarations: none of the boxes apply, but leave *"This app has been tested to meet
        accessibility guidelines"* unticked.
@@ -147,7 +147,7 @@ the window shows on screen for a few seconds).
 
 > Shapeword is a 3D engine made for AI assistants. Describe a scene to Claude, or any app that speaks the Model Context Protocol (MCP), and the AI builds it in Shapeword while you watch: modeling, materials, lights, layout, animation and a photographic final render.
 >
-> The AI works through 68 tools, each describing itself to the model. It makes shapes from primitives, extrusions, lathes, tubes and 3D text, edits faces, cuts holes with booleans, and keeps modifiers such as bevel, array, mirror and subdivision adjustable. It paints with 31 material presets, procedural wood, bricks and marble, image textures, glass, glow and smoke. It places things on surfaces, drops them to fall and settle, scatters trees and rocks over terrain, drapes cloth, rigs and animates characters, and renders the result with a denoised path tracer to PNG, GIF or MP4 video.
+> The AI works through 76 tools, each describing itself to the model. It describes a whole scene in one call, and things that stand on each other follow when one of them changes. It makes shapes from primitives, extrusions, lathes, tubes and 3D text, edits faces, sculpts, cuts holes with booleans, and keeps modifiers such as bevel, array, mirror and subdivision adjustable. It paints with 31 material presets, node materials, procedural wood, bricks and marble, image textures, glass, glow and smoke. It places things on surfaces, drops them to fall and settle, scatters trees and rocks over terrain, drapes cloth, rigs and animates characters, and renders the result with a denoised path tracer, on the processor or the graphics card, to PNG, GIF or MP4 video.
 >
 > Shapeword checks the AI's work as it goes: it warns about objects floating above the floor, buried in each other or about to tip over, lamps inside their shades and cameras behind walls, and names the fix.
 >
@@ -161,11 +161,11 @@ the window shows on screen for a few seconds).
 
 **What's new in this version**
 
-> First release in the Microsoft Store.
+> A whole scene in one call, objects that follow what they stand on, node materials, sculpting and rendering on the graphics card.
 
 **Features**
 
-> An AI builds 3D scenes through 68 MCP tools, with checks that name its mistakes
+> An AI builds 3D scenes through 76 MCP tools, with checks that name its mistakes
 > Watch the scene take shape live in its own window
 > Primitives, extrusions, lathes, tubes, 3D text, face editing and booleans
 > 15 modifiers that stay adjustable, and undo of 200 steps

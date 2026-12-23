@@ -229,7 +229,21 @@ def recount(options):
     print(f"{options.label}: {sum(p['written_z'] for p in every)} free, {sum(p['written_z_parts'] for p in every)} of parts")
 
 
+class NoTools(Exception):
+    """The session began before Shapeword had answered: on a busy computer it can take too long to start."""
+
+
 def drive(options, scene, brief):
+    for _ in range(4):
+        try:
+            return drive_once(options, scene, brief)
+        except NoTools:
+            print(f"{scene}: the session got no tools, starting it again", flush=True)
+            time.sleep(20)
+    raise SystemExit(f"{scene}: no session got Shapeword's tools; does {options.exe} start?")
+
+
+def drive_once(options, scene, brief):
     folder = os.path.join(options.out, options.label, scene)
     os.makedirs(folder, exist_ok=True)
     config = os.path.join(folder, "mcp.json")
@@ -260,6 +274,9 @@ def drive(options, scene, brief):
                         continue
                     if events[-1].get("type") == "system" and events[-1].get("subtype") == "init":
                         seen = {"tools": len(events[-1].get("tools", [])), "model": events[-1].get("model")}
+                        if not seen["tools"]:
+                            p.kill()
+                            raise NoTools
                     if events[-1].get("type") == "result":
                         break
                 parts[part] = count(events, heights)
