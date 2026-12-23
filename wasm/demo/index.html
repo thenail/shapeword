@@ -5,22 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shapeword in the browser</title>
 <link rel="icon" href="data:,">
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="spectrum.css">
 <link rel="stylesheet" href="demo.css">
 <script type="importmap">{ "imports": { "three": "./three/three.module.js", "three/addons/": "./three/addons/" } }</script>
 <script type="module" src="demo.js"></script>
 </head>
-<body>
+<body class="spectrum">
 <header>
-  <h1>Shapeword</h1>
+  <h1><a href="https://shapeword.app">Shapeword</a></h1>
   <div class="group">
-    <button id="undo" type="button">Undo</button>
-    <button id="redo" type="button">Redo</button>
-    <button id="clear" type="button">Clear</button>
+    <button id="undo" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Undo</span></button>
+    <button id="redo" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Redo</span></button>
+    <button id="clear" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Clear</span></button>
   </div>
   <div class="group">
-    <button id="open" type="button">Open file…</button>
-    <button id="save-scene" type="button">Save scene</button>
-    <button id="save-glb" type="button">Save GLB</button>
+    <button id="open" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Open file…</span></button>
+    <button id="save-scene" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Save scene</span></button>
+    <button id="save-glb" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Save GLB</span></button>
     <input id="file" type="file" hidden accept=".shapeword,.glb,.gltf,.fbx,.obj,.stl,.ply">
   </div>
 </header>
@@ -31,49 +33,49 @@
     <canvas id="view"></canvas>
     <img id="poster" src="pictures/robot.jpg" alt="">
     <p id="status" role="status">Loading Shapeword…</p>
-    <button id="frame" type="button">Frame all</button>
+    <button id="frame" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Frame all</span></button>
     <figure id="picture" hidden>
       <img id="picture-image" alt="The rendered picture">
       <figcaption>
         <span id="picture-text"></span>
-        <a id="picture-save" download="shapeword.png">Save PNG</a>
-        <button id="picture-close" type="button">Back to the scene</button>
+        <a id="picture-save" download="shapeword.png" class="spectrum-Button spectrum-Button--sizeM spectrum-Button--staticWhite"><span class="spectrum-Button-label">Save PNG</span></a>
+        <button id="picture-close" type="button" class="spectrum-Button spectrum-Button--sizeM spectrum-Button--staticWhite spectrum-Button--outline"><span class="spectrum-Button-label">Back to the scene</span></button>
       </figcaption>
     </figure>
   </section>
 
   <aside>
     <section>
-      <h2>Render</h2>
+      <h2 class="spectrum-Heading spectrum-Heading--sizeS">Render</h2>
       <form id="render-form">
-        <label>Through <select id="render-camera"></select></label>
-        <label>Width <select id="render-width"><option>320<option selected>640<option>960</select></label>
-        <label>Samples <select id="render-samples"><option>16<option selected>32<option>64<option>128</select></label>
-        <button class="primary">Render</button>
+        <label><span class="spectrum-FieldLabel spectrum-FieldLabel--sizeM">Through</span><select id="render-camera" class="spectrum-Picker"></select></label>
+        <label><span class="spectrum-FieldLabel spectrum-FieldLabel--sizeM">Width</span><select id="render-width" class="spectrum-Picker"><option>320<option selected>640<option>960</select></label>
+        <label><span class="spectrum-FieldLabel spectrum-FieldLabel--sizeM">Samples</span><select id="render-samples" class="spectrum-Picker"><option>16<option selected>32<option>64<option>128</select></label>
+        <button class="spectrum-Button spectrum-Button--sizeL gen"><span class="spectrum-Button-label">Render</span></button>
       </form>
       <p class="note">Path traced on one processor core, for at most a minute. The scene view uses its own simple lighting; the render uses the scene's.</p>
     </section>
 
     <section>
-      <h2>Run a command</h2>
+      <h2 class="spectrum-Heading spectrum-Heading--sizeS">Run a command</h2>
       <form id="command-form">
-        <label for="command">Command</label>
-        <select id="command"></select>
+        <label for="command" class="spectrum-FieldLabel spectrum-FieldLabel--sizeM">Command</label>
+        <select id="command" class="spectrum-Picker"></select>
         <p id="command-text" class="note"></p>
-        <label for="arguments">Arguments (JSON)</label>
-        <textarea id="arguments" rows="7" spellcheck="false"></textarea>
-        <button class="primary">Run</button>
+        <label for="arguments" class="spectrum-FieldLabel spectrum-FieldLabel--sizeM">Arguments (JSON)</label>
+        <div class="spectrum-Textfield spectrum-Textfield--multiline"><textarea id="arguments" class="spectrum-Textfield-input" rows="7" spellcheck="false"></textarea></div>
+        <button class="spectrum-Button spectrum-Button--sizeL spectrum-Button--primary"><span class="spectrum-Button-label">Run</span></button>
         <details><summary>All arguments</summary><dl id="command-arguments"></dl></details>
       </form>
     </section>
 
     <section>
-      <h2>Log</h2>
+      <h2 class="spectrum-Heading spectrum-Heading--sizeS">Log</h2>
       <ol id="log"></ol>
     </section>
 
     <section>
-      <h2>AI agents</h2>
+      <h2 class="spectrum-Heading spectrum-Heading--sizeS">AI agents</h2>
       <p id="agents" class="note"></p>
     </section>
   </aside>

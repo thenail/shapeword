@@ -1,86 +1,104 @@
-:root {
-  color-scheme: light;
-  --ink: #17242b;
-  --soft: #5a6a72;
-  --line: #c3cdd1;
-  --panel: #f4f6f6;
-  --stage: #d3dbde;
-  --accent: #b8401f;
-  --bad: #a3162a;
+/* The demo page's own layout. Components and tokens come from spectrum.css (Adobe Spectrum 2), as on shapeword.app. */
+@font-face {
+  font-family: "Source Sans 3"; font-weight: 200 900; font-display: swap;
+  src: url("fonts/SourceSans3.woff2") format("woff2");
+}
+.spectrum {
+  --spectrum-sans-serif-font-family: "Source Sans 3";
+  --spectrum-sans-font-family-stack: "Source Sans 3", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  --soft: var(--spectrum-gray-700);
+  --line: var(--spectrum-gray-200);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
   margin: 0; height: 100dvh; display: flex; flex-direction: column;
-  background: var(--panel); color: var(--ink); font: 14px/1.45 system-ui, sans-serif;
+  background: var(--spectrum-background-base-color); color: var(--spectrum-body-color);
+  font: 15px/1.45 var(--spectrum-sans-font-family-stack); -webkit-font-smoothing: antialiased;
 }
-header {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px;
-  padding: 8px 16px; border-bottom: 1px solid var(--line);
-}
-h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
-h2 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
-.group { display: flex; align-items: center; gap: 6px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+h1 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.01em; }
+h1 a { color: var(--spectrum-heading-color); text-decoration: none; }
+aside h2.spectrum-Heading { margin: 0 0 12px; }
+.group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 header .group:last-of-type { margin-left: auto; }
 
-button, select, textarea, #picture-save {
-  font: inherit; color: inherit; background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px;
+/* The render button has the gradient Adobe's Spectrum 2 gives its "genai" button */
+.spectrum-Button { text-decoration: none; }
+.gen:not(:disabled) {
+  color: var(--spectrum-white); border-color: transparent;
+  background: linear-gradient(to bottom right, var(--spectrum-red-900), var(--spectrum-magenta-900) 33%, var(--spectrum-indigo-900)) border-box;
 }
-button, #picture-save { cursor: pointer; text-decoration: none; }
-button:hover:not(:disabled), #picture-save:hover { border-color: var(--ink); }
-button:disabled { opacity: 0.5; cursor: default; }
-.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gen:not(:disabled):is(:hover, :focus-visible, :active) {
+  background-image: linear-gradient(to bottom right, var(--spectrum-red-1000), var(--spectrum-magenta-1000) 33%, var(--spectrum-indigo-1000));
+}
+:is(a, summary, #examples button):focus-visible { outline: 2px solid var(--spectrum-focus-indicator-color); outline-offset: 2px; border-radius: 8px; }
 
-#examples { flex: none; display: flex; gap: 8px; padding: 8px 16px; min-height: 109px; overflow-x: auto; scrollbar-width: thin; border-bottom: 1px solid var(--line); }
-#examples button { flex: none; display: grid; gap: 4px; padding: 4px 4px 3px; font-size: 13px; }
-#examples img { display: block; width: 104px; height: 65px; object-fit: cover; border-radius: 2px; background: var(--stage); }
-#examples [aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+#examples { flex: none; display: flex; gap: 12px; padding: 12px 20px; min-height: 134px; overflow-x: auto; scrollbar-width: thin; }
+#examples button {
+  flex: none; display: grid; gap: 6px; padding: 0; border: 0; background: none; cursor: pointer;
+  font: inherit; font-size: 14px; text-align: left; color: var(--soft);
+}
+#examples button:disabled { cursor: default; }
+#examples img { display: block; width: 128px; height: 80px; object-fit: cover; border-radius: 10px; background: var(--spectrum-gray-100); }
+#examples button:hover:not(:disabled) { color: var(--spectrum-heading-color); }
+#examples [aria-pressed="true"] { font-weight: 700; color: var(--spectrum-heading-color); }
+#examples [aria-pressed="true"] img { outline: 2px solid var(--spectrum-focus-indicator-color); outline-offset: 2px; }
 
-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; }
-#stage { position: relative; min-width: 0; min-height: 0; background: var(--stage); overflow: hidden; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 376px; gap: 16px; padding: 4px 20px 20px; }
+#stage { position: relative; min-width: 0; min-height: 0; border-radius: 16px; background: var(--spectrum-gray-200); overflow: hidden; }
 #view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 #poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 #status {
   position: absolute; left: 16px; bottom: 16px; margin: 0; max-width: calc(100% - 140px);
-  padding: 4px 10px; border-radius: 4px; background: var(--ink); color: #fff; font-variant-numeric: tabular-nums;
+  padding: 6px 16px; border-radius: 16px; background: #1b1b1b; color: #fff; font-variant-numeric: tabular-nums;
 }
 #frame { position: absolute; right: 16px; bottom: 16px; }
 #stage.drop::after { content: "Drop to open"; position: absolute; inset: 12px; display: grid; place-items: center;
-  border: 2px dashed var(--accent); font-size: 20px; font-weight: 600; background: #ffffffb0; }
-#picture { position: absolute; inset: 0; margin: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px; background: var(--ink); }
+  border: 2px dashed var(--spectrum-focus-indicator-color); border-radius: 10px; font-size: 22px; font-weight: 700; color: #131313; background: #ffffffb0; }
+#picture { position: absolute; inset: 0; margin: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px; background: #000; }
 #picture-image { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
 #picture figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: #fff; }
 #picture-text { margin-right: auto; }
-#picture button, #picture-save { color: var(--ink); }
 
-aside { overflow-y: auto; border-left: 1px solid var(--line); }
-aside > section { padding: 14px 16px; border-bottom: 1px solid var(--line); }
-#render-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-#render-form label { display: grid; gap: 2px; }
+aside { overflow-y: auto; scrollbar-width: thin; border: 1px solid var(--line); border-radius: 16px; background: var(--spectrum-background-layer-1-color); }
+aside > section { padding: 20px; border-bottom: 1px solid var(--line); }
+aside > section:last-child { border-bottom: 0; }
+#render-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+#render-form label { display: grid; }
 #render-form label:first-child, #render-form button { grid-column: 1 / -1; }
-#command-form { display: grid; gap: 4px; }
-#command-form button { margin-top: 6px; }
-select, textarea { width: 100%; min-width: 0; }
-textarea { font: 12.5px/1.5 var(--mono); resize: vertical; }
-.note { margin: 6px 0; color: var(--soft); font-size: 13px; }
+#render-form button { margin-top: 8px; }
+#command-form { display: grid; }
+#command-form .spectrum-Button { margin: 14px 0 10px; }
+/* Spectrum's picker, on the browser's own select */
+select.spectrum-Picker {
+  appearance: none; width: 100%; min-width: 0; padding-right: 32px; font-family: inherit; text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, currentcolor 50%), linear-gradient(-45deg, transparent 50%, currentcolor 50%);
+  background-position: right 17px center, right 12px center; background-size: 5px 5px; background-repeat: no-repeat;
+}
+select option { color: var(--spectrum-heading-color); background: var(--spectrum-background-layer-2-color); }
+.spectrum-Textfield { width: 100%; }
+textarea.spectrum-Textfield-input { width: 100%; height: auto; font: 13px/1.5 var(--mono); resize: vertical; }
+.note { margin: 10px 0 0; color: var(--soft); font-size: 14px; }
 #command-text { max-height: 7.2em; overflow-y: auto; }
 summary { cursor: pointer; }
-dl { margin: 6px 0 0; font-size: 13px; }
+dl { margin: 6px 0 0; font-size: 14px; }
 dt { font-family: var(--mono); font-size: 12.5px; margin-top: 8px; overflow-wrap: anywhere; }
 dd { margin: 0; color: var(--soft); }
-#log { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; font: 12.5px/1.5 var(--mono); }
+#log { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow-y: auto; font: 12.5px/1.6 var(--mono); }
 #log summary { display: flex; gap: 8px; }
 #log summary span:first-child { flex: 1; overflow-wrap: anywhere; }
 #log summary span:last-child { color: var(--soft); }
-#log .failed summary span { color: var(--bad); }
-#log pre { margin: 0 0 8px; padding: 6px 8px; max-height: 240px; overflow: auto; background: #fff; border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+#log .failed summary span { color: var(--spectrum-red-900); }
+#log pre { margin: 0 0 8px; padding: 8px 10px; max-height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--spectrum-background-layer-2-color); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (max-width: 800px) {
   body { height: auto; }
-  main { display: block; }
+  main { display: block; padding: 4px 12px 20px; }
+  header, #examples { padding-left: 12px; padding-right: 12px; }
   #stage { height: 60dvh; }
-  aside { border-left: 0; border-top: 1px solid var(--line); }
+  aside { margin-top: 16px; }
   header .group:last-of-type { margin-left: 0; }
 }

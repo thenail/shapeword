@@ -52,6 +52,9 @@ python -m http.server 8080 --bind 127.0.0.1 --directory build/wasm/demo
 and open http://127.0.0.1:8080. It opens the scenes in `demo/scenes`, builds those in `examples/`, runs any command, renders, and opens
 and saves files; nothing leaves the browser. three.js draws the scene from a .glb export.
 
+The page uses Adobe's Spectrum 2 components, as shapeword.app does. `demo/spectrum.css` is generated: only the parts of
+Spectrum CSS the page uses, so a Spectrum class new to the page needs it packed again.
+
 Where the browser has [WebMCP](https://developer.chrome.com/docs/ai/webmcp), an experimental API, the
 page registers four tools for AI agents in the browser: `find_commands`, `describe_command`,
 `run_commands` and `render_scene` (see `demo/webmcp.js`). The tools return text, so an agent sees a

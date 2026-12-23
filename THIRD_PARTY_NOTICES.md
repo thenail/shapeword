@@ -500,3 +500,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - three.js 0.188.0, https://threejs.org, under the MIT License: its text is in the page's `three/LICENSE`.
 - DejaVu Sans 2.37, https://dejavu-fonts.github.io, under the Bitstream Vera and Arev font licenses: their
   text is in the page's `fonts/LICENSE`.
+- Spectrum CSS (Spectrum 2), https://github.com/adobe/spectrum-css, Copyright 2024 Adobe, under the Apache License 2.0,
+  https://www.apache.org/licenses/LICENSE-2.0. Changed: `spectrum.css` holds only the rules and tokens the page uses.
+- Source Sans 3, https://github.com/adobe-fonts/source-sans, Copyright 2010-2024 Adobe, with Reserved Font Name
+  'Source', under the SIL Open Font License 1.1: its text is in the page's `fonts/OFL-SourceSans3.txt`.
