@@ -13,6 +13,7 @@ modeling, materials, lights, layout, animation and a path-traced final render.
 ![platforms: Windows, Linux, macOS](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 [![MCP server](https://img.shields.io/badge/MCP-stdio%20server-8A2BE2)](https://modelcontextprotocol.io)
+[![Shapeword on Glama](https://glama.ai/mcp/servers/thenail/shapeword/badges/score.svg)](https://glama.ai/mcp/servers/thenail/shapeword)
 
 One small executable written in C++20, for Windows, Linux and macOS. No Python, no Blender and no API key.
 
@@ -27,15 +28,17 @@ Linux machine to try them on by hand: [reports are very welcome](https://github.
 
 ## Gallery
 
+**Watch them being built.** The browser demo puts these models together step by step: the [noodle bar](https://demo.shapeword.app/#noodlebar), [lander](https://demo.shapeword.app/#lander), [robot](https://demo.shapeword.app/#robot), [watch](https://demo.shapeword.app/#watch), [camera](https://demo.shapeword.app/#camera) and [synthesizer](https://demo.shapeword.app/#synth).
+
 | | |
 |---|---|
-| ![A ramen bar at night with paper lanterns and blue neon signs](docs/images/noodlebar.jpg) | **Watch them being built.** The browser demo puts these models together step by step: the [noodle bar](https://demo.shapeword.app/#noodlebar), [lander](https://demo.shapeword.app/#lander), [robot](https://demo.shapeword.app/#robot), [watch](https://demo.shapeword.app/#watch) and [camera](https://demo.shapeword.app/#camera). |
+| ![A ramen bar at night with paper lanterns and blue neon signs](docs/images/noodlebar.jpg) | ![A modular synthesizer in a walnut case, with patch cables and glowing displays](docs/images/synth.jpg) |
 | ![A tin robot with glowing valves under a glass dome](docs/images/robot.jpg) | ![The robot being put together from the feet up](docs/images/robot-build.gif) |
 | ![A watch movement with brass gears, steel bridges and ruby jewels](docs/images/watch.jpg) | ![A chrome rangefinder camera with a brass lens](docs/images/camera.jpg) |
 | ![A hexagonal planter and saucer turning on a turntable, loaded from a 3MF print file](docs/images/print_turntable.gif) | **From a 3D print file to a turntable.** A planter and saucer checked with `check_print`, saved as 3MF and loaded back as a design from Claude's 3D Builds or a slicer would be, then rendered turning. Swap in your own 3MF to show off a print. |
 
-*An AI built and rendered every image here with Shapeword. The lander, noodle bar, robot, watch and camera come from the
-scripts in [showpieces/](showpieces/); the print turntable is an [example script](examples/print_turntable.json)
+*An AI built and rendered every image here with Shapeword. The lander, noodle bar, synthesizer, robot, watch and camera
+come from the scripts in [showpieces/](showpieces/); the print turntable is an [example script](examples/print_turntable.json)
 you can run yourself.*
 
 ## Why it suits an AI
