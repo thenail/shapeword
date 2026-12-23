@@ -26,8 +26,8 @@ bool near(const json& v, double x, double y, double z) {
 }
 
 void build(CommandProcessor& p) {
-    CHECK(p.execute("create_primitive", {{"type", "cube"}, {"name", "Block"}, {"location", {0, 0, 1}}}).ok);
-    CHECK(p.execute("create_primitive", {{"type", "cube"}, {"name", "Far"}, {"location", {0, 6, 1}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "cube"}, {"name", "Block"}, {"location", {0, 0, 1}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "cube"}, {"name", "Far"}, {"location", {0, 6, 1}}}).ok);
 }
 
 void test_what_a_click_is_on() {
@@ -161,9 +161,9 @@ glm::vec3 middle(const Scene& scene, const char* name) { return scene.world_boun
 void test_click_motions() {
     test::context = "motions by click";
     CommandProcessor p;
-    CHECK(p.execute("create_primitive", {{"type", "cube"}, {"name", "Box"}, {"location", {0, 0, 1}}}).ok);
-    CHECK(p.execute("create_primitive", {{"type", "box"}, {"name", "Lid"}, {"dimensions", {2, 2, 0.2}}, {"location", {0, 0, 2.1}}}).ok);
-    CHECK(p.execute("create_primitive", {{"type", "uv_sphere"}, {"name", "Knob"}, {"radius", 0.1}, {"location", {0, -0.8, 2.3}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "cube"}, {"name", "Box"}, {"location", {0, 0, 1}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "box"}, {"name", "Lid"}, {"dimensions", {2, 2, 0.2}}, {"location", {0, 0, 2.1}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "uv_sphere"}, {"name", "Knob"}, {"radius", 0.1}, {"location", {0, -0.8, 2.3}}}).ok);
     CHECK(p.execute("set_parent", {{"names", {"Knob"}}, {"parent", "Lid"}}).ok);
     CHECK(p.execute("set_parent", {{"names", {"Lid"}}, {"parent", "Box"}}).ok);
     const glm::vec3 closed = middle(p.scene(), "Lid"), knob = middle(p.scene(), "Knob");
@@ -221,11 +221,11 @@ void test_click_motions() {
 void test_exploding() {
     test::context = "exploded views";
     CommandProcessor p;
-    CHECK(p.execute("create_primitive", {{"type", "box"}, {"name", "Body"}, {"dimensions", {2, 2, 2}}, {"location", {5, 0, 1}}, {"rotation", {0, 0, 30}}}).ok);
-    CHECK(p.execute("create_primitive", {{"type", "box"}, {"name", "Motor"}, {"dimensions", {1, 1, 1}}, {"location", {5, 0, 1}}}).ok);  // inside the body
-    CHECK(p.execute("create_primitive", {{"type", "box"}, {"name", "Left"}, {"dimensions", {0.4, 0.4, 0.4}}, {"location", {3, 0, 0.2}}}).ok);
-    CHECK(p.execute("create_primitive", {{"type", "box"}, {"name", "Right"}, {"dimensions", {0.4, 0.4, 0.4}}, {"location", {7, 0, 0.2}}}).ok);
-    CHECK(p.execute("create_primitive", {{"type", "cube"}, {"name", "Bystander"}, {"location", {-9, 0, 1}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "box"}, {"name", "Body"}, {"dimensions", {2, 2, 2}}, {"location", {5, 0, 1}}, {"rotation", {0, 0, 30}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "box"}, {"name", "Motor"}, {"dimensions", {1, 1, 1}}, {"location", {5, 0, 1}}}).ok);  // inside the body
+    CHECK(p.execute("create_primitive", {{"shape", "box"}, {"name", "Left"}, {"dimensions", {0.4, 0.4, 0.4}}, {"location", {3, 0, 0.2}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "box"}, {"name", "Right"}, {"dimensions", {0.4, 0.4, 0.4}}, {"location", {7, 0, 0.2}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "cube"}, {"name", "Bystander"}, {"location", {-9, 0, 1}}}).ok);
     CHECK(p.execute("set_parent", {{"names", {"Motor", "Left"}}, {"parent", "Body"}}).ok);
     CHECK(p.execute("set_parent", {{"names", {"Right"}}, {"parent", "Left"}}).ok);  // a part under a part
     const Scene& scene = p.scene();

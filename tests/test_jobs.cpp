@@ -38,8 +38,8 @@ void test_parts() {
 void test_stopping() {
     test::context = "stopping long work";
     CommandProcessor p;
-    CHECK(p.execute("create_primitive", {{"type", "cube"}, {"name", "Table"}, {"location", {0, 0, 1}}}).ok);
-    CHECK(p.execute("create_primitive", {{"type", "plane"}, {"name", "Cloth"}, {"size", 3}, {"location", {0, 0, 2.5}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "cube"}, {"name", "Table"}, {"location", {0, 0, 1}}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "plane"}, {"name", "Cloth"}, {"size", 3}, {"location", {0, 0, 2.5}}}).ok);
     CHECK(p.execute("create_camera", {{"name", "Cam"}, {"location", {6, -6, 4}}, {"look_at", {0, 0, 1}}}).ok);
     const std::pair<const char*, json> work[] = {
         {"render_image", {{"width", 64}, {"height", 48}, {"samples", 64}}},

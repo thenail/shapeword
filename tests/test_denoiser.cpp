@@ -21,8 +21,8 @@ void run_denoiser_tests() {
     const bool asked = std::getenv("SHAPEWORD_OIDN") != nullptr;
     const bool needed = std::getenv("SHAPEWORD_REQUIRE_OIDN") != nullptr;
     CommandProcessor p;
-    CHECK(p.execute("create_primitive", {{"type", "plane"}, {"size", 8}, {"material", "oak"}}).ok);
-    CHECK(p.execute("create_primitive", {{"type", "sphere"}, {"location", {0, 0, 1}}, {"color", "#c04020"}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "plane"}, {"size", 8}, {"material", "oak"}}).ok);
+    CHECK(p.execute("create_primitive", {{"shape", "sphere"}, {"location", {0, 0, 1}}, {"color", "#c04020"}}).ok);
     CHECK(p.execute("create_camera", {{"location", {4, -5, 3}}, {"look_at", {0, 0, 0.8}}}).ok);
 
     render::RenderSettings settings;
