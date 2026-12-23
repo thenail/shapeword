@@ -287,6 +287,8 @@ function connectPage() {
         $("file").value = "";
     });
     $("frame").addEventListener("click", () => view.frame());
+    $("apart").addEventListener("click", () => view.takeApart());
+    view.onParting = (apart) => ($("apart").firstElementChild.textContent = apart ? "Put together" : "Take apart");
     $("tools-toggle").addEventListener("click", () => {
         $("tools").hidden = !$("tools").hidden;
         $("tools-toggle").setAttribute("aria-expanded", !$("tools").hidden);
