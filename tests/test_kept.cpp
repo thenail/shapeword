@@ -508,6 +508,42 @@ void test_graphs_and_sculpting() {
     std::filesystem::remove_all(folder);
 }
 
+// Crowns of a dense forest grow into each other: only what runs into something else is a problem.
+void test_forest_check() {
+    test::context = "crowns in a forest";
+    const auto said = [](const CommandProcessor& p, const char* name) {
+        int count = 0;
+        for (const ops::SceneIssue& issue : ops::check_scene(p.scene(), 100).issues) {
+            if (issue.kind != "buried" && issue.kind != "intersecting") continue;
+            count += name == nullptr || contains(issue.message, name) ? 1 : 0;
+        }
+        return count;
+    };
+    CommandProcessor p;
+    put(p, {{"Ground", {{"make", {{"shape", "plane"}, {"size", 12}}}}},
+            {"Oak", {{"make", {{"tree", "round"}, {"height", 6}}}, {"location", {60, 0, 0}}}},
+            {"Bush", {{"make", {{"tree", "bush"}, {"height", 1}}}, {"location", {70, 0, 0}}}},
+            {"Trees", {{"make", {{"scatter", "Oak"}, {"over", "Ground"}, {"count", 40}, {"min_distance", 1.0}, {"keep_apart", false}, {"seed", 2}}}}},
+            {"Bushes", {{"make", {{"scatter", "Bush"}, {"over", "Ground"}, {"count", 60}, {"min_distance", 0.4}, {"keep_apart", false}, {"seed", 5}}}}}});
+    CHECK(said(p, nullptr) == 0);
+    // Not because nothing touches: the same shapes, no longer known for a forest, are full of it.
+    Scene plain = p.scene();
+    for (Object& o : plain.objects_for_update()) {
+        o.scattered_from = 0;
+        o.recipe = nullptr;
+    }
+    const std::size_t told = ops::check_scene(plain, 100).issues.size();
+    std::printf("    a dense forest: 0 problems, %zu if it were not one\n", told);
+    CHECK(told > 10);
+    // Trees set down one by one may touch too; a thing among them that runs into one is told.
+    CommandProcessor q;
+    put(q, {{"A", {{"make", {{"tree", "round"}, {"height", 6}}}, {"location", {0, 0, 0}}}},
+            {"B", {{"make", {{"tree", "round"}, {"height", 6}, {"seed", 4}}}, {"location", {0.8, 0, 0}}}}});
+    CHECK(said(q, nullptr) == 0);
+    put(q, {{"Hut", {{"make", {{"shape", "box"}, {"dimensions", {2.5, 2.5, 2.5}}}}, {"location", {0.3, 0, 4}}}}});
+    CHECK(said(q, "'Hut'") > 0);
+}
+
 void test_folder_names() {
     test::context = "a folder scene refers by name";
     const std::filesystem::path work = std::filesystem::temp_directory_path() / "shapeword_kept_test";
@@ -575,5 +611,6 @@ void run_kept_tests() {
     test_sink();
     test_told_once();
     test_graphs_and_sculpting();
+    test_forest_check();
     test_folder_names();
 }

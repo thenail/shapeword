@@ -115,6 +115,14 @@ ObjectId family_of(const Scene& scene, const Object& object) {
     return o->id;
 }
 
+// Whether it is one of many put down at random, or a tree: crowns and bushes grow into each other, stones lie
+// against each other, and nobody set them there one by one.
+bool grown(const Scene& scene, const Object& object) {
+    if (object.scattered_from != 0) return true;
+    const Object* whole = scene.find(family_of(scene, object));
+    return whole != nullptr && (whole->scattered_from != 0 || (whole->recipe && whole->recipe->tool == "create_tree"));
+}
+
 bool overlap(const Bounds& a, const Bounds& b, float margin) {
     return !a.empty && !b.empty && a.min.x <= b.max.x + margin && b.min.x <= a.max.x + margin &&
            a.min.y <= b.max.y + margin && b.min.y <= a.max.y + margin && a.min.z <= b.max.z + margin &&
@@ -549,8 +557,9 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         if (hidden[i] || neighbors[i].empty()) continue;
         const float depth = std::max(0.02f, 0.25f * a.bounds.size().z);
         const ObjectId family = family_of(scene, *a.object);
+        const bool among = grown(scene, *a.object);
         // Neighbors that could cover it: not glass (water over a riverbed is fine), not part of the
-        // same thing (a trunk in its own crown), over its footprint and reaching above its lowest
+        // same thing (a trunk in its own crown) nor another tree of the forest, over its footprint and reaching above its lowest
         // top face by more than the depth.
         std::vector<const Shape*> covers;
         for (const Shape* other : neighbors[i]) {
@@ -560,7 +569,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                 other->bounds.max.y < a.bounds.min.y - ck.tol || other->bounds.min.y > a.bounds.max.y + ck.tol) {
                 continue;
             }
-            if (family_of(scene, *other->object) == family) continue;
+            if (family_of(scene, *other->object) == family || (among && grown(scene, *other->object))) continue;
             covers.push_back(other);
         }
         if (covers.empty()) continue;
@@ -651,7 +660,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
     }
 
     // 6. Objects run into each other: a good share of one's points inside the other (a chair leg
-    // through a table top, a book half inside a shelf). Parts of one thing, glass and things already
+    // through a table top, a book half inside a shelf). Parts of one thing, trees and scattered copies among themselves, glass and things already
     // reported hidden are left out; so are objects of very different size, where the small one is
     // likely set into the big one on purpose (a sink in a worktop, a rock bedded in terrain).
     for (const auto& [i, j] : pairs) {
@@ -661,6 +670,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         const Shape& q = ck.shapes[j];
         if (p.object->material.transmission > 0.5f || q.object->material.transmission > 0.5f) continue;
         if (family_of(scene, *p.object) == family_of(scene, *q.object)) continue;
+        if (grown(scene, *p.object) && grown(scene, *q.object)) continue;
         const glm::vec3 sp = p.bounds.size(), sq = q.bounds.size();
         const float vp = std::max(sp.x * sp.y * sp.z, 1e-12f), vq = std::max(sq.x * sq.y * sq.z, 1e-12f);
         if (std::max(vp, vq) > 50.0f * std::min(vp, vq)) continue;
