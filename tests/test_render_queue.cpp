@@ -235,7 +235,11 @@ void test_interruptions() {
         const auto r = queue.find(id);
         return r ? r->status() : std::string();
     };
-    std::thread worker([&] { app::work_off(queue, options); });
+    std::thread worker([&] {
+        const auto lock = queue.lock();
+        CHECK(lock != nullptr);
+        app::work_off(queue, options);
+    });
     CHECK(until([&] { return made() >= 2; }));
     away = false;
     CHECK(until([&] { return status(1) == "paused"; }));
@@ -263,7 +267,11 @@ void test_interruptions() {
     json again = frames;
     again["path"] = folder.picture("stopped_###.png");
     CHECK(p.execute("queue_render", {{"render", again}}).ok);
-    std::thread second([&] { app::work_off(queue, options); });
+    std::thread second([&] {
+        const auto lock = queue.lock();  // without it nobody would be thought to work, and cancel() would clean up itself
+        CHECK(lock != nullptr);
+        app::work_off(queue, options);
+    });
     CHECK(until([&] { return status(3) == "rendering"; }));
     CHECK(queue.cancel(3));
     second.join();
