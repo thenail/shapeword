@@ -220,7 +220,9 @@ int run_watch_app() {
         std::fprintf(stderr, "shapeword: a watch window is already open; brought it to the front\n");
         return 0;
     }
-    Viewer viewer;
+    ViewerOptions viewer_options;
+    viewer_options.follow_changes = true;
+    Viewer viewer(viewer_options);
     std::fprintf(stderr, "%s\n", viewer.renderer_name().c_str());
     std::fprintf(stderr,
                  "Watching for AI sessions. Controls: left/middle drag = pan, right or Shift+drag = orbit,\n"

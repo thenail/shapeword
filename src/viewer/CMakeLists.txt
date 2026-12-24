@@ -1,5 +1,6 @@
 add_library(shapeword_viewer
     src/camera.cpp
+    src/follow.cpp
     src/gl.cpp
     src/note.cpp
     src/renderer.cpp

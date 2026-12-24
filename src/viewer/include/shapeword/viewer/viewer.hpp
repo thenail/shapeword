@@ -17,6 +17,8 @@ struct ViewerOptions {
     int width = 1280;
     int height = 720;
     bool visible = true;  // false: no window on screen, but off-screen capture still works
+    // The view goes to what each change of the scene builds, instead of keeping the whole scene in it.
+    bool follow_changes = false;
 };
 
 enum class ViewPreset { Current, Perspective, Front, Back, Left, Right, Top, Bottom };
@@ -62,7 +64,7 @@ public:
     // Processes input and draws a frame if the picture has changed: the scene (then `version` must
     // differ from last time), the view, the window or an animation playing. Otherwise it sleeps until
     // something happens in the window, `idle_seconds` at most, and leaves the picture as it is.
-    // The camera follows the scene as it changes until the user moves it; F frames it again,
+    // The camera follows the scene as it changes until the user moves it; F frames it again and follows on,
     // C toggles looking through the scene's active camera, Space plays the animation in a loop.
     void update(const Scene& scene, std::uint64_t version, double idle_seconds);
 

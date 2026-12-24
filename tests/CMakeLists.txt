@@ -85,6 +85,7 @@ add_executable(shapeword_tests
     ${PROJECT_SOURCE_DIR}/app/pointing.cpp
     ${PROJECT_SOURCE_DIR}/app/presence.cpp
     ${PROJECT_SOURCE_DIR}/app/render_queue.cpp
+    ${PROJECT_SOURCE_DIR}/src/viewer/src/follow.cpp
     ${PROJECT_SOURCE_DIR}/src/viewer/src/camera.cpp)  # the viewer's camera needs no window
 target_link_libraries(shapeword_tests PRIVATE
     shapeword::ops

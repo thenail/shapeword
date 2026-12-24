@@ -15,6 +15,7 @@
 #include <glm/matrix.hpp>
 
 #include "camera.hpp"
+#include "follow.hpp"
 #include "gl.hpp"
 #include "note.hpp"
 #include "shapeword/io/png.hpp"
@@ -186,6 +187,7 @@ double slow_frame_seconds() {
 }
 
 constexpr double kStillAfter = 0.2;  // seconds without a movement until the view counts as still
+constexpr double kGlideSeconds = 0.9;  // for the view to reach what was built
 constexpr int kSlowFrames = 3;       // slow frames in a row before the effects get lighter
 
 // Everything a picture in the window depends on: the same again needs no drawing.
@@ -339,6 +341,12 @@ struct Viewer::Impl {
     InputState input;
     bool follow_scene = true;  // reframe automatically until the user moves the camera
     bool through_camera = false;  // looking through the scene's active camera (C)
+    detail::BuildFollower follower;  // with options.follow_changes: what is being built
+    struct Glide {
+        detail::OrbitCamera from, to;
+        double started = 0.0;  // glfwGetTime()
+    };
+    std::optional<Glide> glide;  // the view on its way there
     Bounds last_bounds;
     std::optional<std::uint64_t> bounds_version;  // the scene last_bounds is of
     std::optional<glm::vec3> zoom_point;          // what the last scroll went toward, still under the cursor
@@ -594,6 +602,8 @@ bool Viewer::engaged() const {
 void Viewer::clear_pointed() {
     impl_->motions.clear();
     impl_->exploded.clear();
+    impl_->follower.reset();
+    impl_->glide.reset();
     impl_->camera.distance /= std::exchange(impl_->backed_off, 1.0f);
     impl_->drawn.reset();
     if (!impl_->pointed.empty()) ++impl_->pointed_version;
@@ -605,7 +615,7 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
     Impl& m = *impl_;
     GLFWwindow* w = m.window.get();
     glfwPollEvents();
-    const bool due = !m.drawn || m.drawn->version != version || m.drawn->note != m.note_version || m.playing || m.in_motion() || m.input_waiting();
+    const bool due = !m.drawn || m.drawn->version != version || m.drawn->note != m.note_version || m.playing || m.in_motion() || m.glide || m.input_waiting();
     if ((m.hidden && m.is_hidden()) || !due) {
         // After a light picture, look back soon: the full one follows when the view is still.
         m.wait_for_input(!m.hidden && m.drawn && m.drawn->light ? std::min(idle_seconds, 0.05) : idle_seconds);
@@ -678,7 +688,8 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
         m.follow_scene = false;
     }
 
-    const Bounds bounds = m.bounds_version == version ? m.last_bounds : scene.world_bounds();
+    const bool changed = m.bounds_version != version;
+    const Bounds bounds = !changed ? m.last_bounds : scene.world_bounds();
     m.bounds_version = version;
     const bool frame_now = m.input.frame_requested;
     if (frame_now) {
@@ -686,7 +697,28 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
         m.follow_scene = true;
         m.zoom_point.reset();
     }
-    if (m.follow_scene && (frame_now || !same_bounds(bounds, m.last_bounds)) && fb_height > 0) {
+    if (m.options.follow_changes && changed && fb_height > 0) {
+        const bool first = !m.follower.started();
+        detail::OrbitCamera from = m.glide ? m.glide->to : m.camera;
+        if (first && m.follow_scene) from.set_direction(ViewPreset::Perspective);
+        // Told of every change, also when the view stays the user's.
+        const auto to = m.follower.next(scene, from, aspect_of(fb_width, fb_height));
+        if (to && m.follow_scene && m.pointed.empty() && m.exploded.empty()) {
+            if (first) {
+                m.camera = *to;
+                m.glide.reset();
+            } else {
+                m.glide = Impl::Glide{m.camera, *to, glfwGetTime()};
+            }
+        }
+    }
+    if (!m.follow_scene || frame_now || explode) m.glide.reset();
+    if (m.glide) {
+        const auto share = static_cast<float>(std::clamp((glfwGetTime() - m.glide->started) / kGlideSeconds, 0.0, 1.0));
+        m.camera = detail::between(m.glide->from, m.glide->to, eased(Interpolation::EaseInOut, share));
+        if (share >= 1.0f) m.glide.reset();
+    }
+    if (m.follow_scene && (frame_now || (!m.options.follow_changes && !same_bounds(bounds, m.last_bounds))) && fb_height > 0) {
         m.camera.frame(bounds, aspect_of(fb_width, fb_height));
         m.camera.distance *= m.backed_off;
     }

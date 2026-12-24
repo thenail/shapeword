@@ -2,8 +2,14 @@
 
 #include <glm/glm.hpp>
 
+#include <memory>
+#include <string>
+
 #include "camera.hpp"
 #include "check.hpp"
+#include "follow.hpp"
+#include "shapeword/core/scene.hpp"
+#include "shapeword/ops/primitives.hpp"
 
 using namespace shapeword;
 
@@ -14,9 +20,104 @@ glm::vec2 seen_at(const detail::OrbitCamera& camera, const glm::vec3& point, flo
     return glm::vec2(clip) / clip.w;
 }
 
+ObjectId box(Scene& scene, const std::string& name, const glm::vec3& size, const glm::vec3& at) {
+    Transform t;
+    t.location = at;
+    return scene.add(name, std::make_shared<const Mesh>(ops::make_box(size)), t);
+}
+
+bool in_picture(const detail::OrbitCamera& camera, const Bounds& b, float aspect) {
+    for (int i = 0; i < 8; ++i) {
+        const glm::vec2 at = seen_at(camera, {(i & 1) ? b.max.x : b.min.x, (i & 2) ? b.max.y : b.min.y, (i & 4) ? b.max.z : b.min.z}, aspect);
+        if (std::abs(at.x) > 1.0f || std::abs(at.y) > 1.0f) return false;
+    }
+    return true;
+}
+
+// The watch window's view goes to what is being built, and past what hides it.
+void test_follow() {
+    constexpr float kAspect = 16.0f / 9.0f;
+    detail::BuildFollower follower;
+    detail::OrbitCamera view;
+    Scene scene;
+    const auto built = [&](const char* name) { return scene.world_bounds(*scene.find_by_name(name)); };
+
+    // The room: all of it, from the usual side.
+    box(scene, "Floor", {4.0f, 3.5f, 0.1f}, {0.0f, 0.0f, -0.05f});
+    box(scene, "Wall back", {4.0f, 0.12f, 2.8f}, {0.0f, 1.7f, 1.4f});
+    auto next = follower.next(scene, view, kAspect);
+    CHECK(next.has_value());
+    CHECK(in_picture(*next, scene.world_bounds(), kAspect));
+    CHECK(test::approx(next->yaw, view.yaw));
+    view = *next;
+    const float whole = view.distance;
+
+    // A table, and with it a wall between it and the view: the view turns to see the table.
+    box(scene, "Wall side", {0.12f, 3.5f, 2.8f}, {2.0f, 0.0f, 1.4f});
+    box(scene, "Table", {1.4f, 0.8f, 0.75f}, {0.4f, 0.8f, 0.375f});
+    CHECK(detail::seen_share(scene, built("Table"), view) < 0.5f);
+    next = follower.next(scene, view, kAspect);
+    if (next) view = *next;
+    box(scene, "Pancakes", {0.16f, 0.16f, 0.08f}, {0.4f, 0.8f, 0.79f});
+    box(scene, "Cup", {0.08f, 0.08f, 0.09f}, {0.7f, 0.9f, 0.795f});
+    next = follower.next(scene, view, kAspect);
+    CHECK(next.has_value());
+    view = *next;
+    CHECK(detail::seen_share(scene, built("Pancakes"), view) > 0.7f);
+    CHECK(in_picture(view, built("Pancakes"), kAspect) && in_picture(view, built("Cup"), kAspect));
+    CHECK(view.distance < 0.5f * whole);  // close
+    CHECK(view.distance > 0.8f);          // but not on top of it: the table stays around it
+
+    // A nudge, a new color, something taken away and something beside it: the view rests.
+    scene.find_by_name("Cup")->transform.location.x += 0.001f;
+    scene.find_by_name("Cup")->material.roughness = 0.2f;
+    CHECK(!follower.next(scene, view, kAspect));
+    box(scene, "Spoon", {0.02f, 0.12f, 0.01f}, {0.55f, 0.75f, 0.755f});
+    CHECK(!follower.next(scene, view, kAspect));
+    scene.remove(scene.find_by_name("Spoon")->id);
+    CHECK(!follower.next(scene, view, kAspect));
+
+    // Something elsewhere: there. A ground the size of a field: not all of it.
+    box(scene, "Lamp", {0.3f, 0.3f, 1.6f}, {-1.6f, -1.3f, 0.8f});
+    next = follower.next(scene, view, kAspect);
+    CHECK(next.has_value() && in_picture(*next, built("Lamp"), kAspect));
+    view = *next;
+    box(scene, "Ground", {300.0f, 300.0f, 0.1f}, {0.0f, 0.0f, -0.2f});
+    CHECK(!follower.next(scene, view, kAspect));
+    box(scene, "Hidden", {9.0f, 9.0f, 9.0f}, {30.0f, 0.0f, 0.0f});
+    scene.find_by_name("Hidden")->visible = false;
+    CHECK(!follower.next(scene, view, kAspect));
+
+    // Another scene: as a whole again, its ground left out. An empty one is no trouble.
+    follower.reset();
+    next = follower.next(scene, view, kAspect);
+    CHECK(next.has_value() && in_picture(*next, built("Table"), kAspect) && next->distance < 30.0f);
+    follower.reset();
+    CHECK(follower.next(Scene{}, view, kAspect).has_value());
+    CHECK(!follower.next(Scene{}, view, kAspect));
+
+    // A closed box around it hides it from every side: no turning in vain.
+    Scene closed;
+    box(closed, "House", {8.0f, 8.0f, 6.0f}, {0.0f, 0.0f, 3.0f});
+    follower.reset();
+    view = *follower.next(closed, view, kAspect);
+    box(closed, "Chair", {0.5f, 0.5f, 0.9f}, {0.0f, 0.0f, 0.5f});
+    next = follower.next(closed, view, kAspect);
+    CHECK(!next || test::approx(next->yaw, view.yaw));
+
+    // The way there starts and ends where it should.
+    detail::OrbitCamera far_off = view;
+    far_off.distance *= 9.0f;
+    far_off.yaw += 1.0f;
+    CHECK(test::approx(detail::between(view, far_off, 0.0f).distance, view.distance));
+    CHECK(test::approx(detail::between(view, far_off, 0.5f).distance, view.distance * 3.0f, 1e-2f));
+    CHECK(test::approx(detail::between(view, far_off, 1.0f).yaw, far_off.yaw));
+}
+
 }  // namespace
 
 void run_camera_tests() {
+    test_follow();
     constexpr float kAspect = 1.6f;
     detail::OrbitCamera start;
     start.target = {1.0f, -2.0f, 0.5f};
