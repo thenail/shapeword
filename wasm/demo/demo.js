@@ -9,6 +9,7 @@ const EXAMPLES = {
     lander: { title: "Moon lander" }, watch: { title: "Watch movement" }, camera: { title: "Camera" },
     synth: { title: "Synthesizer" },
     orrery: { title: "Orrery" },
+    glass: { title: "Glass sculpture" },
     monk: { title: "Robot monk", note: "inspired by Carlos Sosa's Retired Unit" },
 };
 const VIEW_CAMERA = "Page view";

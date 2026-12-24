@@ -1,6 +1,6 @@
 # Shapeword tool reference
 
-The MCP tools of Shapeword 1.35.0, generated with `shapeword --tool-docs`: do not edit by hand.
+The MCP tools of Shapeword 1.36.0, generated with `shapeword --tool-docs`: do not edit by hand.
 An AI client sees the same text in the tools' descriptions and argument schemas.
 
 - [check_scene](#check_scene)
@@ -85,6 +85,8 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [run_tools](#run_tools)
 - [capture_view](#capture_view)
 - [get_pointed](#get_pointed)
+- [queue_render](#queue_render)
+- [render_queue](#render_queue)
 
 ## check_scene
 
@@ -1444,3 +1446,28 @@ What the user points at: what they clicked in the Shapeword window, for words su
 Read-only: it does not change the scene.
 
 No arguments.
+
+## queue_render
+
+Queue a render to be made when nobody uses the computer: large pictures, many samples and animations, for "render this tonight". Keeps a copy of the scene as it is now, so the work can go on, and returns at once. By default it starts when keyboard and mouse have rested for 10 minutes and the computer is plugged in, pauses as soon as somebody is back, and goes on when they leave again; the AI app may be closed. 'render' takes render_image's arguments with a 'path' to save to; max_seconds may be up to 36000 here (default 3600, for each picture) and device is auto unless given (cpu with now). Look at a small render_image first: a mistake shows only in the morning. See how far it is, the finished picture, or stop it with render_queue. The computer must stay on (the queue keeps it from falling asleep only while it renders); after a restart it goes on when an AI app starts Shapeword or its window is opened.
+
+Read-only: it does not change the scene.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `after` | string |  | Not before this time of day on the user's clock, "22:00". |
+| `name` | string |  | What to call it in the list. Default: the file's name. |
+| `render` | object | yes | render_image's arguments, such as {"path": "renders/final.png", "width": 3840, "height": 2160, "samples": 512} or {"path": "renders/walk_####.png", "frame_start": 0, "frame_end": 239, "video": true}. |
+| `unused_minutes` | number (1 to 240) |  | How long nobody must have touched keyboard and mouse. Default 10. |
+| `when` | `unused`, `now` |  | unused (default): while nobody uses the computer. now: at once, in the background, also while it is used and on battery. |
+
+## render_queue
+
+The renders queued with queue_render: which wait and for what, how far the one being made is, and which are done and where they are. 'show' returns a finished one's picture (an animation's contact sheet); 'cancel' stops one or all that are not finished. The user sees the same list in the Shapeword window.
+
+Read-only: it does not change the scene.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `cancel` | any |  | The number of a render to stop and take out, or "all". |
+| `show` | integer (at least 1) |  | The number of a finished render, to look at it. |

@@ -6,7 +6,7 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
-1. Download `Shapeword-1.35.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
+1. Download `Shapeword-1.36.0-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:
 
@@ -33,7 +33,7 @@ configure a stdio server that runs `shapeword.exe --mcp`.
 
 ### Linux and macOS
 
-Download `Shapeword-1.35.0-linux-x64.tar.gz` or `Shapeword-1.35.0-macos-arm64.tar.gz` (Apple silicon), unpack it
+Download `Shapeword-1.36.0-linux-x64.tar.gz` or `Shapeword-1.36.0-macos-arm64.tar.gz` (Apple silicon), unpack it
 where it can stay, and in that folder run:
 
 ```sh
@@ -1172,7 +1172,8 @@ its window; an animation keeps the frames it had, a single picture starts over. 
 GNOME; elsewhere use `when: "now"` with `after`.
 
 Waiting renders are in `%LOCALAPPDATA%\Shapeword\renders` (macOS: `~/Library/Application Support/Shapeword/renders`,
-Linux: `~/.local/share/shapeword/renders`, or the folder in `SHAPEWORD_QUEUE`), each in a folder of its own. The scene is deleted when its render is done.
+Linux: `~/.local/share/shapeword/renders`, or the folder in `SHAPEWORD_QUEUE`; the Microsoft Store
+version has them in its package's folder), each in a folder of its own. The scene is deleted when its render is done.
 
 ## Layout
 

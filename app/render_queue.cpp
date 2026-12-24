@@ -29,6 +29,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <appmodel.h>
 #else
 #include <fcntl.h>
 #include <sys/file.h>
@@ -206,6 +207,16 @@ fs::path RenderQueue::default_folder() {
     };
     if (const fs::path own = variable(L"SHAPEWORD_QUEUE"); !own.empty()) return own;
     const fs::path local = variable(L"LOCALAPPDATA");
+    // From the Microsoft Store a new folder in there would become a private copy that nobody finds by this name:
+    // then the package's own, which goes when the package does.
+    UINT32 length = 0;
+    if (!local.empty() && GetCurrentPackageFamilyName(&length, nullptr) == ERROR_INSUFFICIENT_BUFFER) {
+        std::wstring family(length, L'\0');
+        if (GetCurrentPackageFamilyName(&length, family.data()) == ERROR_SUCCESS) {
+            family.resize(length > 0 ? length - 1 : 0);  // it counts the zero at the end
+            return local / "Packages" / family / "LocalCache" / "Local" / "Shapeword" / "renders";
+        }
+    }
     if (!local.empty()) return local / "Shapeword" / "renders";
 #else
     const auto variable = [](const char* name) -> fs::path {
@@ -679,7 +690,7 @@ void add_queue_commands(CommandProcessor& processor, const RenderQueue& queue, s
         "Keeps a copy of the scene as it is now, so the work can go on, and returns at once. By default it starts when keyboard and mouse have rested for "
         "10 minutes and the computer is plugged in, pauses as soon as somebody is back, and goes on when they leave again; the AI app may be "
         "closed. 'render' takes render_image's arguments with a 'path' to save to; max_seconds may be up to 36000 here (default 3600, for each "
-        "picture) and device is auto unless given. Look at a small render_image first: a mistake shows only in the morning. "
+        "picture) and device is auto unless given (cpu with now). Look at a small render_image first: a mistake shows only in the morning. "
         "See how far it is, the finished picture, or stop it with render_queue. The computer must stay on (the queue keeps it from falling asleep only while it "
         "renders); after a restart it goes on when an AI app starts Shapeword or its window is opened.";
     c.input_schema = json::parse(R"({

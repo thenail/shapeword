@@ -31,14 +31,25 @@ not the `C:\Program Files\WindowsApps\...` folder the package is installed in, w
 every update and which other programs are not meant to start files from
 (`executable_path()` in [app/client_setup.cpp](../../app/client_setup.cpp)).
 
-A packaged app's writes to `%APPDATA%` and `%LOCALAPPDATA%` normally go to the package's private
-copy of them, where Claude would never see them. `--setup` writes Claude Desktop's settings
-(`%APPDATA%\Claude\claude_desktop_config.json`, or for the Store version of Claude
+The package asks for no restricted capability but `runFullTrust`. `--setup` writes Claude Desktop's
+settings (`%APPDATA%\Claude\claude_desktop_config.json`, or for the Store version of Claude
 `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json`)
-and runs `claude mcp add --scope user`, which writes `%USERPROFILE%\.claude.json`. So the manifest
-turns that off (`desktop6:FileSystemWriteVirtualization` disabled, which needs the restricted
-capability `unvirtualizedResources`). Of its own, Shapeword keeps only queued
-renders in AppData (`%LOCALAPPDATA%\Shapeword\renders`), which then lie where the documentation says and outlive the package. It writes nothing to the registry, so registry virtualization stays on.
+and runs `claude mcp add --scope user`, which writes `%USERPROFILE%\.claude.json`. Windows keeps some
+of a packaged app's AppData writes in a private copy, but not these: since Windows 10 1903 (the
+manifest's `MinVersion`) changes to existing files reach the real ones, and outside AppData nothing
+is redirected. Tried on 2026-12-24 on Windows 11 (build 26300) with a package without
+`unvirtualizedResources`: `--setup` changed existing files, and made new ones in existing folders,
+in `%APPDATA%`, `%LOCALAPPDATA%\Packages\...`, `%TEMP%` and the home folder, all for real. Only a new
+folder directly in `%APPDATA%` went to the private copy. So when Claude Desktop has never been
+started (no `Claude` folder yet), `--setup` says it added Shapeword but Claude will not see it:
+start Claude Desktop once first, then run `--setup`.
+
+Version 1.32.0.0 asked for `unvirtualizedResources` to turn the redirection off, and certification
+refused it (policy 10.6.3, 2026-12). Do not add it back.
+
+Renders queued for later are kept in the package's own folder,
+`%LOCALAPPDATA%\Packages\10870thenail.Shapeword_5xp0vwj4530d0\LocalCache\Local\Shapeword\renders`, by that path, so
+that what Shapeword says about it is right; Windows deletes it with the package.
 
 The Store installs the app; there is no `install.ps1`. Users run `shapeword --setup` once, in a
 terminal, to add Shapeword to Claude Desktop and Claude Code (the description says so), and
@@ -82,20 +93,13 @@ never changes. The manifest's `Properties/DisplayName` has to be one of the name
      no purchases, no unrestricted web access, no violence, drugs, gambling or sexual content. That
      gives the lowest rating.
    - **Packages**: upload `Shapeword-store-<version>.msix`. Device family: Desktop only.
-   - **Submission options > Restricted capabilities**, the reason for each:
+   - **Submission options > Restricted capabilities**, the reason:
      - `runFullTrust`: *Shapeword is a Win32 desktop program written in C++. It is an MCP server that
        AI apps on the same PC (Claude Desktop, Claude Code, VS Code) start as a console process and
        talk to over stdin/stdout, and an OpenGL window that shows the 3D scene the AI builds. The
        server and the window share the scene over a local named pipe, and the AI asks it to open and
        save scene, model, image and video files at paths it names. These need a full-trust desktop
        process.*
-     - `unvirtualizedResources`: *Used only for FileSystemWriteVirtualization=disabled. "shapeword
-       --setup", run by the user, registers Shapeword as an MCP server with Claude Desktop and Claude
-       Code: it edits Claude Desktop's settings file (%APPDATA%\Claude\claude_desktop_config.json, or
-       the Store version's under %LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc) and runs "claude mcp add",
-       which writes %USERPROFILE%\.claude.json. With write virtualization on, those writes would go to
-       Shapeword's private copy of AppData, and Claude would never see them. Of its own, Shapeword
-       stores only renders queued for later in AppData, and "shapeword --setup --remove" undoes the change.*
    - **Submission options > Notes for certification**: the text under [Listing](#listing).
    - **Store listings**: English (United States), with the text and screenshots under
      [Listing](#listing). Leave the other languages out: the app is English only.
@@ -109,7 +113,8 @@ never changes. The manifest's `Properties/DisplayName` has to be one of the name
      or by exporting again and filling `DesktopScreenshotCaption1`...`6` in the new export).
 3. Submit. Certification usually takes a few days.
 
-The first submission went in on 2026-12-22, version 1.32.0.0.
+The first submission went in on 2026-12-22, version 1.32.0.0, and failed certification over
+`unvirtualizedResources` (see above).
 
 ## Listing
 
@@ -155,7 +160,7 @@ the window shows on screen for a few seconds).
 >
 > Scenes export to glTF for Blender and other 3D tools. Shapeword imports glTF, FBX, OBJ, STL and PLY. Parts for 3D printing go both ways as 3MF, and are checked before they are printed.
 >
-> To connect it to Claude Desktop and Claude Code, run "shapeword --setup" once in a terminal. For other MCP apps, add a server that runs "shapeword --mcp". Without an AI, "shapeword --demo" opens a sample scene.
+> To connect it to Claude Desktop and Claude Code, start Claude once, then run "shapeword --setup" in a terminal. For other MCP apps, add a server that runs "shapeword --mcp". Without an AI, "shapeword --demo" opens a sample scene.
 >
 > Shapeword is open source (MIT). It needs no account and no API key, and it never sends anything anywhere: everything runs on your PC.
 
@@ -185,7 +190,7 @@ the window shows on screen for a few seconds).
 
 **Notes for certification** (under *Submission options*)
 
-> Shapeword is an MCP server for AI apps plus a viewer window. Without an AI app you can try it from a terminal: "shapeword --demo" opens a window with a sample scene (drag to pan, drag with the right button to orbit, scroll to zoom, Esc to close), and "shapeword --version" prints the version. The Start menu entry "Shapeword" opens the window that watches AI sessions; with no AI app running, it says it is waiting for one. With Claude Desktop or Claude Code installed, "shapeword --setup" adds Shapeword to them ("--setup --dry-run" shows what it would change, "--setup --remove" takes it out again); then ask Claude, for example, "Build a small house with a garden in Shapeword and render it". Shapeword makes no network connections and needs no account. Full trust is needed for the console MCP server and the OpenGL window; unvirtualizedResources only so that "--setup" can write Claude's settings files.
+> Shapeword is an MCP server for AI apps plus a viewer window. Without an AI app you can try it from a terminal: "shapeword --demo" opens a window with a sample scene (drag to pan, drag with the right button to orbit, scroll to zoom, Esc to close), and "shapeword --version" prints the version. The Start menu entry "Shapeword" opens the window that watches AI sessions; with no AI app running, it says it is waiting for one. With Claude Desktop or Claude Code installed, "shapeword --setup" adds Shapeword to them ("--setup --dry-run" shows what it would change, "--setup --remove" takes it out again); then ask Claude, for example, "Build a small house with a garden in Shapeword and render it". Shapeword makes no network connections and needs no account. Full trust is needed for the console MCP server and the OpenGL window. The earlier submission (1.32.0.0) was refused for the unvirtualizedResources capability; this package no longer uses it.
 
 ## Later versions
 

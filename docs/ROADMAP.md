@@ -264,4 +264,4 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     macOS with ffmpeg; `bench/drives/judge.py` compares two versions' scenes blind *(done)*
 76. **Render queue**: `queue_render` keeps a copy of the scene and renders it while nobody uses the computer, pausing
     when somebody is back and going on from the same sample; `render_queue` and a list in the window's corner say how
-    far it is
+    far it is *(done)*
