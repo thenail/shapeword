@@ -50,7 +50,7 @@ def stove():
         ("Hearth","Base","Foot ring","Wood store","Outdoor","Lower band"),("Air valve","Air box","Air lever","Air knob","Cast grate","Ash","Firebox floor","Firebox lower","Firebox sill"),
         ("Firebox","Second air","Air wash"),("Lining","Back lining","Baffle","Deflector"),("Core","Riser"),("Tile",),("Cap","Sweeping","Flue","Starting","Damper","Hot","Cornice"),("Fire log","Ember"),("Flames",),("Store log",),("Door","Glass","Hinge","Handle")])
     st=[step("apply_scene",objects=first,environment=S.s.env,capture=False)]+[step("apply_scene",objects=g,capture=False) for g in G if g]
-    return {"steps":st,"files":sorted(files),"view":{"sun":{"direction":[-.55,-.65,.6],"color":"#fff1de","intensity":1.5},"lamps":[{"at":[0,-.05,.62],"color":"#ff8a3a","intensity":.16,"distance":1.1}],"sky":.45,"lowest":89}},OUT.parent/"renders/stove.jpg"
+    return {"steps":st,"files":sorted(files),"view":{"sun":{"direction":[-.55,-.65,.6],"color":"#fff1de","intensity":1.5},"lamps":[{"at":[0,-.05,.62],"color":"#ff8a3a","intensity":.16,"distance":1.1}],"sky":.45,"lowest":89,"together":[["Store log"],["Fire log","Ember","Flames"]]}},OUT.parent/"renders/stove.jpg"
 # ---- the car
 def glb(path,parts):
     """Named meshes (name, (points in mm, normals, triangles), material) as one binary glTF file, whose y points up."""

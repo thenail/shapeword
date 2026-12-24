@@ -90,15 +90,33 @@ export class SceneView {
         if (!this.#model) return false;
         this.#model.updateWorldMatrix(true, true);
         // An object of the scene is a node of the file; one of several materials has a mesh for each below it.
-        const parts = [];
+        const single = [];
         this.#model.traverse((object) => {
             const meshes = object.isMesh ? [object] : object.children.filter((c) => c.isMesh && !this.#nodes.has(c));
             if (!this.#nodes.has(object) || !meshes.length || meshes.some((m) => m.isSkinnedMesh)) return;
             const box = new THREE.Box3();
             for (const mesh of meshes) box.union(new THREE.Box3().copy(mesh.geometry.boundingBox ?? (mesh.geometry.computeBoundingBox(), mesh.geometry.boundingBox)).applyMatrix4(mesh.matrixWorld));
-            const size = box.getSize(new THREE.Vector3());
-            parts.push({ object, box, size, middle: box.getCenter(new THREE.Vector3()), home: object.position.clone() });
+            single.push({ objects: [object], box });
         });
+        // What the scene keeps together, such as a pile of logs, moves as one part.
+        const parts = [];
+        const kept = new Map();
+        for (const part of single) {
+            const name = part.objects[0].name.replaceAll("_", " ");
+            const group = this.#light?.together?.find((starts) => starts.some((start) => name.startsWith(start)));
+            const pile = group && kept.get(group);
+            if (pile) {
+                pile.objects.push(...part.objects);
+                pile.box.union(part.box);
+                continue;
+            }
+            if (group) kept.set(group, part);
+            parts.push(part);
+        }
+        for (const part of parts) {
+            part.size = part.box.getSize(new THREE.Vector3());
+            part.middle = part.box.getCenter(new THREE.Vector3());
+        }
         // The ground and what surrounds the scene stay: flat things, and things about as large as all of it.
         const whole = parts.reduce((all, p) => all.union(p.box), new THREE.Box3()).getSize(new THREE.Vector3()).length();
         const moving = parts.filter(({ size }) => size.y > 0.02 * Math.max(size.x, size.z) && size.length() < 0.8 * whole);
@@ -123,14 +141,14 @@ export class SceneView {
         const lowest = Math.min(...moving.map((p) => p.box.min.y + p.world.y));
         for (const part of moving) part.world.y += all.min.y - lowest;
         // In each parent's space, less what a parent that moves itself already carries.
-        const by = new Map(moving.map((p) => [p.object, p.world]));
-        for (const part of moving) {
-            let up = part.object.parent;
+        const by = new Map(moving.flatMap((p) => p.objects.map((object) => [object, p.world])));
+        this.#parts = moving.flatMap(({ objects, world }) => objects.map((object) => {
+            let up = object.parent;
             while (up && !by.has(up)) up = up.parent;
-            const shift = up ? part.world.clone().sub(by.get(up)) : part.world.clone();
-            part.offset = shift.applyMatrix3(new THREE.Matrix3().setFromMatrix4(part.object.parent.matrixWorld).invert());
-        }
-        this.#parts = moving.map(({ object, offset, home }) => ({ object, offset, home }));
+            const shift = up ? world.clone().sub(by.get(up)) : world.clone();
+            const offset = shift.applyMatrix3(new THREE.Matrix3().setFromMatrix4(object.parent.matrixWorld).invert());
+            return { object, offset, home: object.position.clone() };
+        }));
         this.#apart = 0;
         this.#parting = false;
         return true;
@@ -203,7 +221,8 @@ export class SceneView {
 
     // Lights the preview as a scene asks: the sun's direction (Z up), color and intensity, how bright the sky
     // is, small lamps { at, color, intensity, distance }, and how low the view may go, in degrees from
-    // straight above (so it stays over the ground). null for the usual studio light.
+    // straight above (so it stays over the ground). `together`: lists of how names start, for parts that
+    // stay together when the model is taken apart. null for the usual studio light.
     setLight(light) {
         const { sun = {}, lamps = [], sky = 0.6, lowest = 180 } = light ?? {};
         this.#light = light;
