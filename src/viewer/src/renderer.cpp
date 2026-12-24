@@ -1630,12 +1630,12 @@ gl::GLuint Renderer::pattern_weights_texture() {
     if (pattern_weights_ != 0) return pattern_weights_;
     // Each pattern's shares of its two colors and its height (ops::pattern_weights,
     // ops::pattern_height), one 512 x 512 layer each in the order of the Pattern enum after None.
-    constexpr int kSize = 512, kLayers = 8;
+    constexpr int kSize = 512, kLayers = 9;
     std::vector<std::uint16_t> texels(static_cast<std::size_t>(kSize) * kSize * 4 * kLayers);
     for (int layer = 0; layer < kLayers; ++layer) {
         const auto pattern = static_cast<Pattern>(layer + 1);
         const bool hard = pattern == Pattern::Checker || pattern == Pattern::Stripes || pattern == Pattern::Bricks ||
-                          pattern == Pattern::Wood || pattern == Pattern::Tiles || pattern == Pattern::Timber;
+                          pattern == Pattern::Wood || pattern == Pattern::Tiles || pattern == Pattern::Timber || pattern == Pattern::Grass;
         const int samples = hard ? 3 : 1;
         for (int y = 0; y < kSize; ++y) {
             for (int x = 0; x < kSize; ++x) {

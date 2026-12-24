@@ -998,7 +998,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     constexpr ObjectType kObjectTypes[] = {ObjectType::Mesh, ObjectType::Light, ObjectType::Camera, ObjectType::Bone};
     constexpr LightType kLightTypes[] = {LightType::Point, LightType::Spot, LightType::Area};
     constexpr Pattern kPatterns[] = {Pattern::None,   Pattern::Checker, Pattern::Stripes, Pattern::Bricks,
-                                     Pattern::Wood,   Pattern::Marble,  Pattern::Noise,   Pattern::Tiles,   Pattern::Timber};
+                                     Pattern::Wood,   Pattern::Marble,  Pattern::Noise,   Pattern::Tiles,   Pattern::Timber, Pattern::Grass};
     constexpr ImageMapping kMappings[] = {ImageMapping::Tile, ImageMapping::Fit, ImageMapping::UV};
     constexpr ModifierType kModifierTypes[] = {ModifierType::Array, ModifierType::Mirror, ModifierType::Bevel,
                                                ModifierType::Boolean, ModifierType::Subdivision, ModifierType::Bend,

@@ -91,9 +91,29 @@ struct Checker {
         const float reach = glm::length(s.bounds.size()) * 2.0f + 1.0f;
         for (const glm::vec3& d : kDirections) {
             ShapeHit hit;
-            if (!cast(s, p, d, reach, hit) || glm::dot(hit.normal, d) <= 0.0f) return false;
+            if (!leaves(s, p, d, reach, hit)) return false;
         }
         return true;
+    }
+
+    // Where a ray from within the shape comes out of it; false when it starts outside. Closed pieces it only
+    // passes through on the way do not count (the leaves in a bush, the parts of a machine made as one mesh).
+    bool leaves(const Shape& s, const glm::vec3& p, const glm::vec3& d, float reach, ShapeHit& hit) {
+        float gone = 0.0f;
+        int entered = 0;
+        for (int k = 0; k < 24; ++k) {
+            if (k > 0 && !spend(1)) return false;
+            if (!cast(s, p + d * gone, d, reach - gone, hit)) return false;
+            hit.t += gone;
+            if (glm::dot(hit.normal, d) <= 0.0f) {
+                ++entered;
+            } else if (entered-- == 0) {
+                return true;
+            }
+            gone = hit.t + 1e-5f * (1.0f + reach);
+            if (gone >= reach) return false;
+        }
+        return false;
     }
 
 };
@@ -749,7 +769,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                     ShapeHit hit;
                     // Pressed against the other's underside (a light strip under a cabinet): touching, not buried.
                     if (ck.cast(*other, p, {0.0f, 0.0f, -1.0f}, ck.tol * 4.0f, hit) && hit.normal.z < 0.0f) continue;
-                    if (ck.cast(*other, p, {0.0f, 0.0f, 1.0f}, other->bounds.max.z - p.z + ck.tol, hit) && hit.normal.z > 0.0f && hit.t >= depth) {
+                    if (ck.leaves(*other, p, {0.0f, 0.0f, 1.0f}, other->bounds.max.z - p.z + ck.tol, hit) && hit.t >= depth) {
                         buried += area / static_cast<float>(samples);
                         under[n] += area;
                         break;

@@ -270,3 +270,5 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     their character in another color; in `apply_scene` a tube's `location` moves its points, with a parent and without, so
     stems and handles land where they were drawn; the scene check leaves fitted parts alone (a mirror in its frame), sees
     a stem go through the side of its vase, and tells what shows first *(done)*
+78. **Greener outside**: bushes with leaves, `grass` as a lawn of soft patches and fine blades, a scene check that sees
+    past leaves, and word to the AI that a window pane lets the sun in *(done)*

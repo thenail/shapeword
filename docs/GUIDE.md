@@ -693,7 +693,7 @@ keeps its character: its second color shifts with the first, unless `pattern_col
 ## Patterns
 
 A material can carry a procedural pattern in a second color: checker, stripes, bricks, tiles, wood,
-planks, marble or noise, with `pattern_scale` the size of one repeat in meters. Patterns are box-projected in the object's
+planks, marble, noise or grass, with `pattern_scale` the size of one repeat in meters. Patterns are box-projected in the object's
 own frame, so they move and scale with the object without stretching. Where a curved surface turns from
 one side of the box to the next (a ball, a cylinder, a rounded edge) the sides blend by the surface's
 direction, as Blender's box mapping with a blend does, so marble, wood and noise show no seam; flat faces
@@ -704,7 +704,8 @@ repeat, with staggered ends, a shade of their own and dark joints, along the obj
 longer horizontal side (`pattern_scale` 0.6 gives 15 cm floorboards). `planks` asks for those on anything. Scenes saved
 before 1.37 keep their boards. Tiles are square, two across
 each repeat like checker squares (`pattern_scale` 0.3 gives 15 cm kitchen tiles), each glazed a slightly
-different shade, with grout lines in the second color. One C++ implementation bakes a seamless tile used both by the viewer
+different shade, with grout lines in the second color. Grass is a lawn from standing height: soft patches metres
+across and a grain of blades (`grow_hair` grows real ones close to the camera). One C++ implementation bakes a seamless tile used both by the viewer
 and by glTF export (as an embedded PNG with matching UVs), so exported files look like the viewer.
 
 `flat_shading: true` lights every face as one flat plane, the faceted look of low-poly trees, rocks and
@@ -721,7 +722,7 @@ Blender reads).
 ## Node materials
 
 A material can be a small graph of nodes, written as JSON in `set_material`'s `graph`, as Blender's
-shader nodes are drawn: noise, voronoi cells, waves, gradients, checker, the seven patterns, color ramps,
+shader nodes are drawn: noise, voronoi cells, waves, gradients, checker, the patterns, color ramps,
 mixing (mix, multiply, screen, overlay and the other blend modes), math, map range, separate and
 combine, hue/saturation/value, invert and mapping, fed by texture coordinates, and feeding base color,
 roughness, metallic, bump, emission and alpha. Settings that are one number for the whole surface
@@ -1051,7 +1052,7 @@ which of these to change.
   term; `color` tints the light passing through and `roughness` frosts it (a GGX microfacet model).
   What the camera sees through the first two surfaces of glass (a window pane) and what they mirror are
   both followed and weighed, so panes and what is behind them render without grain on the processor.
-  Shadows of glass are lighter and tinted. The viewer draws glass see-through and tinted, without
+  Shadows of glass are lighter and tinted: a clear pane takes next to nothing of the sun falling into a room. The viewer draws glass see-through and tinted, without
   refraction.
 - **Denoising** (`denoise`, on by default) filters the remaining grain with an edge-aware a-trous
   wavelet filter guided by each pixel's surface color, normal, depth and measured noise. Textures and

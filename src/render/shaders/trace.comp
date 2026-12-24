@@ -310,7 +310,7 @@ vec3 limit_light(vec3 light, bool clamp_it) {
 
 // ---- patterns: a port of ops/pattern.cpp, laid out as Tracer::surface does it ----
 
-const int kChecker = 1, kStripes = 2, kBricks = 3, kWood = 4, kMarble = 5, kNoise = 6, kTiles = 7, kTimber = 8;
+const int kChecker = 1, kStripes = 2, kBricks = 3, kWood = 4, kMarble = 5, kNoise = 6, kTiles = 7, kTimber = 8, kGrass = 9;
 
 uint pattern_hash(uint x, uint y, uint seed) {
     uint h = x * 0x8da6b343u ^ y * 0xd8163841u ^ seed * 0xcb1ab31fu;
@@ -347,6 +347,11 @@ float fbm(float u, float v, int period, uint seed, int octaves) {
         amplitude *= 0.5;
     }
     return sum / norm;
+}
+
+// A lawn: its soft patches and its blades.
+vec2 grass(float u, float v) {
+    return vec2(fbm(u, v, 5, 71u, 4), 0.6 * periodic_noise(u, v, 128, 75u, 0) + 0.4 * periodic_noise(u, v, 256, 76u, 0));
 }
 
 // Solid wood: the grain lines, fine streaks and shade of a stave.
@@ -422,6 +427,11 @@ vec2 pattern_weights(int pattern, float u, float v) {
         const float t = clamp(p.x * 0.4 + (p.y - 0.5) * 0.45 + 0.15, 0.0, 1.0);
         return vec2((1.0 - t) * p.z, t * p.z);
     }
+    if (pattern == kGrass) {
+        const vec2 p = grass(u, v);
+        const float k = clamp(0.5 + (p.x - 0.5) * 1.2 + (p.y - 0.5) * 1.6, 0.0, 1.0);
+        return vec2(1.0 - k, k);
+    }
     return a;
 }
 
@@ -475,6 +485,7 @@ float pattern_height(int pattern, float u, float v) {
         return 1.0 - pow(max(1.0 - vein, 0.0), 5.0);
     }
     if (pattern == kTimber) return 1.0 - 0.12 * timber(u, v).x;
+    if (pattern == kGrass) return 1.0 - grass(u, v).y;
     if (pattern == kNoise) return 1.0 - smoothstep(0.25, 0.75, fbm(u, v, 8, 31u, 5));
     return 1.0;
 }

@@ -298,7 +298,7 @@ struct MaterialPreset {
 
 const MaterialPreset kMaterialPresets[] = {
     // Ground and stone
-    {"grass", "#4f7a34", 0.95f, 0.0f, Pattern::Noise, "#3d6228", 1.0f, 0.003f},
+    {"grass", "#6a9544", 0.95f, 0.0f, Pattern::Grass, "#35561f", 3.0f, 0.012f},
     {"soil", "#5a4632", 1.0f, 0.0f, Pattern::Noise, "#3e2f22", 0.5f, 0.004f},
     {"sand", "#d8c49a", 0.95f, 0.0f, Pattern::Noise, "#c4ad80", 0.3f, 0.002f},
     {"snow", "#f2f4f6", 0.7f, 0.0f, Pattern::Noise, "#e9edf0", 3.0f, 0.006f},
@@ -570,7 +570,7 @@ bool apply_material_args(Material& material, const json& args) {
         static const std::pair<const char*, Pattern> names[] = {
             {"none", Pattern::None},       {"checker", Pattern::Checker}, {"stripes", Pattern::Stripes},
             {"bricks", Pattern::Bricks},   {"wood", Pattern::Timber},     {"marble", Pattern::Marble},
-            {"noise", Pattern::Noise},     {"tiles", Pattern::Tiles}, {"planks", Pattern::Wood}};
+            {"noise", Pattern::Noise},     {"tiles", Pattern::Tiles}, {"planks", Pattern::Wood}, {"grass", Pattern::Grass}};
         bool found = false;
         for (const auto& [name, value] : names) {
             if (*pattern == name) {
@@ -871,8 +871,8 @@ const char* const kMaterialProperties = R"(
                   "description": "0 = mirror-smooth, 1 = fully matte. Default 0.5."},
     "metallic": {"type": "number", "minimum": 0, "maximum": 1,
                  "description": "0 = non-metal (plastic, wood, paint), 1 = metal. Default 0."},
-    "pattern": {"type": "string", "enum": ["none", "checker", "stripes", "bricks", "tiles", "wood", "planks", "marble", "noise"],
-                "description": "Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is solid wood with its grain along each part of the object (up a table's legs, along its top), and shows as planks on anything as broad as a floor or a wall; planks are floorboards along the object's longer horizontal side (4 across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default \"none\"."},
+    "pattern": {"type": "string", "enum": ["none", "checker", "stripes", "bricks", "tiles", "wood", "planks", "marble", "noise", "grass"],
+                "description": "Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is solid wood with its grain along each part of the object (up a table's legs, along its top), and shows as planks on anything as broad as a floor or a wall; planks are floorboards along the object's longer horizontal side (4 across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors; grass is a lawn seen from standing height, soft patches and fine blades (3 m pattern_scale; for real blades close to the camera use grow_hair). Default \"none\"."},
     "pattern_color": {"type": "string", "description": "sRGB hex second color of the pattern, e.g. dark grain or veins."},
     "pattern_scale": {"type": "number", "description": "Size in meters of one repeat of the pattern (e.g. 0.6 for wood, giving 15 cm floorboards; 0.25 for bricks). Default 0.5."},
     "image": {"type": "string", "description": "PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); \"none\" removes it. A relative path is read from Shapeword's working folder."},
