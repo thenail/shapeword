@@ -166,7 +166,7 @@ the window shows on screen for a few seconds).
 
 **What's new in this version**
 
-> Large renders can wait until you are away: ask your AI to "render this in 4K tonight". A queued render starts when keyboard and mouse have rested for 10 minutes and the PC is plugged in, pauses when you are back, and goes on from where it was. Follow it in the corner of the Shapeword window, or ask your AI.
+> The Shapeword window now goes to what your AI is building: each step moves the view to the things that were added or changed, and turns it when a wall or a roof hides them. Move the view yourself and it stays where you put it; press F to see the whole scene and follow again.
 
 **Features**
 
