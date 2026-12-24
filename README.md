@@ -55,7 +55,7 @@ you can run yourself.*
   things where they belong. Ready-made trees, rocks and furniture arrive finished.
 - **Nothing is lost.** Modifiers stay adjustable. Undo goes back 200 steps. Several agents can work
   on one scene without overwriting each other.
-- **The tools describe themselves.** The AI starts with a short list of the 82 tools and asks `tool_help`
+- **The tools describe themselves.** The AI starts with a short list of the 84 tools and asks `tool_help`
   for the arguments of those it needs. [docs/TOOLS.md](docs/TOOLS.md) is generated from the same descriptions.
 
 ## Who it is for
@@ -114,6 +114,7 @@ shapeword --run examples/walk.json --out renders
 | **Cloth** | [Tablecloths, blankets, curtains and flags](docs/GUIDE.md#cloth) that drape over the scene, hang from a pinned side, blow in the wind and ride on moving and walking things; silk, cotton, denim, leather and rubber; recorded as an animation if wanted |
 | **Files** | glTF import (also Draco- and meshopt-compressed) and export, [FBX import](docs/GUIDE.md#fbx-files), including the hierarchy, lights, cameras, texture maps on one or two UV sets, vertex colors, transparency, rigs, clips and morph targets; [STL, 3MF, OBJ and PLY](docs/GUIDE.md#stl-3mf-obj-and-ply-3d-printing-scans) for 3D printing and scans, with [a print check](docs/GUIDE.md#checking-a-print) for thin walls, overhangs and parts in mid-air; [`.shapeword` scene files](docs/GUIDE.md#scene-files-and-parents) |
 | **Watching** | [A Start-menu window shows the scene as the AI builds it](docs/GUIDE.md#watching-the-ai-build). It follows several AI sessions, and only changes go over the pipe. Click something in it to show the AI what you mean |
+| **Rendering overnight** | [Large pictures and animations wait until nobody uses the computer](docs/GUIDE.md#renders-while-you-are-away), and pause when you are back |
 
 ## Shapeword and Blender
 
@@ -123,7 +124,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 82 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Made for** | An AI, through 84 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 6.5 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64, Linux x64, macOS (Apple silicon) | Windows, macOS, Linux |
 | **License** | MIT | GPL |
@@ -202,6 +203,8 @@ meshoptimizer, Draco, volk (Vulkan, loaded at run time) and stb.
 
 ## Recent releases
 
+- **1.36**: a render queue. Ask for a 4K picture or an animation "tonight", and it is made while nobody uses the
+  computer, pauses when you are back, and goes on when you leave
 - **1.35**: click things in the window to show the AI what you mean, open doors and drawers with a click, and take
   models apart with E; smooth bodies through cross-sections (`create_loft`) and terrain worn by water
   (`create_terrain`); long renders and simulations can be stopped and say how far they are; Open Image Denoise where you

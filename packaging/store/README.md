@@ -37,8 +37,8 @@ copy of them, where Claude would never see them. `--setup` writes Claude Desktop
 `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json`)
 and runs `claude mcp add --scope user`, which writes `%USERPROFILE%\.claude.json`. So the manifest
 turns that off (`desktop6:FileSystemWriteVirtualization` disabled, which needs the restricted
-capability `unvirtualizedResources`). Shapeword keeps no settings or files of its own in AppData,
-so nothing else changes. It writes nothing to the registry, so registry virtualization stays on.
+capability `unvirtualizedResources`). Of its own, Shapeword keeps only queued
+renders in AppData (`%LOCALAPPDATA%\Shapeword\renders`), which then lie where the documentation says and outlive the package. It writes nothing to the registry, so registry virtualization stays on.
 
 The Store installs the app; there is no `install.ps1`. Users run `shapeword --setup` once, in a
 terminal, to add Shapeword to Claude Desktop and Claude Code (the description says so), and
@@ -94,8 +94,8 @@ never changes. The manifest's `Properties/DisplayName` has to be one of the name
        Code: it edits Claude Desktop's settings file (%APPDATA%\Claude\claude_desktop_config.json, or
        the Store version's under %LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc) and runs "claude mcp add",
        which writes %USERPROFILE%\.claude.json. With write virtualization on, those writes would go to
-       Shapeword's private copy of AppData, and Claude would never see them. Shapeword stores no data
-       of its own in AppData, and "shapeword --setup --remove" undoes the change.*
+       Shapeword's private copy of AppData, and Claude would never see them. Of its own, Shapeword
+       stores only renders queued for later in AppData, and "shapeword --setup --remove" undoes the change.*
    - **Submission options > Notes for certification**: the text under [Listing](#listing).
    - **Store listings**: English (United States), with the text and screenshots under
      [Listing](#listing). Leave the other languages out: the app is English only.
@@ -147,7 +147,7 @@ the window shows on screen for a few seconds).
 
 > Shapeword is a 3D engine made for AI assistants. Describe a scene to Claude, or any app that speaks the Model Context Protocol (MCP), and the AI builds it in Shapeword while you watch: modeling, materials, lights, layout, animation and a photographic final render.
 >
-> The AI works through 82 tools, each describing itself to the model. It describes a whole scene in one call, and things that stand on each other follow when one of them changes. It makes shapes from primitives, extrusions, lathes, tubes and 3D text, edits faces, sculpts, cuts holes with booleans, and keeps modifiers such as bevel, array, mirror and subdivision adjustable. It paints with 31 material presets, node materials, procedural wood, bricks and marble, image textures, glass, glow and smoke. It places things on surfaces, drops them to fall and settle, scatters trees and rocks over terrain, drapes cloth, rigs and animates characters, and renders the result with a denoised path tracer, on the processor or the graphics card, to PNG, GIF or MP4 video.
+> The AI works through 84 tools, each describing itself to the model. It describes a whole scene in one call, and things that stand on each other follow when one of them changes. It makes shapes from primitives, extrusions, lathes, tubes and 3D text, edits faces, sculpts, cuts holes with booleans, and keeps modifiers such as bevel, array, mirror and subdivision adjustable. It paints with 31 material presets, node materials, procedural wood, bricks and marble, image textures, glass, glow and smoke. It places things on surfaces, drops them to fall and settle, scatters trees and rocks over terrain, drapes cloth, rigs and animates characters, and renders the result with a denoised path tracer, on the processor or the graphics card, to PNG, GIF or MP4 video.
 >
 > Shapeword checks the AI's work as it goes: it warns about objects floating above the floor, buried in each other or about to tip over, lamps inside their shades and cameras behind walls, and names the fix.
 >
@@ -165,7 +165,7 @@ the window shows on screen for a few seconds).
 
 **Features**
 
-> An AI builds 3D scenes through 82 MCP tools, with checks that name its mistakes
+> An AI builds 3D scenes through 84 MCP tools, with checks that name its mistakes
 > Watch the scene take shape live in its own window
 > Primitives, extrusions, lathes, tubes, 3D text, face editing and booleans
 > 15 modifiers that stay adjustable, and undo of 200 steps

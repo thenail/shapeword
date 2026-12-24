@@ -154,6 +154,8 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `capture_view` | Renders an image from the current, perspective, front, back, left, right, top or bottom view, or through a camera; `focus` frames chosen objects, `time` picks a moment of the animation; `shading` draws it solid, as a wireframe or as x-ray; `frame_start`/`frame_end` give a quick preview of the animation as a contact sheet, saved as `.mp4` or `.gif` |
 | `save_scene` / `open_scene` | Saves the whole scene to a `.shapeword` file, or a folder for version control (`folder: true`), and opens it again |
 | `render_image` | Path-traced, denoised final image through a camera: soft shadows from all lights, bounce light, reflections, glass and glowing surfaces, sky and HDRI light, depth of field; optionally saved as PNG, or a range of animation frames saved as numbered PNGs with a contact sheet, a GIF or an H.264 `.mp4`, with motion blur, resuming a stopped render |
+| `queue_render` | Queues a render to be made while nobody uses the computer, with a copy of the scene ([Renders while you are away](#renders-while-you-are-away)) |
+| `render_queue` | Lists the queued renders and how far they are, shows a finished one, cancels them |
 | `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights (a skeleton without a mesh too), and every animation as a clip (the first one playing); with location and scale; with `rig`, only the animations, for a character already in the scene, retargeted onto other skeletons (`bone_map`, `retarget`) |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
 | `export_mesh` | Saves the shapes as a binary STL or a 3MF (Z up, millimeters by default; 3MF with each part named and colored) for slicers and 3D printing, or an OBJ with its `.mtl` materials, textures and maps; reports the size and names parts that are not watertight |
@@ -1141,6 +1143,37 @@ import reads them back.
   directly. A glass color tints the light through a closed piece once, so `#f0b860` perfume looks
   `#f0b860`, as in Blender.
 
+### Renders while you are away
+
+Modeling takes milliseconds; a 4K picture with many samples or a few hundred frames take minutes to hours. Ask for
+*"render this in 4K tonight"* and the AI queues it with `queue_render`:
+
+```json
+{"name": "Street", "render": {"path": "renders/street.png", "width": 3840, "height": 2160, "samples": 512}}
+{"render": {"path": "renders/walk_####.png", "frame_start": 0, "frame_end": 239, "video": true}, "after": "22:00"}
+```
+
+- `render` takes the arguments of `render_image`, checked at once, so a mistake does not wait until the morning. A picture
+  may take up to 36000 seconds here (default 3600), and the graphics card is used when it can take the scene.
+- The queue keeps a copy of the scene. You can go on changing it, close it, or close the AI app.
+- **When**: once keyboard and mouse have not been touched for 10 minutes (`unused_minutes`), on mains power, and
+  not before `after`. A film or a game that fills the screen counts as use. `when: "now"` renders at once in the
+  background, whatever you do.
+- **When you are back** it pauses within a second or so and gives the processor back; it goes on from the same sample when
+  you leave again. What it holds in memory stays there while it is paused.
+- The pictures appear in their folder when all of them are done. If a file of that name was made there in the
+  meantime, they stay in the queue's folder and the list says so.
+- **See it**: the window lists the renders in its corner (R hides them), `render_queue` tells the AI and shows it the
+  finished picture, and `shapeword --renders` and `--cancel-render` do without either.
+
+The computer must stay on. While it renders, the queue keeps it from falling asleep by itself, but while it waits it does
+not: set sleep to more than those 10 minutes. After a restart it goes on as soon as an AI app starts Shapeword or you open
+its window; an animation keeps the frames it had, a single picture starts over. On Linux the queue can tell that nobody is there under X11 and
+GNOME; elsewhere use `when: "now"` with `after`.
+
+Waiting renders are in `%LOCALAPPDATA%\Shapeword\renders` (macOS: `~/Library/Application Support/Shapeword/renders`,
+Linux: `~/.local/share/shapeword/renders`, or the folder in `SHAPEWORD_QUEUE`), each in a folder of its own. The scene is deleted when its render is done.
+
 ## Layout
 
 Agents place things best when they do not have to compute heights and spacings themselves:
@@ -1301,6 +1334,8 @@ AI starts; close and reopen it at any time, the session goes on without it.
   on nothing takes the marks away. While something is marked or taken apart, the window stays with its session.
 - A click also plays what `set_on_click` gave the object (a door opens), and **E** takes the clicked model apart, or
   the one with the most parts when nothing is marked, and puts it back together. Both only show in the window.
+- Renders that wait until you are away, and those done in the last 12 hours, are listed in the lower left corner
+  ([Renders while you are away](#renders-while-you-are-away)). **R** hides the list.
 - Opening it a second time brings the open window to the front.
 
 The session shares its scene over a local named pipe that only your Windows account can open; nothing
@@ -1325,6 +1360,8 @@ shapeword --setup                  register with Claude Desktop and Claude Code
           [--client desktop|code|all] [--window] [--remove] [--dry-run] [--config <file>]
 shapeword --run script.json        run a list of tool calls, saving files in the current folder
           [--out <folder>]
+shapeword --renders                list the queued renders
+shapeword --cancel-render <n|all>  take a render out of the queue
 shapeword --tool-docs              print the tool reference as Markdown
 shapeword --version
 ```
@@ -1347,6 +1384,7 @@ disconnects or the window is closed.
 | Space | Play or pause the animation in a loop |
 | Z | Solid, wireframe (edges behind faint) or x-ray (see-through surfaces, all edges) |
 | Tab | Watch window: switch between AI sessions |
+| R | Watch window: hide or show the list of queued renders |
 | Esc | Quit |
 
 The camera follows the scene as the AI adds things, until you move it yourself. The window draws only when
