@@ -22,7 +22,7 @@ The robe is simulated: three cloths fall on the robot's body and come to rest. T
 computed too. For the demo, `monk_demo.py` makes it light: what is far away becomes a panorama, and the bricks and the
 cloth keep few faces.
 
-The stove and the car are not on the site either. They are our own designs, built from the inside out: not modeled after
+The stove and the car are not on the site either, only here and in the demo. They are our own designs, built from the inside out: not modeled after
 any picture, maker or model. Both are design studies: the stove is not tested or approved, and the car's strength, crash
 safety and range are not calculated.
 
@@ -50,6 +50,7 @@ as in the old Swedish tiled stoves.
 | `monk_demo.py` | The light version of the robot monk for the browser demo |
 | `stove.py`, `stove_views.py`, `fire.py` | The stove: its parts, the views and labels, the flames |
 | `car_inside.py`, `car.py`, `car_skin.py` | The car: its inside and the four views, the wheels and helpers, the body shape |
+| `own_demo.py` | The light versions of the stove and the car for the browser demo |
 | `kit.py` | Helpers: gears, bands, turned parts, the measuring camera, running Shapeword |
 | `demo.py` | Writes the models into the browser demo, and makes the build animation |
 | `renders/` | The full renders |
@@ -65,5 +66,5 @@ python seascape.py 1600 900 64 240   # needs numpy and scipy; run it before demo
 python monk.py gpu 1600 900 160 590  # needs numpy, scipy and Shapeword 1.33; gpu renders on the graphics card; run it before demo.py monk
 python stove.py side 1700 1500 256 420    # room, side, front or exploded; needs numpy and scipy
 python stove_views.py side           # puts the labels on that render
-python car_inside.py side 1920 1150 40 200    # whole, side, platform or apart; needs numpy and scipy
+python car_inside.py side 1920 1150 40 200    # whole, side, platform or apart; needs numpy and scipy; run it with whole before demo.py car
 ```

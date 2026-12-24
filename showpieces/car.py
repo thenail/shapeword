@@ -10,7 +10,7 @@ GLASS={"color":"#a9b8b2","transmission":1,"roughness":0,"ior":1.36}; PRIV={"colo
 ALLOY={"color":"#b9bcc0","metallic":1,"roughness":.22}; STEEL={"color":"#8d9094","metallic":1,"roughness":.32}; RUBBER={"color":"#17171a","roughness":.78}; CHROME={"color":"#e8eaec","metallic":1,"roughness":.06}
 FABRIC={"color":"#8f6f4c","roughness":.9}; FABRIC2={"color":"#2b2a28","roughness":.9}
 ROT=0; MESH=[]; O={}; mm=lambda *v:[round(float(a)/1000,5) for a in v]
-SHIFT=[0.,0.,0.]; APART=[0.]; KEEP=[None]     # for the taken-apart view: where the next parts go, how far the wheels stand off, and which parts are wanted
+SHIFT=[0.,0.,0.]; APART=[0.]; KEEP=[None]; BLOB=[49,96]     # for the taken-apart view: where the next parts go, how far the wheels stand off, which parts are wanted, and how many faces a pillow shape has up and around
 def mesh(n,M,mat):
     if KEEP[0] and not KEEP[0](n): return
     f=n.replace(" ","_"); write(OUT/f"car/{f}.ply",(M[0]+np.array(SHIFT),*M[1:])); MESH.append((f,mat))
@@ -22,9 +22,9 @@ def tube(n,p,r,mat,smooth=True): add(n,{"tube":[mm(*q) for q in p],"radius":r/10
 def turned(n,p,mat,at,q,seg=128): add(n,{"lathe":[mm(a,b) for a,b in p],"segments":seg},{"smooth_angle":38,**mat},at,(-90*q,0,0))   # points outwards along y
 def blob(n,size,mat,at,e=3.,shear=0.):
     """A pillow shape: a ball pushed towards a box."""
-    u=np.linspace(-math.pi/2,math.pi/2,50); v=np.linspace(-math.pi,math.pi,97); U,V=np.meshgrid(u,v,indexing="ij"); s=lambda q:np.sign(q)*np.abs(q)**(2/e); g=lambda q:np.sign(q)*np.abs(q)**(2-2/e)
+    a,b=BLOB; u=np.linspace(-math.pi/2,math.pi/2,a+1); v=np.linspace(-math.pi,math.pi,b+1); U,V=np.meshgrid(u,v,indexing="ij"); s=lambda q:np.sign(q)*np.abs(q)**(2/e); g=lambda q:np.sign(q)*np.abs(q)**(2-2/e)
     P=np.stack([s(np.cos(U))*s(np.cos(V)),s(np.cos(U))*s(np.sin(V)),s(np.sin(U))],-1)*np.array(size)/2; N=np.stack([g(np.cos(U))*g(np.cos(V)),g(np.cos(U))*g(np.sin(V)),g(np.sin(U))],-1)/np.array(size); N/=np.linalg.norm(N,axis=-1,keepdims=True)+1e-12
-    P[...,0]+=shear*P[...,2]; N[...,2]-=shear*N[...,0]; N/=np.linalg.norm(N,axis=-1,keepdims=True)+1e-12; i=(np.arange(49)[:,None]*97+np.arange(96)).ravel(); T=np.concatenate([np.stack([i,i+97+1,i+97],1),np.stack([i,i+1,i+98],1)]); P=P.reshape(-1,3); N=N.reshape(-1,3); c=np.cross(P[T[:,1]]-P[T[:,0]],P[T[:,2]]-P[T[:,0]]); T=T[np.linalg.norm(c,axis=1)>1e-9]
+    P[...,0]+=shear*P[...,2]; N[...,2]-=shear*N[...,0]; N/=np.linalg.norm(N,axis=-1,keepdims=True)+1e-12; w=b+1; i=(np.arange(a)[:,None]*w+np.arange(b)).ravel(); T=np.concatenate([np.stack([i,i+w+1,i+w],1),np.stack([i,i+1,i+w+1],1)]); P=P.reshape(-1,3); N=N.reshape(-1,3); c=np.cross(P[T[:,1]]-P[T[:,0]],P[T[:,2]]-P[T[:,0]]); T=T[np.linalg.norm(c,axis=1)>1e-9]
     if (np.cross(P[T[:,1]]-P[T[:,0]],P[T[:,2]]-P[T[:,0]])*N[T[:,0]]).sum()<0: T=T[:,::-1]
     mesh(n,(P+np.array(at),N,T),mat)
 def outside():

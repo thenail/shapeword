@@ -11,6 +11,8 @@ const EXAMPLES = {
     orrery: { title: "Orrery" },
     glass: { title: "Glass sculpture" },
     monk: { title: "Robot monk", note: "inspired by Carlos Sosa's Retired Unit" },
+    stove: { title: "Tiled stove" },
+    car: { title: "Electric car", note: "without its outer body" },
 };
 const VIEW_CAMERA = "Page view";
 
