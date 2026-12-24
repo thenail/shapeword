@@ -60,7 +60,7 @@ terminal, to add Shapeword to Claude Desktop and Claude Code (the description sa
 | | |
 |---|---|
 | Store ID | **9P6D63SP6M8M** |
-| Page, once live | https://apps.microsoft.com/detail/9P6D63SP6M8M |
+| Page | https://apps.microsoft.com/detail/9P6D63SP6M8M |
 | Store link | `ms-windows-store://pdp/?productid=9P6D63SP6M8M` |
 | Reserved name | Shapeword |
 | Identity name | `10870thenail.Shapeword` |
@@ -114,7 +114,7 @@ never changes. The manifest's `Properties/DisplayName` has to be one of the name
 3. Submit. Certification usually takes a few days.
 
 The first submission went in on 2026-12-22, version 1.32.0.0, and failed certification over
-`unvirtualizedResources` (see above).
+`unvirtualizedResources` (see above). Version 1.35.1.0 passed and went live on 2026-12-24.
 
 ## Listing
 
@@ -166,7 +166,7 @@ the window shows on screen for a few seconds).
 
 **What's new in this version**
 
-> Click something in the window and tell your AI what to change about it. Doors that swing open when clicked, models that come apart and go back together, smooth car bodies and hulls, and landscapes worn by water. 3MF files and checks for 3D printing. Renders can be stopped.
+> Large renders can wait until you are away: ask your AI to "render this in 4K tonight". A queued render starts when keyboard and mouse have rested for 10 minutes and the PC is plugged in, pauses when you are back, and goes on from where it was. Follow it in the corner of the Shapeword window, or ask your AI.
 
 **Features**
 
@@ -178,6 +178,7 @@ the window shows on screen for a few seconds).
 > Layout help: place on surfaces, drop and settle, scatter, align and distribute
 > Bones, IK, animation clips, shape keys and cloth
 > Denoised path-traced renders to PNG, GIF and MP4 video
+> A render queue: large pictures and animations wait until nobody uses the PC
 > glTF export; glTF, FBX, OBJ, STL and PLY import
 > One command sets up Claude Desktop and Claude Code
 > No account, no API key, nothing leaves your PC
@@ -190,12 +191,13 @@ the window shows on screen for a few seconds).
 
 **Notes for certification** (under *Submission options*)
 
-> Shapeword is an MCP server for AI apps plus a viewer window. Without an AI app you can try it from a terminal: "shapeword --demo" opens a window with a sample scene (drag to pan, drag with the right button to orbit, scroll to zoom, Esc to close), and "shapeword --version" prints the version. The Start menu entry "Shapeword" opens the window that watches AI sessions; with no AI app running, it says it is waiting for one. With Claude Desktop or Claude Code installed, "shapeword --setup" adds Shapeword to them ("--setup --dry-run" shows what it would change, "--setup --remove" takes it out again); then ask Claude, for example, "Build a small house with a garden in Shapeword and render it". Shapeword makes no network connections and needs no account. Full trust is needed for the console MCP server and the OpenGL window. The earlier submission (1.32.0.0) was refused for the unvirtualizedResources capability; this package no longer uses it.
+> Shapeword is an MCP server for AI apps plus a viewer window. Without an AI app you can try it from a terminal: "shapeword --demo" opens a window with a sample scene (drag to pan, drag with the right button to orbit, scroll to zoom, Esc to close), and "shapeword --version" prints the version. The Start menu entry "Shapeword" opens the window that watches AI sessions; with no AI app running, it says it is waiting for one. With Claude Desktop or Claude Code installed, "shapeword --setup" adds Shapeword to them ("--setup --dry-run" shows what it would change, "--setup --remove" takes it out again); then ask Claude, for example, "Build a small house with a garden in Shapeword and render it". Shapeword makes no network connections and needs no account. Full trust is needed for the console MCP server and the OpenGL window.
 
 ## Later versions
 
 The version comes from `project(Shapeword VERSION ...)` in [CMakeLists.txt](../../CMakeLists.txt).
-The Store refuses a package whose version is not higher than the one before.
+The Store refuses a package whose version is not higher than the one before. Updates go through the
+Store submission API (the first submission could not: it was made on the website).
 
 ## Testing a package locally
 

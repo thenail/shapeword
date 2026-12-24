@@ -20,7 +20,7 @@ One small executable written in C++20, for Windows, Linux and macOS. No Python, 
 *There are downloads for all three. The Linux and macOS ones pass the full test suite in CI, but I have no Mac or
 Linux machine to try them on by hand: [reports are very welcome](https://github.com/thenail/shapeword/issues).*
 
-**[Try it in your browser](https://demo.shapeword.app)** · [shapeword.app](https://shapeword.app)
+**[Try it in your browser](https://demo.shapeword.app)** · [shapeword.app](https://shapeword.app) · [Microsoft Store](https://apps.microsoft.com/detail/9P6D63SP6M8M)
 
 ![A lunar lander with glowing panels, copper pipes and engine bells, standing on a lit landing pad](docs/images/lander.jpg)
 
@@ -88,6 +88,9 @@ project, not part of Claude.
 
    > *Build a breakfast table by a window: a coffee cup, a stack of pancakes and a vase of flowers in the morning
    > sun. Build it piece by piece so I can watch it come together, then render it.*
+
+Or get it from the [Microsoft Store](https://apps.microsoft.com/detail/9P6D63SP6M8M), which also keeps it up to date (a new version can take some days to
+get there). Start Claude once, then run `shapeword --setup` in a terminal instead of step 2.
 
 On Linux and macOS, unpack the `.tar.gz` and run `./shapeword --setup` in its folder; a Mac first has to be told to
 trust it (see [Install](docs/GUIDE.md#linux-and-macos)).

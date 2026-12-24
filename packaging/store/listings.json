@@ -19,6 +19,7 @@
       "Layout help: place on surfaces, drop and settle, scatter, align and distribute",
       "Bones, IK, animation clips, shape keys and cloth",
       "Denoised path-traced renders to PNG, GIF and MP4 video",
+      "A render queue: large pictures and animations wait until nobody uses the PC",
       "glTF export; glTF, FBX, OBJ, STL and PLY import",
       "One command sets up Claude Desktop and Claude Code",
       "No account, no API key, nothing leaves your PC"
