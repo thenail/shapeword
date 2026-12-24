@@ -10,13 +10,17 @@
 #include <glm/geometric.hpp>
 #include <glm/matrix.hpp>
 #include <glm/trigonometric.hpp>
+#include <glm/vector_relational.hpp>
 
 namespace shapeword::detail {
 namespace {
 
 constexpr float kAround = 0.12f;       // room left on each side of what was built, a share of its size
-constexpr float kSmallest = 0.25f;     // the view never shows less than this share of the whole scene
-constexpr float kTooFar = 2.2f;        // farther away than this many times the best distance is not seen well
+constexpr float kOfScene = 0.25f;      // the view goes no closer than to this share of the whole scene, or, where that
+constexpr float kOfSupport = 0.6f;     // is less, this share of what the thing stands on
+constexpr float kOfItself = 4.0f;      // and this many times the thing's own size
+constexpr float kTooFar = 1.7f;        // farther away than this many times the best distance is not seen well
+constexpr float kPullsBack = 1.5f;     // a change to old things is not followed when that takes the view this much farther away
 constexpr float kHidden = 0.5f;        // less of it seen than this: look for a better side
 constexpr float kWorthTurning = 0.3f;  // and turn if that shows this much more
 
@@ -111,6 +115,21 @@ std::vector<Thing> in_the_way(const std::vector<Thing>& things, const Bounds& re
     return out;
 }
 
+// How much the view shows at least around `region`. A share of the whole scene alone would keep
+// it far from a cup on a table when there is a garden outside the window.
+float smallest_view(const std::vector<Thing>& things, const Bounds& region, float scene_size) {
+    const float size = length_of(region);
+    const Bounds around = grown(region, 0.05f * size);
+    float support = 0.0f;  // the smallest of what it touches that is clearly larger
+    for (const Thing& t : things) {
+        const float other = length_of(t.bounds);
+        if (other < 2.0f * size || (support > 0.0f && other >= support)) continue;
+        if (glm::any(glm::lessThan(t.bounds.max, around.min)) || glm::any(glm::greaterThan(t.bounds.min, around.max))) continue;
+        support = other;
+    }
+    return std::min(kOfScene * scene_size, std::max(kOfItself * size, kOfSupport * support));
+}
+
 // Whether the way from `from` to just before `to` goes through the box.
 bool passes(const Bounds& box, const glm::vec3& from, const glm::vec3& to) {
     const glm::vec3 along = to - from;
@@ -171,16 +190,19 @@ std::optional<OrbitCamera> BuildFollower::next(const Scene& scene, const OrbitCa
     for (const Thing& t : things) seen_.emplace(*t.name, t.bounds);
 
     drop_stage(things);
-    Bounds all, built;
+    Bounds all, added, changed;
     for (const Thing& t : things) {
         all.expand(t.bounds.min);
         all.expand(t.bounds.max);
         const auto it = before.find(*t.name);
-        if (first || it == before.end() || moved(it->second, t.bounds)) {
-            built.expand(t.bounds.min);
-            built.expand(t.bounds.max);
-        }
+        const bool is_new = first || it == before.end();
+        if (!is_new && !moved(it->second, t.bounds)) continue;
+        Bounds& part = is_new ? added : changed;
+        part.expand(t.bounds.min);
+        part.expand(t.bounds.max);
     }
+    // What is new comes first: a wall shifted in the same step is no reason to stand back from it.
+    const Bounds built = added.empty ? changed : added;
     if (built.empty) {
         if (!first) return std::nullopt;
         OrbitCamera empty = now;
@@ -191,7 +213,7 @@ std::optional<OrbitCamera> BuildFollower::next(const Scene& scene, const OrbitCa
     Bounds region = built;
     if (!first) {
         const float size = length_of(built);
-        region = grown(built, std::max(kAround * size, (kSmallest * length_of(all) - size) / (2.0f * std::sqrt(3.0f))));
+        region = grown(built, std::max(kAround * size, (smallest_view(things, built, length_of(all)) - size) / (2.0f * std::sqrt(3.0f))));
     }
     OrbitCamera best = now;
     best.frame(region, aspect);
@@ -200,6 +222,8 @@ std::optional<OrbitCamera> BuildFollower::next(const Scene& scene, const OrbitCa
     if (!first && is_seen_well(built, now, aspect) && now.distance < kTooFar * best.distance && seen_past(walls, built, now.eye()) >= kHidden) {
         return std::nullopt;
     }
+    // Tidying up the garden while the table is being laid: the view stays at the table.
+    if (added.empty && best.distance > kPullsBack * now.distance) return std::nullopt;
     if (straight_seen < kHidden) {
         // Another side, the nearest first: a farther one must show clearly more.
         const OrbitCamera straight = best;

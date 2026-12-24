@@ -105,6 +105,35 @@ void test_follow() {
     next = follower.next(closed, view, kAspect);
     CHECK(!next || test::approx(next->yaw, view.yaw));
 
+    // A garden outside the window: what is put on the table is still seen from close by.
+    Scene garden;
+    box(garden, "Floor", {5.0f, 4.0f, 0.05f}, {0.0f, 0.0f, -0.025f});
+    box(garden, "Wall", {5.0f, 0.12f, 2.8f}, {0.0f, 1.5f, 1.4f});
+    box(garden, "Lawn", {24.0f, 24.0f, 0.05f}, {0.0f, 13.6f, -0.1f});
+    box(garden, "Tree", {3.0f, 3.0f, 5.0f}, {5.0f, 8.0f, 2.5f});
+    box(garden, "Table", {1.4f, 0.8f, 0.75f}, {0.0f, 1.0f, 0.375f});
+    follower.reset();
+    view = *follower.next(garden, detail::OrbitCamera{}, kAspect);
+    box(garden, "Plate", {0.26f, 0.26f, 0.1f}, {0.0f, 0.9f, 0.8f});
+    next = follower.next(garden, view, kAspect);
+    CHECK(next.has_value());
+    view = *next;
+    CHECK(in_picture(view, garden.world_bounds(*garden.find_by_name("Plate")), kAspect));
+    CHECK(view.distance < 4.0f && view.distance > 0.8f);
+    // Something tiny on the same table: not on top of it.
+    box(garden, "Crumb", {0.01f, 0.01f, 0.01f}, {-0.6f, 0.65f, 0.755f});
+    next = follower.next(garden, view, kAspect);
+    if (next) view = *next;
+    CHECK(view.distance > 0.8f);
+    // Something far away changed: the view stays. A wall shifted together with something new: to what is new.
+    garden.find_by_name("Tree")->transform.translation.x += 2.0f;
+    CHECK(!follower.next(garden, view, kAspect));
+    view.distance *= 6.0f;
+    garden.find_by_name("Wall")->transform.translation.y += 0.3f;
+    box(garden, "Cup", {0.08f, 0.08f, 0.09f}, {0.4f, 0.9f, 0.8f});
+    next = follower.next(garden, view, kAspect);
+    CHECK(next.has_value() && next->distance < 4.0f);
+
     // The way there starts and ends where it should.
     detail::OrbitCamera far_off = view;
     far_off.distance *= 9.0f;

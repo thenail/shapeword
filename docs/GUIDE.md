@@ -1324,8 +1324,8 @@ that shows the scene of a running AI session and follows it as it changes. Open 
 AI starts; close and reopen it at any time, the session goes on without it.
 
 - Until a session has a scene, the window says it is waiting.
-- The view goes to what is being built: each step moves it to the things that were added, moved or reshaped, with some
-  room around them, and turns it when a wall or a roof hides them. Move the view yourself and it stays where you put it;
+- The view goes to what is being built: each step moves it to the things that were added, or else moved or reshaped,
+  with some room around them, and turns it when a wall or a roof hides them. Move the view yourself and it stays where you put it;
   **F** shows the whole scene and follows the building again.
 - With several sessions (say Claude Desktop and two Claude Code projects) it stays on the one it shows
   while that one keeps changing, and moves to another once the shown one has been quiet for 10 seconds
