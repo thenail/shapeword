@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image
 ARGS=sys.argv[1:]; sys.argv=sys.argv[:1]   # the models read sys.argv too
 from kit import EXE,HERE,OUT
-DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","seascape","lander","watch","camera","synth","orrery","monk"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
+DEMO=HERE.parent/"wasm/demo"; MODELS=("robot","noodlebar","seascape","lander","watch","camera","synth","orrery","glass","monk"); SETTING=("Backdrop","Surroundings","Backdrop glow","Street")
 
 def setting(o): return {k:v for k,v in o.items() if "light" in v or "camera" in v or k in SETTING}
 def height(o,k):
@@ -49,6 +49,19 @@ def light_orrery(o):
         if k.startswith(ring): return 2
         return 4 if k.startswith(("Sun","Wisp")) and not k.startswith(("Sun plate","Sun neck")) else 3 if "moon" in k or k.startswith(("Blue planet","Amber planet")) else 1
     return order
+def light_glass(o):
+    """The glass sculpture with fewer faces, and the order to build it in: studio, balls from the floor up, rings, lines of light."""
+    for k,v in o.items():
+        m=v.get("make",{})
+        if "lathe" in m: m["segments"]=192 if k.endswith(" ring") else 32
+        if m.get("shape")=="uv_sphere": m["segments"]=64; m["rings"]=32
+    studio=("Sheet","Floor","Room wall","Side wall","Ceiling","Back wall","Doorway")
+    def order(k):
+        if k.startswith(studio): return 0,0
+        if k.endswith(" ring"): return 3,0
+        if "make" in o[k] and "tube" in o[k]["make"]: return 4,0
+        return 2 if k in("Green's ball","Amber's ball","Small ball") else 1,o[k]["location"][2]
+    return order
 def split(k,n): size=-(-len(k)//n); return [k[i:i+size] for i in range(0,len(k),size)]
 def apply(o,names=(),**more): return {"tool":"apply_scene","arguments":{"objects":{**more.pop("first",{}),**{x:o[x] for x in names}},**more,"capture":False}}
 
@@ -66,7 +79,8 @@ def steps(n):
     if n=="robot": k.sort(key=lambda x:height(o,x))
     if n=="synth": k.sort(key=light_synth(o))
     if n=="orrery": k.sort(key=light_orrery(o))
-    o["Camera"]["camera"]["lens"]*={"robot":.8,"lander":.92,"orrery":.74}.get(n,.88)   # the demo's view is wider than the picture
+    if n=="glass": k.sort(key=light_glass(o))
+    o["Camera"]["camera"]["lens"]*={"robot":.8,"lander":.92,"orrery":.74,"glass":.72}.get(n,.88)   # the demo's view is wider than the picture
     if n=="orrery": o["Backdrop"]["material"]["color"]="#262f35"; o["Backdrop"]["scale"]=[4,1,1]   # wide screens see past its edges
     if n=="noodlebar": o["Roof"]["material"]["color"]="#3e4149"   # its light is brighter than the night, and the sign must stand out
     for v in o.values():
