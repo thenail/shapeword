@@ -2,7 +2,7 @@
 
 The scripts behind the models on [shapeword.app](https://shapeword.app) and in the
 [browser demo](https://demo.shapeword.app): a tin robot, a noodle bar, rocky islands in
-the sea, a watch movement, a camera, a synthesizer, an orrery and a lunar lander.
+the sea, a watch movement, a camera, a synthesizer, an orrery, a glass sculpture and a lunar lander.
 An AI wrote them. Each builds one scene description for `apply_scene`, so everything is made of
 Shapeword's own shapes: turned profiles, extrusions, tubes, boxes and spheres.
 
@@ -45,7 +45,7 @@ as in the old Swedish tiled stoves.
 
 | File | What it is |
 |---|---|
-| `robot.py`, `noodlebar.py`, `seascape.py`, `watch.py`, `camera.py`, `synth.py`, `orrery.py`, `lander.py` | The models |
+| `robot.py`, `noodlebar.py`, `seascape.py`, `watch.py`, `camera.py`, `synth.py`, `orrery.py`, `glass.py`, `lander.py` | The models |
 | `monk.py`, `monk_robe.py`, `monk_ruin.py`, `monk_trees.py` | The robot monk: the scene, its robe, the bricks and the trees |
 | `monk_demo.py` | The light version of the robot monk for the browser demo |
 | `stove.py`, `stove_views.py`, `fire.py` | The stove: its parts, the views and labels, the flames |
