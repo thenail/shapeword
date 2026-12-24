@@ -154,7 +154,10 @@ Mesh trunk(float radius, float top, int segments) {
 // A lumpy ball of leaves: `radius` across, squashed by `squash` in z, around `center`.
 Mesh crown(float radius, float squash, const glm::vec3& center, bool low_poly, Random& random, std::uint32_t seed) {
     Mesh mesh = ball(low_poly ? 1 : 3);
-    mesh = scaled(mesh, glm::vec3(radius * random.range(0.9f, 1.1f), radius * random.range(0.9f, 1.1f), radius * squash));
+    // Drawn one by one: in one call each compiler takes them in its own order, and trees differ by machine.
+    const float deep = random.range(0.9f, 1.1f);
+    const float wide = random.range(0.9f, 1.1f);
+    mesh = scaled(mesh, glm::vec3(radius * wide, radius * deep, radius * squash));
     if (low_poly) {
         mesh = displace(mesh, radius * 0.2f, radius * 0.8f, seed);
     } else {
@@ -302,7 +305,9 @@ Generated make_rock(const RockOptions& options) {
     Random random(options.seed);
     const float S = 1.0f;
     Mesh mesh = ball(options.faceted ? 1 : 3);
-    mesh = scaled(mesh, glm::vec3(0.5f * S, 0.5f * S * random.range(0.65f, 0.9f), 0.5f * S * random.range(0.45f, 0.7f)));
+    const float high = random.range(0.45f, 0.7f);  // one by one, as for crowns
+    const float deep = random.range(0.65f, 0.9f);
+    mesh = scaled(mesh, glm::vec3(0.5f * S, 0.5f * S * deep, 0.5f * S * high));
     mesh = transformed(mesh, glm::rotate(glm::mat4(1.0f), random.range(0.0f, glm::two_pi<float>()), glm::vec3(0, 0, 1)));
     if (options.faceted) {
         mesh = displace(mesh, 0.12f * S, 0.6f * S, options.seed);

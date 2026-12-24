@@ -43,6 +43,7 @@ struct Shape {
 struct ShapeHit {
     float t = 0.0f;
     glm::vec3 normal{0.0f};  // the triangle's world normal, by its winding
+    std::size_t triangle = 0;
 };
 
 struct Checker {
@@ -78,6 +79,7 @@ struct Checker {
         const glm::vec3 n = glm::cross(c[1] - c[0], c[2] - c[0]);
         const float length = glm::length(n);
         out.t = hit.t;
+        out.triangle = hit.triangle;
         out.normal = length > 0.0f ? n / length : -direction;
         return true;
     }
@@ -99,18 +101,28 @@ struct Checker {
     // Where a ray from within the shape comes out of it; false when it starts outside. Closed pieces it only
     // passes through on the way do not count (the leaves in a bush, the parts of a machine made as one mesh).
     bool leaves(const Shape& s, const glm::vec3& p, const glm::vec3& d, float reach, ShapeHit& hit) {
+        // On by next to nothing after each surface, for a leaf is thinnest at its edge; by more if that meets
+        // the same triangle again.
+        const float step = 1e-6f * (1.0f + glm::length(s.bounds.size()));
         float gone = 0.0f;
         int entered = 0;
-        for (int k = 0; k < 24; ++k) {
+        std::size_t last = std::numeric_limits<std::size_t>::max();
+        for (int k = 0; k < 48; ++k) {
             if (k > 0 && !spend(1)) return false;
             if (!cast(s, p + d * gone, d, reach - gone, hit)) return false;
             hit.t += gone;
+            if (hit.triangle == last) {
+                gone = hit.t + 20.0f * step;
+                if (gone >= reach) return false;
+                continue;
+            }
+            last = hit.triangle;
             if (glm::dot(hit.normal, d) <= 0.0f) {
                 ++entered;
             } else if (entered-- == 0) {
                 return true;
             }
-            gone = hit.t + 1e-5f * (1.0f + reach);
+            gone = hit.t + step;
             if (gone >= reach) return false;
         }
         return false;
