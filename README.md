@@ -8,7 +8,7 @@ Describe a scene to Claude, or any MCP client, and it builds it in Shapeword whi
 modeling, materials, lights, layout, animation and a path-traced final render.
 
 [![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
-[![version](https://img.shields.io/badge/version-1.35.0-blue)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-1.35.1-blue)](docs/ROADMAP.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![platforms: Windows, Linux, macOS](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -202,6 +202,8 @@ meshoptimizer, Draco, volk (Vulkan, loaded at run time) and stb.
 
 ## Recent releases
 
+- **1.35.1**: the scene check warns when an object hangs in the air because a part attached to it reaches out below it,
+  such as a vase held up by its own flower stems.
 - **1.35**: click things in the window to show the AI what you mean, open doors and drawers with a click, and take
   models apart with E; smooth bodies through cross-sections (`create_loft`) and terrain worn by water
   (`create_terrain`); long renders and simulations can be stopped and say how far they are; Open Image Denoise where you
