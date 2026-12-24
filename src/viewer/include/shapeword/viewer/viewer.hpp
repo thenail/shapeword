@@ -55,6 +55,9 @@ public:
     bool should_close() const;
     void set_title(const std::string& title);
     std::string renderer_name() const;
+    // Lines of text in the lower left corner of the window, until others take their place; none: no panel.
+    // R hides and shows them. Not in captures.
+    void set_note(std::vector<std::string> lines);
 
     // Processes input and draws a frame if the picture has changed: the scene (then `version` must
     // differ from last time), the view, the window or an animation playing. Otherwise it sleeps until

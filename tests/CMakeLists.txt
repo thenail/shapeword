@@ -76,12 +76,15 @@ add_executable(shapeword_tests
     test_mcp.cpp
     test_pointing.cpp
     test_jobs.cpp
+    test_render_queue.cpp
     test_surfaces.cpp
     test_denoiser.cpp
     ${PROJECT_SOURCE_DIR}/app/client_setup.cpp
     ${PROJECT_SOURCE_DIR}/app/scripts.cpp
     ${PROJECT_SOURCE_DIR}/app/live_link.cpp
     ${PROJECT_SOURCE_DIR}/app/pointing.cpp
+    ${PROJECT_SOURCE_DIR}/app/presence.cpp
+    ${PROJECT_SOURCE_DIR}/app/render_queue.cpp
     ${PROJECT_SOURCE_DIR}/src/viewer/src/camera.cpp)  # the viewer's camera needs no window
 target_link_libraries(shapeword_tests PRIVATE
     shapeword::ops
@@ -101,7 +104,11 @@ else()
 endif()
 
 if(WIN32)
-    target_link_libraries(shapeword_tests PRIVATE advapi32)
+    target_link_libraries(shapeword_tests PRIVATE advapi32 shell32)
+elseif(APPLE)
+    target_link_libraries(shapeword_tests PRIVATE "-framework ApplicationServices" "-framework IOKit")
+else()
+    target_link_libraries(shapeword_tests PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 if(EMSCRIPTEN)
@@ -132,7 +139,7 @@ foreach(_line IN LISTS _sections)
     add_test(NAME "${_section}" COMMAND shapeword_tests "${_section}")
 endforeach()
 # These measure how long something takes or wait for other threads: they get the computer to themselves.
-set_tests_properties("pointing" "jobs" "phase 24" "phase 29" "phase 30" "phase 31" "phase 32" "phase 33" "phase 38" "fuzz" PROPERTIES RUN_SERIAL TRUE)
+set_tests_properties("pointing" "jobs" "render queue" "phase 24" "phase 29" "phase 30" "phase 31" "phase 32" "phase 33" "phase 38" "fuzz" PROPERTIES RUN_SERIAL TRUE)
 
 # Long fuzzing runs: shapeword_fuzz [target|all] --iterations N --seed S
 add_executable(shapeword_fuzz fuzz_main.cpp fuzz.cpp)

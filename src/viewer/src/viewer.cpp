@@ -16,6 +16,7 @@
 
 #include "camera.hpp"
 #include "gl.hpp"
+#include "note.hpp"
 #include "shapeword/io/png.hpp"
 #include "shapeword/ops/explode.hpp"
 #include "renderer.hpp"
@@ -35,6 +36,7 @@ struct InputState {
     bool play_toggled = false;
     bool switch_requested = false;
     bool shading_cycled = false;
+    bool note_toggled = false;
     // The left button: a press that moves less than kClickSlack is a click, not a drag.
     bool left_down = false;
     bool dragging = false;
@@ -129,6 +131,8 @@ void on_key(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mod
         input_of(window).switch_requested = true;
     } else if (key == GLFW_KEY_E) {
         input_of(window).explode_requested = true;
+    } else if (key == GLFW_KEY_R) {
+        input_of(window).note_toggled = true;
     } else if (key == GLFW_KEY_Z) {
         input_of(window).shading_cycled = true;
     }
@@ -195,6 +199,7 @@ struct Drawn {
     bool through_camera = false;
     bool playing = false;
     std::uint64_t marks = 0;  // counts the changes of what the user points at
+    std::uint64_t note = 0;   // and of the text in the corner
     bool light = false;  // drawn with lighter effects, to be drawn again in full
     bool operator==(const Drawn&) const = default;
 };
@@ -326,6 +331,10 @@ struct Viewer::Impl {
     GlfwSession glfw;  // declared first: destroyed last
     WindowPtr window;
     std::unique_ptr<detail::Renderer> renderer;  // destroyed first, while the context exists
+    detail::Note note;                           // this too
+    std::vector<std::string> note_lines;
+    std::uint64_t note_version = 0;              // counts its changes
+    bool note_hidden = false;                    // R
     detail::OrbitCamera camera;
     InputState input;
     bool follow_scene = true;  // reframe automatically until the user moves the camera
@@ -498,7 +507,7 @@ struct Viewer::Impl {
     bool input_waiting() const {
         GLFWwindow* w = window.get();
         if (input.scroll != 0.0 || input.redraw || input.frame_requested || input.camera_toggled || input.play_toggled ||
-            input.shading_cycled || input.clicked || input.explode_requested || glfwWindowShouldClose(w) != 0 || is_hidden() != hidden) {
+            input.shading_cycled || input.note_toggled || input.clicked || input.explode_requested || glfwWindowShouldClose(w) != 0 || is_hidden() != hidden) {
             return true;
         }
         if (!pressed(w, GLFW_MOUSE_BUTTON_LEFT) && !pressed(w, GLFW_MOUSE_BUTTON_MIDDLE) && !pressed(w, GLFW_MOUSE_BUTTON_RIGHT)) return false;
@@ -515,6 +524,17 @@ struct Viewer::Impl {
             glfwWaitEventsTimeout(left);
             if (input_waiting()) return;
         }
+    }
+
+    // On Windows and X11 a window is measured in pixels, however fine the screen: its scale says how large text must
+    // be. On a Mac the framebuffer has more pixels than the window, which is that same scale.
+    float text_scale() const {
+        int window_width = 0, window_height = 0, pixels_width = 0, pixels_height = 0;
+        glfwGetWindowSize(window.get(), &window_width, &window_height);
+        glfwGetFramebufferSize(window.get(), &pixels_width, &pixels_height);
+        float across = 1.0f, down = 1.0f;
+        glfwGetWindowContentScale(window.get(), &across, &down);
+        return pixels_width > window_width ? 1.0f : std::clamp(across, 1.0f, 4.0f);
     }
 
     bool is_hidden() const {
@@ -542,6 +562,13 @@ bool Viewer::should_close() const {
 
 void Viewer::set_title(const std::string& title) {
     glfwSetWindowTitle(impl_->window.get(), title.c_str());
+}
+
+void Viewer::set_note(std::vector<std::string> lines) {
+    if (lines == impl_->note_lines) return;
+    impl_->note_lines = std::move(lines);
+    impl_->note.set(impl_->note_lines);
+    ++impl_->note_version;
 }
 
 std::string Viewer::renderer_name() const {
@@ -578,7 +605,7 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
     Impl& m = *impl_;
     GLFWwindow* w = m.window.get();
     glfwPollEvents();
-    const bool due = !m.drawn || m.drawn->version != version || m.playing || m.in_motion() || m.input_waiting();
+    const bool due = !m.drawn || m.drawn->version != version || m.drawn->note != m.note_version || m.playing || m.in_motion() || m.input_waiting();
     if ((m.hidden && m.is_hidden()) || !due) {
         // After a light picture, look back soon: the full one follows when the view is still.
         m.wait_for_input(!m.hidden && m.drawn && m.drawn->light ? std::min(idle_seconds, 0.05) : idle_seconds);
@@ -680,9 +707,13 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
                                                               : detail::Shading::Solid;
     }
     m.through_camera = m.through_camera && scene.active_camera() != nullptr;
+    if (std::exchange(m.input.note_toggled, false)) {
+        m.note_hidden = !m.note_hidden;
+        ++m.note_version;
+    }
 
     Drawn next{version, m.camera.target, {m.camera.yaw, m.camera.pitch, m.camera.distance}, fb_width, fb_height,
-               m.shading, m.through_camera, m.playing, m.pointed_version + (clicked ? 1 : 0), false};
+               m.shading, m.through_camera, m.playing, m.pointed_version + (clicked ? 1 : 0), m.note_version, false};
     const double now = glfwGetTime();
     if (m.playing || (m.drawn && (m.drawn->target != next.target || m.drawn->angles != next.angles))) m.moved_at = now;
     if (m.drawn && (m.drawn->version != version || m.drawn->width != fb_width || m.drawn->height != fb_height)) m.slow_frames = 0;
@@ -718,6 +749,9 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
     } else {
         m.renderer->draw(shown, orbit_view(m.camera, aspect), fb_width, fb_height,
                          {.shading = m.shading, .corner_shading = !next.light, .scene_version = scene_version, .marks = m.marks(shown)});
+    }
+    if (!m.note_hidden && !m.note_lines.empty()) {
+        m.note.draw(fb_width, fb_height, win_width > 0 ? static_cast<float>(fb_width) / static_cast<float>(win_width) * m.text_scale() : 1.0f);
     }
     glfwSwapBuffers(w);
     m.drawn = next;

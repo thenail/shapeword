@@ -119,6 +119,7 @@ void run_phase63_tests();
 void run_phase64_tests();
 void run_pointing_tests();
 void run_job_tests();
+void run_render_queue_tests();
 void run_surface_tests();
 void run_denoiser_tests();
 void run_fuzz_tests();

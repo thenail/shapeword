@@ -16,6 +16,7 @@
 #include "live_link.hpp"
 #include "mcp_tools.hpp"
 #include "pointing.hpp"
+#include "render_queue.hpp"
 #include "scripts.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/core/job.hpp"
@@ -46,6 +47,10 @@ struct Options {
     std::string output_folder;
     bool tool_docs = false;
     bool all_tools = false;  // --mcp: list every tool in full
+    // The render queue.
+    bool render_worker = false;
+    bool renders = false;
+    std::string cancel_render;
 };
 
 void print_usage() {
@@ -62,6 +67,8 @@ void print_usage() {
                  "                                    register Shapeword with Claude Desktop and Claude Code\n"
                  "  shapeword --run <script.json> [--out <folder>]\n"
                  "                                    run a list of tool calls (see examples/)\n"
+                 "  shapeword --renders               list the renders that wait until nobody uses the computer\n"
+                 "  shapeword --cancel-render <n|all> take a render out of that queue\n"
                  "  shapeword --tool-docs             print the tool reference (Markdown)\n"
                  "\n"
                  "Options:\n"
@@ -218,7 +225,11 @@ int run_watch_app() {
     std::fprintf(stderr,
                  "Watching for AI sessions. Controls: left/middle drag = pan, right or Shift+drag = orbit,\n"
                  "          scroll = zoom to the cursor, F = frame scene, C = camera view, Space = play animation,\n"
-                 "          click = point at something for the AI (Shift+click: more), E = take the model apart, Tab = next session, Esc = quit\n");
+                 "          click = point at something for the AI (Shift+click: more), E = take the model apart, Tab = next session,\n"
+                 "          R = hide or show the queued renders, Esc = quit\n");
+    const app::RenderQueue queue(app::RenderQueue::default_folder());
+    app::start_render_worker(queue);  // after a restart of the computer nobody else may do it
+    std::uint64_t queue_read = 0;
     app::LiveWatcher watcher;
     const Scene waiting = waiting_scene();
     std::optional<Scene> shown;
@@ -228,6 +239,12 @@ int run_watch_app() {
     std::string title;
     while (!viewer.should_close()) {
         watcher.poll();
+        if (const std::uint64_t now = app::now_ms(); now - queue_read >= 2000) {
+            queue_read = now;
+            std::vector<std::string> lines = queue.lines(now);
+            if (!lines.empty()) lines.insert(lines.begin(), "Renders (R hides this)");
+            viewer.set_note(std::move(lines));
+        }
         const std::vector<app::LiveSession> sessions = watcher.sessions();
         const auto running = [&](const std::string& id) {
             return std::any_of(sessions.begin(), sessions.end(), [&](const auto& s) { return s.id == id && !s.ended; });
@@ -321,6 +338,9 @@ int run_mcp_server(const Options& options) {
         }
     };
     app::add_pointing_command(processor, pointing, take_pointed);
+    const app::RenderQueue queue(app::RenderQueue::default_folder());
+    app::add_queue_commands(processor, queue, [&queue] { app::start_render_worker(queue); });
+    app::start_render_worker(queue);  // what was left when the computer was turned off
     if (!options.scene_path.empty()) {
         open_scene_file(processor, options.scene_path);
     } else if (options.demo) {
@@ -444,7 +464,40 @@ int print_tool_docs() {
     app::add_capture_command(processor, nullptr);
     const app::Pointing pointing;
     app::add_pointing_command(processor, pointing, {});
+    const app::RenderQueue queue(app::RenderQueue::default_folder());
+    app::add_queue_commands(processor, queue, {});
     std::fputs(app::tool_reference(app::tool_definitions(processor, true), app::version()).c_str(), stdout);
+    return 0;
+}
+
+int list_renders() {
+    app::use_binary_stdio();  // names are UTF-8
+    const app::RenderQueue queue(app::RenderQueue::default_folder());
+    int shown = 0;
+    for (const app::QueuedRender& r : queue.list()) {
+        std::string line = std::to_string(r.id) + "  " + r.status() + "  " + r.title();
+        if (!r.finished()) line += r.status() == "waiting" ? ", " + r.waits_for(app::now_ms()) : ", " + std::to_string(static_cast<int>(100.0 * r.state.value("progress", 0.0))) + "%";
+        if (r.state.contains("error")) line += ": " + r.state.value("error", std::string());
+        if (r.status() == "done") line += "  " + r.job.value("folder", std::string());
+        if (r.state.contains("note")) line += "  (" + r.state.value("note", std::string()) + ")";
+        std::printf("%s\n", line.c_str());
+        ++shown;
+    }
+    if (shown == 0) std::printf("No renders are queued.\n");
+    return 0;
+}
+
+int cancel_renders(const std::string& which) {
+    const app::RenderQueue queue(app::RenderQueue::default_folder());
+    int cancelled = 0;
+    for (const app::QueuedRender& r : queue.list()) {
+        if ((which == "all" || which == std::to_string(r.id)) && queue.cancel(r.id)) ++cancelled;
+    }
+    if (cancelled == 0) {
+        std::fprintf(stderr, "shapeword: %s\n", which == "all" ? "no render waits" : ("no render " + which + " waits (see shapeword --renders)").c_str());
+        return which == "all" ? 0 : 1;
+    }
+    std::printf("cancelled %d %s\n", cancelled, cancelled == 1 ? "render" : "renders");
     return 0;
 }
 
@@ -550,6 +603,12 @@ int main(int argc, char** argv) {
             options.output_folder = argv[++i];
         } else if (arg == "--all-tools") {
             options.all_tools = true;
+        } else if (arg == "--render-queue") {
+            options.render_worker = true;  // start_render_worker() starts it so
+        } else if (arg == "--renders") {
+            options.renders = true;
+        } else if (arg == "--cancel-render" && i + 1 < argc) {
+            options.cancel_render = argv[++i];
         } else if (arg == "--tool-docs") {
             options.tool_docs = true;
         } else if (arg == "--version") {
@@ -570,6 +629,9 @@ int main(int argc, char** argv) {
     try {
         if (options.setup) return run_setup(options);
         if (options.tool_docs) return print_tool_docs();
+        if (options.render_worker) return app::run_render_worker();
+        if (options.renders) return list_renders();
+        if (!options.cancel_render.empty()) return cancel_renders(options.cancel_render);
         if (!options.script_path.empty()) return run_script_file(options);
         if (options.mcp) return run_mcp_server(options);
         // Plain "shapeword" (and the Start menu entry) watches; a scene file, --demo or --screenshot opens a viewer.

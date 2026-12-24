@@ -48,7 +48,19 @@ function Remove-FromUserPath([string]$folder) {
     [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'User')
 }
 
+# Ends the process that works off queued renders, if it runs from here; says whether it did.
+function Stop-RenderQueue {
+    $workers = @(Get-CimInstance Win32_Process -Filter "Name = 'shapeword.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -eq $exe -and $_.CommandLine -match '--render-queue' })
+    foreach ($worker in $workers) {
+        Stop-Process -Id $worker.ProcessId -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $worker.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+    }
+    return $workers.Count -gt 0
+}
+
 if ($Uninstall) {
+    $null = Stop-RenderQueue
     if (Test-Path $exe) {
         & $exe --setup --remove
     }
@@ -63,6 +75,8 @@ if ($Uninstall) {
     }
     if (Test-Path $shortcut) { Remove-Item -LiteralPath $shortcut -Force }
     Write-Host "Shapeword was uninstalled."
+    $renders = Join-Path $env:LOCALAPPDATA 'Shapeword\renders'
+    if (Test-Path $renders) { Write-Host "The queue of renders is still in $renders; delete it if you do not need it." }
     exit 0
 }
 
@@ -72,6 +86,8 @@ if (-not (Test-Path (Join-Path $source 'shapeword.exe'))) {
 }
 
 # A running Shapeword (started by an AI client, or the watch window) keeps its .exe locked.
+# One that only waits with queued renders is stopped: it keeps them on disk and goes on with them afterwards.
+$waiting = Stop-RenderQueue
 $running = Get-Process -Name shapeword -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and ($_.Path -eq $exe) }
 if ($running) {
@@ -88,6 +104,7 @@ foreach ($folder in 'docs', 'examples') {
     if (Test-Path $from) { Copy-Item -LiteralPath $from -Destination $Destination -Recurse -Force }
 }
 Write-Host "Installed $(& $exe --version) in $Destination"
+if ($waiting) { Start-Process -FilePath $exe -ArgumentList '--render-queue' -WindowStyle Hidden }
 
 # The Start menu entry opens the window that shows what the AI is building.
 $viewer = Join-Path $Destination 'shapeword-viewer.exe'

@@ -65,6 +65,56 @@ void test_stopping() {
     CHECK(p.execute("render_image", work[0].second).ok);  // the next one runs
 }
 
+// A paused job stands still, its time limit too, and goes on or ends when told.
+void test_pausing() {
+    test::context = "pausing a job";
+    job::begin();
+    CHECK(!job::paused() && job::paused_seconds() == 0.0);
+    job::resume();  // nothing to resume
+#ifndef __EMSCRIPTEN__
+    CommandProcessor p;
+    CHECK(p.execute("create_primitive", {{"shape", "cube"}, {"location", {0, 0, 1}}}).ok);
+    CHECK(p.execute("create_camera", {{"name", "Cam"}, {"location", {6, -6, 4}}, {"look_at", {0, 0, 1}}}).ok);
+    const json args = {{"width", 160}, {"height", 120}, {"samples", 24}};
+    const CommandResult plain = p.execute("render_image", args);
+    CHECK(plain.ok);
+    int told = 0;
+    job::begin();
+    std::thread later;
+    job::set_reporter([&](double, const std::string&) {
+        if (++told != 1) return;
+        job::pause();
+        later = std::thread([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            job::resume();
+        });
+    });
+    json limited = args;
+    limited["max_seconds"] = plain.data["seconds"].get<double>() * 3.0 + 1.0;
+    const auto start = std::chrono::steady_clock::now();
+    const CommandResult held = p.execute("render_image", limited);
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    later.join();
+    job::set_reporter({});
+    CHECK(held.ok && took >= 1.4 && job::paused_seconds() >= 1.4);
+    CHECK(held.ok && held.data["seconds"].get<double>() < took - 1.3);
+    CHECK(held.ok && plain.ok && held.images[0].bytes == plain.images[0].bytes);  // the same picture
+
+    // Cancelled while it stands still.
+    job::begin();
+    CHECK(job::paused_seconds() == 0.0);
+    job::pause();
+    std::thread stop([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        job::cancel();
+    });
+    CHECK(!p.execute("render_image", args).ok);
+    stop.join();
+    job::begin();
+    CHECK(!job::paused() && p.execute("render_image", args).ok);
+#endif
+}
+
 json call(int id, const char* tool, bool progress = false) {
     json params = {{"name", tool}, {"arguments", json::object()}};
     if (progress) params["_meta"] = {{"progressToken", "p" + std::to_string(id)}};
@@ -142,6 +192,7 @@ void test_requests() {
 void run_job_tests() {
     test_parts();
     test_stopping();
+    test_pausing();
 #ifndef __EMSCRIPTEN__  // one thread there
     test_requests();
 #endif

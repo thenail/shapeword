@@ -96,6 +96,15 @@ public:
         pending_saved_ = true;
     }
 
+    // How render_image works. Check: it looks at its arguments and says what it would write, as
+    // {camera, width, height, samples, frames, folder, files, overwrite}, without rendering. Unattended: nobody
+    // waits for the picture. Both allow a picture kMaxUnattendedSeconds instead of kMaxRenderSeconds.
+    enum class Rendering { Attended, Check, Unattended };
+    static constexpr double kMaxRenderSeconds = 600.0;
+    static constexpr double kMaxUnattendedSeconds = 36000.0;
+    void set_rendering(Rendering rendering) { rendering_ = rendering; }
+    Rendering rendering() const { return rendering_; }
+
     static constexpr std::size_t kMaxUndo = 200;
     static constexpr std::size_t kMaxSteps = 500;  // of one run_tools call
 
@@ -127,6 +136,7 @@ private:
     std::map<std::uint64_t, nlohmann::json> kept_documents_;  // apply_scene's arguments that were not applied, by number
     std::uint64_t last_kept_ = 0;
     std::filesystem::path export_directory_;
+    Rendering rendering_ = Rendering::Attended;
     std::filesystem::path scene_file_;
     std::uint64_t saved_revision_ = 0;
     std::filesystem::path pending_file_;

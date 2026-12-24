@@ -2876,12 +2876,17 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
     threads = std::min<unsigned>(threads, static_cast<unsigned>(tiles_x * tiles_y));
 
     // Render in passes of a few samples each, so a time limit can stop between passes.
+    // Time spent paused (job::pause) does not count.
+    const double paused_before = job::paused_seconds();
+    const auto rendering_for = [&] {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() - (job::paused_seconds() - paused_before);
+    };
     int done = 0;
     bool out_of_time = false;
     double seconds_per_sample = 0.0;
     while (done < samples) {
         job::check();
-        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double elapsed = rendering_for();
         // Passes of a quarter of the samples so far: blocks are checked often enough to stop near
         // where they become smooth.
         int pass = std::min(samples - done, std::max(1, done / 4));
@@ -2893,10 +2898,11 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
             }
             pass = std::max(1, std::min(pass, static_cast<int>(left / std::max(seconds_per_sample, 1e-9))));
         }
-        const auto pass_start = std::chrono::steady_clock::now();
+        const double pass_start = rendering_for();
         std::atomic<int> next_tile{0};
         const auto work = [&] {
             for (int tile; (tile = next_tile.fetch_add(1)) < tiles_x * tiles_y && !job::cancelled();) {
+                job::wait_while_paused();
                 const int x0 = (tile % tiles_x) * kTile, y0 = (tile / tiles_x) * kTile;
                 for (int y = y0; y < std::min(y0 + kTile, height); ++y) {
                     for (int x = x0; x < std::min(x0 + kTile, width); ++x) {
@@ -2963,7 +2969,10 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
                 if (active[block_of(static_cast<int>(i % static_cast<std::size_t>(width)), static_cast<int>(i / static_cast<std::size_t>(width)))]) taken[i] += pass;
             }
             try {
-                for (int k = done; k < done + pass && !job::cancelled(); ++k) gpu->run(static_cast<std::uint32_t>(k), moment_of(k, views.size()), active);
+                for (int k = done; k < done + pass && !job::cancelled(); ++k) {
+                    job::wait_while_paused();
+                    gpu->run(static_cast<std::uint32_t>(k), moment_of(k, views.size()), active);
+                }
             } catch (const std::exception& e) {
                 // The card failed (it stopped responding, or its driver gave up): start over on the processor.
                 gpu.reset();
@@ -3005,9 +3014,9 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
         job::check();
         done += pass;
         job::progress(std::max(static_cast<double>(done) / samples,
-                               std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() / std::max(settings.max_seconds, 1e-3)),
+                               rendering_for() / std::max(settings.max_seconds, 1e-3)),
                       "rendering: " + std::to_string(done) + " of up to " + std::to_string(samples) + " samples");
-        seconds_per_sample = std::chrono::duration<double>(std::chrono::steady_clock::now() - pass_start).count() / pass;
+        seconds_per_sample = (rendering_for() - pass_start) / pass;
         if (settings.adaptive && done >= fewest && done < samples) {
             // A block stops when even its noisiest pixel is smooth enough: the error of its mean
             // brightness, relative to that brightness (dark areas count as a little bright, so
@@ -3100,7 +3109,7 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
             result.rgb[i * 3 + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(std::lround(c[k] * 255.0f));
         }
     }
-    result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    result.seconds = rendering_for();
     return result;
 }
 

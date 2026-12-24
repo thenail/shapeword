@@ -3,6 +3,8 @@ add_executable(shapeword
     main.cpp
     mcp_tools.cpp
     pointing.cpp
+    presence.cpp
+    render_queue.cpp
     scripts.cpp
     live_link.cpp
     stdio_channel.cpp)
@@ -19,10 +21,15 @@ target_link_libraries(shapeword PRIVATE
     shapeword::viewer
     shapeword::io)
 if(WIN32)
-    target_link_libraries(shapeword PRIVATE advapi32)
+    target_link_libraries(shapeword PRIVATE advapi32 shell32)
+elseif(APPLE)
+    target_link_libraries(shapeword PRIVATE "-framework ApplicationServices" "-framework IOKit")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # As on Windows, the C++ runtime is linked in, so the binary runs on systems with an older GCC.
     target_link_options(shapeword PRIVATE -static-libstdc++ -static-libgcc)
+endif()
+if(UNIX AND NOT APPLE)
+    target_link_libraries(shapeword PRIVATE ${CMAKE_DL_LIBS})  # presence.cpp looks for the X server's libraries
 endif()
 shapeword_configure_target(shapeword)
 

@@ -30,7 +30,7 @@ constexpr int kMaxReturnedSide = 2048;  // larger renders are saved to a file an
 constexpr int kMaxSide = 4096;
 
 // What to say when a render stopped short of its samples: how long all of them would take, and what to do.
-std::string out_of_time_warning(int done, int asked, double seconds, double max_seconds, bool frames) {
+std::string out_of_time_warning(int done, int asked, double seconds, double max_seconds, double most_seconds, bool frames) {
     const double per_sample = seconds / std::max(done, 1);
     const long needed = std::lround(std::ceil(per_sample * asked / 10.0) * 10.0);  // rounded up to 10 s
     std::string text = std::string(frames ? "some frames stopped" : "stopped") + " after " + std::to_string(done) + " of " +
@@ -42,10 +42,10 @@ std::string out_of_time_warning(int done, int asked, double seconds, double max_
     } else {
         text += "So few samples may leave soft blotches on walls and in shadows. ";
     }
-    if (needed <= 600) {
+    if (static_cast<double>(needed) <= most_seconds) {
         text += "For all of them raise max_seconds to about " + std::to_string(needed) + ", or render a smaller image.";
     } else {
-        text += "That is over the 600 s limit: render a smaller image or ask for fewer samples.";
+        text += "That is over the " + std::to_string(std::lround(most_seconds)) + " s limit: render a smaller image or ask for fewer samples.";
     }
     return text;
 }
@@ -175,7 +175,12 @@ void register_render_commands(CommandProcessor& processor) {
         settings.clamp = optional_number(args, "clamp").value_or(10.0f);
         if (!(settings.clamp >= 0.0f && settings.clamp <= 1000.0f)) throw std::invalid_argument("'clamp' must be between 0 and 1000");
         settings.max_seconds = optional_number(args, "max_seconds").value_or(60.0f);
-        if (!(settings.max_seconds >= 1.0 && settings.max_seconds <= 600.0)) throw std::invalid_argument("'max_seconds' must be between 1 and 600");
+        const double most_seconds = processor.rendering() == CommandProcessor::Rendering::Attended ? CommandProcessor::kMaxRenderSeconds
+                                                                                                     : CommandProcessor::kMaxUnattendedSeconds;
+        if (!(settings.max_seconds >= 1.0 && settings.max_seconds <= most_seconds)) {
+            throw std::invalid_argument("'max_seconds' must be between 1 and " + std::to_string(std::lround(most_seconds)));
+        }
+        const bool only_check = processor.rendering() == CommandProcessor::Rendering::Check;
         settings.time = optional_number(args, "time").value_or(scene.time());
         if (args.contains("denoise")) {
             if (!args.at("denoise").is_boolean()) throw std::invalid_argument("'denoise' must be true or false");
@@ -224,6 +229,18 @@ void register_render_commands(CommandProcessor& processor) {
             if (!args.at(key).is_boolean()) throw std::invalid_argument(std::string("'") + key + "' must be true or false");
             return args.at(key).get<bool>();
         };
+        const auto plan = [&](const std::vector<std::filesystem::path>& written, int frames, bool overwrite) {
+            json files = json::array();
+            for (const std::filesystem::path& file : written) files.push_back(utf8(file.filename()));
+            return CommandResult::success({{"camera", settings.camera ? scene.find(*settings.camera)->name : scene.active_camera()->name},
+                                           {"width", settings.width},
+                                           {"height", settings.height},
+                                           {"samples", settings.samples},
+                                           {"frames", frames},
+                                           {"folder", utf8(path.parent_path())},
+                                           {"files", files},
+                                           {"overwrite", overwrite}});
+        };
         if (sequence) {
             if (path.empty()) throw std::invalid_argument("rendering frames needs a 'path' for the files, such as \"frames/shot_####.png\"");
             if (args.contains("time")) throw std::invalid_argument("give either 'time' or frames, not both");
@@ -262,6 +279,15 @@ void register_render_commands(CommandProcessor& processor) {
                         throw std::invalid_argument("'" + utf8(gif_file) + "' already exists; pass overwrite: true to replace it");
                     }
                 }
+            }
+            if (only_check) {
+                std::vector<std::filesystem::path> written = paths;
+                if (!gif_file.empty()) written.push_back(gif_file);
+                if (!video_file.empty()) {
+                    if (!io::video_supported()) throw std::invalid_argument("'video': .mp4 cannot be written here (on Linux and macOS it needs the ffmpeg program)");
+                    written.push_back(video_file);
+                }
+                return plan(written, last - first + 1, overwrite);
             }
             ops::evaluate_modifiers(scene);
             if (!gif_file.empty()) gif = std::make_unique<io::GifWriter>(gif_file, settings.width, settings.height, fps);
@@ -349,7 +375,7 @@ void register_render_commands(CommandProcessor& processor) {
             if (count > 24) result["files_note"] = "showing the first and last of " + std::to_string(count) + " files";
             if (fewest_samples < settings.samples) {
                 if (!result.contains("warnings")) result["warnings"] = json::array();
-                result["warnings"].push_back(out_of_time_warning(fewest_samples, settings.samples, settings.max_seconds, settings.max_seconds, true));
+                result["warnings"].push_back(out_of_time_warning(fewest_samples, settings.samples, settings.max_seconds, settings.max_seconds, most_seconds, true));
             }
             int w = 0, h = 0;
             std::vector<std::vector<std::uint8_t>> sheet_rgb;
@@ -366,6 +392,10 @@ void register_render_commands(CommandProcessor& processor) {
         }
 
         if (flag("gif") || flag("video") || flag("skip_existing")) throw std::invalid_argument("'gif', 'video' and 'skip_existing' need frames: give frame_start (and frame_end)");
+        if (only_check) {
+            if (path.empty()) throw std::invalid_argument("give a 'path' for the picture, such as \"renders/final.png\"");
+            return plan({path}, 1, flag("overwrite"));
+        }
         ops::evaluate_modifiers(scene);
         const render::RenderResult image = render::render(scene, settings);
         json result = {{"camera", settings.camera ? scene.find(*settings.camera)->name : scene.active_camera()->name},
@@ -384,7 +414,7 @@ void register_render_commands(CommandProcessor& processor) {
         if (settings.shutter > 0.0f) result["motion_blur"] = motion_json(settings, image.motion_steps, image.moving_objects, image.camera_moves);
         if (image.focus_distance > 0.0f) result["focus_distance"] = std::round(image.focus_distance * 1000.0f) / 1000.0f;
         if (image.out_of_time) {
-            result["warnings"] = json::array({out_of_time_warning(image.samples, settings.samples, image.seconds, settings.max_seconds, false)});
+            result["warnings"] = json::array({out_of_time_warning(image.samples, settings.samples, image.seconds, settings.max_seconds, most_seconds, false)});
         }
         if (auto warning = exposure_warning(image.rgb.data(), image.rgb.size() / 3)) {
             if (!result.contains("warnings")) result["warnings"] = json::array();

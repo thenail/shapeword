@@ -120,6 +120,7 @@ int main(int argc, char** argv) {
     run("mcp", run_mcp_tests);
     run("pointing", run_pointing_tests);
     run("jobs", run_job_tests);
+    run("render queue", run_render_queue_tests);
     run("loft and terrain", run_surface_tests);
     run("denoiser", run_denoiser_tests);
     run("fuzz", run_fuzz_tests);

@@ -21,8 +21,18 @@ void begin();
 void cancel();
 // Whether it was asked to. Cheap, from any thread: worker threads leave their loops with it.
 bool cancelled();
-// Throws Cancelled when it was asked to. On the job's own thread only.
+// Throws Cancelled when it was asked to. On the job's own thread only. Waits first while the job is paused.
 void check();
+
+// Holds the running job where it is and lets it go on, from any thread: a render in the background gives the
+// computer back to its user this way and keeps what it has. Work that looks for it waits in wait_while_paused()
+// (worker threads too), until resume() or cancel(). begin() ends a pause.
+void pause();
+void resume();
+bool paused();
+void wait_while_paused();
+// Seconds spent paused since begin(): what has a time limit leaves them out.
+double paused_seconds();
 
 // Who hears how far the job is (0 to 1, and what is being done); empty for nobody. Set it, and report
 // progress, on the job's own thread.
