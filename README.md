@@ -28,18 +28,19 @@ Linux machine to try them on by hand: [reports are very welcome](https://github.
 
 ## Gallery
 
-**Watch them being built.** The browser demo puts these models together step by step: the [noodle bar](https://demo.shapeword.app/#noodlebar), [lander](https://demo.shapeword.app/#lander), [robot](https://demo.shapeword.app/#robot), [watch](https://demo.shapeword.app/#watch), [camera](https://demo.shapeword.app/#camera), [synthesizer](https://demo.shapeword.app/#synth), [orrery](https://demo.shapeword.app/#orrery) and [glass sculpture](https://demo.shapeword.app/#glass).
+**Watch them being built.** The browser demo puts these models together step by step: the [noodle bar](https://demo.shapeword.app/#noodlebar), [lander](https://demo.shapeword.app/#lander), [robot](https://demo.shapeword.app/#robot), [watch](https://demo.shapeword.app/#watch), [camera](https://demo.shapeword.app/#camera), [synthesizer](https://demo.shapeword.app/#synth), [orrery](https://demo.shapeword.app/#orrery), [glass sculpture](https://demo.shapeword.app/#glass), [stove](https://demo.shapeword.app/#stove) and [car](https://demo.shapeword.app/#car).
 
 | | |
 |---|---|
 | ![A ramen bar at night with paper lanterns and blue neon signs](docs/images/noodlebar.jpg) | ![A modular synthesizer in a walnut case, with patch cables and glowing displays](docs/images/synth.jpg) |
 | ![A brass orrery: an amber glass sun, glass planets and stone moons on toothed wheels](docs/images/orrery.jpg) | ![Three linked rings of blue, amber and green glass around a stack of chrome balls](docs/images/glass.jpg) |
+| ![A round wood stove with white reeded tiles, a fire behind curved glass and birch logs below](docs/images/stove.jpg) | ![An electric car without its outer body: blue frame, brown seats, wheels, springs and cables in the open](docs/images/car.jpg) |
 | ![A tin robot with glowing valves under a glass dome](docs/images/robot.jpg) | ![The robot being put together from the feet up](docs/images/robot-build.gif) |
 | ![A watch movement with brass gears, steel bridges and ruby jewels](docs/images/watch.jpg) | ![A chrome rangefinder camera with a brass lens](docs/images/camera.jpg) |
 | ![A hexagonal planter and saucer turning on a turntable, loaded from a 3MF print file](docs/images/print_turntable.gif) | **From a 3D print file to a turntable.** A planter and saucer checked with `check_print`, saved as 3MF and loaded back as a design from Claude's 3D Builds or a slicer would be, then rendered turning. Swap in your own 3MF to show off a print. |
 
-*An AI built and rendered every image here with Shapeword. The lander, noodle bar, synthesizer, orrery, glass sculpture, robot, watch and camera
-come from the scripts in [showpieces/](showpieces/); the print turntable is an [example script](examples/print_turntable.json)
+*An AI built and rendered every image here with Shapeword. The lander, noodle bar, synthesizer, orrery, glass sculpture, stove, car, robot, watch
+and camera come from the scripts in [showpieces/](showpieces/); the print turntable is an [example script](examples/print_turntable.json)
 you can run yourself.*
 
 ## Why it suits an AI
