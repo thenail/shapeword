@@ -186,23 +186,6 @@ int run_viewer_app(const Options& options) {
     return 0;
 }
 
-// What the watch window shows before any session has a scene: a sign saying it is waiting, turned
-// toward the viewer's starting view (from +X -Y).
-Scene waiting_scene() {
-    CommandProcessor processor;
-    const std::pair<const char*, json> steps[] = {
-        {"create_text", {{"name", "Waiting"}, {"text", "Waiting for an AI to build"}, {"size", 0.5}, {"depth", 0.06},
-                         {"location", {0, 0, 0.55}}, {"rotation", {90, 0, 45}}, {"color", "#3f6fb5"}, {"roughness", 0.4}}},
-        {"create_text", {{"name", "Hint"}, {"text", "Ask Claude to make something with Shapeword"}, {"size", 0.2}, {"depth", 0.03},
-                         {"location", {0, 0, 0.12}}, {"rotation", {90, 0, 45}}, {"color", "#6b6b6b"}, {"roughness", 0.6}}},
-        {"set_environment", {{"shadows", false}}},  // the sign's shadow would run through the hint
-    };
-    for (const auto& [command, args] : steps) {
-        if (!processor.execute(command, args).ok) break;  // no font: an empty scene still works
-    }
-    return processor.scene();
-}
-
 std::string session_title(const app::LiveSession& session) {
     const json& s = session.status;
     std::string title = "Shapeword - " + s.value("client", std::string("an AI session"));
@@ -233,7 +216,7 @@ int run_watch_app() {
     app::start_render_worker(queue);  // after a restart of the computer nobody else may do it
     std::uint64_t queue_read = 0;
     app::LiveWatcher watcher;
-    const Scene waiting = waiting_scene();
+    const Scene waiting;  // shown until a session has a scene: the empty grid
     std::optional<Scene> shown;
     std::uint64_t version = 0;  // counts the scenes shown
     std::string picked;  // chosen with Tab or held; empty: follow the latest change

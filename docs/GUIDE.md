@@ -1371,7 +1371,7 @@ The **Shapeword** entry in the Start menu (or `shapeword --watch`, or just `shap
 that shows the scene of a running AI session and follows it as it changes. Open it before or after the
 AI starts; close and reopen it at any time, the session goes on without it.
 
-- Until a session has a scene, the window says it is waiting.
+- Until a session has a scene, the window shows an empty grid and its title says it is waiting.
 - The view goes to what is being built: each step moves it to the things that were added, or else moved or reshaped,
   with some room around them, and turns it when a wall or a roof hides them. Move the view yourself and it stays where you put it;
   **F** shows the whole scene and follows the building again.
