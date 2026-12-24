@@ -311,7 +311,7 @@ void register_lighting_commands(CommandProcessor& processor) {
                 "show_sky": {"type": "boolean", "description": "Show the sky behind the scene instead of the background color. Default: true for sky and image, false for studio."},
                 "background": {"type": "string", "description": "sRGB hex color behind the scene when the sky is not shown. Default \"#292929\"."},
                 "sun_direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
-                                  "description": "[x, y, z] pointing from the scene toward the sun; z > 0 is above the horizon. Default [0.45, -0.35, 0.82]."},
+                                  "description": "[x, y, z] pointing from the scene toward the sun; z > 0 is above the horizon. Clear glass lets the sun through: if none falls into a room, something solid is in its way (a tree or house outside, a wall, the roof), so move that or turn the sun, and keep the window pane. Default [0.45, -0.35, 0.82]."},
                 "sun_color": {"type": "string", "description": "sRGB hex sunlight color. Default white."},
                 "sun_strength": {"type": "number", "description": "0 (off) to 100, as in Blender. Default 3."},
                 "ambient": {"type": "number", "description": "How strongly the surroundings (studio, sky or picture) light the scene and show in reflections, 0 (none) to 10. Default 1."},

@@ -178,6 +178,7 @@ void test_same_picture() {
         // Solid wood: a chair, whose grain turns with each of its parts, and boards on something broad.
         run(q, "create_furniture", {{"kind", "chair"}, {"name", "Chair"}, {"material", "oak"}, {"location", {1.7, 0.6, 0}}, {"rotation", {0, 0, 30}}});
         run(q, "create_primitive", {{"shape", "box"}, {"name", "Deck"}, {"dimensions", {1.6, 1.4, 0.05}}, {"location", {-2.2, -0.8, 0.03}}, {"material", "pine"}});
+        run(q, "create_primitive", {{"shape", "box"}, {"name", "Lawn"}, {"dimensions", {1.6, 1.4, 0.05}}, {"location", {2.4, -0.8, 0.03}}, {"material", "grass"}});
         run(q, "create_camera", {{"name", "Cam"}, {"location", {0.5, -4, 1.8}}, {"look_at", {0, 0.5, 0.5}}, {"active", true}});
         if (!same_picture(q.scene(), "every pattern, with relief")) {
             CHECK(!gpu_required());
@@ -309,7 +310,7 @@ void test_every_node() {
     }
     for (const char* kind : {"linear", "quadratic", "easing", "diagonal", "spherical", "radial"}) add(std::string("gradient ") + kind, {{"type", "gradient"}, {"vector", "p"}, {"kind", kind}, {"axis", "x"}});
     add("checker", {{"type", "checker"}, {"vector", "p"}, {"scale", 2.3}, {"color1", "#ff8020"}, {"color2", "#103060"}});
-    for (const char* pattern : {"bricks", "tiles", "wood", "timber", "marble", "noise", "checker", "stripes"}) {
+    for (const char* pattern : {"bricks", "tiles", "wood", "timber", "grass", "marble", "noise", "checker", "stripes"}) {
         add(std::string("pattern ") + pattern, {{"type", "pattern"}, {"vector", "p"}, {"scale", 0.7}, {"pattern", pattern}, {"color1", "#c06040"}, {"color2", "#40a0c0"}});
         add(std::string("pattern height ") + pattern, {{"type", "pattern"}, {"vector", "p"}, {"scale", 0.7}, {"pattern", pattern}}, "height");
         if (std::string(pattern) == "timber") patches.back().low = 0.8, patches.back().high = 1.1;  // its grain is shallow

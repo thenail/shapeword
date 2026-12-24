@@ -1,6 +1,7 @@
 #include "shapeword/ops/generators.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -163,6 +164,47 @@ Mesh crown(float radius, float squash, const glm::vec3& center, bool low_poly, R
     return moved(mesh, center);
 }
 
+// Leaves standing out of `mound`, each a flat closed pod of four triangles: what makes a bush a bush and not
+// a mossy stone. Their normals lean toward the mound's own, so the whole is lit as one soft shape.
+void add_leaves(Mesh& mound, int count, float length, Random& random) {
+    std::vector<float> until(mound.triangle_count());
+    float area = 0.0f;
+    for (std::size_t t = 0; t < until.size(); ++t) {
+        const glm::vec3 a = mound.positions[mound.indices[3 * t]], b = mound.positions[mound.indices[3 * t + 1]], c = mound.positions[mound.indices[3 * t + 2]];
+        until[t] = area += 0.5f * glm::length(glm::cross(b - a, c - a));
+    }
+    mound.uvs.clear();
+    mound.uvs2.clear();
+    const std::size_t faces = until.size();
+    for (int i = 0; i < count; ++i) {
+        const float pick = random.range(0.0f, area);
+        const std::size_t t = std::min<std::size_t>(static_cast<std::size_t>(std::lower_bound(until.begin(), until.end(), pick) - until.begin()), faces - 1);
+        float u = random.range(0.0f, 1.0f), v = random.range(0.0f, 1.0f);
+        if (u + v > 1.0f) u = 1.0f - u, v = 1.0f - v;
+        const std::uint32_t ia = mound.indices[3 * t], ib = mound.indices[3 * t + 1], ic = mound.indices[3 * t + 2];
+        const glm::vec3 a = mound.positions[ia], b = mound.positions[ib], c = mound.positions[ic];
+        const glm::vec3 out = glm::normalize(mound.normals[ia] * (1.0f - u - v) + mound.normals[ib] * u + mound.normals[ic] * v + glm::vec3(0.0f, 0.0f, 1e-4f));
+        const float turn = random.range(0.0f, glm::two_pi<float>()), size = length * random.range(0.7f, 1.2f);
+        const glm::vec3 across = glm::normalize(glm::cross(out, std::abs(out.z) < 0.9f ? glm::vec3(0, 0, 1) : glm::vec3(1, 0, 0)));
+        const glm::vec3 around = std::cos(turn) * across + std::sin(turn) * glm::cross(out, across);
+        // Along the surface and out of it, a little up toward the light.
+        const glm::vec3 along = glm::normalize(around + out * random.range(0.25f, 1.0f) + glm::vec3(0.0f, 0.0f, 0.3f));
+        const glm::vec3 side = glm::normalize(glm::cross(along, out) + around * 1e-4f), face = glm::cross(side, along);
+        const glm::vec3 root = a + (b - a) * u + (c - a) * v + out * (size * random.range(-0.25f, 0.45f));
+        const glm::vec3 middle = root + along * (size * 0.45f) - face * (size * 0.07f);
+        const std::array<glm::vec3, 4> points = {root, middle + side * (size * 0.27f), root + along * size - face * (size * 0.12f), middle - side * (size * 0.27f)};
+        if (std::any_of(points.begin(), points.end(), [](const glm::vec3& p) { return p.z < 0.0f; })) continue;
+        const auto base = static_cast<std::uint32_t>(mound.positions.size());
+        const glm::vec3 normal = glm::normalize(out + face * 0.8f);
+        for (const glm::vec3& p : points) {
+            mound.positions.push_back(p);
+            mound.normals.push_back(normal);
+        }
+        // Folded along the middle on top, flat below.
+        for (const std::uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u, 0u, 3u, 1u, 1u, 3u, 2u}) mound.indices.push_back(base + k);
+    }
+}
+
 // A cone of branches for a pine: a tier from `bottom` to `top` with a ragged, drooping rim.
 Mesh tier(float radius, float bottom, float top, int segments, std::uint32_t index, std::uint32_t seed) {
     const float h = top - bottom;
@@ -239,8 +281,9 @@ Generated make_tree(const TreeOptions& options) {
             const glm::vec3 green = options.leaf_color.value_or(srgb(0x46803a));
             wood_part.material = mottled(green, 0.85f, 0.6f, 0.4f, 0.004f);
             wood_part.kind = "bush";
-            wood_part.mesh = crown(0.6f * H, 0.8f, {0.0f, 0.0f, 0.4f * H}, false, random, options.seed);
+            wood_part.mesh = crown(0.55f * H, 0.8f, {0.0f, 0.0f, 0.4f * H}, false, random, options.seed);
             flatten_below(wood_part.mesh, 0.0f);
+            add_leaves(wood_part.mesh, 3000, 0.1f * H, random);
             break;
         }
     }

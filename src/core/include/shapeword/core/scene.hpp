@@ -23,7 +23,7 @@ namespace shapeword {
 // Procedural surface patterns, mixing the base color with a second color. Wood is floorboards with dark
 // joints; Timber is solid wood whose grain runs along each part of the object (a table's legs up, its top
 // across), and shows as floorboards on something as broad as a floor or a wall.
-enum class Pattern { None, Checker, Stripes, Bricks, Wood, Marble, Noise, Tiles, Timber };
+enum class Pattern { None, Checker, Stripes, Bricks, Wood, Marble, Noise, Tiles, Timber, Grass };
 
 const char* to_string(Pattern pattern);
 

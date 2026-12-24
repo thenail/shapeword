@@ -99,7 +99,7 @@ void test_presets() {
     CommandProcessor p;
     CHECK(p.execute("create_primitive", {{"shape", "plane"}, {"name", "Lawn"}, {"material", "grass"}}).ok);
     const Material& grass = p.scene().find_by_name("Lawn")->material;
-    CHECK(grass.roughness > 0.9f && grass.pattern == Pattern::Noise && grass.bump > 0.0f && grass.base_color.g > grass.base_color.r);
+    CHECK(grass.roughness > 0.9f && grass.pattern == Pattern::Grass && grass.bump > 0.0f && grass.base_color.g > grass.base_color.r);
 
     // A preset replaces the whole look; arguments given with it adjust it.
     CHECK(p.execute("create_primitive", {{"shape", "cube"}, {"name", "Box"}, {"metallic", 1}, {"pattern", "checker"}, {"flat_shading", true}}).ok);

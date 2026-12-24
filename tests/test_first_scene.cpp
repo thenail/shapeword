@@ -3,8 +3,11 @@
 // parent, and a scene check that leaves fitted parts alone and sees a stem go through the side of its vase.
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <map>
 #include <string>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -15,6 +18,7 @@
 #include "shapeword/ops/pattern.hpp"
 #include "shapeword/ops/primitives.hpp"
 #include "shapeword/ops/scene_check.hpp"
+#include "shapeword/render/path_tracer.hpp"
 
 using namespace shapeword;
 using nlohmann::json;
@@ -202,6 +206,59 @@ void test_order_and_groups() {
     CHECK(!issues.empty() && issues[0]["kind"] == "floating" && issues[0].value("times", 1) == 4);
 }
 
+// A window pane keeps next to nothing of the sun from what is behind it; a tree does.
+void test_sun_through_glass() {
+    test::context = "first scene: the sun comes in through window glass";
+    const auto light = [](const json& between) {
+        CommandProcessor p;
+        json objects = {{"Floor", {{"make", {{"shape", "box"}, {"dimensions", {1, 1, 0.1}}}}, {"location", {0, 0, -0.05}}, {"material", {{"color", "#808080"}, {"roughness", 1}}}}}};
+        if (!between.is_null()) objects["Between"] = between;
+        run(p, "apply_scene", {{"capture", false}, {"objects", objects}});
+        run(p, "set_environment", {{"sun_direction", {0, 1, 0.5}}, {"sun_strength", 5}, {"ambient", 0}});
+        run(p, "create_camera", {{"name", "Cam"}, {"location", {0, -0.01, 1.2}}, {"look_at", {0, 0, 0}}, {"lens", 100}, {"active", true}});
+        render::RenderSettings s;
+        s.width = s.height = 32;
+        s.samples = 16;
+        s.denoise = false;
+        double sum = 0.0;
+        for (const std::uint8_t v : render::render(p.scene(), s).rgb) sum += v;
+        return sum / (32.0 * 32.0 * 3.0);
+    };
+    json pane = box(0, 1.0, 0.6, 3, 0.008, 1.2), board = pane;
+    pane["material"] = "glass";
+    const double open = light(nullptr), glazed = light(pane), shut = light(board);
+    std::printf("  a floor in the sun: %.1f levels, behind glass %.1f, behind a board %.1f\n", open, glazed, shut);
+    CHECK(open > 60.0 && glazed > 0.97 * open && shut < 0.1 * open);
+}
+
+void test_bush_and_grass() {
+    test::context = "first scene: a bush has leaves, a lawn blades";
+    CommandProcessor p;
+    run(p, "create_tree", {{"style", "bush"}, {"name", "Bush"}});
+    const Mesh& bush = *p.scene().find_by_name("Bush")->shown_mesh();
+    CHECK(bush.validate().empty() && bush.triangle_count() > 8000 && bush.triangle_count() < 16000);
+    // Its leaves do not hide what is stuck in it from the scene check.
+    CommandProcessor s;
+    run(s, "apply_scene", {{"capture", false}, {"objects", {{"Shrub", {{"make", {{"tree", "bush"}, {"height", 1}}}}}, {"Crate", box(0.3, 0, 0.3, 0.6, 0.6, 0.6)}, {"Lantern", box(0, 0, 0.4, 0.1, 0.1, 0.1)}}}});
+    CHECK(count_issues(s, "hidden_inside") == 1 && count_issues(s, "buried") + count_issues(s, "intersecting") >= 1);
+    // Leaves are closed, so it prints: every edge has a triangle on both sides, running opposite ways.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> edges;
+    const std::size_t leaves = bush.indices.size() - 3 * 4000;  // the last thousand leaves
+    for (std::size_t i = leaves; i < bush.indices.size(); i += 3) {
+        for (std::size_t k = 0; k < 3; ++k) ++edges[{bush.indices[i + k], bush.indices[i + (k + 1) % 3]}];
+    }
+    bool closed = true;
+    for (const auto& [edge, count] : edges) closed = closed && count == 1 && edges.contains({edge.second, edge.first});
+    CHECK(closed);
+    // A lawn takes another color like any preset, its blades with it, and is saved as grass.
+    run(p, "create_primitive", {{"shape", "plane"}, {"name", "Lawn"}, {"size", 20}, {"material", "grass"}});
+    const Material green = p.scene().find_by_name("Lawn")->material;
+    run(p, "set_material", {{"names", {"Lawn"}}, {"material", "grass"}, {"color", "#b0a050"}});
+    const Material dry = p.scene().find_by_name("Lawn")->material;
+    CHECK(green.pattern == Pattern::Grass && dry.pattern == Pattern::Grass && dry.base_color.r > green.base_color.r && dry.pattern_color.r > green.pattern_color.r);
+    CHECK(io::load_scene(io::save_scene(p.scene(), "test")).scene.find_by_name("Lawn")->material.pattern == Pattern::Grass);
+}
+
 }  // namespace
 
 void run_first_scene_tests() {
@@ -212,4 +269,6 @@ void run_first_scene_tests() {
     test_fitted();
     test_pierced_vase();
     test_order_and_groups();
+    test_sun_through_glass();
+    test_bush_and_grass();
 }

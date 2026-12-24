@@ -57,6 +57,11 @@ float fract(float x) {
     return x - std::floor(x);
 }
 
+// A lawn: x its soft patches, some lusher than others, y its blades, a grain so fine that it evens out from afar.
+glm::vec2 grass(float u, float v) {
+    return {fbm(u, v, 5, 71u, 4), 0.6f * periodic_noise(u, v, 128, 75u) + 0.4f * periodic_noise(u, v, 256, 76u)};
+}
+
 // Solid wood glued up from staves, the grain along v: a few long lines to each stave that waver slowly,
 // over fine streaks, and a little difference in shade between the staves instead of a joint.
 struct TimberPoint {
@@ -151,6 +156,11 @@ glm::vec2 weights(Pattern pattern, float u, float v) {
             const float t = std::clamp(p.grain * 0.4f + (p.streaks - 0.5f) * 0.45f + 0.15f, 0.0f, 1.0f);
             return glm::vec2((1.0f - t) * p.shade, t * p.shade);
         }
+        case Pattern::Grass: {
+            const glm::vec2 p = grass(u, v);
+            const float k = std::clamp(0.5f + (p.x - 0.5f) * 1.2f + (p.y - 0.5f) * 1.6f, 0.0f, 1.0f);
+            return glm::vec2(1.0f - k, k);
+        }
     }
     return a;
 }
@@ -240,6 +250,8 @@ float pattern_height(Pattern pattern, float u, float v) {
             return 1.0f - glm::smoothstep(0.25f, 0.75f, fbm(u, v, 8, 31u));
         case Pattern::Timber:
             return 1.0f - 0.12f * timber(u, v).grain;  // the grain lines lie a little lower
+        case Pattern::Grass:
+            return 1.0f - grass(u, v).y;  // dark between the blades
     }
     return 1.0f;
 }
@@ -279,7 +291,8 @@ PatternImage bake_pattern(const Material& material, int size, bool height_in_alp
     // Hard-edged patterns are supersampled so their edges are not jagged.
     const bool hard = material.pattern == Pattern::Checker || material.pattern == Pattern::Stripes ||
                       material.pattern == Pattern::Bricks || material.pattern == Pattern::Wood ||
-                      material.pattern == Pattern::Tiles || material.pattern == Pattern::Timber;
+                      material.pattern == Pattern::Tiles || material.pattern == Pattern::Timber ||
+                      material.pattern == Pattern::Grass;
     const int samples = hard ? 3 : 1;
     const float inv = 1.0f / static_cast<float>(image.size);
     for (int y = 0; y < image.size; ++y) {
