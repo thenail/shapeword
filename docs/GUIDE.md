@@ -124,7 +124,7 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `align_objects` / `distribute_objects` | Lines objects up by their bounding boxes and spaces them evenly or by an exact gap |
 | `place_along_path` | Places copies at even steps along a smooth or cornered path (`count` or `spacing`): fence posts and rails, street lamps beside a road (`offset`), an avenue of trees, a ring of columns; upright, leaning with the path, or as they are |
 | `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) |
-| `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, two objects that run deep into each other (trees and scattered copies may grow into one another, and copies into what they were scattered on), something standing on feet that would tip over, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
+| `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, two objects that run deep into each other (trees and scattered copies may grow into one another, and copies into what they were scattered on; parts that are fitted together, such as a mirror in its frame, a window in its wall or a lamp on its base, are left alone), something standing on feet that would tip over, a stem or straw that goes through the side of what it stands in, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
 | `raycast` / `measure` | What lies along a line (object, point, normal, distance); gaps and distances between two objects |
 | `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, a node `graph` (see [Node materials](#node-materials)), `subsurface` scattering, or a volume inside the object (`volume_density`, `volume_anisotropy`, `volume_noise`, `volume_noise_size`): smoke, clouds, glowing gas, tinted liquid in glass |
 | `get_material` | A material as a node graph the AI can change and give back to `set_material` (`graph`): an object's material, or any of the 31 presets, with the reference of every node type |
@@ -687,18 +687,22 @@ and hair stay on the skin as it bends: a bent elbow keeps its fur within a few m
 metallic, pattern, relief and glass. Ground and stone: grass, soil, sand, snow, stone, concrete, asphalt,
 brick, marble, plaster, tiles. Wood: oak, walnut, pine. Soft and plain: fabric, leather, rubber, plastic,
 ceramic, paper, wax. Metal: brushed_steel, chrome, aluminum, gold, brass, copper, iron. Glass: glass,
-frosted_glass, water. Other arguments given with it adjust it (`material: "plastic"` with a color).
+frosted_glass, water. Other arguments given with it adjust it (`material: "plastic"` with a color). A preset in another color
+keeps its character: its second color shifts with the first, unless `pattern_color` is given too.
 
 ## Patterns
 
 A material can carry a procedural pattern in a second color: checker, stripes, bricks, tiles, wood,
-marble or noise, with `pattern_scale` the size of one repeat in meters. Patterns are box-projected in the object's
+planks, marble or noise, with `pattern_scale` the size of one repeat in meters. Patterns are box-projected in the object's
 own frame, so they move and scale with the object without stretching. Where a curved surface turns from
 one side of the box to the next (a ball, a cylinder, a rounded edge) the sides blend by the surface's
 direction, as Blender's box mapping with a blend does, so marble, wood and noise show no seam; flat faces
-still take one side alone. Wood is boards, four across each
-repeat, with staggered ends, a shade of their own and dark joints; the grain runs along the object's
-longer horizontal side (`pattern_scale` 0.5 gives 12.5 cm floorboards). Tiles are square, two across
+still take one side alone. Wood is solid wood: its grain runs along the
+longest side of each separate part of the object, so up a table's legs and along its top. On anything broader
+than 1.25 m across the grain (a floor, a wall) it shows as planks: boards, four across each
+repeat, with staggered ends, a shade of their own and dark joints, along the object's
+longer horizontal side (`pattern_scale` 0.6 gives 15 cm floorboards). `planks` asks for those on anything. Scenes saved
+before 1.37 keep their boards. Tiles are square, two across
 each repeat like checker squares (`pattern_scale` 0.3 gives 15 cm kitchen tiles), each glazed a slightly
 different shade, with grout lines in the second color. One C++ implementation bakes a seamless tile used both by the viewer
 and by glTF export (as an embedded PNG with matching UVs), so exported files look like the viewer.

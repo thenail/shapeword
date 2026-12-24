@@ -139,6 +139,7 @@ inline constexpr GLenum BACK = 0x0405;
     X(void, BufferData, (GLenum, GLsizeiptr, const void*, GLenum))                         \
     X(void, DeleteBuffers, (GLsizei, const GLuint*))                                       \
     X(void, EnableVertexAttribArray, (GLuint))                                             \
+    X(void, VertexAttrib3f, (GLuint, GLfloat, GLfloat, GLfloat))                           \
     X(void, VertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void*)) \
     X(void, DrawElements, (GLenum, GLsizei, GLenum, const void*))                          \
     X(void, DrawArrays, (GLenum, GLint, GLsizei))                                          \

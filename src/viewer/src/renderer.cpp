@@ -34,6 +34,9 @@ layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
 layout(location = 3) in vec2 a_uv2;
+layout(location = 4) in vec3 a_piece;  // timber: the size of the piece this vertex is of
+uniform int u_swap_xy;  // 1: the pattern turned to X; 3: timber, along each piece's longest side
+flat out int v_turn;
 uniform mat4 u_model;
 uniform mat4 u_view_proj;
 uniform vec3 u_object_scale;
@@ -44,6 +47,8 @@ out vec3 v_sized_normal;  // the smooth normal in that frame
 out vec2 v_uv;
 out vec2 v_uv2;
 void main() {
+    vec3 piece = abs(a_piece * u_object_scale);
+    v_turn = u_swap_xy != 3 ? u_swap_xy : piece.z > piece.x && piece.z > piece.y ? 2 : piece.x > piece.y ? 1 : 0;
     v_uv = a_uv;
     v_uv2 = a_uv2;
     v_sized_normal = a_normal / u_object_scale;
@@ -91,7 +96,9 @@ uniform vec3 u_bounds_size;
 uniform sampler2D u_pattern;
 uniform int u_has_pattern;
 uniform float u_pattern_scale;
-uniform int u_swap_xy;
+flat in int v_turn;
+// Into the frame whose Y the pattern's grain follows, and back (ops::pattern_uv's turn).
+vec3 turned(vec3 v) { return v_turn == 1 ? v.yxz : v_turn == 2 ? v.xzy : v; }
 uniform float u_bump;       // the relief's depth in meters (0: flat); its height is in the pattern's alpha
 uniform float u_fog;        // fog per meter (0 none)
 uniform float u_fog_height; // it thins by e every this many meters above z = 0 (0: even)
@@ -243,7 +250,7 @@ float mip_level(vec2 uv) {
 // How much each side of the box projection gives, as ops::pattern_projections: by the smooth normal,
 // so curves fade from one side to the next.
 vec3 pattern_weights() {
-    vec3 n = u_swap_xy != 0 ? v_sized_normal.yxz : v_sized_normal;
+    vec3 n = turned(v_sized_normal);
     if (dot(n, n) <= 0.0) n = cross(dFdx(v_sized), dFdy(v_sized));
     vec3 a = abs(normalize(n));
     vec3 w = a * a * a;
@@ -259,7 +266,7 @@ vec2 uv_for(vec2 uv, int bit) { return u_image_mode == 3 && (u_second_uv & bit) 
 vec3 base_color() {
     if (u_image_mode != 0 && u_has_image != 0) return texture(u_image, uv_for(image_uv(), 1)).rgb * u_image_tint;  // sRGB texture: sampled as linear
     if (u_has_pattern == 0) return u_color;
-    vec3 p = u_swap_xy != 0 ? v_sized.yxz : v_sized;
+    vec3 p = turned(v_sized);
     vec3 w = pattern_weights();
     vec3 sum = vec3(0.0);  // sRGB texture: sampled as linear
     if (w.x > 0.0) sum += w.x * texture(u_pattern, p.zy / u_pattern_scale).rgb;
@@ -271,7 +278,7 @@ vec3 base_color() {
 // The normal tilted down the slope of the pattern's relief, as the path tracer does it.
 vec3 bumped(vec3 n) {
     if (u_has_pattern == 0 || u_image_mode != 0 || u_bump <= 0.0) return n;
-    vec3 p = u_swap_xy != 0 ? v_sized.yxz : v_sized;
+    vec3 p = turned(v_sized);
     vec3 w = pattern_weights();
     vec3 slope = vec3(0.0);
     for (int side = 0; side < 3; ++side) {
@@ -281,7 +288,8 @@ vec3 bumped(vec3 n) {
         if (side == 0) { uv = p.zy; tu = vec3(0, 0, 1); tv = vec3(0, 1, 0); }
         else if (side == 1) { uv = p.xz; tu = vec3(1, 0, 0); tv = vec3(0, 0, 1); }
         else { uv = p.xy; tu = vec3(1, 0, 0); tv = vec3(0, 1, 0); }
-        if (u_swap_xy != 0) { tu = tu.yxz; tv = tv.yxz; }
+        tu = turned(tu);
+        tv = turned(tv);
         uv /= u_pattern_scale;
         const float e = 1.5 / 512.0;
         float du = (texture(u_pattern, uv + vec2(e, 0.0)).a - texture(u_pattern, uv - vec2(e, 0.0)).a) / (2.0 * e);
@@ -1323,9 +1331,27 @@ Renderer::GpuMesh Renderer::upload(const Mesh& mesh) {
     return gpu;
 }
 
+const ops::MeshParts& Renderer::pieces_of(const std::shared_ptr<const Mesh>& mesh) {
+    gpu_mesh_for(mesh);
+    CacheEntry& entry = cache_.at(mesh.get());
+    if (!entry.parts) {
+        entry.parts = std::make_unique<ops::MeshParts>(ops::mesh_parts(*mesh));
+        if (!entry.parts->of_vertex.empty()) {
+            gl::BindVertexArray(entry.gpu.vao);
+            gl::GenBuffers(1, &entry.gpu.piece_buffer);
+            gl::BindBuffer(gl::ARRAY_BUFFER, entry.gpu.piece_buffer);
+            gl::BufferData(gl::ARRAY_BUFFER, byte_size(entry.parts->of_vertex), entry.parts->of_vertex.data(), gl::STATIC_DRAW);
+            gl::EnableVertexAttribArray(4);
+            gl::VertexAttribPointer(4, 3, gl::FLOAT, 0, static_cast<gl::GLsizei>(sizeof(glm::vec3)), nullptr);
+            gl::BindVertexArray(0);
+        }
+    }
+    return *entry.parts;
+}
+
 void Renderer::destroy(GpuMesh& gpu) {
-    const gl::GLuint buffers[] = {gpu.position_buffer, gpu.normal_buffer, gpu.index_buffer, gpu.uv_buffer, gpu.edge_buffer, gpu.uv2_buffer};
-    gl::DeleteBuffers(6, buffers);
+    const gl::GLuint buffers[] = {gpu.position_buffer, gpu.normal_buffer, gpu.index_buffer, gpu.uv_buffer, gpu.edge_buffer, gpu.uv2_buffer, gpu.piece_buffer};
+    gl::DeleteBuffers(7, buffers);
     gl::DeleteVertexArrays(1, &gpu.vao);
     if (gpu.edge_vao != 0) gl::DeleteVertexArrays(1, &gpu.edge_vao);
     gpu = {};
@@ -1334,7 +1360,7 @@ void Renderer::destroy(GpuMesh& gpu) {
 const Renderer::GpuMesh& Renderer::gpu_mesh_for(const std::shared_ptr<const Mesh>& mesh) {
     auto it = cache_.find(mesh.get());
     if (it == cache_.end()) {
-        it = cache_.emplace(mesh.get(), CacheEntry{mesh, upload(*mesh), false}).first;
+        it = cache_.emplace(mesh.get(), CacheEntry{mesh, upload(*mesh), nullptr, false}).first;
     }
     it->second.used = true;
     return it->second.gpu;
@@ -1604,12 +1630,12 @@ gl::GLuint Renderer::pattern_weights_texture() {
     if (pattern_weights_ != 0) return pattern_weights_;
     // Each pattern's shares of its two colors and its height (ops::pattern_weights,
     // ops::pattern_height), one 512 x 512 layer each in the order of the Pattern enum after None.
-    constexpr int kSize = 512, kLayers = 7;
+    constexpr int kSize = 512, kLayers = 8;
     std::vector<std::uint16_t> texels(static_cast<std::size_t>(kSize) * kSize * 4 * kLayers);
     for (int layer = 0; layer < kLayers; ++layer) {
         const auto pattern = static_cast<Pattern>(layer + 1);
         const bool hard = pattern == Pattern::Checker || pattern == Pattern::Stripes || pattern == Pattern::Bricks ||
-                          pattern == Pattern::Wood || pattern == Pattern::Tiles;
+                          pattern == Pattern::Wood || pattern == Pattern::Tiles || pattern == Pattern::Timber;
         const int samples = hard ? 3 : 1;
         for (int y = 0; y < kSize; ++y) {
             for (int x = 0; x < kSize; ++x) {
@@ -2409,10 +2435,23 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         const bool patterned = !material.image && material.pattern != Pattern::None;
         gl::Uniform1i(mesh_has_pattern_, patterned ? 1 : 0);
         if (patterned) {
-            gl::BindTexture(gl::TEXTURE_2D, texture_for(object.material));
+            Pattern pattern = object.material.pattern;
+            if (pattern == Pattern::Timber) pattern = ops::shown_pattern(pattern, pieces_of(mesh), object.transform.scale);
+            if (pattern == object.material.pattern) {
+                gl::BindTexture(gl::TEXTURE_2D, texture_for(object.material));
+            } else {
+                Material shown = object.material;
+                shown.pattern = pattern;
+                gl::BindTexture(gl::TEXTURE_2D, texture_for(shown));
+            }
             gl::Uniform1f(mesh_pattern_scale_, std::max(object.material.pattern_scale, 0.001f));
             const glm::vec3 extent = mesh->bounds().size() * glm::abs(object.transform.scale);
-            gl::Uniform1i(mesh_swap_xy_, ops::grain_along_x(object.material, extent) ? 1 : 0);
+            gl::Uniform1i(mesh_swap_xy_, pattern == Pattern::Timber ? 3 : pattern == Pattern::Wood && extent.x > extent.y ? 1 : 0);
+            // One piece: the same size for every vertex, as no buffer gives another.
+            if (pattern == Pattern::Timber) {
+                const glm::vec3 piece = mesh->bounds().size();
+                gl::VertexAttrib3f(4, piece.x, piece.y, piece.z);
+            }
         }
         const MaterialGraph* graph = object.material.graph.get();
         gl::Uniform1i(mesh_has_graph_, graph != nullptr ? 1 : 0);

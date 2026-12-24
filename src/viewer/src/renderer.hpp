@@ -14,6 +14,7 @@
 
 #include "gl.hpp"
 #include "shapeword/core/scene.hpp"
+#include "shapeword/ops/pattern.hpp"
 
 namespace shapeword::detail {
 
@@ -69,6 +70,7 @@ private:
         gl::GLuint index_buffer = 0;
         gl::GLuint uv_buffer = 0;
         gl::GLuint uv2_buffer = 0;
+        gl::GLuint piece_buffer = 0;  // the size of each vertex's piece, made when first shown in timber
         gl::GLsizei index_count = 0;
         gl::GLuint edge_vao = 0;     // the edges as lines, made when first drawn as a wireframe
         gl::GLuint edge_buffer = 0;
@@ -77,6 +79,7 @@ private:
     struct CacheEntry {
         std::shared_ptr<const Mesh> mesh;  // keeps the key's address valid
         GpuMesh gpu;
+        std::unique_ptr<ops::MeshParts> parts;  // found when first shown in timber
         bool used = false;
     };
 
@@ -108,6 +111,7 @@ private:
     };
 
     const GpuMesh& gpu_mesh_for(const std::shared_ptr<const Mesh>& mesh);
+    const ops::MeshParts& pieces_of(const std::shared_ptr<const Mesh>& mesh);  // for timber
     const GpuMesh& wire_mesh_for(const std::shared_ptr<const Mesh>& mesh);  // with its edges
     void draw_marks(const std::vector<Mark>& marks, const RenderView& view, const glm::mat4& view_proj);
     void draw_wires(const Scene& scene, const glm::mat4& view_proj, const RenderOptions& options);

@@ -633,6 +633,7 @@ const char* to_string(Pattern pattern) {
         case Pattern::Wood: return "wood";
         case Pattern::Marble: return "marble";
         case Pattern::Noise: return "noise";
+        case Pattern::Timber: return "timber";
     }
     return "none";
 }

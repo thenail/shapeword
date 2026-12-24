@@ -6,6 +6,7 @@
 #include <cstring>
 #include <cstdio>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -396,7 +397,7 @@ TexturedMesh with_projected_uvs(const Mesh& mesh, const glm::vec3& scale, Projec
             if (inserted) {
                 out.positions.push_back(mesh.positions[c]);
                 out.normals.push_back(mesh.normals[c]);
-                out.uvs.push_back(project(mesh.positions[c] * scale, n));
+                out.uvs.push_back(project(mesh.positions[c] * scale, n, c));
                 out.source.push_back(c);
             }
             out.indices.push_back(it->second);
@@ -452,7 +453,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
 
     // Geometry is shared between objects showing the same mesh; patterned objects get their own
     // copy with UVs, keyed by everything the projection depends on.
-    using GeometryKey = std::tuple<const Mesh*, Surface, float, float, float, float, float, bool>;
+    using GeometryKey = std::tuple<const Mesh*, Surface, float, float, float, float, float, int>;
     std::map<GeometryKey, GeometryAccessors> geometry;
     std::map<std::string, int> material_index;
     std::set<std::string> material_extensions;
@@ -758,7 +759,15 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         const std::shared_ptr<const Mesh>& shown = skin != nullptr || shapes != nullptr ? object->unskinned_mesh() : object->shown_mesh();
         if (!shown || shown->indices.empty()) continue;
         const Mesh& mesh = *shown;
-        const Material& m = object->material;
+        // Timber as it shows on this shape: solid, its grain along each piece, or as floorboards.
+        std::optional<Material> shown_material;
+        ops::MeshParts parts;
+        if (object->material.pattern == Pattern::Timber && !object->material.graph) {
+            parts = ops::mesh_parts(mesh);
+            shown_material = object->material;
+            shown_material->pattern = ops::shown_pattern(Pattern::Timber, parts, object->transform.scale);
+        }
+        const Material& m = shown_material ? *shown_material : object->material;
         Surface surface = Surface::Plain;
         if (m.image || (m.has_maps() && m.pattern == Pattern::None)) {
             surface = m.image_mapping == ImageMapping::Tile ? Surface::ImageTile
@@ -785,24 +794,29 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         const float image_scale = std::max(m.image_scale, 0.001f);
         const bool swap_xy = (surface == Surface::Pattern && ops::grain_along_x(m, local.size() * glm::abs(scale))) ||
                              (surface == Surface::GraphTile && ops::graph_swap_xy(*m.graph, local.size() * glm::abs(scale)));
+        const bool timber = surface == Surface::Pattern && m.pattern == Pattern::Timber;
+        const auto turn_of = [&](std::uint32_t vertex) {
+            if (!timber) return swap_xy ? 1 : 0;
+            return ops::timber_turn((parts.of_vertex.empty() ? local.size() : parts.of_vertex[vertex]) * scale);
+        };
         const float graph_scale = m.graph ? std::max(m.graph->scale, 1e-4f) : 1.0f;
-        GeometryKey geometry_key{&mesh, surface, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false};
+        GeometryKey geometry_key{&mesh, surface, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0};
         switch (surface) {
             case Surface::Plain:
             case Surface::ImageUV:
                 break;
             case Surface::Pattern:
-                geometry_key = GeometryKey{&mesh, surface, scale.x, scale.y, scale.z, pattern_scale, 0.0f, swap_xy};
+                geometry_key = GeometryKey{&mesh, surface, scale.x, scale.y, scale.z, pattern_scale, 0.0f, timber ? 3 : swap_xy ? 1 : 0};
                 break;
             case Surface::GraphTile:
-                geometry_key = GeometryKey{&mesh, surface, scale.x, scale.y, scale.z, graph_scale, 0.0f, swap_xy};
+                geometry_key = GeometryKey{&mesh, surface, scale.x, scale.y, scale.z, graph_scale, 0.0f, swap_xy ? 1 : 0};
                 break;
             case Surface::GraphAtlas:
-                geometry_key = GeometryKey{&mesh, surface, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false};
+                geometry_key = GeometryKey{&mesh, surface, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0};
                 break;
             case Surface::ImageTile:
             case Surface::ImageFit:
-                geometry_key = GeometryKey{&mesh, surface, scale.x, scale.y, scale.z, image_scale, aspect, false};
+                geometry_key = GeometryKey{&mesh, surface, scale.x, scale.y, scale.z, image_scale, aspect, 0};
                 break;
         }
         auto geo = geometry.find(geometry_key);
@@ -823,8 +837,8 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                     break;
                 case Surface::Pattern:
                 case Surface::GraphTile:
-                    textured = with_projected_uvs(mesh, scale, [&](const glm::vec3& p, const glm::vec3& n) {
-                        return ops::pattern_uv(p, n, surface == Surface::Pattern ? pattern_scale : graph_scale, swap_xy);
+                    textured = with_projected_uvs(mesh, scale, [&](const glm::vec3& p, const glm::vec3& n, std::uint32_t vertex) {
+                        return ops::pattern_uv(p, n, surface == Surface::Pattern ? pattern_scale : graph_scale, turn_of(vertex));
                     });
                     a = add_geometry(textured.positions, textured.normals, &textured.uvs, textured.indices);
                     break;
@@ -836,7 +850,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
                 }
                 case Surface::ImageTile:
                 case Surface::ImageFit:
-                    textured = with_projected_uvs(mesh, scale, [&](const glm::vec3& p, const glm::vec3& n) {
+                    textured = with_projected_uvs(mesh, scale, [&](const glm::vec3& p, const glm::vec3& n, std::uint32_t) {
                         return ops::image_uv(p, n, m.image_mapping == ImageMapping::Tile ? ImageMapping::Tile : ImageMapping::Fit,
                                              image_scale, aspect, sized);
                     });

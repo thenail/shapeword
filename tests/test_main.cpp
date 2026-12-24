@@ -123,6 +123,7 @@ int main(int argc, char** argv) {
     run("render queue", run_render_queue_tests);
     run("loft and terrain", run_surface_tests);
     run("denoiser", run_denoiser_tests);
+    run("first scene", run_first_scene_tests);
     run("fuzz", run_fuzz_tests);
     if (!ran) {
         std::fprintf(stderr, "no tests named '%s'\n", only);

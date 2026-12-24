@@ -1,8 +1,10 @@
 #include "shapeword/ops/pattern.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
+#include <unordered_map>
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
@@ -53,6 +55,26 @@ float fbm(float u, float v, int period, std::uint32_t seed, int octaves = 5) {
 
 float fract(float x) {
     return x - std::floor(x);
+}
+
+// Solid wood glued up from staves, the grain along v: a few long lines to each stave that waver slowly,
+// over fine streaks, and a little difference in shade between the staves instead of a joint.
+struct TimberPoint {
+    float grain, streaks, shade;
+};
+
+TimberPoint timber(float u, float v) {
+    constexpr int kStaves = 5;
+    const float x = u * static_cast<float>(kStaves);
+    const float fx = std::floor(x);
+    const auto stave = static_cast<std::uint32_t>(((static_cast<int>(fx) % kStaves) + kStaves) % kStaves);
+    const float waver = periodic_noise(u, v, 15, 71u, 2) * 1.6f + periodic_noise(u, v, 40, 73u, 3) * 0.35f;
+    const float lines = fract((x - fx) * 4.0f + waver + random01(stave, 2u, 79u));
+    TimberPoint p;
+    p.grain = std::pow(std::sin(lines * glm::pi<float>()), 6.0f) * (0.45f + 0.55f * periodic_noise(u, v, 20, 83u, 2));
+    p.streaks = periodic_noise(u, v, 96, 89u, 3) * 0.6f + periodic_noise(u, v, 224, 97u, 5) * 0.4f;
+    p.shade = 0.93f + 0.12f * random01(stave, 1u, 101u);
+    return p;
 }
 
 constexpr float kGrout = 0.025f;  // tiles: half the grout line's width, as a share of a tile
@@ -123,6 +145,11 @@ glm::vec2 weights(Pattern pattern, float u, float v) {
         case Pattern::Noise: {
             const float k = glm::smoothstep(0.25f, 0.75f, fbm(u, v, 8, 31u));
             return glm::vec2(1.0f - k, k);
+        }
+        case Pattern::Timber: {
+            const TimberPoint p = timber(u, v);
+            const float t = std::clamp(p.grain * 0.4f + (p.streaks - 0.5f) * 0.45f + 0.15f, 0.0f, 1.0f);
+            return glm::vec2((1.0f - t) * p.shade, t * p.shade);
         }
     }
     return a;
@@ -211,12 +238,23 @@ float pattern_height(Pattern pattern, float u, float v) {
         }
         case Pattern::Noise:
             return 1.0f - glm::smoothstep(0.25f, 0.75f, fbm(u, v, 8, 31u));
+        case Pattern::Timber:
+            return 1.0f - 0.12f * timber(u, v).grain;  // the grain lines lie a little lower
     }
     return 1.0f;
 }
 
-void pattern_axes(const glm::vec3& face_normal, bool swap_xy, glm::vec3& along_u, glm::vec3& along_v) {
-    const glm::vec3 n = swap_xy ? glm::vec3(face_normal.y, face_normal.x, face_normal.z) : face_normal;
+namespace {
+
+// Into the frame whose Y the grain follows, and back: each is its own inverse.
+glm::vec3 turned(const glm::vec3& v, int turn) {
+    return turn == 1 ? glm::vec3(v.y, v.x, v.z) : turn == 2 ? glm::vec3(v.x, v.z, v.y) : v;
+}
+
+}  // namespace
+
+void pattern_axes(const glm::vec3& face_normal, int turn, glm::vec3& along_u, glm::vec3& along_v) {
+    const glm::vec3 n = turned(face_normal, turn);
     const glm::vec3 a = glm::abs(n);
     // As pattern_uv, in the (possibly swapped) frame.
     glm::vec3 u, v;
@@ -230,8 +268,8 @@ void pattern_axes(const glm::vec3& face_normal, bool swap_xy, glm::vec3& along_u
         u = {1, 0, 0};
         v = {0, 1, 0};
     }
-    along_u = swap_xy ? glm::vec3(u.y, u.x, u.z) : u;
-    along_v = swap_xy ? glm::vec3(v.y, v.x, v.z) : v;
+    along_u = turned(u, turn);
+    along_v = turned(v, turn);
 }
 
 PatternImage bake_pattern(const Material& material, int size, bool height_in_alpha) {
@@ -241,7 +279,7 @@ PatternImage bake_pattern(const Material& material, int size, bool height_in_alp
     // Hard-edged patterns are supersampled so their edges are not jagged.
     const bool hard = material.pattern == Pattern::Checker || material.pattern == Pattern::Stripes ||
                       material.pattern == Pattern::Bricks || material.pattern == Pattern::Wood ||
-                      material.pattern == Pattern::Tiles;
+                      material.pattern == Pattern::Tiles || material.pattern == Pattern::Timber;
     const int samples = hard ? 3 : 1;
     const float inv = 1.0f / static_cast<float>(image.size);
     for (int y = 0; y < image.size; ++y) {
@@ -273,9 +311,60 @@ bool grain_along_x(const Material& material, const glm::vec3& sized_extent) {
     return material.pattern == Pattern::Wood && sized_extent.x > sized_extent.y;
 }
 
-glm::vec2 pattern_uv(const glm::vec3& position, const glm::vec3& normal, float pattern_scale, bool swap_xy) {
-    const glm::vec3 p = swap_xy ? glm::vec3(position.y, position.x, position.z) : position;
-    const glm::vec3 n = swap_xy ? glm::vec3(normal.y, normal.x, normal.z) : normal;
+MeshParts mesh_parts(const Mesh& mesh) {
+    // Vertices split at a sharp edge lie in the same place: they are one point of the piece.
+    const std::size_t count = mesh.positions.size();
+    std::vector<std::uint32_t> parent(count);
+    struct Same {
+        std::size_t operator()(const glm::vec3& p) const {
+            const std::uint32_t x = std::bit_cast<std::uint32_t>(p.x + 0.0f), y = std::bit_cast<std::uint32_t>(p.y + 0.0f), z = std::bit_cast<std::uint32_t>(p.z + 0.0f);
+            return hash(x, y, z);
+        }
+    };
+    std::unordered_map<glm::vec3, std::uint32_t, Same> at;
+    at.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) parent[i] = at.emplace(mesh.positions[i], i).first->second;
+    const auto root = [&](std::uint32_t i) {
+        while (parent[i] != i) i = parent[i] = parent[parent[i]];
+        return i;
+    };
+    for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        const std::uint32_t a = root(mesh.indices[t]);
+        for (int k = 1; k < 3; ++k) parent[root(mesh.indices[t + static_cast<std::size_t>(k)])] = a;
+    }
+    std::unordered_map<std::uint32_t, Bounds> pieces;
+    for (const std::uint32_t i : mesh.indices) pieces[root(i)].expand(mesh.positions[i]);
+    MeshParts out;
+    for (const auto& [id, box] : pieces) out.sizes.push_back(box.size());
+    if (pieces.size() > 1) {
+        out.of_vertex.assign(count, glm::vec3(0.0f));
+        for (std::uint32_t i = 0; i < count; ++i) {
+            if (const auto it = pieces.find(root(i)); it != pieces.end()) out.of_vertex[i] = it->second.size();
+        }
+    }
+    return out;
+}
+
+int timber_turn(const glm::vec3& extent) {
+    const glm::vec3 e = glm::abs(extent);
+    if (e.z > e.x && e.z > e.y) return 2;
+    return e.x > e.y ? 1 : 0;
+}
+
+Pattern shown_pattern(Pattern pattern, const MeshParts& parts, const glm::vec3& scale) {
+    if (pattern != Pattern::Timber) return pattern;
+    constexpr float kBroad = 1.25f;  // meters across the grain
+    for (const glm::vec3& size : parts.sizes) {
+        const glm::vec3 e = size * glm::abs(scale);
+        const float longest = std::max({e.x, e.y, e.z}), thinnest = std::min({e.x, e.y, e.z});
+        if (e.x + e.y + e.z - longest - thinnest > kBroad) return Pattern::Wood;
+    }
+    return pattern;
+}
+
+glm::vec2 pattern_uv(const glm::vec3& position, const glm::vec3& normal, float pattern_scale, int turn) {
+    const glm::vec3 p = turned(position, turn);
+    const glm::vec3 n = turned(normal, turn);
     const glm::vec3 a = glm::abs(n);
     const float s = pattern_scale > 0.0f ? 1.0f / pattern_scale : 1.0f;
     // v follows local Y wherever the face contains it, so wood grain runs along Y.
@@ -284,8 +373,8 @@ glm::vec2 pattern_uv(const glm::vec3& position, const glm::vec3& normal, float p
     return glm::vec2(p.x, p.y) * s;
 }
 
-int pattern_projections(const glm::vec3& position, const glm::vec3& normal, float pattern_scale, bool swap_xy, PatternProjection out[3]) {
-    const glm::vec3 n = swap_xy ? glm::vec3(normal.y, normal.x, normal.z) : normal;
+int pattern_projections(const glm::vec3& position, const glm::vec3& normal, float pattern_scale, int turn, PatternProjection out[3]) {
+    const glm::vec3 n = turned(normal, turn);
     const float length = glm::length(n);
     const glm::vec3 a = length > 0.0f && std::isfinite(length) ? glm::abs(n) / length : glm::vec3(0, 0, 1);
     // Sixth powers: a side keeps 96% of the color 30 degrees away from its axis, and two share it
@@ -300,10 +389,10 @@ int pattern_projections(const glm::vec3& position, const glm::vec3& normal, floa
         if (w[axis] < 0.01f) continue;
         glm::vec3 side(0.0f);
         side[axis] = 1.0f;
-        if (swap_xy) side = glm::vec3(side.y, side.x, side.z);  // back in the object's frame
+        side = turned(side, turn);  // back in the object's frame
         PatternProjection& p = out[count++];
-        p.uv = pattern_uv(position, side, pattern_scale, swap_xy);
-        pattern_axes(side, swap_xy, p.along_u, p.along_v);
+        p.uv = pattern_uv(position, side, pattern_scale, turn);
+        pattern_axes(side, turn, p.along_u, p.along_v);
         p.weight = w[axis];
         kept += w[axis];
     }

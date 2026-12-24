@@ -47,7 +47,7 @@ void test_shapes() {
     CHECK(r.data["recipe"]["arguments"] == json({{"shape", "box"}, {"dimensions", {1, 1, 3}}}));  // no name, place or material
     CHECK(contains(r.data.value("note", ""), "place_on"));
     CHECK(near(bounds(p, "Box").size().z, 3.0f) && near(bounds(p, "Box").center().x, 2.0f));
-    CHECK(get(p, "Box").material.pattern == Pattern::Wood && get(p, "Box").modifiers.size() == 1);
+    CHECK(get(p, "Box").material.pattern == Pattern::Timber && get(p, "Box").modifiers.size() == 1);
     CHECK(get(p, "Box").evaluated && get(p, "Box").evaluated->triangle_count() > 12);
     CHECK(get(p, "Child").parent == get(p, "Box").id);
     CHECK(p.execute("undo").ok && near(bounds(p, "Box").size().z, 1.0f));

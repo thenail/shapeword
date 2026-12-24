@@ -71,6 +71,8 @@ extern const char* const kCreationMaterialProperties;
 float srgb_to_linear(float c);
 float linear_to_srgb(float c);
 std::string color_to_hex(const glm::vec3& linear);
+// A pattern's name in the tools: "wood" is solid timber, "planks" floorboards (scene files keep to_string's).
+const char* pattern_word(Pattern pattern);
 
 json to_json(const glm::vec3& v);  // rounded to 4 decimals
 // Describes an object; its evaluated mesh must be up to date (see describe()).

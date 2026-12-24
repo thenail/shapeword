@@ -126,7 +126,7 @@ Material mottled(const glm::vec3& color, float roughness, float darker, float sc
 Material wood(const std::optional<glm::vec3>& color) {
     const glm::vec3 c = color.value_or(srgb(0xa0703c));
     Material m = matte(c, 0.55f);
-    m.pattern = Pattern::Wood;
+    m.pattern = Pattern::Timber;
     m.pattern_color = c * 0.55f;
     m.pattern_scale = 0.6f;
     m.bump = 0.0008f;

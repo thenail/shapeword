@@ -83,6 +83,13 @@ const std::vector<std::string>& relation_kinds() {
 
 double round4(float v) { return std::round(static_cast<double>(v) * 10000.0) / 10000.0; }
 
+// A tube's or loft's points are written from a place of their own, while the object's origin is the middle
+// of the shape. In a description 'location' is always where the points are written from, with a parent and
+// without, when made and when changed: this is the step from there to the origin, under a transform.
+glm::vec3 points_to_origin(const Object& o, const Transform& t) {
+    return o.recipe && o.recipe->origin != glm::vec3(0.0f) ? glm::mat3(t.matrix()) * o.recipe->origin : glm::vec3(0.0f);
+}
+
 // ---- Writing the document ----
 
 json material_fields(const Material& m) {
@@ -101,7 +108,7 @@ json material_fields(const Material& m) {
     out["roughness"] = round4(m.roughness);
     number("metallic", m.metallic, d.metallic);
     if (m.pattern != Pattern::None) {
-        out["pattern"] = to_string(m.pattern);
+        out["pattern"] = pattern_word(m.pattern);
         out["pattern_color"] = color_to_hex(m.pattern_color);
         out["pattern_scale"] = round4(m.pattern_scale);
     }
@@ -404,14 +411,14 @@ json entry_of(const Scene& scene, const Object& o, FreshBuilds& fresh) {
     } else if (const auto start = settle_start(scene, o)) {
         // Where it falls from: where it lies follows from that.
         const Transform from = transform_from_matrix(glm::inverse(scene.parent_matrix(o)) * *start);
-        entry["location"] = to_json(from.translation);
+        entry["location"] = to_json(from.translation - points_to_origin(o, from));
         if (glm::length(from.rotation) > 1e-4f) entry["rotation"] = to_json(from.rotation);
         if (glm::length(t.scale - glm::vec3(1.0f)) > 1e-5f) entry["scale"] = to_json(t.scale);
         if (parent != nullptr) entry["parent"] = parent->name;
     } else {
         const bool framing = std::any_of(o.relations.begin(), o.relations.end(), [](const Relation& r) { return r.kind == Relation::Kind::Frames; });
         if ((axes & 7u) != 7u) {  // a height a relation gives is not said: [x, y]
-            json at = to_json(t.translation);
+            json at = to_json(t.translation - points_to_origin(o, t));
             // Said for scattered copies: it tells which side of the surface they are on.
             const bool rooted = std::any_of(o.relations.begin(), o.relations.end(), [](const Relation& r) { return r.rooted; });
             if ((axes & 7u) == Relation::kZ && o.parent == 0 && !rooted) at.erase(2);
@@ -443,7 +450,7 @@ json solved_fields(const Scene& scene, const Object& o) {
         for (int a = 0; a < 3; ++a) out.push_back(std::round(static_cast<double>(v[a]) * 1000.0) / 1000.0);
         return out;
     };
-    json out = {{"location", mm(world_location(scene, o))}};
+    json out = {{"location", mm(world_location(scene, o) - glm::mat3(scene.parent_matrix(o)) * points_to_origin(o, o.transform))}};
     if (!b.empty && b.size() != glm::vec3(0.0f)) {
         out["min"] = mm(b.min);
         out["max"] = mm(b.max);
@@ -1262,22 +1269,7 @@ private:
         if (entry.contains("collection")) run_("set_collection", {{"names", {name}}, {"collection", entry["collection"].is_null() ? json("") : entry["collection"]}});
         Object& o = object(name);
         const unsigned axes = owned(o);
-        if (entry.contains("location")) {
-            glm::vec3 to(0.0f);
-            if (!entry["location"].is_null()) {
-                const json given = place_of(entry["location"]);
-                for (int a = 0; a < 3; ++a) to[a] = given[static_cast<std::size_t>(a)].get<float>();
-                if (entry["location"].size() == 2) to.z = o.transform.translation.z;
-            }
-            if (!std::isfinite(to.x) || !std::isfinite(to.y) || !std::isfinite(to.z)) throw std::invalid_argument("'location' must be finite");
-            if ((axes & 7u) == 0) {
-                o.transform.translation = to;
-            } else {  // a relation's axes are the world's, and stay its own
-                glm::vec3 by = glm::vec3(scene_.parent_matrix(o) * glm::vec4(to, 1.0f)) - world_location(scene_, o);
-                for (int a = 0; a < 3; ++a) by[a] = (axes & (1u << a)) != 0 ? 0.0f : by[a];
-                move_world(scene_, o, by);
-            }
-        }
+        // Turned and scaled first: where a tube's origin comes to be follows from both.
         if (entry.contains("rotation")) {
             const glm::vec3 to = entry["rotation"].is_null() ? glm::vec3(0.0f) : *optional_vec3(entry, "rotation");
             const float z = o.transform.rotation.z;
@@ -1287,6 +1279,23 @@ private:
         if (entry.contains("scale")) {
             json arguments = {{"scale", entry["scale"].is_null() ? json{1.0, 1.0, 1.0} : entry["scale"]}};
             apply_transform_args(o.transform, arguments);
+        }
+        if (entry.contains("location")) {
+            glm::vec3 to(0.0f);
+            if (!entry["location"].is_null()) {
+                const json given = place_of(entry["location"]);
+                for (int a = 0; a < 3; ++a) to[a] = given[static_cast<std::size_t>(a)].get<float>();
+            }
+            to += points_to_origin(o, o.transform);
+            if (entry["location"].is_array() && entry["location"].size() == 2) to.z = o.transform.translation.z;
+            if (!std::isfinite(to.x) || !std::isfinite(to.y) || !std::isfinite(to.z)) throw std::invalid_argument("'location' must be finite");
+            if ((axes & 7u) == 0) {
+                o.transform.translation = to;
+            } else {  // a relation's axes are the world's, and stay its own
+                glm::vec3 by = glm::vec3(scene_.parent_matrix(o) * glm::vec4(to, 1.0f)) - world_location(scene_, o);
+                for (int a = 0; a < 3; ++a) by[a] = (axes & (1u << a)) != 0 ? 0.0f : by[a];
+                move_world(scene_, o, by);
+            }
         }
     }
 
@@ -1666,7 +1675,7 @@ void register_document_commands(CommandProcessor& processor) {
             "settle: true lets it fall from its location and come to rest, again whenever what it fell into or onto changes (fruit in a bowl, a heap of books).\n"
             "frames (cameras): [names] to fill the picture with, now and after changes; with from (front, back, left, right or [x, y]), elevation in degrees and margin. Then give no location or look_at.\n"
             "make {\"scatter\": \"Tree\" or [several], \"over\": \"Hill\", \"count\": 200, ...} (scatter_objects' arguments): the entry is the group of all copies; change count, seed or spacing there and they are scattered again; copies follow changes of the source.\n"
-            "location, rotation, scale: as in set_transform, for what no relation decides; relative to 'parent' if it has one.\n"
+            "location, rotation, scale: as in set_transform, for what no relation decides; relative to 'parent' if it has one. A tube's or loft's location moves its points as you wrote them, so a part's points can be given in its parent's space (a stem from inside its vase, a handle from its cup's wall) with no location at all.\n"
             "modifiers: the whole list, each with its type and add_modifier's settings. edits: the whole list of edit_faces' arguments, "
             "with places as if the object stood unturned at the origin.\n"
             "parent, collection, visible; animation: {\"keys\": [set_keyframe's arguments], \"path\": follow_path's, \"track\": name}.";

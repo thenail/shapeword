@@ -1,10 +1,12 @@
 #include "shapeword/ops/scene_check.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 
 #include <glm/geometric.hpp>
@@ -147,6 +149,86 @@ bool overlap(const Bounds& a, const Bounds& b, float margin) {
 bool contains(const Bounds& b, const glm::vec3& p, float margin = 0.0f) {
     return !b.empty && p.x >= b.min.x - margin && p.x <= b.max.x + margin && p.y >= b.min.y - margin &&
            p.y <= b.max.y + margin && p.z >= b.min.z - margin && p.z <= b.max.z + margin;
+}
+
+// Whether two things run into each other the way things are put together: not a mistake, and said with every
+// mirror, window and lamp it would bury the warnings that matter. Boxes tell.
+bool fitted(const Shape& a, const Shape& b) {
+    const glm::vec3 sa = a.bounds.size(), sb = b.bounds.size(), ca = a.bounds.center(), cb = b.bounds.center();
+    const glm::vec3 apart = glm::abs(ca - cb);
+    const auto within = [&](int k) { return apart[k] <= 0.5f * std::abs(sa[k] - sb[k]) + 0.003f; };
+    // Upright panels, one within the other's outline and set into its thickness: glass or a mirror in its
+    // frame, a window frame in its wall, a band on a towel.
+    for (int k = 0; k < 2; ++k) {
+        const int i = 1 - k;
+        const auto thin = [&](const glm::vec3& s) { return s[k] <= 0.25f * std::max(s[i], s.z); };
+        const bool a_in_b = sa[i] <= sb[i] + 0.006f && sa.z <= sb.z + 0.006f, b_in_a = sb[i] <= sa[i] + 0.006f && sb.z <= sa.z + 0.006f;
+        if (thin(sa) && thin(sb) && (a_in_b || b_in_a) && within(i) && within(2) && apart[k] <= 0.5f * std::max(sa[k], sb[k])) return true;
+    }
+    // On one axis, the end of one in the end of the other: a lamp on its base, a knob on its tap.
+    const glm::vec3 shared = glm::min(a.bounds.max, b.bounds.max) - glm::max(a.bounds.min, b.bounds.min);
+    for (int k = 0; k < 3; ++k) {
+        const int i = (k + 1) % 3, j = (k + 2) % 3;
+        const auto centered = [&](int m) { return apart[m] <= 0.05f * std::min(sa[m], sb[m]) + 0.002f; };
+        if (centered(i) && centered(j) && shared[k] <= 0.35f * std::min(sa[k], sb[k])) return true;
+    }
+    // Bars that meet at a corner or cross: the sides of a frame, a window's cross.
+    const auto bar = [](const glm::vec3& s) {
+        for (int k = 0; k < 3; ++k) {
+            if (s[k] >= 4.0f * std::max(s[(k + 1) % 3], s[(k + 2) % 3])) return k;
+        }
+        return -1;
+    };
+    const int along_a = bar(sa), along_b = bar(sb);
+    return along_a >= 0 && along_b >= 0 && along_a != along_b;
+}
+
+// The middle line of a long thin thing (a stem, a straw, a spoon), evenly spaced; empty for anything else.
+std::vector<glm::vec3> middle_line(const Shape& s) {
+    const std::vector<glm::vec3>& points = s.mesh->positions;
+    const std::size_t step = std::max<std::size_t>(1, points.size() / 4096);
+    glm::vec3 mean(0.0f);
+    float count = 0.0f;
+    for (std::size_t i = 0; i < points.size(); i += step, count += 1.0f) mean += glm::vec3(s.world * glm::vec4(points[i], 1.0f));
+    mean /= count;
+    glm::mat3 spread(0.0f);
+    for (std::size_t i = 0; i < points.size(); i += step) {
+        const glm::vec3 d = glm::vec3(s.world * glm::vec4(points[i], 1.0f)) - mean;
+        spread += glm::outerProduct(d, d);
+    }
+    glm::vec3 axis = glm::normalize(glm::vec3(0.31f, 0.27f, 0.91f));
+    for (int k = 0; k < 24; ++k) {
+        const glm::vec3 next = spread * axis;
+        if (!(glm::length(next) > 0.0f)) return {};
+        axis = glm::normalize(next);
+    }
+    float low = std::numeric_limits<float>::max(), high = -low, wide = 0.0f;
+    for (std::size_t i = 0; i < points.size(); i += step) {
+        const glm::vec3 d = glm::vec3(s.world * glm::vec4(points[i], 1.0f)) - mean;
+        const float t = glm::dot(d, axis);
+        low = std::min(low, t);
+        high = std::max(high, t);
+        wide = std::max(wide, glm::length(d - t * axis));
+    }
+    if (!(high - low > 6.0f * wide)) return {};
+    constexpr int kSlices = 12;
+    std::array<glm::vec4, kSlices> slices{};
+    for (std::size_t i = 0; i < points.size(); i += step) {
+        const glm::vec3 p(s.world * glm::vec4(points[i], 1.0f));
+        const int k = std::clamp(static_cast<int>((glm::dot(p - mean, axis) - low) / (high - low) * kSlices), 0, kSlices - 1);
+        slices[static_cast<std::size_t>(k)] += glm::vec4(p, 1.0f);
+    }
+    std::vector<glm::vec3> corners, line;
+    for (const glm::vec4& c : slices) {
+        if (c.w > 0.0f) corners.push_back(glm::vec3(c) / c.w);
+    }
+    const float spacing = (high - low) / 32.0f;
+    for (std::size_t i = 0; i + 1 < corners.size(); ++i) {
+        const int n = std::max(1, static_cast<int>(glm::distance(corners[i], corners[i + 1]) / spacing));
+        for (int k = 0; k < n; ++k) line.push_back(glm::mix(corners[i], corners[i + 1], static_cast<float>(k) / static_cast<float>(n)));
+    }
+    if (!corners.empty()) line.push_back(corners.back());
+    return line;
 }
 
 std::string length_text(float meters) {
@@ -630,7 +712,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                 other->bounds.max.y < a.bounds.min.y - ck.tol || other->bounds.min.y > a.bounds.max.y + ck.tol) {
                 continue;
             }
-            if (family_of(scene, *other->object) == family || (among && grown(scene, *other->object)) || rooted_on(scene, *a.object, *other->object)) continue;
+            if (family_of(scene, *other->object) == family || (among && grown(scene, *other->object)) || rooted_on(scene, *a.object, *other->object) || fitted(a, *other)) continue;
             covers.push_back(other);
         }
         if (covers.empty()) continue;
@@ -735,7 +817,7 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         if (rooted_on(scene, *p.object, *q.object) || rooted_on(scene, *q.object, *p.object)) continue;
         const glm::vec3 sp = p.bounds.size(), sq = q.bounds.size();
         const float vp = std::max(sp.x * sp.y * sp.z, 1e-12f), vq = std::max(sq.x * sq.y * sq.z, 1e-12f);
-        if (std::max(vp, vq) > 50.0f * std::min(vp, vq)) continue;
+        if (std::max(vp, vq) > 50.0f * std::min(vp, vq) || fitted(p, q)) continue;
         for (const bool flip : {false, true}) {
             const Shape& in = flip ? q : p;
             const Shape& out = flip ? p : q;
@@ -756,6 +838,53 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
                     "move them apart, or set it down with place_on; if one should be set into the other, ignore this");
                 break;
             }
+        }
+    }
+
+    // Long thin things that stand in something hollow and leave it through its side instead of its opening:
+    // flower stems through a vase, a straw through a glass. They are mostly parts of it, or say to be inside.
+    for (std::size_t i = 0; i < ck.shapes.size() && result.issues.size() < max_issues; ++i) {
+        const Shape& vessel = ck.shapes[i];
+        const glm::vec3 size = vessel.bounds.size();
+        if (neighbors[i].empty() || std::max({size.x, size.y, size.z}) > 1.5f || grown(scene, *vessel.object)) continue;
+        // In the hollow: walls all around and a floor below, seen from their front, and nothing above.
+        const auto in_hollow = [&](const glm::vec3& p) {
+            if (!contains(vessel.bounds, p) || !ck.spend(6)) return false;
+            const float reach = glm::length(size) + 1.0f;
+            ShapeHit hit;
+            if (ck.cast(vessel, p, {0.0f, 0.0f, 1.0f}, reach, hit)) return false;
+            for (const glm::vec3& d : {glm::vec3(0, 0, -1), glm::vec3(1, 0, 0), glm::vec3(-1, 0, 0), glm::vec3(0, 1, 0), glm::vec3(0, -1, 0)}) {
+                if (!ck.cast(vessel, p, d, reach, hit)) return false;
+            }
+            return true;
+        };
+        for (const Shape* thing : neighbors[i]) {
+            if (result.issues.size() >= max_issues) break;
+            if (grown(scene, *thing->object) || (contains(vessel.bounds, thing->bounds.min) && contains(vessel.bounds, thing->bounds.max))) continue;
+            const std::vector<glm::vec3> line = middle_line(*thing);
+            const auto start = std::find_if(line.begin(), line.end(), in_hollow);
+            if (start == line.end()) continue;
+            // From there both ways: the end that stands on the floor stops there, the other leaves.
+            const auto leaves = [&](std::ptrdiff_t way) -> std::optional<glm::vec3> {
+                for (std::ptrdiff_t k = start - line.begin(); k + way >= 0 && k + way < static_cast<std::ptrdiff_t>(line.size()); k += way) {
+                    const glm::vec3 a = line[static_cast<std::size_t>(k)], d = line[static_cast<std::size_t>(k + way)] - a;
+                    const float length = glm::length(d);
+                    if (length <= 0.0f || !ck.spend(1)) continue;
+                    ShapeHit hit;
+                    if (!ck.cast(vessel, a, d / length, length, hit)) continue;
+                    const glm::vec3 end = way > 0 ? line.back() : line.front(), at = a + d / length * hit.t;
+                    const bool out = end.x < vessel.bounds.min.x || end.x > vessel.bounds.max.x || end.y < vessel.bounds.min.y || end.y > vessel.bounds.max.y || end.z > vessel.bounds.max.z;
+                    if (out && std::abs(hit.normal.z) < 0.9f) return at;
+                    return std::nullopt;
+                }
+                return std::nullopt;
+            };
+            std::optional<glm::vec3> at = leaves(1);
+            if (!at) at = leaves(-1);
+            if (!at) continue;
+            add("pierces", {thing->object->id, vessel.object->id},
+                name(*thing) + " goes through the side of " + name(vessel) + " " + length_text(at->z - vessel.bounds.min.z) + " above its bottom instead of out of its opening: "
+                "stand it more upright, or bend its path so it passes through the opening");
         }
     }
 
@@ -943,6 +1072,13 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
             "give it a wider base, or let drop_objects settle it; if something beside it holds it up, ignore this");
     }
 
+    // What shows first: a list is read from the top, and only its start is told with a picture.
+    const auto weight = [](const SceneIssue& issue) {
+        static const std::array<const char*, 12> kOrder = {"camera_inside", "not_framed", "pierces",       "floating",   "broken_relation", "light_inside",
+                                                           "tips_over",     "buried",     "coplanar_faces", "thin_glass", "hidden_inside",   "intersecting"};
+        return std::find(kOrder.begin(), kOrder.end(), issue.kind) - kOrder.begin();
+    };
+    std::stable_sort(result.issues.begin(), result.issues.end(), [&](const SceneIssue& a, const SceneIssue& b) { return weight(a) < weight(b); });
     result.complete = ck.complete;
     return result;
 }

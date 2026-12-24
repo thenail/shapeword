@@ -175,6 +175,9 @@ void test_same_picture() {
         run(q, "create_primitive", {{"shape", "cube"}, {"name", "Crate"}, {"size", 0.5}, {"location", {-0.4, -0.9, 0.25}}});
         run(q, "set_transform", {{"name", "Crate"}, {"scale", {1, 2, 0.7}}});
         run(q, "set_material", {{"names", {"Crate"}}, {"pattern", "noise"}, {"color", "#80a060"}, {"pattern_color", "#304020"}, {"pattern_scale", 0.4}});
+        // Solid wood: a chair, whose grain turns with each of its parts, and boards on something broad.
+        run(q, "create_furniture", {{"kind", "chair"}, {"name", "Chair"}, {"material", "oak"}, {"location", {1.7, 0.6, 0}}, {"rotation", {0, 0, 30}}});
+        run(q, "create_primitive", {{"shape", "box"}, {"name", "Deck"}, {"dimensions", {1.6, 1.4, 0.05}}, {"location", {-2.2, -0.8, 0.03}}, {"material", "pine"}});
         run(q, "create_camera", {{"name", "Cam"}, {"location", {0.5, -4, 1.8}}, {"look_at", {0, 0.5, 0.5}}, {"active", true}});
         if (!same_picture(q.scene(), "every pattern, with relief")) {
             CHECK(!gpu_required());
@@ -290,6 +293,7 @@ void test_every_node() {
         std::string name;
         json node;
         std::string output;  // "" for the first
+        double low = -1.0, high = 1.5;  // the values shown from black to white
     };
     std::vector<Patch> patches;
     const auto add = [&](const std::string& name, json node, const std::string& output = "") { patches.push_back({name, std::move(node), output}); };
@@ -305,9 +309,10 @@ void test_every_node() {
     }
     for (const char* kind : {"linear", "quadratic", "easing", "diagonal", "spherical", "radial"}) add(std::string("gradient ") + kind, {{"type", "gradient"}, {"vector", "p"}, {"kind", kind}, {"axis", "x"}});
     add("checker", {{"type", "checker"}, {"vector", "p"}, {"scale", 2.3}, {"color1", "#ff8020"}, {"color2", "#103060"}});
-    for (const char* pattern : {"bricks", "tiles", "wood", "marble", "noise", "checker", "stripes"}) {
+    for (const char* pattern : {"bricks", "tiles", "wood", "timber", "marble", "noise", "checker", "stripes"}) {
         add(std::string("pattern ") + pattern, {{"type", "pattern"}, {"vector", "p"}, {"scale", 0.7}, {"pattern", pattern}, {"color1", "#c06040"}, {"color2", "#40a0c0"}});
         add(std::string("pattern height ") + pattern, {{"type", "pattern"}, {"vector", "p"}, {"scale", 0.7}, {"pattern", pattern}}, "height");
+        if (std::string(pattern) == "timber") patches.back().low = 0.8, patches.back().high = 1.1;  // its grain is shallow
     }
     for (const char* interpolation : {"linear", "constant", "ease"}) {
         add(std::string("color_ramp ") + interpolation, {{"type", "color_ramp"}, {"fac", "q.y"}, {"interpolation", interpolation}, {"stops", {{0.2, "#ff2000"}, {0.45, "#20ff80"}, {0.8, "#2040ff"}}}});
@@ -346,7 +351,7 @@ void test_every_node() {
                       {"v", {{"type", "voronoi"}, {"vector", "p"}, {"scale", 2}, {"seed", 11}}},
                       {"w0", {{"type", "voronoi"}, {"vector", "p"}, {"scale", 1.7}, {"seed", 12}}},
                       {"node", patch.node},
-                      {"shown", {{"type", "map_range"}, {"value", patch.output.empty() ? std::string("node") : "node." + patch.output}, {"from_min", -1}, {"from_max", 1.5}, {"clamp", true}}}};
+                      {"shown", {{"type", "map_range"}, {"value", patch.output.empty() ? std::string("node") : "node." + patch.output}, {"from_min", patch.low}, {"from_max", patch.high}, {"clamp", true}}}};
         // v and w stand for the cells' colors.
         for (auto& [key, value] : nodes["node"].items()) {
             if (value == "v") value = "v.color";

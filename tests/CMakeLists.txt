@@ -78,6 +78,7 @@ add_executable(shapeword_tests
     test_jobs.cpp
     test_render_queue.cpp
     test_surfaces.cpp
+    test_first_scene.cpp
     test_denoiser.cpp
     ${PROJECT_SOURCE_DIR}/app/client_setup.cpp
     ${PROJECT_SOURCE_DIR}/app/scripts.cpp

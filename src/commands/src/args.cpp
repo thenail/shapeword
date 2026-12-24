@@ -301,18 +301,18 @@ const MaterialPreset kMaterialPresets[] = {
     {"grass", "#4f7a34", 0.95f, 0.0f, Pattern::Noise, "#3d6228", 1.0f, 0.003f},
     {"soil", "#5a4632", 1.0f, 0.0f, Pattern::Noise, "#3e2f22", 0.5f, 0.004f},
     {"sand", "#d8c49a", 0.95f, 0.0f, Pattern::Noise, "#c4ad80", 0.3f, 0.002f},
-    {"snow", "#f2f4f6", 0.7f, 0.0f, Pattern::Noise, "#e2e6ea", 0.5f, 0.002f},
+    {"snow", "#f2f4f6", 0.7f, 0.0f, Pattern::Noise, "#e9edf0", 3.0f, 0.006f},
     {"stone", "#8c8780", 0.85f, 0.0f, Pattern::Noise, "#6a6660", 0.6f, 0.004f},
     {"concrete", "#9a9890", 0.9f, 0.0f, Pattern::Noise, "#86847c", 0.4f, 0.001f},
     {"asphalt", "#3a3a3c", 0.9f, 0.0f, Pattern::Noise, "#2a2a2c", 0.1f, 0.001f},
     {"brick", "#a0503a", 0.85f, 0.0f, Pattern::Bricks, "#c8c0b0", 0.5f, 0.005f},
     {"marble", "#f0eeea", 0.2f, 0.0f, Pattern::Marble, "#8a8a8a", 0.8f},
-    {"plaster", "#e8e2d8", 0.9f, 0.0f, Pattern::Noise, "#ddd6cb", 0.04f, 0.0003f},  // a fine grain, not blotches
+    {"plaster", "#e8e2d8", 0.9f, 0.0f, Pattern::Noise, "#e4ded3", 1.5f, 0.0012f},  // smooth by hand: hardly any color, and no repeat to see
     {"tiles", "#f0f0ea", 0.2f, 0.0f, Pattern::Tiles, "#a8a49c", 0.3f, 0.002f},
     // Wood
-    {"oak", "#a87b4f", 0.55f, 0.0f, Pattern::Wood, "#6e4a2a", 0.6f, 0.0008f},
-    {"walnut", "#6b4a32", 0.5f, 0.0f, Pattern::Wood, "#3e2a1a", 0.6f, 0.0008f},
-    {"pine", "#d6b88a", 0.6f, 0.0f, Pattern::Wood, "#a8875c", 0.6f, 0.0008f},
+    {"oak", "#a87b4f", 0.55f, 0.0f, Pattern::Timber, "#6e4a2a", 0.6f, 0.0008f},
+    {"walnut", "#6b4a32", 0.5f, 0.0f, Pattern::Timber, "#3e2a1a", 0.6f, 0.0008f},
+    {"pine", "#d6b88a", 0.6f, 0.0f, Pattern::Timber, "#a8875c", 0.6f, 0.0008f},
     // Cloth, plastics and soft things
     {"fabric", "#6e7f8c", 0.95f, 0.0f, Pattern::Noise, "#5a6873", 0.05f, 0.0006f},
     {"leather", "#6b3a22", 0.45f, 0.0f, Pattern::Noise, "#52301c", 0.05f, 0.0008f},
@@ -369,6 +369,10 @@ void apply_preset(Material& material, const std::string& name) {
 }
 
 }  // namespace
+
+const char* pattern_word(Pattern pattern) {
+    return pattern == Pattern::Timber ? "wood" : pattern == Pattern::Wood ? "planks" : to_string(pattern);
+}
 
 Material preset_material(const std::string& name) {
     Material m;
@@ -552,14 +556,21 @@ bool apply_material_args(Material& material, const json& args) {
         changed = true;
     }
     if (auto color = optional_color(args, "color")) {
+        // A preset in another color keeps its character: its second color shifts as the first does, so a
+        // white wall does not get a grey pattern, nor white wood zebra stripes.
+        if (args.contains("material") && !args.contains("pattern_color") && material.pattern != Pattern::None) {
+            for (int c = 0; c < 3; ++c) {
+                material.pattern_color[c] = std::clamp(material.pattern_color[c] * (*color)[c] / std::max(material.base_color[c], 1e-3f), 0.0f, 1.0f);
+            }
+        }
         material.base_color = *color;
         changed = true;
     }
     if (auto pattern = optional_string(args, "pattern")) {
         static const std::pair<const char*, Pattern> names[] = {
             {"none", Pattern::None},       {"checker", Pattern::Checker}, {"stripes", Pattern::Stripes},
-            {"bricks", Pattern::Bricks},   {"wood", Pattern::Wood},       {"marble", Pattern::Marble},
-            {"noise", Pattern::Noise},     {"tiles", Pattern::Tiles}};
+            {"bricks", Pattern::Bricks},   {"wood", Pattern::Timber},     {"marble", Pattern::Marble},
+            {"noise", Pattern::Noise},     {"tiles", Pattern::Tiles}, {"planks", Pattern::Wood}};
         bool found = false;
         for (const auto& [name, value] : names) {
             if (*pattern == name) {
@@ -567,7 +578,7 @@ bool apply_material_args(Material& material, const json& args) {
                 found = true;
             }
         }
-        if (!found) fail("'pattern' must be one of none, checker, stripes, bricks, tiles, wood, marble, noise");
+        if (!found) fail("'pattern' must be one of none, checker, stripes, bricks, tiles, wood, planks, marble, noise");
         if (material.pattern != Pattern::None && !args.contains("image")) material.image.reset();  // a pattern replaces a picture
         changed = true;
     }
@@ -860,10 +871,10 @@ const char* const kMaterialProperties = R"(
                   "description": "0 = mirror-smooth, 1 = fully matte. Default 0.5."},
     "metallic": {"type": "number", "minimum": 0, "maximum": 1,
                  "description": "0 = non-metal (plastic, wood, paint), 1 = metal. Default 0."},
-    "pattern": {"type": "string", "enum": ["none", "checker", "stripes", "bricks", "tiles", "wood", "marble", "noise"],
-                "description": "Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is boards with their grain along the object's longer horizontal side (4 boards across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default \"none\"."},
+    "pattern": {"type": "string", "enum": ["none", "checker", "stripes", "bricks", "tiles", "wood", "planks", "marble", "noise"],
+                "description": "Surface pattern mixing 'color' with 'pattern_color': the pattern is projected in the object's own axes and moves with it; wood is solid wood with its grain along each part of the object (up a table's legs, along its top), and shows as planks on anything as broad as a floor or a wall; planks are floorboards along the object's longer horizontal side (4 across each pattern_scale, with staggered ends and dark joints in pattern_color); bricks use pattern_color as the mortar; tiles are square tiles (two across each pattern_scale, like checker squares: 0.3 gives 15 cm kitchen tiles) with grout lines in pattern_color, for backsplashes, bathrooms and floors. Default \"none\"."},
     "pattern_color": {"type": "string", "description": "sRGB hex second color of the pattern, e.g. dark grain or veins."},
-    "pattern_scale": {"type": "number", "description": "Size in meters of one repeat of the pattern (e.g. 0.5 for wood, giving 12.5 cm floorboards; 2 for a tabletop or furniture made of wide boards; 0.25 for bricks). Default 0.5."},
+    "pattern_scale": {"type": "number", "description": "Size in meters of one repeat of the pattern (e.g. 0.6 for wood, giving 15 cm floorboards; 0.25 for bricks). Default 0.5."},
     "image": {"type": "string", "description": "PNG or JPEG file to show on the surface instead of the color and pattern (a photo texture, label, poster, logo); \"none\" removes it. A relative path is read from Shapeword's working folder."},
     "image_mapping": {"type": "string", "enum": ["tile", "fit", "uv"], "description": "tile (default) repeats the image every image_scale meters, like wallpaper or tiles; fit stretches one copy over each side of the object (a poster on a thin box, a label); uv uses the model's own texture coordinates (imported models)."},
     "image_scale": {"type": "number", "description": "tile: width in meters of one copy of the image. Default 1."},
@@ -1245,7 +1256,7 @@ json object_to_json(const Object& object, const Scene& scene_of_object, const Sc
         result["volume"] = volume;
     }
     if (object.material.pattern != Pattern::None) {
-        result["pattern"] = {{"type", to_string(object.material.pattern)},
+        result["pattern"] = {{"type", pattern_word(object.material.pattern)},
                              {"color", color_to_hex(object.material.pattern_color)},
                              {"scale", round4(object.material.pattern_scale)}};
     }

@@ -454,6 +454,15 @@ struct SurfaceObject {
     enum class Look { Plain, Pattern, Image, Graph } look = Look::Plain;
     const MaterialGraph* graph = nullptr;  // a node material
     bool swap_xy = false;
+    Pattern pattern = Pattern::None;  // as shown on its shape (ops::shown_pattern)
+    const std::vector<glm::vec3>* piece_sizes = nullptr;  // timber on several pieces: the size of each vertex's
+    int single_turn = 0;  // timber on one piece
+    // How the pattern is turned on a triangle (ops::pattern_uv).
+    int turn(std::uint32_t triangle) const {
+        if (pattern != Pattern::Timber) return swap_xy ? 1 : 0;
+        if (piece_sizes == nullptr) return single_turn;
+        return ops::timber_turn((*piece_sizes)[mesh->indices[3 * static_cast<std::size_t>(triangle)]] * scale);
+    }
     ImageMapping mapping = ImageMapping::Tile;
     int wrap = 0;  // see wrap_texel
     Bounds sized_bounds;
@@ -760,7 +769,16 @@ private:
                 s.look = SurfaceObject::Look::Image;
             } else if (m.pattern != Pattern::None) {
                 s.look = SurfaceObject::Look::Pattern;
-                s.swap_xy = ops::grain_along_x(o.material, local.size() * glm::abs(s.scale));
+                s.pattern = m.pattern;
+                if (m.pattern == Pattern::Timber) {
+                    auto it = parts_.find(mesh.get());
+                    if (it == parts_.end()) it = parts_.emplace(mesh.get(), ops::mesh_parts(*mesh)).first;
+                    s.pattern = ops::shown_pattern(m.pattern, it->second, s.scale);
+                    if (!it->second.of_vertex.empty()) s.piece_sizes = &it->second.of_vertex;
+                    s.single_turn = ops::timber_turn(local.size() * s.scale);
+                }
+                const glm::vec3 extent = local.size() * glm::abs(s.scale);
+                s.swap_xy = s.pattern == Pattern::Wood && extent.x > extent.y;
             }
             if (o.material.emits()) s.emission = o.material.emission * o.material.emission_strength;
             // See-through (blend) surfaces dim shadows by exactly their share, as glass does.
@@ -959,7 +977,7 @@ public:
                         g.data.push_back(rec(mesh.positions[index] * so.scale, uv.x));
                         v[k] = uv.y;
                     }
-                    g.data.push_back(rec(v, 0.0f));
+                    g.data.push_back(rec(v, static_cast<float>(so.turn(t))));
                     const std::size_t first = 3 * static_cast<std::size_t>(t);
                     if (so.second != 0) {
                         const glm::vec2 a = mesh.uvs2[mesh.indices[first]], b = mesh.uvs2[mesh.indices[first + 1]], c2 = mesh.uvs2[mesh.indices[first + 2]];
@@ -973,6 +991,7 @@ public:
                         }
                     }
                 }
+                if (!corners && so.pattern == Pattern::Timber) tri.corners = static_cast<std::uint32_t>(so.turn(t));  // no record needed for that alone
                 tri.object = i;
                 tri.moment = so.slice == ops::kEverySlice ? detail::kEveryMoment : so.slice;
                 tri.glass = m.transmission > 0.0f || (so.see_through && m.alpha_mode == AlphaMode::Blend);
@@ -1051,8 +1070,8 @@ public:
             // The pattern, and the frames it is laid out in (the CPU reads them from the mesh): world to
             // sized (local times scale), a world normal to the sized frame, and sized to world directions.
             const bool patterned = so.look == SurfaceObject::Look::Pattern;
-            g.data.push_back(rec_u(m.pattern_color, patterned ? static_cast<std::uint32_t>(m.pattern) : so.graph != nullptr ? 255u : 0u));
-            g.data.push_back(rec(glm::vec3(std::max(m.pattern_scale, 0.001f), m.bump, so.swap_xy ? 1.0f : 0.0f), std::clamp(m.opacity, 0.0f, 1.0f)));
+            g.data.push_back(rec_u(m.pattern_color, patterned ? static_cast<std::uint32_t>(so.pattern) : so.graph != nullptr ? 255u : 0u));
+            g.data.push_back(rec(glm::vec3(std::max(m.pattern_scale, 0.001f), m.bump, so.pattern != Pattern::Timber ? (so.swap_xy ? 1.0f : 0.0f) : pictures[i] != 0u ? 4.0f : 3.0f), std::clamp(m.opacity, 0.0f, 1.0f)));
             const glm::mat3 inverse_linear = glm::inverse(so.linear);
             const glm::vec3 inv_scale = 1.0f / so.scale;
             // Row r of each matrix, as (x, y, z) and the translation in w for the first.
@@ -1991,15 +2010,15 @@ private:
             // The box projection blended by the smooth normal (in the sized frame), so curves show no seam.
             glm::vec3 smooth = (mesh.normals[i0] * w + mesh.normals[i1] * hit.u + mesh.normals[i2] * hit.v) / so.scale;
             if (!(glm::dot(smooth, smooth) > 0.0f) || !std::isfinite(smooth.x + smooth.y + smooth.z)) smooth = face;
-            side_count = ops::pattern_projections(sized, smooth, pattern_scale, so.swap_xy, sides);
+            side_count = ops::pattern_projections(sized, smooth, pattern_scale, so.turn(hit.triangle), sides);
             if (m.bump > 0.0f) {
                 // Tilt the normal down the slope of the pattern's relief (bump mapping).
                 constexpr float e = 0.0015f;  // in pattern repeats
                 glm::vec3 slope(0.0f);
                 for (int k = 0; k < side_count; ++k) {
                     const glm::vec2 at = sides[k].uv;
-                    const float du = (ops::pattern_height(m, at.x + e, at.y) - ops::pattern_height(m, at.x - e, at.y)) / (2.0f * e);
-                    const float dv = (ops::pattern_height(m, at.x, at.y + e) - ops::pattern_height(m, at.x, at.y - e)) / (2.0f * e);
+                    const float du = (ops::pattern_height(so.pattern, at.x + e, at.y) - ops::pattern_height(so.pattern, at.x - e, at.y)) / (2.0f * e);
+                    const float dv = (ops::pattern_height(so.pattern, at.x, at.y + e) - ops::pattern_height(so.pattern, at.x, at.y - e)) / (2.0f * e);
                     const glm::vec3 wu = so.linear * (sides[k].along_u / so.scale), wv = so.linear * (sides[k].along_v / so.scale);
                     const float lu = glm::dot(wu, wu), lv = glm::dot(wv, wv);
                     // Slope per world meter: height per repeat / meters per repeat, along each axis.
@@ -2054,7 +2073,7 @@ private:
         } else if (so.look != SurfaceObject::Look::Plain) {
             if (so.look == SurfaceObject::Look::Pattern) {
                 s.albedo = glm::vec3(0.0f);
-                for (int k = 0; k < side_count; ++k) s.albedo += sides[k].weight * ops::pattern_color(m, sides[k].uv.x, sides[k].uv.y);
+                for (int k = 0; k < side_count; ++k) s.albedo += sides[k].weight * ops::pattern_color(so.pattern, m.base_color, m.pattern_color, sides[k].uv.x, sides[k].uv.y);
             } else {
                 const Image& image = *m.image;
                 if (image.width > 0 && image.height > 0) s.albedo = sample_image(image, at(Material::kImageMap), clamp) * m.image_tint;
@@ -2697,6 +2716,7 @@ private:
     std::vector<std::uint32_t> glass_object_;                    // glass_bvh_ instance -> objects_
     std::vector<std::uint32_t> opaque_object_;                   // opaque_bvh_ instance -> objects_
     std::vector<SurfaceObject> objects_;
+    std::unordered_map<const Mesh*, ops::MeshParts> parts_;  // the pieces of timber things
     std::unordered_map<const Mesh*, std::shared_ptr<const std::vector<glm::vec4>>> tangents_;  // MikkTSpace frames of normal-mapped meshes
     std::unordered_map<const Image*, float> emission_means_;
     std::unordered_map<const Image*, bool> transparent_;  // pictures with see-through pixels

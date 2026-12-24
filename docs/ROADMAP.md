@@ -265,3 +265,8 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 76. **Render queue**: `queue_render` keeps a copy of the scene and renders it while nobody uses the computer, pausing
     when somebody is back and going on from the same sample; `render_queue` and a list in the window's corner say how
     far it is *(done)*
+77. **A better first scene**: `wood` and the oak, walnut and pine presets are solid wood whose grain follows each part,
+    and boards only on floors and walls (`planks` asks for them); plaster and snow without a repeat to see; presets keep
+    their character in another color; in `apply_scene` a tube's `location` moves its points, with a parent and without, so
+    stems and handles land where they were drawn; the scene check leaves fitted parts alone (a mirror in its frame), sees
+    a stem go through the side of its vase, and tells what shows first *(done)*

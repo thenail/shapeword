@@ -92,7 +92,7 @@ void test_material_object() {
     CommandProcessor p;
     const auto material = [&](const char* name) { return p.scene().find_by_name(name)->material; };
     CHECK(p.execute("create_primitive", {{"shape", "cube"}, {"name", "A"}, {"material", {{"preset", "oak"}, {"pattern_scale", 2}}}, {"roughness", 0.9}}).ok);
-    CHECK(material("A").pattern == Pattern::Wood && material("A").pattern_scale == 2.0f && material("A").roughness == 0.9f);
+    CHECK(material("A").pattern == Pattern::Timber && material("A").pattern_scale == 2.0f && material("A").roughness == 0.9f);
     // The same as the fields given one by one, which stay accepted.
     CHECK(p.execute("create_primitive", {{"shape", "cube"}, {"name", "B"}, {"material", "oak"}, {"pattern_scale", 2}, {"roughness", 0.9}}).ok);
     CHECK(material("A").base_color == material("B").base_color && material("A").bump == material("B").bump);

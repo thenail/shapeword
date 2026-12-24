@@ -29,7 +29,7 @@ void test_furniture_material() {
     CHECK(p.execute("create_furniture", {{"kind", "table"}, {"name", "Walnut table"}, {"material", "walnut"}, {"location", {3, 0, 0}}}).ok);
     const Material& oak = p.scene().find_by_name("Oak table")->material;
     const Material& walnut = p.scene().find_by_name("Walnut table")->material;
-    CHECK(walnut.pattern == Pattern::Wood);
+    CHECK(walnut.pattern == Pattern::Timber);
     CHECK(walnut.base_color.r < oak.base_color.r);  // walnut is darker
 
     // A sofa's cushions follow the frame, unless an accent color is given for them.
@@ -53,7 +53,9 @@ void test_plaster_grain() {
     CHECK(p.execute("create_primitive", {{"shape", "box"}, {"name", "Wall"}, {"material", "plaster"}}).ok);
     const Material& m = p.scene().find_by_name("Wall")->material;
     CHECK(m.pattern == Pattern::Noise);
-    CHECK(m.pattern_scale <= 0.05f);  // a fine grain, not stains a hand across
+    // Hardly any difference in color, so it needs no repeat small enough to see as scales.
+    CHECK(m.pattern_scale >= 1.0f);
+    for (int c = 0; c < 3; ++c) CHECK(m.pattern_color[c] > 0.9f * m.base_color[c]);
 }
 
 void test_buried() {

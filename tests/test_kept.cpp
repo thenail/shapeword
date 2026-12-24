@@ -485,7 +485,7 @@ void test_told_once() {
     run(p, "undo", json::object());
     CHECK(said(run(p, "capture_view", view), "'Lost' is completely inside"));
     // Many known ones do not hide a new one.
-    for (int i = 0; i < 12; ++i) run(p, "create_primitive", {{"shape", "cube"}, {"size", 0.05}, {"name", "Bit " + std::to_string(i)}, {"location", {-0.8 + 0.13 * i, -0.5, 0.5}}});
+    for (int i = 0; i < 12; ++i) run(p, "create_primitive", {{"shape", "cube"}, {"size", 0.05}, {"name", std::string("Bit ") + static_cast<char>('a' + i)}, {"location", {-0.8 + 0.13 * i, -0.5, 0.5}}});
     r = run(p, "capture_view", view);
     CHECK(r.data["warnings"].size() == 9 && said(r, "and 4 more"));
     r = run(p, "capture_view", view);
@@ -522,6 +522,12 @@ void test_told_together() {
     r = run(p, "export_gltf", {{"path", "told_together.glb"}, {"overwrite", true}});
     CHECK(r.data["warnings"].size() == 1 && contains(r.data["warnings"].dump(), "'Leaf.060'") && !contains(r.data["warnings"].dump(), "The same goes"));
     std::filesystem::remove_all(dir);
+    // Numbers their maker gave them count too: "Stem 3" is one of "Stem".
+    CommandProcessor n;
+    run(n, "create_primitive", {{"shape", "box"}, {"dimensions", {2, 2, 2}}, {"name", "Block"}, {"location", {0, 0, 1}}});
+    for (int i = 1; i <= 3; ++i) run(n, "create_primitive", {{"shape", "cube"}, {"size", 0.1}, {"name", "Stem " + std::to_string(i)}, {"location", {0.3 * i, 0, 1}}});
+    const json stems = run(n, "check_scene", json::object()).data;
+    CHECK(stems["count"] == 3 && stems["issues"].size() == 1 && stems["issues"][0]["times"] == 3);
     // Names that end in other numbers are different things.
     CommandProcessor q;
     run(q, "create_primitive", {{"shape", "box"}, {"dimensions", {2, 2, 2}}, {"name", "Block"}, {"location", {0, 0, 1}}});

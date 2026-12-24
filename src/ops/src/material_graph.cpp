@@ -498,7 +498,7 @@ const std::vector<NodeSpec>& node_specs() {
          {{"vector", Kind::Vector, {}}, {"scale", Kind::Float, {1, 1, 1}}, {"color1", Kind::Color, {0.5f, 0.5f, 0.5f}}, {"color2", Kind::Color, {0.1f, 0.1f, 0.1f}}},
          {{"color", Kind::Color}, {"height", Kind::Float}},
          "the material patterns, one repeat per unit (x, y of the vector): color1 the main color, color2 the mortar, grout, grain or veins; height 1 on top, 0 in the grooves",
-         {{"pattern", {"bricks", "tiles", "wood", "marble", "noise", "checker", "stripes"}}}},
+         {{"pattern", {"bricks", "tiles", "wood", "marble", "noise", "checker", "stripes", "timber"}}}},
         {"color_ramp", GraphOp::Ramp, {{"fac", Kind::Float, {0.5f, 0.5f, 0.5f}}}, {{"color", Kind::Color}},
          "maps 0..1 to colors: stops [[position, color], ...] (2 to 32)", {{"interpolation", {"linear", "constant", "ease"}}}},
         {"mix", GraphOp::Mix, {{"fac", Kind::Float, {0.5f, 0.5f, 0.5f}}, {"a", Kind::Color, {0.5f, 0.5f, 0.5f}}, {"b", Kind::Color, {0.5f, 0.5f, 0.5f}}},
@@ -793,9 +793,9 @@ struct Compiler {
                 if (spec->op == GraphOp::Mix || spec->op == GraphOp::MapRange) s.mode[0] = value;
                 if (spec->op == GraphOp::Math) s.mode[0] = value <= kSmoothstep ? value : kDot + (value - kSmoothstep - 1);
                 if (spec->op == GraphOp::Pattern) {
-                    static constexpr Pattern kinds[] = {Pattern::Bricks, Pattern::Tiles, Pattern::Wood, Pattern::Marble, Pattern::Noise, Pattern::Checker, Pattern::Stripes};
+                    static constexpr Pattern kinds[] = {Pattern::Bricks, Pattern::Tiles, Pattern::Wood, Pattern::Marble, Pattern::Noise, Pattern::Checker, Pattern::Stripes, Pattern::Timber};
                     s.mode[0] = static_cast<int>(kinds[value]);
-                    if (kinds[value] == Pattern::Wood) g.grain = true;
+                    if (kinds[value] == Pattern::Wood || kinds[value] == Pattern::Timber) g.grain = true;
                 }
                 if (spec->op == GraphOp::Ramp) s.mode[1] |= value << 8;
                 ++option;
@@ -977,7 +977,7 @@ std::shared_ptr<const MaterialGraph> compile_material_graph(const std::string& j
         }
         bool wood = false;
         for (const Step& s : c.g.steps) {
-            if (s.op == static_cast<std::uint16_t>(GraphOp::Pattern) && s.mode[0] == static_cast<int>(Pattern::Wood)) wood = true;
+            if (s.op == static_cast<std::uint16_t>(GraphOp::Pattern) && (s.mode[0] == static_cast<int>(Pattern::Wood) || s.mode[0] == static_cast<int>(Pattern::Timber))) wood = true;
         }
         c.g.grain = wood;
     }
@@ -1061,6 +1061,7 @@ const char* pattern_name(Pattern p) {
         case Pattern::Noise: return "noise";
         case Pattern::Checker: return "checker";
         case Pattern::Stripes: return "stripes";
+        case Pattern::Timber: return "timber";
         case Pattern::None: break;
     }
     return "noise";

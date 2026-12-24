@@ -165,8 +165,10 @@ json scene_summary(const Scene& scene, const std::vector<const Object*>* only = 
 
 namespace {
 
-// A name without the number copies get: "Leaf.012" is one of "Leaf".
+// A name without the number copies get, or the one its maker gave it: "Leaf.012" is one of "Leaf", "Stem 3" of "Stem".
 std::string without_number(const std::string& name) {
+    const std::size_t end = name.find_last_not_of("0123456789");
+    if (end != std::string::npos && end > 0 && end + 1 < name.size() && (name[end] == ' ' || name[end] == '_')) return name.substr(0, end);
     const std::size_t dot = name.rfind('.');
     if (dot == std::string::npos || dot == 0 || name.size() - dot < 4 || name.find_first_not_of("0123456789", dot + 1) != std::string::npos) return name;
     return name.substr(0, dot);
@@ -219,7 +221,8 @@ void register_scene_commands(CommandProcessor& processor) {
             "'z-fighting', in viewers and in Blender), objects floating a little above what they should stand on, "
             "objects hidden completely inside others or partly buried under terrain, lights and cameras inside "
             "objects (a lamp inside an opaque shade or bulb gives no light), glass without thickness, two objects that run deep into each other ("
-            "'intersecting'), something standing on legs or a base that would tip over ('tips_over'), and an "
+            "'intersecting'), something standing on legs or a base that would tip over ('tips_over'), a stem, straw or spoon that goes through "
+            "the side of what it stands in ('pierces'), and an "
             "active camera whose view is mostly filled by one object right in front of it. Each issue names the "
             "objects and how to fix it. apply_scene (with its picture), capture_view, render_image and export_gltf report these as warnings too, each the first time only; "
             "call this after building a scene, or to see the full list.";

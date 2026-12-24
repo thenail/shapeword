@@ -353,7 +353,7 @@ GraphOut graph_shade(out vec3 slope) {
     bool relief = u_graph_out1.x >= 0 && u_bump > 0.0;
     GraphOut o;
     if (u_graph_mode == 0) {
-        vec3 p = u_swap_xy != 0 ? v_sized.yxz : v_sized;
+        vec3 p = turned(v_sized);
         float footprint = max(length(dFdx(v_sized)), length(dFdy(v_sized))) / u_graph_scale;
         g_lod = log2(max(footprint * 512.0, 1e-6));
         vec3 w = pattern_weights();
@@ -365,7 +365,8 @@ GraphOut graph_shade(out vec3 slope) {
             if (side == 0) { uv = p.zy; tu = vec3(0, 0, 1); tv = vec3(0, 1, 0); }
             else if (side == 1) { uv = p.xz; tu = vec3(1, 0, 0); tv = vec3(0, 0, 1); }
             else { uv = p.xy; tu = vec3(1, 0, 0); tv = vec3(0, 1, 0); }
-            if (u_swap_xy != 0) { tu = tu.yxz; tv = tv.yxz; }
+            tu = turned(tu);
+            tv = turned(tv);
             uv /= u_graph_scale;
             graph_inputs(vec3(uv, 0.0), v_sized, v_world);
             graph_run();
