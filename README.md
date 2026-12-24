@@ -8,7 +8,7 @@ Describe a scene to Claude, or any MCP client, and it builds it in Shapeword whi
 modeling, materials, lights, layout, animation and a path-traced final render.
 
 [![build](https://github.com/thenail/shapeword/actions/workflows/build.yml/badge.svg)](https://github.com/thenail/shapeword/actions/workflows/build.yml)
-[![version](https://img.shields.io/badge/version-1.36.0-blue)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-1.36.1-blue)](docs/ROADMAP.md)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![platforms: Windows, Linux, macOS](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -207,6 +207,8 @@ meshoptimizer, Draco, volk (Vulkan, loaded at run time) and stb.
 
 ## Recent releases
 
+- **1.36.1**: the watch window goes to what is being built, and turns when a wall or a roof hides it. Move the view
+  yourself and it stays; F follows again.
 - **1.36**: a render queue. Ask for a 4K picture or an animation "tonight", and it is made while nobody uses the
   computer, pauses when you are back, and goes on when you leave
 - **1.35.1**: the scene check warns when an object hangs in the air because a part attached to it reaches out below it,
