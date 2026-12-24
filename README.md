@@ -126,7 +126,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 | | Shapeword | Blender |
 |---|---|---|
 | **Made for** | An AI, through 84 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
-| **Size** | One 6.5 MB executable | About 900 MB installed |
+| **Size** | One 6.6 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64, Linux x64, macOS (Apple silicon) | Windows, macOS, Linux |
 | **License** | MIT | GPL |
 | **Modeling** | Primitives, extrusions, lathes, lofts, tubes, terrain, text, booleans and face editing, all through tools | Full interactive mesh editing, curves and geometry nodes |
@@ -206,6 +206,8 @@ meshoptimizer, Draco, volk (Vulkan, loaded at run time) and stb.
 
 - **1.36**: a render queue. Ask for a 4K picture or an animation "tonight", and it is made while nobody uses the
   computer, pauses when you are back, and goes on when you leave
+- **1.35.1**: the scene check warns when an object hangs in the air because a part attached to it reaches out below it,
+  such as a vase held up by its own flower stems.
 - **1.35**: click things in the window to show the AI what you mean, open doors and drawers with a click, and take
   models apart with E; smooth bodies through cross-sections (`create_loft`) and terrain worn by water
   (`create_terrain`); long renders and simulations can be stopped and say how far they are; Open Image Denoise where you
