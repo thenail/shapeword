@@ -227,7 +227,7 @@ fs::path RenderQueue::default_folder() {
 
 RenderQueue::RenderQueue(fs::path folder) : folder_(std::move(folder)) {}
 
-int RenderQueue::add(json job, const std::vector<std::uint8_t>& scene) {
+int RenderQueue::add(json job, const std::vector<std::uint8_t>& scene) const {
     const auto fail = [&](const std::string& why) { return std::runtime_error("the render queue in '" + utf8(folder_) + "' " + why); };
     std::error_code error;
     fs::create_directories(folder_, error);
@@ -659,6 +659,18 @@ void start_render_worker(const RenderQueue& queue) {
 
 // ---- the tools ----
 
+namespace {
+
+CommandResult check_render(CommandProcessor& processor, const json& args) {
+    const CommandProcessor::Rendering before = processor.rendering();
+    processor.set_rendering(CommandProcessor::Rendering::Check);
+    CommandResult plan = processor.execute("render_image", args);  // reports what goes wrong, never throws
+    processor.set_rendering(before);
+    return plan;
+}
+
+}  // namespace
+
 void add_queue_commands(CommandProcessor& processor, const RenderQueue& queue, std::function<void()> start, std::function<Surroundings()> look) {
     CommandSpec c;
     c.name = "queue_render";
@@ -708,17 +720,7 @@ void add_queue_commands(CommandProcessor& processor, const RenderQueue& queue, s
         if (!render.contains("device")) render["device"] = when == "now" ? "cpu" : "auto";
 
         // What render_image has to say about its arguments and about the scene, it says now, not in the night.
-        struct Checking {
-            CommandProcessor& processor;
-            CommandProcessor::Rendering before = processor.rendering();
-            ~Checking() { processor.set_rendering(before); }
-        };
-        CommandResult plan;
-        {
-            const Checking checking{processor};
-            processor.set_rendering(CommandProcessor::Rendering::Check);
-            plan = processor.execute("render_image", render);
-        }
+        const CommandResult plan = check_render(processor, render);
         if (!plan.ok) return plan;
         // Two renders must not write the same files.
         const json files = plan.data["files"];

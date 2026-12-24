@@ -60,7 +60,7 @@ public:
     const std::filesystem::path& folder() const { return folder_; }
 
     // Returns its number. Throws std::runtime_error when it cannot be written.
-    int add(nlohmann::json job, const std::vector<std::uint8_t>& scene);
+    int add(nlohmann::json job, const std::vector<std::uint8_t>& scene) const;
     // In the order they were queued. What is not well formed is left out.
     std::vector<QueuedRender> list() const;
     std::optional<QueuedRender> find(int id) const;
