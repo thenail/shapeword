@@ -2,7 +2,8 @@
 
 The scripts behind the models on [shapeword.app](https://shapeword.app) and in the
 [browser demo](https://demo.shapeword.app): a tin robot, a noodle bar, rocky islands in
-the sea, a watch movement, a camera, a synthesizer, an orrery, a glass sculpture and a lunar lander.
+the sea, a watch movement, a camera, a synthesizer, an orrery, a glass sculpture, a lunar lander,
+a tiled stove and an electric car.
 An AI wrote them. Each builds one scene description for `apply_scene`, so everything is made of
 Shapeword's own shapes: turned profiles, extrusions, tubes, boxes and spheres.
 
@@ -22,7 +23,7 @@ The robe is simulated: three cloths fall on the robot's body and come to rest. T
 computed too. For the demo, `monk_demo.py` makes it light: what is far away becomes a panorama, and the bricks and the
 cloth keep few faces.
 
-The stove and the car are not on the site either, only here and in the demo. They are our own designs, built from the inside out: not modeled after
+The stove and the car are our own designs, built from the inside out: not modeled after
 any picture, maker or model. Both are design studies: the stove is not tested or approved, and the car's strength, crash
 safety and range are not calculated.
 
