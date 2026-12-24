@@ -22,7 +22,7 @@ glm::vec2 seen_at(const detail::OrbitCamera& camera, const glm::vec3& point, flo
 
 ObjectId box(Scene& scene, const std::string& name, const glm::vec3& size, const glm::vec3& at) {
     Transform t;
-    t.location = at;
+    t.translation = at;
     return scene.add(name, std::make_shared<const Mesh>(ops::make_box(size)), t);
 }
 
@@ -69,7 +69,7 @@ void test_follow() {
     CHECK(view.distance > 0.8f);          // but not on top of it: the table stays around it
 
     // A nudge, a new color, something taken away and something beside it: the view rests.
-    scene.find_by_name("Cup")->transform.location.x += 0.001f;
+    scene.find_by_name("Cup")->transform.translation.x += 0.001f;
     scene.find_by_name("Cup")->material.roughness = 0.2f;
     CHECK(!follower.next(scene, view, kAspect));
     box(scene, "Spoon", {0.02f, 0.12f, 0.01f}, {0.55f, 0.75f, 0.755f});
