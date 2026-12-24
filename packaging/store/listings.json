@@ -7,7 +7,7 @@
       "Shapeword checks the AI's work as it goes: it warns about objects floating above the floor, buried in each other or about to tip over, lamps inside their shades and cameras behind walls, and names the fix.",
       "Open Shapeword from the Start menu to watch the scene take shape as each step lands. Orbit, zoom and look through the camera while the AI works.",
       "Scenes export to glTF for Blender and other 3D tools. Shapeword imports glTF, FBX, OBJ, STL and PLY. Parts for 3D printing go both ways as 3MF, and are checked before they are printed.",
-      "To connect it to Claude Desktop and Claude Code, run \"shapeword --setup\" once in a terminal. For other MCP apps, add a server that runs \"shapeword --mcp\". Without an AI, \"shapeword --demo\" opens a sample scene.",
+      "To connect it to Claude Desktop and Claude Code, start Claude once, then run \"shapeword --setup\" in a terminal. For other MCP apps, add a server that runs \"shapeword --mcp\". Without an AI, \"shapeword --demo\" opens a sample scene.",
       "Shapeword is open source (MIT). It needs no account and no API key, and it never sends anything anywhere: everything runs on your PC."
     ],
     "features": [
