@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 
 #include "check.hpp"
@@ -117,6 +118,74 @@ void test_left_hanging() {
     CHECK(issue_text(p.scene(), "Roof").empty());
 }
 
+// A thing resting on what is attached to it: the stems of its flowers carry the vase.
+void test_held_up_by_parts() {
+    test::context = "held up by parts";
+    using nlohmann::json;
+    CommandProcessor p;
+    const auto apply = [&](const json& objects) {
+        const CommandResult r = p.execute("apply_scene", {{"objects", objects}, {"capture", false}});
+        CHECK(r.ok);
+        if (!r.ok) std::fprintf(stderr, "  %s\n", r.data.dump().c_str());
+        return r;
+    };
+    const auto box = [](double x, double y, double z) { return json{{"shape", "box"}, {"dimensions", {x, y, z}}}; };
+    const auto rod = [](double radius, double depth) { return json{{"shape", "cylinder"}, {"radius", radius}, {"depth", depth}}; };
+    const json vase = {{"lathe", {{0, 0}, {0.04, 0}, {0.05, 0.05}, {0.03, 0.2}, {0.035, 0.22}}}};
+    apply({{"Floor", {{"make", box(8, 8, 0.05)}, {"location", {0, 0, -0.025}}}},
+           {"Table", {{"make", {{"furniture", "table"}, {"dimensions", {1.2, 0.8, 0.75}}}}, {"on", "Floor"}, {"location", {0, 0}}}}});
+    apply({{"Vase", {{"make", vase}, {"on", "Table"}, {"at", {0.25, 0.69}}}},
+           {"Stem", {{"make", rod(0.003, 0.36)}, {"parent", "Vase"}, {"location", {0.01, 0, 0}}}},
+           {"Short stem", {{"make", rod(0.003, 0.3)}, {"parent", "Vase"}, {"location", {-0.01, 0, 0}}}},
+           {"Bloom", {{"make", {{"shape", "uv_sphere"}, {"radius", 0.035}}}, {"parent", "Vase"}, {"location", {0.01, 0, 0.2}}}}});
+    const std::string held = issue_text(p.scene(), "Vase");
+    CHECK(held.find("floating") == 0 && held.find("hangs 18.0 cm above 'Table', held up by 'Stem'") != std::string::npos);
+    CHECK(held.find("1 other part reaches below it too") != std::string::npos);
+    if (held.find("held up by") == std::string::npos) std::fprintf(stderr, "  got: %s\n", held.c_str());
+    // Told with the pictures, not only when asked.
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "shapeword_tests_held_up";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    p.set_export_directory(dir);
+    const CommandResult exported = p.execute("export_gltf", {{"path", "vase.glb"}});
+    CHECK(exported.ok && exported.data.value("warnings", json::array()).dump().find("held up by 'Stem'") != std::string::npos);
+
+    // The advice followed: the vase comes down by itself, and all is well.
+    apply({{"Stem", {{"location", {0.01, 0, 0.19}}}}, {"Short stem", {{"location", {-0.01, 0, 0.17}}}}});
+    CHECK(issue_text(p.scene(), "Vase").empty());
+
+    // What carries a thing on purpose: legs, one pole, a pole to the top of its shade, a trunk far into its crown,
+    // bed posts, wheels, a plinth.
+    apply({{"Top", {{"make", box(1, 1, 0.04)}, {"on", "Floor"}, {"location", {2, 2}}}},
+           {"Leg 1", {{"make", rod(0.02, 0.7)}, {"parent", "Top"}, {"location", {0.45, 0.45, -0.33}}}},
+           {"Leg 2", {{"make", rod(0.02, 0.7)}, {"parent", "Top"}, {"location", {-0.45, 0.45, -0.33}}}},
+           {"Leg 3", {{"make", rod(0.02, 0.7)}, {"parent", "Top"}, {"location", {0, -0.45, -0.33}}}},
+           {"Bar top", {{"make", box(0.7, 0.7, 0.04)}, {"on", "Floor"}, {"location", {-2, 2}}}},
+           {"Bar pole", {{"make", rod(0.03, 1.0)}, {"parent", "Bar top"}, {"location", {0, 0, -0.48}}}},
+           {"Shade", {{"make", rod(0.2, 0.3)}, {"on", "Floor"}, {"location", {2, -2}}}},
+           {"Lamp pole", {{"make", rod(0.012, 1.5)}, {"parent", "Shade"}, {"location", {0, 0, -0.6}}}},
+           {"Crown", {{"make", {{"shape", "uv_sphere"}, {"radius", 0.8}}}, {"on", "Floor"}, {"location", {-2, -2}}}},
+           {"Trunk", {{"make", rod(0.1, 2.0)}, {"parent", "Crown"}, {"location", {0, 0, -1.2}}}},
+           {"Mattress", {{"make", box(1.6, 2, 0.3)}, {"on", "Floor"}, {"location", {0, 2.6}}}},
+           {"Post 1", {{"make", rod(0.03, 2)}, {"parent", "Mattress"}, {"location", {0.78, 0.98, 0.5}}}},
+           {"Post 2", {{"make", rod(0.03, 2)}, {"parent", "Mattress"}, {"location", {-0.78, 0.98, 0.5}}}},
+           {"Post 3", {{"make", rod(0.03, 2)}, {"parent", "Mattress"}, {"location", {0.78, -0.98, 0.5}}}},
+           {"Post 4", {{"make", rod(0.03, 2)}, {"parent", "Mattress"}, {"location", {-0.78, -0.98, 0.5}}}},
+           {"Cart", {{"make", box(1, 0.5, 0.1)}, {"on", "Floor"}, {"location", {0, -2}}}},
+           {"Wheel 1", {{"make", box(0.3, 0.04, 0.3)}, {"parent", "Cart"}, {"location", {0.4, 0.28, 0}}}},
+           {"Wheel 2", {{"make", box(0.3, 0.04, 0.3)}, {"parent", "Cart"}, {"location", {0.4, -0.28, 0}}}},
+           {"Wheel 3", {{"make", box(0.3, 0.04, 0.3)}, {"parent", "Cart"}, {"location", {-0.4, 0.28, 0}}}},
+           {"Wheel 4", {{"make", box(0.3, 0.04, 0.3)}, {"parent", "Cart"}, {"location", {-0.4, -0.28, 0}}}},
+           {"Statue", {{"make", box(0.2, 0.2, 0.6)}, {"on", "Floor"}, {"location", {3.4, 0}}}},
+           {"Plinth", {{"make", box(0.3, 0.3, 0.4)}, {"parent", "Statue"}, {"location", {0, 0, -0.5}}}}});
+    const ops::SceneCheck check = ops::check_scene(p.scene(), 100);
+    for (const ops::SceneIssue& issue : check.issues) {
+        const bool wrong = issue.message.find("held up by") != std::string::npos;
+        CHECK(!wrong);
+        if (wrong) std::fprintf(stderr, "  wrongly reported: %s\n", issue.message.c_str());
+    }
+}
+
 void test_place_on_left_behind() {
     test::context = "place_on left behind";
     CommandProcessor p;
@@ -145,5 +214,6 @@ void run_phase23_tests() {
     test_scatter_off_conformed_road();
     test_trees_off_village_road();
     test_left_hanging();
+    test_held_up_by_parts();
     test_place_on_left_behind();
 }

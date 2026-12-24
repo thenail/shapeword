@@ -563,6 +563,52 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         }
     }
 
+    // Objects held up by something of their own that reaches down out of them: flower stems longer than their vase
+    // stand on the table, and the vase hangs around them. Set down with all that is attached, it is the lowest point
+    // of it all that rests, so nothing floats and only the picture tells. What is meant to carry a thing hardly
+    // reaches into it (legs, a lamp's pole, a trunk in its crown) or stands wide (bed posts, wheels).
+    std::unordered_map<ObjectId, std::vector<const Shape*>> attached;  // by the shape at the top of what they hang on
+    for (const Shape& s : ck.shapes) {
+        if (const ObjectId whole = family_of(scene, *s.object); whole != s.object->id && s.object->skin.bones.empty()) attached[whole].push_back(&s);
+    }
+    for (std::size_t i = 0; i < ck.shapes.size() && result.issues.size() < max_issues; ++i) {
+        const Shape& a = ck.shapes[i];
+        const auto parts = attached.find(a.object->id);
+        if (parts == attached.end() || hidden[i] || grown(scene, *a.object) || moves(*a.object)) continue;
+        const Shape* lowest = *std::min_element(parts->second.begin(), parts->second.end(), [](const Shape* u, const Shape* v) { return u->bounds.min.z < v->bounds.min.z; });
+        const glm::vec3 size = a.bounds.size();
+        const float gap = a.bounds.min.z - lowest->bounds.min.z;
+        if (gap <= std::max({0.005f, 0.05f * size.z, ck.tol * 4.0f})) continue;
+        const auto apart = [&](const Shape* b) { return family_of(scene, *b->object) != a.object->id; };
+        // Held by something else as well (a shelf, a hook).
+        if (std::any_of(neighbors[i].begin(), neighbors[i].end(), [&](const Shape* b) { return apart(b) && overlap(a.bounds, b->bounds, ck.tol); })) continue;
+        // All that it stands on.
+        const float band = std::max(ck.tol * 2.0f, 0.02f * gap);
+        Bounds feet;
+        bool runs_through = true;
+        for (const Shape* part : parts->second) {
+            if (part->bounds.min.z > lowest->bounds.min.z + band) continue;
+            const float above = part->bounds.max.z - a.bounds.min.z;
+            runs_through = runs_through && above >= 0.5f * gap && above >= 0.5f * size.z;
+            for (const glm::vec3& p : part->mesh->positions) {
+                const glm::vec3 w(part->world * glm::vec4(p, 1.0f));
+                if (w.z <= lowest->bounds.min.z + band) feet.expand(w);
+            }
+        }
+        if (!runs_through || feet.empty || feet.size().x > 0.6f * size.x || feet.size().y > 0.6f * size.y) continue;
+        const Shape* under = nullptr;
+        for (const Shape* b : neighbors[static_cast<std::size_t>(lowest - ck.shapes.data())]) {
+            if (apart(b) && overlap(lowest->bounds, b->bounds, ck.tol)) under = b;
+        }
+        if (under == nullptr && std::abs(lowest->bounds.min.z) > ck.tol * 2.0f) continue;  // it rests on nothing
+        const auto others = std::count_if(parts->second.begin(), parts->second.end(), [&](const Shape* s) { return s != lowest && s->bounds.min.z < a.bounds.min.z - ck.tol * 2.0f; });
+        add("floating", {a.object->id, lowest->object->id},
+            name(a) + " hangs " + length_text(gap) + " above " + (under != nullptr ? name(*under) : "the ground") + ", held up by " + name(*lowest) +
+            ", which is attached to it and reaches out below it: move " + name(*lowest) + " up at least " + length_text(gap) +
+            (others > 0 ? " (" + std::to_string(others) + (others == 1 ? " other part reaches" : " other parts reach") + " below it too)" : "") +
+            ", then set " + name(a) + " down again; if it is to stand on it, ignore this");
+    }
+
     // 3. Objects partly buried: much of their upper surface lies well under another object's surface
     // (a flat path or rug laid at z = 0 on hilly terrain). Straight up from the top faces, the first
     // surface of a neighbor is met from behind, deeper than a part merely set into it (a sink in a
