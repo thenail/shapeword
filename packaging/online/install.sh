@@ -48,6 +48,7 @@ main() {
     case "$(uname -s) $(uname -m)" in
         'Linux x86_64') system=linux-x64 ;;
         'Darwin arm64') system=macos-arm64 ;;
+        MINGW*|MSYS*|CYGWIN*) fail 'on Windows, paste this in PowerShell instead: irm https://shapeword.app/install.ps1 | iex' ;;
         *) fail "there is no package for $(uname -s) on $(uname -m) yet, only for Linux on x86_64 and macOS on Apple silicon. It can be built from source: https://github.com/thenail/shapeword" ;;
     esac
     command -v curl >/dev/null || fail 'this needs curl'
