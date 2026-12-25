@@ -1,3 +1,5 @@
 * text=auto
 *.png binary
 *.glb binary
+# The shell reads it as it is: never Windows line ends.
+*.sh text eol=lf

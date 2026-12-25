@@ -1,0 +1,53 @@
+name: online install
+
+# The one-line installers (packaging/online) with the newest release, on clean machines.
+on:
+  push:
+    paths: ['packaging/online/**', '.github/workflows/online-install.yml']
+  pull_request:
+    paths: ['packaging/online/**', '.github/workflows/online-install.yml']
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Both carry the scene of first.json
+        if: runner.os == 'Linux'
+        run: |
+          python3 packaging/online/embed.py --check
+          shellcheck packaging/online/install.sh packaging/online/test.sh
+
+      - name: Windows PowerShell 5
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./packaging/online/test.ps1
+
+      - name: PowerShell 7
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/online/test.ps1
+
+      - name: Shell
+        if: runner.os != 'Windows'
+        run: sh packaging/online/test.sh
+
+      - name: Upload the first picture
+        uses: actions/upload-artifact@v7
+        with:
+          name: first-picture-${{ matrix.os }}
+          path: ~/Shapeword/first-picture.png
+          if-no-files-found: error
