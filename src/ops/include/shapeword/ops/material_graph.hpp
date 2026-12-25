@@ -68,6 +68,13 @@ struct GraphShading {
 
 GraphShading shade_material_graph(const MaterialGraph& graph, const Material& material, const GraphPoint& point, bool want_slope);
 
+// How far to either side the relief of an object or world graph is read, in meters: half a millimeter, or for
+// a `scale` below 0.5 a thousandth of it, so that finer relief (a 3D print's layers) is not stepped over.
+float graph_relief_step(const MaterialGraph& graph);
+
+// Relief so fine that a picture of the surface could not hold it (steps below 0.1 mm): exports leave it out.
+bool graph_relief_too_fine(const MaterialGraph& graph);
+
 // Box graphs with a wood pattern lay the grain along the object's longer horizontal side.
 bool graph_swap_xy(const MaterialGraph& graph, const glm::vec3& sized_extent);
 

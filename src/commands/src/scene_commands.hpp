@@ -52,6 +52,9 @@ void register_file_commands(CommandProcessor& processor);
 // Registers render_image.
 void register_render_commands(CommandProcessor& processor);
 
+// Registers present_model.
+void register_present_commands(CommandProcessor& processor);
+
 // Registers place_on, align_objects, distribute_objects, scatter_objects, raycast and measure.
 void register_layout_commands(CommandProcessor& processor);
 

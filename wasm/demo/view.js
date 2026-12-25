@@ -258,7 +258,7 @@ export class SceneView {
         this.#model = gltf.scene;
         this.#scene.add(this.#model);
         for (const [object, { nodes }] of gltf.parser.associations) if (nodes !== undefined) this.#nodes.add(object);
-        if (gltf.animations.length) {
+        if (gltf.animations.length && !this.still) {
             this.#mixer = new THREE.AnimationMixer(this.#model);
             this.#mixer.clipAction(gltf.animations[0]).play();
             this.#mixer.setTime(time);

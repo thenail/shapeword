@@ -50,7 +50,7 @@ python -m http.server 8080 --bind 127.0.0.1 --directory build/wasm/demo
 ```
 
 and open http://127.0.0.1:8080. It builds the scenes in `demo/scenes`, runs any command, renders, and opens
-and saves files, and takes models apart; nothing leaves the browser. three.js draws the scene from a .glb export.
+and saves files, takes models apart, and stages a 3MF or STL as a product picture (`present_model`); nothing leaves the browser. three.js draws the scene from a .glb export.
 
 The page uses Adobe's Spectrum 2 components, as shapeword.app does. `demo/spectrum.css` is generated: only the parts of
 Spectrum CSS the page uses, so a Spectrum class new to the page needs it packed again.

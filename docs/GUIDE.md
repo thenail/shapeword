@@ -116,6 +116,7 @@ shapeword --run examples/still_life.json --out renders
 | `race.json` | A car lapping a closed track on a path while a camera on a pole tracks it, rendered as a GIF |
 | `sign.json` | Glowing 3D text on a brick wall at night, exported to glTF |
 | `print_turntable.json` | A hexagonal planter and saucer modeled for printing, checked with `check_print`, saved as 3MF and loaded back as a file from Claude's 3D Builds or a slicer would be, then stacked on a turning disc and rendered as a GIF; put your own 3MF in `import_mesh` |
+| `present_print.json` | A pen cup saved as 3MF and turned into product pictures on a desk and in a studio by `present_model` |
 
 A script is `{"description": "...", "steps": [{"tool": "...", "arguments": {...}}]}`; a step with
 `"save_image": "name.png"` saves the image `capture_view` returns. Steps run in order and the script
@@ -174,7 +175,7 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, two objects that run deep into each other (trees and scattered copies may grow into one another, and copies into what they were scattered on; parts that are fitted together, such as a mirror in its frame, a window in its wall or a lamp on its base, are left alone), something standing on feet that would tip over, a stem or straw that goes through the side of what it stands in, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
 | `raycast` / `measure` | What lies along a line (object, point, normal, distance); gaps and distances between two objects |
 | `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, a node `graph` (see [Node materials](#node-materials)), `subsurface` scattering, or a volume inside the object (`volume_density`, `volume_anisotropy`, `volume_noise`, `volume_noise_size`): smoke, clouds, glowing gas, tinted liquid in glass |
-| `get_material` | A material as a node graph the AI can change and give back to `set_material` (`graph`): an object's material, or any of the 31 presets, with the reference of every node type |
+| `get_material` | A material as a node graph the AI can change and give back to `set_material` (`graph`): an object's material, or any of the 36 presets, with the reference of every node type |
 | `create_light` / `set_light` | Point, spot and area (rectangle `size` x `size_y`) lights, power in watts as in Blender, aimed with `look_at` |
 | `create_camera` / `set_camera` | Cameras with lens in mm and depth of field (`fstop`, `focus_on` an object or `focus_distance`); the active one is used by `capture_view` view `camera` |
 | `set_environment` | What surrounds the scene (`sky`: studio, a daylight sky that follows the sun, or an HDRI `image`), sun direction, color and strength, ambient strength, background or visible sky, shadows on or off, `fog` density and color, `fog_height` (ground fog that thins upward) and `fog_anisotropy` |
@@ -206,7 +207,8 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `import_gltf` | Loads meshes from `.glb` / `.gltf`, or from binary `.fbx` (see [FBX files](#fbx-files)), with the file's hierarchy (parents and groups), PBR factors, base color, normal, metallic-roughness, occlusion and emission textures and UVs, vertex colors, cut-out, see-through and tinted-glass materials, lights, cameras and the sun, skeletons as bones with the file's weights (a skeleton without a mesh too), and every animation as a clip (the first one playing); with location and scale; with `rig`, only the animations, for a character already in the scene, retargeted onto other skeletons (`bone_map`, `retarget`) |
 | `export_gltf` | Saves a `.glb` file (Y-up, PBR materials, textures, lights, cameras, animation) for Blender, three.js, Unity, Unreal; never overwrites unless told to |
 | `export_mesh` | Saves the shapes as a binary STL or a 3MF (Z up, millimeters by default; 3MF with each part named and colored) for slicers and 3D printing, or an OBJ with its `.mtl` materials, textures and maps; reports the size and names parts that are not watertight |
-| `import_mesh` | Loads an OBJ (objects, groups, materials, textures, see-through, normal, roughness, metallic and glow maps, UVs) an ASCII or binary STL (millimeters by default), a 3MF (parts, names, colors, components; its own units), or a PLY (scans: vertex colors, UVs, normals; meters) |
+| `import_mesh` | Loads an OBJ (objects, groups, materials, textures, see-through, normal, roughness, metallic and glow maps, UVs) an ASCII or binary STL (millimeters by default), a 3MF (parts, names, colors, components; its own units), or a PLY (scans: vertex colors, UVs, normals; meters); `update` puts a new version of the file in place of the old one |
+| `present_model` | A 3D print design to finished pictures in one call: a printed finish, a studio, desk, shelf or wall, light, cameras, a turntable and an exploded view ([Pictures of a print](#pictures-of-a-print)) |
 | `check_print` | Looks over parts before 3D printing: size, volume and filament weight; warns about holes, a print larger than the build volume, walls too thin to print, surface that needs supports (and which side down needs least), a speck of bed contact and parts in mid-air |
 
 `boolean`, `array_object` and `mirror_object` are one-off, destructive versions; the modifiers do the
@@ -734,7 +736,8 @@ and hair stay on the skin as it bends: a bent elbow keeps its fur within a few m
 metallic, pattern, relief and glass. Ground and stone: grass, soil, sand, snow, stone, concrete, asphalt,
 brick, marble, plaster, tiles. Wood: oak, walnut, pine. Soft and plain: fabric, leather, rubber, plastic,
 ceramic, paper, wax. Metal: brushed_steel, chrome, aluminum, gold, brass, copper, iron. Glass: glass,
-frosted_glass, water. Other arguments given with it adjust it (`material: "plastic"` with a color). A preset in another color
+frosted_glass, water. 3D printed, with 0.2 mm layers going up the object: pla, matte_pla, silk_pla, petg,
+clear_petg. Other arguments given with it adjust it (`material: "plastic"` with a color). A preset in another color
 keeps its character: its second color shifts with the first, unless `pattern_color` is given too.
 
 ## Patterns
@@ -792,7 +795,7 @@ normal, inside one graph. Mistakes come back with what was wrong and what would 
 with the list of types, a loop between nodes, an input of the wrong kind.
 
 `get_material` returns a material as a graph: an object's own (`name`), or a preset (`material: "brick"`),
-so the AI can open one of the 31 presets, change a color stop or the scale of its noise, and give it back
+so the AI can open one of the 36 presets, change a color stop or the scale of its noise, and give it back
 to `set_material`. Presets given back as graphs render as they did (renders of nine of them, from
 brick and oak to glass and wax, match the preset to the level). The graph is compiled once into a short
 program that the path tracer runs for each ray and the viewer runs in its fragment shader, so the two
@@ -984,9 +987,35 @@ first line it happened on. A 550k-triangle OBJ loads in about 3 s.
 3MF files are read with their own units (micron to foot), every part the build places with its name,
 the transforms of build items and components (a mirrored part keeps facing out), parts kept in model
 files of their own (the production extension Bambu Studio and OrcaSlicer write) and colors from base
-materials and color groups; a part with several colors becomes one object per color. Support parts
+materials and color groups; a part with several colors stays one object, its colors a picture on its surface. Support parts
 are left out, texture coordinates are reported and left out, and the zip and XML are checked as
 untrusted: no document types or entities, sizes, nesting and triangles placed by components capped.
+
+### A new version of a design
+
+A design changes while its scene is being made. `import_mesh` with `update: true` puts the shapes of the new
+file in place of the old ones, part by part, by the parts' names in the file. Where the model stands, how it is
+turned and scaled, its parents, keyframes, lights and cameras stay. So do a finish or color given here; a
+part that still has the file's color gets the new file's. New parts are added beside the others, parts the
+file no longer has are removed, and a part reshaped here (cut with a boolean, sculpted) is reported.
+The file may have another name than before when only one imported model is in the scene; otherwise
+`names` says which objects it replaces. Scene files remember the import (the file's name, not its folder).
+
+### Pictures of a print
+
+`present_model` takes the `path` of a 3MF or STL (or `names` of objects in the scene) and does the rest:
+the parts look printed in `filament` (pla by default for a file; matte_pla, silk_pla, petg, clear_petg), in their own
+colors, with visible layers; the model stands at its true size in a `setting` (studio, desk beside a
+mug and a notebook, shelf beside books, or wall); and it has four cameras: the main picture, a close-up
+with a soft background, a turntable of 4 seconds and, with several parts, an exploded view. It returns a quick
+look. With `folder` it saves the finished main picture and close-up; `pictures` asks for the `turntable` and
+`exploded` videos too, which take minutes each (`device: "gpu"` helps on a graphics card). `shape` makes them landscape, square or portrait, and
+`rotation` stands up what was printed on its side.
+
+Call it again with another setting, filament or shape and the stage is replaced; with the path of a new
+version of the same file, the model is. Everything else in the scene is hidden, not deleted, and the stage
+is ordinary objects in the collection "Presentation". Colors painted in a slicer are not read, only those
+the 3MF gives its parts and triangles.
 
 ### Checking a print
 

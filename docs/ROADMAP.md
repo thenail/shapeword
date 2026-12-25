@@ -272,3 +272,8 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     a stem go through the side of its vase, and tells what shows first *(done)*
 78. **Greener outside**: bushes with leaves, `grass` as a lawn of soft patches and fine blades, a scene check that sees
     past leaves, and word to the AI that a window pane lets the sun in *(done)*
+79. **From a print file to pictures**: `present_model` stages a 3MF or STL in a studio, on a desk, on a shelf or
+    on a wall, with cameras for a main picture, a close-up, a turntable and an exploded view; printed finishes
+    (`pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg`) with 0.2 mm layers; `import_mesh` `update` puts a new version of a
+    design in place of the old one and keeps its look, lights, cameras and animation; the browser demo makes a
+    product picture of a 3MF or STL dropped on it *(done)*

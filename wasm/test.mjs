@@ -81,3 +81,20 @@ check("an example scene, path traced", () => {
     assert.deepEqual([...images[0].bytes.subarray(1, 4)], [0x50, 0x4e, 0x47]);
     assert.ok(images[0].bytes.length > 5000, "the picture looks empty");
 });
+
+check("a 3D print file to a product picture, as the demo page does it", () => {
+    run("clear_scene");
+    run("create_primitive", { shape: "box", name: "Box", dimensions: [0.05, 0.04, 0.03], color: "#2060c0" });
+    run("create_primitive", { shape: "cylinder", name: "Lid", radius: 0.01, depth: 0.01, location: [0, 0, 0.02], color: "#e08020" });
+    run("export_mesh", { path: "box.3mf" });
+    sw.writeFile("import/box.3mf", sw.readFile("box.3mf"));
+    run("clear_scene");
+    const { data } = run("present_model", { path: "import/box.3mf", setting: "desk", filament: "silk_pla", preview: false });
+    assert.deepEqual(data.parts.toSorted(), ["Box", "Lid"]);
+    assert.deepEqual(data.size_mm, [50, 40, 40]);
+    sw.removeFile("import/box.3mf");
+    run("present_model", { setting: "studio", filament: "pla", preview: false });
+    run("export_gltf", { path: "print.glb", overwrite: true });
+    const { images } = run("render_image", { camera: "Picture camera", width: 160, height: 120, samples: 8 });
+    assert.ok(images[0].bytes.length > 5000, "the picture looks empty");
+});

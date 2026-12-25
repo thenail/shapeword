@@ -408,7 +408,7 @@ GraphOut graph_shade(out vec3 slope) {
                     if (lu > 0.0 && lv > 0.0) slope = u_bump * (du * along_u / lu + dv * along_v / lv);
                 }
             } else {
-                const float e = 0.0005;
+                float e = min(0.0005, 0.001 * u_graph_scale);  // ops::graph_relief_step
                 vec3 grad;
                 for (int axis = 0; axis < 3; ++axis) {
                     vec3 d = vec3(0.0);
@@ -422,6 +422,8 @@ GraphOut graph_shade(out vec3 slope) {
                     grad = transpose(inverse(to_world)) * grad;
                 }
                 slope = u_bump * grad;
+                // Fine relief (a 3D print's layers) fades where a pixel covers more than its steps, or it would shimmer.
+                if (e < 0.0005) slope *= 1.0 - smoothstep(3.0, 9.0, footprint / e);
             }
         }
     }

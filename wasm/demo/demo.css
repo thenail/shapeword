@@ -47,7 +47,7 @@ aside .group + .group { margin-top: 8px; }
 #examples [aria-pressed="true"] { font-weight: 700; color: var(--spectrum-heading-color); }
 #examples [aria-pressed="true"] img { outline: 2px solid var(--spectrum-focus-indicator-color); outline-offset: 2px; }
 
-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 4px 20px 20px; }
+main { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 4px 20px 20px; }
 main:has(> aside:not([hidden])) { grid-template-columns: minmax(0, 1fr) 376px; }
 #stage { position: relative; min-width: 0; min-height: 0; border-radius: 16px; background: var(--spectrum-gray-200); overflow: hidden; }
 #view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
@@ -58,8 +58,11 @@ main:has(> aside:not([hidden])) { grid-template-columns: minmax(0, 1fr) 376px; }
 }
 #frame { position: absolute; right: 16px; top: 16px; }
 #apart { position: absolute; right: 16px; top: 56px; }
+#print { position: absolute; left: 36px; top: 68px; display: grid; gap: 8px; width: 168px; padding: 8px 12px 12px; border-radius: 16px; background: var(--spectrum-background-layer-2-color); }
+#print label { display: grid; }
+#print button { flex: 1; }
 #render-now { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); white-space: nowrap; box-shadow: 0 8px 32px rgb(0 0 0 / 0.35); }
-#stage.drop::after { content: "Drop to open"; position: absolute; inset: 12px; display: grid; place-items: center;
+#stage.drop::after { content: "Drop to open, or to get a picture of your 3D print"; position: absolute; inset: 12px; display: grid; place-items: center;
   border: 2px dashed var(--spectrum-focus-indicator-color); border-radius: 10px; font-size: 22px; font-weight: 700; color: #131313; background: #ffffffb0; }
 #picture { position: absolute; inset: 0; margin: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px; background: #000; }
 #picture-image { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
@@ -102,5 +105,6 @@ dd { margin: 0; color: var(--soft); }
   main { display: block; padding: 4px 12px 20px; }
   header, #examples { padding-left: 12px; padding-right: 12px; }
   #stage { height: 60dvh; }
+  #print { position: static; grid-template-columns: 1fr 1fr; width: auto; padding: 12px 0; }
   aside { margin-top: 16px; }
 }

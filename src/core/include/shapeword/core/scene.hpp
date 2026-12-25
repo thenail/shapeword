@@ -267,6 +267,17 @@ struct Scatter {
     std::size_t placed = 0;       // how many copies it made
 };
 
+// Which part of which file an imported mesh is, so that a later version of the file can take its place
+// (import_mesh with update). Where the object stands follows from where the part lay in the file.
+struct ImportSource {
+    std::string file;        // its name, without the folder: scene files are passed on
+    std::string part;        // the part's name in it, numbered when several share one
+    glm::vec3 center{0.0f};  // where the object's origin lay, in the file's units
+    float scale = 1.0f;      // meters per unit of the file
+    glm::vec3 color{0.5f};   // the color it came with, linear RGB
+    bool painted = false;    // colored by a picture made from the file's face colors
+};
+
 struct Object {
     ObjectId id = 0;
     std::string name;
@@ -281,6 +292,8 @@ struct Object {
     std::weak_ptr<const Mesh> recipe_mesh;
     bool part_holds() const { return mesh && recipe_mesh.lock() == mesh; }
     bool recipe_holds() const { return recipe && part_holds(); }
+    // Set on imported parts; `recipe_mesh` is then the mesh the file gave, so part_holds() says whether it still has it.
+    std::shared_ptr<const ImportSource> source;
     std::shared_ptr<const Scatter> scatter;  // on the group of scattered copies
     ObjectId scattered_from = 0;       // on each copy in it: what it is a copy of
     Light light;                       // used when type is Light

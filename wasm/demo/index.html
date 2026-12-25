@@ -22,6 +22,7 @@
 <body class="spectrum">
 <header>
   <h1><a href="https://shapeword.app">Shapeword</a></h1>
+  <button id="open-print" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeL"><span class="spectrum-ActionButton-label">Show your 3D print…</span></button>
   <button id="tools-toggle" type="button" aria-expanded="false" aria-controls="tools" class="spectrum-ActionButton spectrum-ActionButton--sizeL"><span class="spectrum-ActionButton-label">More tools</span></button>
   <a href="https://github.com/thenail/shapeword/releases/latest" class="spectrum-Button spectrum-Button--sizeM spectrum-Button--accent"><span class="spectrum-Button-label">Download free</span></a>
 </header>
@@ -44,6 +45,11 @@
       </figcaption>
     </figure>
   </section>
+  <form id="print" hidden>
+    <label><span class="spectrum-FieldLabel spectrum-FieldLabel--sizeM">Setting</span><select id="print-setting" class="spectrum-Picker"><option value="studio">Studio<option value="desk">On a desk<option value="shelf">On a shelf<option value="wall">On a wall</select></label>
+    <label><span class="spectrum-FieldLabel spectrum-FieldLabel--sizeM">Printed in</span><select id="print-filament" class="spectrum-Picker"><option value="pla">PLA<option value="matte_pla">Matte PLA<option value="silk_pla">Silk PLA<option value="petg">PETG<option value="clear_petg">Clear PETG</select></label>
+    <div class="group"><button id="print-tip" type="button" title="For a print made lying on its side: tips it a quarter turn" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Tip it</span></button><button id="print-turn" type="button" title="Turns another side to the front" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Turn it</span></button></div>
+  </form>
 
   <aside id="tools" hidden>
     <section>
@@ -57,7 +63,8 @@
         <button id="open" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Open file…</span></button>
         <button id="save-scene" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Save scene</span></button>
         <button id="save-glb" type="button" class="spectrum-ActionButton spectrum-ActionButton--sizeM"><span class="spectrum-ActionButton-label">Save GLB</span></button>
-        <input id="file" type="file" hidden accept=".shapeword,.glb,.gltf,.fbx,.obj,.stl,.ply">
+        <input id="print-file" type="file" hidden accept=".3mf,.stl">
+        <input id="file" type="file" hidden accept=".shapeword,.glb,.gltf,.fbx,.obj,.stl,.3mf,.ply">
       </div>
     </section>
 

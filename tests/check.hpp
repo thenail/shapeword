@@ -123,6 +123,7 @@ void run_render_queue_tests();
 void run_surface_tests();
 void run_denoiser_tests();
 void run_first_scene_tests();
+void run_present_tests();
 void run_fuzz_tests();
 void run_run_tools_tests();
 void run_recipe_tests();

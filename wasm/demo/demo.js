@@ -15,10 +15,13 @@ const EXAMPLES = {
     car: { title: "Electric car", note: "without its outer body" },
 };
 const VIEW_CAMERA = "Page view";
+const PRINT_CAMERA = "Picture camera";  // present_model's
 
 let sw;
 let commands = [];
 let busy = 0;
+let print = null;  // the file name of the 3D print on show, or null
+let printTurn = [0, 0, 0];  // how it is turned from how the file has it
 const view = new SceneView($("view"));
 view.ignoredCameras.add(VIEW_CAMERA).add(VIEW_CAMERA.replaceAll(" ", "_"));  // three.js changes the spaces
 
@@ -36,7 +39,7 @@ function status(text) {
 
 function setBusy(on) {
     busy += on ? 1 : -1;
-    for (const button of document.querySelectorAll("#examples button, #render-now, aside button")) button.disabled = busy > 0;
+    for (const button of document.querySelectorAll("#examples button, #render-now, #open-print, #print select, #print button, aside button")) button.disabled = busy > 0;
 }
 
 // Runs what a button does, one at a time, with its errors in the status line.
@@ -91,8 +94,8 @@ function refresh() {
                 const aspect_ratio = Math.min(10, Math.max(0.1, view.aspect));  // so its cameras fit the page
                 const { ok } = await sw.execute("export_gltf", { path: "view.glb", overwrite: true, aspect_ratio });
                 await view.show(ok ? await sw.readFile("view.glb") : null);
+                await listCameras();  // a change meanwhile goes around again
             }
-            await listCameras();
         } catch (error) {
             status(`the scene could not be shown: ${error.message}`);
         } finally {
@@ -145,6 +148,7 @@ async function buildExample(id, { steps, files, sky, view: light }) {
     const { title, note } = EXAMPLES[id];
     for (const [name, data] of files) await sw.writeFile(name, data);
     closePicture();
+    showPrintForm(null);
     view.moved = false;
     await must("clear_scene");
     await view.setSky(sky ? `scenes/${sky}` : null);
@@ -203,10 +207,59 @@ function download(bytes, name) {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+function showPrintForm(name) {
+    print = name;
+    $("print").hidden = !name;
+    view.still = !!name;
+    if (!name) return;
+    for (const button of $("examples").children) button.setAttribute("aria-pressed", false);
+    history.replaceState(null, "", location.pathname);  // no longer the example a link may have named
+}
+
+// Stages a file for 3D printing as a product picture; without one, the print on show in what the form says now.
+async function showPrint(path) {
+    view.moved = false;
+    view.still = true;  // as its picture will be; its turn and exploded view are for videos
+    closePicture();
+    const shape = view.aspect < 0.85 ? "portrait" : view.aspect < 1.15 ? "square" : "landscape";
+    const { data } = await must("present_model", { ...(path && { path }), setting: $("print-setting").value, filament: $("print-filament").value, rotation: printTurn, shape, preview: false });
+    await refreshing;
+    return `${data.model}: ${data.size_mm.map((v) => Math.round(v)).join(" × ")} mm${data.parts.length > 1 ? `, ${data.parts.length} parts` : ""}`;
+}
+
+async function openPrint(file) {
+    const path = `import/${file.name}`;
+    status(`Opening ${file.name}`);
+    await sw.writeFile(path, await file.arrayBuffer());
+    const again = print === file.name;  // a new version of it takes its place
+    const turned = printTurn;
+    if (!again) {
+        printTurn = [0, 0, 0];
+        await must("clear_scene");
+    }
+    try {
+        const text = await showPrint(path);
+        await view.setSky(null);
+        view.setLight(null);
+        showPrintForm(file.name);
+        return text;
+    } catch (error) {
+        printTurn = turned;
+        if (!again) {
+            view.still = !!print;
+            await run("undo");  // what was there comes back
+        }
+        throw error;
+    } finally {
+        await sw.removeFile(path);
+    }
+}
+
 async function openFile(file) {
     const extension = file.name.split(".").pop().toLowerCase();
+    if (extension === "3mf" || extension === "stl") return openPrint(file);
     const command = { shapeword: "open_scene", glb: "import_gltf", gltf: "import_gltf", fbx: "import_gltf",
-                      obj: "import_mesh", stl: "import_mesh", ply: "import_mesh" }[extension];
+                      obj: "import_mesh", ply: "import_mesh" }[extension];
     if (!command) throw new Error(`.${extension} files cannot be opened here`);
     const path = `import/${file.name}`;
     status(`Opening ${file.name}`);
@@ -216,6 +269,7 @@ async function openFile(file) {
     try {
         await must(command, { path });
         if (command === "open_scene") {
+            showPrintForm(null);
             await view.setSky(null);
             view.setLight(null);
         }
@@ -252,7 +306,7 @@ function connectPage() {
     const onClick = (id, action) => $(id).addEventListener("click", () => task(action));
 
     onSubmit("render-form", async () => {
-        const result = await render({ camera: $("render-camera").value, width: +$("render-width").value, samples: +$("render-samples").value });
+        const result = await render({ camera: $("render-camera").value || (print && !view.moved ? PRINT_CAMERA : ""), width: +$("render-width").value, samples: +$("render-samples").value });
         if (!result.ok) throw new Error(result.data.error);
     });
     onSubmit("command-form", async () => {
@@ -272,6 +326,7 @@ function connectPage() {
     onClick("clear", async () => {
         closePicture();
         await must("clear_scene");
+        showPrintForm(null);
         await view.setSky(null);
         view.setLight(null);
         return "Cleared. Undo brings it back";
@@ -284,12 +339,21 @@ function connectPage() {
         await must("save_scene", { path: "scene.shapeword", overwrite: true });
         download(await sw.readFile("scene.shapeword"), "scene.shapeword");
     });
-    $("open").addEventListener("click", () => $("file").click());
-    $("file").addEventListener("change", () => {
-        const [file] = $("file").files;
-        if (file) task(() => openFile(file));
-        $("file").value = "";
-    });
+    for (const [button, id] of [["open", "file"], ["open-print", "print-file"]]) {
+        $(button).addEventListener("click", () => $(id).click());
+        $(id).addEventListener("change", () => {
+            const [file] = $(id).files;
+            if (file) task(() => openFile(file));
+            $(id).value = "";
+        });
+    }
+    $("print").addEventListener("change", () => task(() => showPrint()));
+    for (const [button, axis] of [["print-tip", 0], ["print-turn", 2]]) {
+        onClick(button, () => {
+            printTurn = printTurn.map((angle, i) => (i === axis ? (angle + 90) % 360 : angle));
+            return showPrint();
+        });
+    }
     $("frame").addEventListener("click", () => view.frame());
     $("apart").addEventListener("click", () => view.takeApart());
     view.onParting = (apart) => ($("apart").firstElementChild.textContent = apart ? "Put together" : "Take apart");

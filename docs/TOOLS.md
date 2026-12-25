@@ -79,6 +79,7 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [set_relations](#set_relations)
 - [apply_scene](#apply_scene)
 - [get_scene_document](#get_scene_document)
+- [present_model](#present_model)
 - [tool_help](#tool_help)
 - [undo](#undo)
 - [redo](#redo)
@@ -124,7 +125,7 @@ Add a primitive shape to the scene. Shapes are centered on their location and us
 | `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `major_radius` | number |  | torus: distance from center to tube center. Default 1. |
 | `major_segments` | integer |  | torus: divisions around the ring. Default 48. |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water`, `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
 | `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `minor_radius` | number |  | torus: tube radius. Default 0.25. |
 | `minor_segments` | integer |  | torus: divisions around the tube. Default 12. |
@@ -172,7 +173,7 @@ Set the surface of one or more objects: base color, roughness, metallic, a patte
 | `image_scale` | number |  | tile: width in meters of one copy of the image. Default 1. |
 | `image_wrap` | `repeat`, `clamp`, `mirror` |  | uv: what shows where the model's texture coordinates run past the picture's edge: repeat (default), clamp (the edge pixels stretch on) or mirror (every other copy flipped), as glTF's wrap modes. |
 | `ior` | number (1 to 3) |  | Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond. |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water`, `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg` |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material "plastic" with color "#2060c0" for blue plastic, or material "fabric" with a color for a sofa. |
 | `metallic` | number (0 to 1) |  | 0 = non-metal (plastic, wood, paint), 1 = metal. Default 0. |
 | `metallic_map` | string |  | PNG or JPEG metalness map (grey: white metal, black not; or glTF's packed picture, read from its blue channel), laid on like the image. It multiplies 'metallic', which is set to 1 when the map is given without it. "none" removes it. |
 | `names` | string[] | yes | Names of the objects to change. |
@@ -302,7 +303,7 @@ Create a solid by extruding a flat outline straight up along Z, like a cookie cu
 | `height` | number | yes | Extrusion height along Z in meters. |
 | `holes` | number[2][][] |  | Outlines cut all the way through, each a list of [x, y] points inside the outline. |
 | `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water`, `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
 | `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `name` | string |  | Object name. |
 | `points` | number[2][] | yes | Outline as [[x, y], ...] in meters. |
@@ -319,7 +320,7 @@ Create a round solid by spinning a profile 360 degrees around the Z axis, like a
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `expected_revision` | integer (at least 0) |  |  |
 | `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water`, `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
 | `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `name` | string |  | Object name. |
 | `profile` | number[2][] | yes | Profile as [[radius, z], ...] in meters, radius >= 0. |
@@ -339,7 +340,7 @@ Create a tube that follows a path through 3D points: pipes, cables, wires, mug a
 | `color` | string |  | sRGB hex base color such as "#ff8800". |
 | `expected_revision` | integer (at least 0) |  |  |
 | `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water`, `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
 | `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `name` | string |  | Object name. |
 | `points` | number[3][] | yes | Path as [[x, y, z], ...] in meters. |
@@ -362,7 +363,7 @@ Create a smooth body through cross-sections: car bodies, boat hulls, fuselages, 
 | `ends` | `flat`, `round`, `open` |  | How the first and last section are closed. Default flat. |
 | `expected_revision` | integer (at least 0) |  |  |
 | `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water`, `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
 | `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `name` | string |  | Object name. |
 | `rotation` | number[3] |  | [x, y, z] Euler degrees. |
@@ -387,7 +388,7 @@ Create natural ground: hills, mountains, dunes, a canyon or an island, worn by r
 | `flats` | object[] |  | [{at: [x, y], radius, height}]: level ground there; without a height at that of the ground around. |
 | `height` | number (at least 0) |  | Meters from the lowest place to the highest, about. Default a fifth of the size. |
 | `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water`, `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
 | `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `name` | string |  | Object name. |
 | `peaks` | object[] |  | [{at: [x, y], radius, height}] from the terrain's middle, added to the ground. |
@@ -414,7 +415,7 @@ Create solid 3D text in an installed font: signs, labels, logos, house numbers, 
 | `letter_spacing` | number |  | Extra space between letters, as a fraction of the size. Default 0. |
 | `line_spacing` | number |  | Line distance as a multiple of the font's normal one. Default 1. |
 | `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water`, `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg` or object |  | A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {"preset": "oak", "pattern_scale": 2}, {"color": "#d0e8ff", "transmission": 1, "roughness": 0.02}, {"emission": "#fff4e0", "emission_strength": 10}. |
 | `metallic` | number (0 to 1) |  | 0 non-metal, 1 metal. Default 0. |
 | `name` | string |  | Object name. |
 | `rotation` | number[3] |  | [x, y, z] Euler degrees. |
@@ -530,14 +531,16 @@ Read-only: it does not change the scene.
 
 ## import_mesh
 
-Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an STL, a 3MF or a PLY file as new objects. 3MF files keep their units, parts, part names and colors; a part with several colors becomes one object per color. OBJ files are taken as Y up and turned Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. PLY files (3D scans, point-cloud tools) are taken as Z up and in meters, as Blender reads them; their vertex colors and texture coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working directory. Check the size of what you got with get_scene.
+Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an STL, a 3MF or a PLY file as new objects. 3MF files keep their units, parts, part names and colors; a part with several colors keeps them as a picture on its surface. OBJ files are taken as Y up and turned Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. PLY files (3D scans, point-cloud tools) are taken as Z up and in meters, as Blender reads them; their vertex colors and texture coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working directory. Check the size of what you got with get_scene. When the design has changed (a new version from Claude's 3D Builds or a slicer), import it again with update: true: the new shapes take the place of the old ones, and where they stand, their materials, lights, cameras and animation stay.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `expected_revision` | integer (at least 0) |  |  |
 | `location` | number[3] |  | [x, y, z] offset added to every imported object. Default [0, 0, 0]. |
+| `names` | string[] |  | With update: the objects of the old version. Needed only when models from several files are in the scene and none has this file's name. |
 | `path` | string | yes | File ending in .obj, .stl, .3mf or .ply. |
 | `scale` | number |  | Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ and PLY, 0.001 for STL. A 3MF file names its own unit; scale multiplies it (default 1). |
+| `update` | boolean |  | This file is a new version of a model already in the scene: put its shapes in place of the old ones, part by part by their names in the file. New parts are added beside them and parts the file no longer has are removed. Default false. |
 
 ## edit_faces
 
@@ -617,7 +620,7 @@ Add a finished piece of furniture with realistic proportions and rounded edges: 
 | `kind` | `table`, `chair`, `stool`, `bench`, `bookcase`, `sofa`, `armchair`, `crate`, `table_lamp`, `floor_lamp` | yes |  |
 | `light` | boolean |  | Lamps: a glowing shade with a light inside. Default true. |
 | `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
-| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water` |  | A ready-made surface for the main part (the wood, a sofa's frame and cushions, a lamp's base): walnut or pine instead of the default oak-like wood, leather or fabric for a sofa, brass or chrome for a lamp. 'color' given with it tints it. |
+| `material` | `grass`, `soil`, `sand`, `snow`, `stone`, `concrete`, `asphalt`, `brick`, `marble`, `plaster`, `tiles`, `oak`, `walnut`, `pine`, `fabric`, `leather`, `rubber`, `plastic`, `ceramic`, `paper`, `wax`, `brushed_steel`, `chrome`, `aluminum`, `gold`, `brass`, `copper`, `iron`, `glass`, `frosted_glass`, `water`, `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg` |  | A ready-made surface for the main part (the wood, a sofa's frame and cushions, a lamp's base): walnut or pine instead of the default oak-like wood, leather or fabric for a sofa, brass or chrome for a lamp. 'color' given with it tints it. |
 | `name` | string |  | Object name. Default the kind, e.g. "Table". |
 | `rotation` | number[3] |  | [x, y, z] Euler degrees. |
 | `scale` | number[3] |  | [x, y, z] factors. |
@@ -1379,6 +1382,29 @@ Read-only: it does not change the scene.
 | `collection` | string |  | Only the objects in this collection. |
 | `names` | string[] |  | Only these objects. |
 | `solved` | boolean |  | Also where each came to stand, in the world: location and box (min, max). Default false. |
+
+## present_model
+
+Turn a 3D print design into finished pictures in one call: a 3MF or STL file from Claude's 3D Builds, a slicer or CAD, or objects already in the scene. It gives the parts a printed look with visible layers, stands the model at its true size in a studio, on a desk, on a shelf or against a wall, lights it, and sets up cameras for a main picture, a close-up, a turntable and, with several parts, an exploded view. Without 'folder' it returns a quick look; with 'folder' it saves the finished main picture and close-up there, for a shop listing or a post, in about a minute. 'pictures' asks for the videos too; each can take several minutes. Call it again to change the setting, filament or shape: the old stage is replaced and the model kept. With the path of a new version of the same file the new design takes the old one's place. Other objects in the scene are hidden, not deleted. Everything it adds is ordinary objects in the collection 'Presentation', to adjust as you like.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `background` | string |  | sRGB hex color of the backdrop or wall. |
+| `color` | string |  | sRGB hex color for all of it. Default: the colors it has. |
+| `device` | `cpu`, `gpu`, `auto` |  | Where to render, as in render_image. Default cpu; gpu is usually much faster for the videos. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `filament` | `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg`, `none` |  | What it looks printed in, keeping the parts' colors; the layers go up the way the file has it. none keeps the materials as they are. Default: pla for a file, none for objects in the scene. |
+| `folder` | string |  | Render the finished pictures and videos into this folder (made if needed). |
+| `names` | string[] |  | Objects in the scene to present, instead of a file. |
+| `overwrite` | boolean |  | Replace files already in 'folder'. Default false. |
+| `path` | string |  | The model's file: .3mf, .stl, .obj or .ply. Without it: 'names', what was presented last, or else all visible objects. |
+| `pictures` | `picture`, `closeup`, `turntable`, `exploded`[] |  | With 'folder': which to render. Default: picture and closeup. turntable (4 s) and exploded (3.5 s) are videos and take minutes. |
+| `preview` | boolean |  | Without 'folder': return a quick picture. Default true. |
+| `rotation` | number[3] |  | [x, y, z] degrees to turn the model from how the file has it: a hook printed on its side stands up with [90, 0, 0]. Its front is -Y. |
+| `samples` | integer (1 to 4096) |  | With 'folder': samples per pixel. Default 64 for pictures, 16 for videos. |
+| `scale` | number |  | With 'path': meters per unit of the file, as in import_mesh, if the size comes out wrong. |
+| `setting` | `studio`, `desk`, `shelf`, `wall` |  | Where it is shown: studio (default), a seamless backdrop; desk, beside a mug and a notebook; shelf, beside books; wall, hung with its back (+Y) to a wall. |
+| `shape` | `landscape`, `square`, `portrait` |  | Of the pictures: landscape 4:3 (default), square or portrait 3:4. |
 
 ## tool_help
 

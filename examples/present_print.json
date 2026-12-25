@@ -1,0 +1,12 @@
+{
+  "description": "Product pictures of a 3D print: a pen cup with a base in another color, modeled for printing and saved as a 3MF, then opened again and staged by present_model on a desk and in a studio. Put your own 3MF or STL in present_model's path, and add \"folder\" to save the finished pictures.",
+  "steps": [
+    {"tool": "create_lathe", "arguments": {"name": "Cup", "profile": [[0, 0.008], [0.038, 0.008], [0.041, 0.1], [0.038, 0.1], [0.035, 0.012], [0, 0.012]], "segments": 8, "location": [0, 0, 0], "color": "#2f7d6b"}},
+    {"tool": "create_lathe", "arguments": {"name": "Base", "profile": [[0, 0], [0.044, 0], [0.044, 0.008], [0, 0.008]], "segments": 8, "location": [0, 0, 0], "color": "#e8a33d"}},
+    {"tool": "export_mesh", "arguments": {"path": "pen_cup.3mf", "names": ["Cup", "Base"], "overwrite": true}},
+    {"tool": "delete_objects", "arguments": {"names": ["Cup", "Base"]}},
+
+    {"tool": "present_model", "arguments": {"path": "pen_cup.3mf", "setting": "desk", "filament": "matte_pla"}},
+    {"tool": "present_model", "arguments": {"setting": "studio", "shape": "square", "filament": "silk_pla"}}
+  ]
+}

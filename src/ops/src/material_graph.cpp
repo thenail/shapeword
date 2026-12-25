@@ -1157,6 +1157,15 @@ bool graph_swap_xy(const MaterialGraph& graph, const glm::vec3& sized_extent) {
     return graph.grain && graph.coordinates == MaterialGraph::Coordinates::Box && sized_extent.x > sized_extent.y;
 }
 
+float graph_relief_step(const MaterialGraph& graph) {
+    return std::min(0.0005f, 0.001f * std::max(graph.scale, 1e-4f));
+}
+
+bool graph_relief_too_fine(const MaterialGraph& graph) {
+    const bool metric = graph.coordinates == MaterialGraph::Coordinates::Object || graph.coordinates == MaterialGraph::Coordinates::World;
+    return metric && graph_relief_step(graph) < 0.0001f;
+}
+
 bool graph_tiles(const MaterialGraph& graph) {
     return graph.coordinates == MaterialGraph::Coordinates::Box && (graph.inputs_used & ~(1u << MaterialGraph::kCoordinates)) == 0;
 }
@@ -1247,7 +1256,7 @@ GraphShading shade_material_graph(const MaterialGraph& g, const Material& m, con
                 if (lu > 0.0f && lv > 0.0f) out.slope = m.bump * (du * p.along_u / lu + dv * p.along_v / lv);
             } else {
                 // The gradient in the graph's own frame (meters), carried to the world's.
-                constexpr float e = 0.0005f;
+                const float e = graph_relief_step(g);
                 glm::vec3 grad;
                 for (int axis = 0; axis < 3; ++axis) {
                     glm::vec3 d(0.0f);

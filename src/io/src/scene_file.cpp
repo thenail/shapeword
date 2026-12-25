@@ -557,6 +557,11 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
             }
             object["recipe"] = it->second;
         }
+        if (!live && o.source && o.part_holds()) {
+            const ImportSource& s = *o.source;
+            object["import"] = {{"file", s.file}, {"part", s.part}, {"center", vec3_json(s.center)}, {"scale", s.scale},
+                                {"color", vec3_json(s.color)}, {"painted", s.painted}};
+        }
         if (!live && !o.relations.empty()) {
             json relations = json::array();
             for (const Relation& r : o.relations) {
@@ -1038,6 +1043,18 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
         // A mesh object without a mesh is an empty that groups others (a scatter group).
         if (j.contains("recipe")) {
             o.recipe = recipes[index_field(j.at("recipe"), recipes.size(), "recipe")];
+            o.recipe_mesh = o.mesh;
+        }
+        if (j.contains("import")) {  // added later: optional
+            const json& from = j.at("import");
+            ImportSource source;
+            source.file = string_field(from, "file");
+            source.part = string_field(from, "part");
+            source.center = vec3_field(from, "center");
+            source.scale = number_field(from, "scale", 1e-9f, 1e9f);
+            source.color = vec3_field(from, "color");
+            source.painted = bool_field(from, "painted");
+            o.source = std::make_shared<const ImportSource>(std::move(source));
             o.recipe_mesh = o.mesh;
         }
         // Relations (added later: optional). Their targets are known once all objects are there.

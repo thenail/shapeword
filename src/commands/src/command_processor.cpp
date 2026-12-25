@@ -170,6 +170,7 @@ CommandProcessor::CommandProcessor() {
     detail::register_recipe_commands(*this);
     detail::register_relation_commands(*this);
     detail::register_document_commands(*this);
+    detail::register_present_commands(*this);
     detail::register_help_command(*this);
 
     const json steps_schema = json::parse(R"({

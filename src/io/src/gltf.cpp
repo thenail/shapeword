@@ -778,7 +778,7 @@ std::vector<std::uint8_t> export_glb(const Scene& scene, const std::vector<Objec
         }
         const bool deforms = skin != nullptr || shapes != nullptr;
         if (m.graph && (m.graph->drives_color() || m.graph->roughness >= 0 || m.graph->metallic >= 0 || m.graph->emission >= 0 ||
-                        m.graph->alpha >= 0 || (m.graph->height >= 0 && m.bump > 0.0f))) {
+                        m.graph->alpha >= 0 || (m.graph->height >= 0 && m.bump > 0.0f && !ops::graph_relief_too_fine(*m.graph)))) {
             // A bent mesh keeps its vertices as they are, so it cannot be given an atlas of its own.
             surface = ops::graph_tiles(*m.graph) ? Surface::GraphTile : deforms ? Surface::Plain : Surface::GraphAtlas;
         }

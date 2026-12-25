@@ -10,6 +10,7 @@ add_library(shapeword_commands
     src/modeling_commands.cpp
     src/lighting_commands.cpp
     src/modifier_commands.cpp
+    src/present_commands.cpp
     src/rig_commands.cpp
     src/click_commands.cpp
     src/clip_commands.cpp

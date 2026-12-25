@@ -31,6 +31,7 @@
 #include "shapeword/ops/face_edit.hpp"
 #include "shapeword/ops/loft.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
+#include "shapeword/ops/modifiers.hpp"
 #include "shapeword/ops/primitives.hpp"
 #include "shapeword/ops/print_check.hpp"
 #include "shapeword/ops/remesh.hpp"
@@ -338,6 +339,178 @@ CommandResult load_rig_animations(Scene& scene, const std::string& rig_name, con
     }
     result["animation_end"] = scene.animation_end();
     if (!imported.warnings.empty()) result["warnings"] = imported.warnings;
+    return CommandResult::success(result);
+}
+
+// ---- Imported parts and later versions of their file ----
+
+// Where each imported part comes from. Parts of the same name are told apart by their order.
+std::vector<ImportSource> import_sources(const io::ImportResult& imported, const std::string& file, float factor) {
+    std::map<std::string, int> seen;
+    std::vector<ImportSource> sources;
+    for (const io::ImportedObject& o : imported.objects) {
+        const int number = ++seen[o.name];
+        ImportSource s;
+        s.file = file;
+        s.part = number == 1 ? o.name : o.name + " #" + std::to_string(number);
+        s.center = o.transform.translation;
+        s.scale = factor;
+        s.color = o.material.base_color;
+        s.painted = o.material.image != nullptr;
+        sources.push_back(std::move(s));
+    }
+    return sources;
+}
+
+Object imported_object(const io::ImportedObject& part, const ImportSource& source) {
+    Object object;
+    object.name = part.name;
+    object.kind = "imported";
+    object.mesh = part.mesh;
+    object.material = part.material;
+    object.transform = part.transform;
+    object.transform.translation *= source.scale;
+    object.transform.scale *= source.scale;
+    object.source = std::make_shared<const ImportSource>(source);
+    object.recipe_mesh = object.mesh;
+    return object;
+}
+
+// Gives a material the file's colors, unless they were changed since the import; its finish stays.
+void take_colors(Material& material, const ImportSource& old, const Material& fresh) {
+    if (old.painted ? material.image == nullptr : material.image != nullptr || material.base_color != old.color) return;
+    material.base_color = fresh.base_color;
+    material.image = fresh.image;
+    material.image_tint = fresh.image_tint;
+    material.image_mapping = fresh.image_mapping;
+    material.image_wrap = fresh.image_wrap;
+    material.image_scale = fresh.image_scale;
+}
+
+// import_mesh with update: the parts of a new version of a file take the place of those imported before.
+CommandResult update_import(Scene& scene, const io::ImportResult& imported, std::vector<ImportSource> sources, const json& args) {
+    std::vector<ObjectId> old;
+    if (args.contains("names")) {
+        for (const std::string& name : required_names(args, "names")) {
+            const Object& o = require_object(scene, name);
+            if (!o.source) throw std::invalid_argument("'" + name + "' was not imported by import_mesh, or by a version before 1.37: it cannot be updated from a file");
+            old.push_back(o.id);
+        }
+    } else {
+        std::set<std::string> files;
+        for (const Object& o : scene.objects()) {
+            if (o.source) files.insert(o.source->file);
+        }
+        if (files.empty()) throw std::invalid_argument("nothing here was imported by import_mesh (or by a version before 1.37), so there is nothing to update: import it without 'update'");
+        const std::string file = files.count(sources.front().file) != 0 ? sources.front().file : *files.begin();
+        if (files.size() > 1 && files.count(sources.front().file) == 0) {
+            throw std::invalid_argument("models from " + std::to_string(files.size()) + " files are in the scene: name the objects this one replaces in 'names'");
+        }
+        for (const Object& o : scene.objects()) {
+            if (o.source && o.source->file == file) old.push_back(o.id);
+        }
+    }
+
+    // The scale the file was imported with counts again, unless another is given or the file is of another kind.
+    const ImportSource& first = *scene.find(old.front())->source;
+    const auto kind = [](const std::string& file) { return lower_extension(std::filesystem::path(std::u8string(file.begin(), file.end()))); };
+    if (!args.contains("scale") && kind(first.file) == kind(sources.front().file)) {
+        for (ImportSource& s : sources) s.scale = first.scale;
+    }
+
+    // Which new part each old one becomes: the one of its name, or when no name is left, by their order.
+    std::vector<std::string> old_parts;
+    for (const ObjectId id : old) {
+        const std::string& part = scene.find(id)->source->part;
+        if (std::find(old_parts.begin(), old_parts.end(), part) == old_parts.end()) old_parts.push_back(part);
+    }
+    std::map<std::string, std::size_t> becomes;
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        if (std::find(old_parts.begin(), old_parts.end(), sources[i].part) != old_parts.end()) becomes[sources[i].part] = i;
+    }
+    if (becomes.empty() && old_parts.size() == sources.size()) {
+        for (std::size_t i = 0; i < sources.size(); ++i) becomes[old_parts[i]] = i;
+    }
+    if (becomes.empty()) {
+        throw std::invalid_argument("none of the file's parts has the name of one in the scene ('" + old_parts.front() + "', ...), so this looks like another model: import it without 'update'");
+    }
+
+    // Where a part of the new file belongs, going by where an old one was put: in that one's parent's space.
+    const auto placed = [](const Object& from, const ImportSource& was, const ImportSource& now) {
+        const float ratio = now.scale / was.scale;
+        Transform t = from.transform;
+        t.translation = glm::vec3(from.transform.matrix() * glm::vec4(now.center * ratio - was.center, 1.0f));
+        t.scale *= ratio;
+        return t;
+    };
+    json updated = json::array(), added = json::array(), removed = json::array(), warnings = imported.warnings;
+    Bounds bounds;
+    std::set<ObjectId> gone;
+    Object anchor;  // an old part as it was, to place new ones by
+    for (const ObjectId id : old) {
+        const auto it = becomes.find(scene.find(id)->source->part);
+        if (it == becomes.end()) {
+            gone.insert(id);
+            continue;
+        }
+        Object& o = *scene.find(id);
+        const ImportSource was = *o.source, now = sources[it->second];
+        if (anchor.source == nullptr) anchor = o;
+        if (o.shapes || o.skin.bound()) {
+            throw std::invalid_argument("'" + o.name + "' has shape keys or bones fitted to its present shape, which a new one would not match");
+        }
+        if (!o.part_holds()) {
+            warnings.push_back("'" + o.name + "' was reshaped since it was imported and stays as it is; delete it and update again to take the new one");
+            continue;
+        }
+        const io::ImportedObject& part = imported.objects[it->second];
+        const Transform moved = placed(o, was, now);
+        // An object's origin is the middle of its shape. When that moves, what is attached to it stays where it was.
+        const glm::vec3 shift = moved.translation - o.transform.translation;
+        const glm::vec3 inside = glm::vec3(glm::inverse(moved.matrix()) * glm::vec4(-shift, 0.0f));
+        for (const ObjectId child : scene.children(id)) {
+            Object& c = *scene.find(child);
+            c.transform.translation += inside;
+            for (Keyframe& key : c.animation.location) key.value += inside;
+        }
+        if (anchor.parent == id) anchor.transform.translation += inside;
+        for (Keyframe& key : o.animation.location) key.value += shift;
+        o.transform = moved;
+        o.mesh = part.mesh;
+        o.recipe_mesh = o.mesh;
+        take_colors(o.material, was, part.material);
+        o.source = std::make_shared<const ImportSource>(now);
+        updated.push_back(o.name);
+    }
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        const bool known = std::any_of(becomes.begin(), becomes.end(), [&](const auto& b) { return b.second == i; });
+        if (known) continue;
+        Object fresh = imported_object(imported.objects[i], sources[i]);
+        const Material plain = fresh.material;
+        fresh.material = anchor.material;  // the finish the model was given
+        const Material before = fresh.material;
+        take_colors(fresh.material, *anchor.source, plain);
+        if (fresh.material == before && !(plain.base_color == before.base_color && plain.image == before.image)) fresh.material = plain;
+        fresh.transform = placed(anchor, *anchor.source, sources[i]);
+        fresh.parent = anchor.parent;
+        fresh.collection = anchor.collection;
+        added.push_back(scene.find(scene.add(std::move(fresh)))->name);
+    }
+    for (const ObjectId id : old) {
+        const Object& o = *scene.find(id);
+        if (gone.count(id) == 0) continue;
+        removed.push_back(o.name);
+        scene.remove(id);
+    }
+    ops::evaluate_modifiers(scene);
+    for (const json& list : {updated, added}) {
+        for (const json& name : list) bounds.expand(scene.world_bounds(*scene.find_by_name(name.get<std::string>())));
+    }
+    json result = {{"updated", updated}};
+    if (!bounds.empty) result["size"] = to_json(bounds.size());
+    if (!added.empty()) result["added"] = added;
+    if (!removed.empty()) result["removed"] = removed;
+    if (!warnings.empty()) result["warnings"] = warnings;
     return CommandResult::success(result);
 }
 
@@ -1581,19 +1754,23 @@ void register_modeling_commands(CommandProcessor& processor) {
         c.description =
             "Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an STL, "
             "a 3MF or a PLY file as new objects. 3MF files keep their units, parts, part names and colors; a part with "
-            "several colors becomes one object per color. OBJ files are taken as Y up and turned Z up; each 'o' or group "
+            "several colors keeps them as a picture on its surface. OBJ files are taken as Y up and turned Z up; each 'o' or group "
             "becomes an object, split where the material changes. STL files carry no units: they are read as millimeters "
             "(scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. PLY files (3D scans, "
             "point-cloud tools) are taken as Z up and in meters, as Blender reads them; their vertex colors and texture "
             "coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative "
-            "path is read from Shapeword's working directory. Check the size of what you got with get_scene.";
+            "path is read from Shapeword's working directory. Check the size of what you got with get_scene. When the design has "
+            "changed (a new version from Claude's 3D Builds or a slicer), import it again with update: true: the new shapes take the "
+            "place of the old ones, and where they stand, their materials, lights, cameras and animation stay.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "File ending in .obj, .stl, .3mf or .ply."},
                 "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
                              "description": "[x, y, z] offset added to every imported object. Default [0, 0, 0]."},
-                "scale": {"type": "number", "description": "Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ and PLY, 0.001 for STL. A 3MF file names its own unit; scale multiplies it (default 1)."}
+                "scale": {"type": "number", "description": "Meters per unit of the file: 0.001 for millimeters, 0.01 for centimeters, 1 for meters. Default 1 for OBJ and PLY, 0.001 for STL. A 3MF file names its own unit; scale multiplies it (default 1)."},
+                "update": {"type": "boolean", "description": "This file is a new version of a model already in the scene: put its shapes in place of the old ones, part by part by their names in the file. New parts are added beside them and parts the file no longer has are removed. Default false."},
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "With update: the objects of the old version. Needed only when models from several files are in the scene and none has this file's name."}
             },
             "required": ["path"],
             "additionalProperties": false
@@ -1630,17 +1807,18 @@ void register_modeling_commands(CommandProcessor& processor) {
             } else {
                 imported = io::import_obj(read_file(path), sibling);
             }
+            const std::u8string file_name = path.filename().u8string();
+            const std::vector<ImportSource> sources = import_sources(imported, std::string(file_name.begin(), file_name.end()), factor);
+            if (args.value("update", false)) {
+                if (args.contains("location")) throw std::invalid_argument("'location' is for new objects: with 'update' the model stays where it is");
+                return update_import(scene, imported, sources, args);
+            }
+            if (args.contains("names")) throw std::invalid_argument("'names' goes with 'update'");
             json created = json::array();
             Bounds bounds;
-            for (const io::ImportedObject& source : imported.objects) {
-                Object object;
-                object.name = source.name;
-                object.kind = "imported";
-                object.mesh = source.mesh;
-                object.material = source.material;
-                object.transform = source.transform;
-                object.transform.translation = object.transform.translation * factor + offset;
-                object.transform.scale *= factor;
+            for (std::size_t i = 0; i < imported.objects.size(); ++i) {
+                Object object = imported_object(imported.objects[i], sources[i]);
+                object.transform.translation += offset;
                 const ObjectId id = scene.add(std::move(object));
                 created.push_back(scene.find(id)->name);
                 bounds.expand(scene.world_bounds(*scene.find(id)));

@@ -296,6 +296,8 @@ struct MaterialPreset {
     float subsurface_radius = 0.05f;
 };
 
+constexpr float kLayerDepth = 0.00003f;  // meters between a printed layer's middle and the groove to the next
+
 const MaterialPreset kMaterialPresets[] = {
     // Ground and stone
     {"grass", "#6a9544", 0.95f, 0.0f, Pattern::Grass, "#35561f", 3.0f, 0.012f},
@@ -333,7 +335,18 @@ const MaterialPreset kMaterialPresets[] = {
     {"glass", "#ffffff", 0.02f, 0.0f, Pattern::None, nullptr, 0.5f, 0.0f, 1.0f, 1.5f},
     {"frosted_glass", "#ffffff", 0.35f, 0.0f, Pattern::None, nullptr, 0.5f, 0.0f, 1.0f, 1.5f},
     {"water", "#e8f4f8", 0.02f, 0.0f, Pattern::None, nullptr, 0.5f, 0.0f, 1.0f, 1.33f},
+    // 3D printed plastics, with their layers
+    {"pla", "#e4e2dc", 0.45f, 0.0f, Pattern::None, nullptr, 0.5f, kLayerDepth},
+    {"matte_pla", "#dcd8d0", 0.85f, 0.0f, Pattern::None, nullptr, 0.5f, kLayerDepth},
+    {"silk_pla", "#d8b45c", 0.32f, 0.45f, Pattern::None, nullptr, 0.5f, kLayerDepth},
+    {"petg", "#d8dde0", 0.22f, 0.0f, Pattern::None, nullptr, 0.5f, kLayerDepth},
+    {"clear_petg", "#e6f0f2", 0.25f, 0.0f, Pattern::None, nullptr, 0.5f, kLayerDepth, 0.8f, 1.57f},
 };
+
+// What the prints' layers are: bands 0.2 mm apart up the object's own Z, the way it was printed, so they turn
+// with it. The scale makes the relief be read in steps finer than a layer.
+constexpr const char* kLayerGraph =
+    R"({"coordinates": "object", "scale": 0.02, "nodes": {"layers": {"type": "wave", "axis": "z", "scale": 5000}}, "output": {"bump": "layers"}})";
 
 glm::vec3 hex_to_linear(const char* hex) {
     const unsigned long v = std::strtoul(hex + 1, nullptr, 16);
@@ -347,6 +360,7 @@ void apply_preset(Material& material, const std::string& name) {
     for (const MaterialPreset& p : kMaterialPresets) {
         if (name != p.name) continue;
         Material m;
+        if (p.bump == kLayerDepth) ops::apply_material_graph(m, kLayerGraph);
         m.flat_shading = material.flat_shading;
         m.smooth_angle = material.smooth_angle;
         m.base_color = hex_to_linear(p.color);
@@ -392,7 +406,7 @@ json material_graph_json(const Material& m) {
     if (g.base_color < 0) output["base_color"] = color_to_hex(m.base_color);
     if (g.roughness < 0) output["roughness"] = round4(m.roughness);
     if (g.metallic < 0) output["metallic"] = round4(m.metallic);
-    if (g.height >= 0) output["bump_depth"] = round4(m.bump);
+    if (g.height >= 0) output["bump_depth"] = std::round(static_cast<double>(m.bump) * 1e7) / 1e7;  // a printed layer's is 0.03 mm
     if (g.emission < 0) {
         if (m.emits()) {
             output["emission"] = color_to_hex(m.emission);
@@ -863,7 +877,7 @@ const char* const kTransformProperties = R"(
               "description": "[x, y, z] factors."})";
 
 const char* const kMaterialProperties = R"(
-    "material": {"type": "string", "enum": ["grass", "soil", "sand", "snow", "stone", "concrete", "asphalt", "brick", "marble", "plaster", "tiles", "oak", "walnut", "pine", "fabric", "leather", "rubber", "plastic", "ceramic", "paper", "wax", "brushed_steel", "chrome", "aluminum", "gold", "brass", "copper", "iron", "glass", "frosted_glass", "water"],
+    "material": {"type": "string", "enum": ["grass", "soil", "sand", "snow", "stone", "concrete", "asphalt", "brick", "marble", "plaster", "tiles", "oak", "walnut", "pine", "fabric", "leather", "rubber", "plastic", "ceramic", "paper", "wax", "brushed_steel", "chrome", "aluminum", "gold", "brass", "copper", "iron", "glass", "frosted_glass", "water", "pla", "matte_pla", "silk_pla", "petg", "clear_petg"],
                  "description": "A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together, right for that material: use it for anything made of one of these (grass or soil for ground, oak for furniture, brushed_steel for appliances, glass for windows). Other arguments given with it adjust it, e.g. material \"plastic\" with color \"#2060c0\" for blue plastic, or material \"fabric\" with a color for a sofa."},
     "graph": {"type": "object", "description": "A node material: {coordinates, scale, nodes, output} as get_material describes and returns (noise, voronoi, waves, gradients, patterns, color ramps, mixing and math feeding base_color, roughness, metallic, bump, emission and alpha). It replaces the whole look, like 'material'; open a preset or an object's material with get_material, change it and give it back here."},
     "color": {"type": "string", "description": "sRGB hex base color such as \"#ff8800\"."},
@@ -905,7 +919,7 @@ const char* const kMaterialProperties = R"(
     "volume_noise_size": {"type": "number", "description": "With volume_noise: the size of a puff in meters. Default 1."})";
 
 const char* const kCreationMaterialProperties = R"(
-    "material": {"anyOf": [{"type": "string", "enum": ["grass", "soil", "sand", "snow", "stone", "concrete", "asphalt", "brick", "marble", "plaster", "tiles", "oak", "walnut", "pine", "fabric", "leather", "rubber", "plastic", "ceramic", "paper", "wax", "brushed_steel", "chrome", "aluminum", "gold", "brass", "copper", "iron", "glass", "frosted_glass", "water"]}, {"type": "object"}],
+    "material": {"anyOf": [{"type": "string", "enum": ["grass", "soil", "sand", "snow", "stone", "concrete", "asphalt", "brick", "marble", "plaster", "tiles", "oak", "walnut", "pine", "fabric", "leather", "rubber", "plastic", "ceramic", "paper", "wax", "brushed_steel", "chrome", "aluminum", "gold", "brass", "copper", "iron", "glass", "frosted_glass", "water", "pla", "matte_pla", "silk_pla", "petg", "clear_petg"]}, {"type": "object"}],
                  "description": "A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {\"preset\": \"oak\", \"pattern_scale\": 2}, {\"color\": \"#d0e8ff\", \"transmission\": 1, \"roughness\": 0.02}, {\"emission\": \"#fff4e0\", \"emission_strength\": 10}."},
     "color": {"type": "string", "description": "sRGB hex base color such as \"#ff8800\"."},
     "roughness": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 mirror-smooth, 1 fully matte. Default 0.5."},

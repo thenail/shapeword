@@ -57,7 +57,7 @@ you can run yourself.*
   things where they belong. Ready-made trees, rocks and furniture arrive finished.
 - **Nothing is lost.** Modifiers stay adjustable. Undo goes back 200 steps. Several agents can work
   on one scene without overwriting each other.
-- **The tools describe themselves.** The AI starts with a short list of the 84 tools and asks `tool_help`
+- **The tools describe themselves.** The AI starts with a short list of the 85 tools and asks `tool_help`
   for the arguments of those it needs. [docs/TOOLS.md](docs/TOOLS.md) is generated from the same descriptions.
 
 ## Who it is for
@@ -70,7 +70,7 @@ If you want to design something to make with your hands, such as a printed part,
 with gears, start with [Claude's 3D Builds](https://claude.com/resources/articles/claude-3d-builds)
 in claude.ai. It is made for that: physics and stress tests, parts lists and assembly steps.
 The two work together through 3MF, which both read and write: a design from 3D Builds can be staged,
-lit, rendered and animated in Shapeword, and a part modeled in Shapeword, checked with
+lit, rendered and animated in Shapeword (`present_model` does it in one call), and a part modeled in Shapeword, checked with
 `check_print`, can be opened in 3D Builds or a slicer. Shapeword is an independent open-source
 project, not part of Claude.
 
@@ -119,7 +119,7 @@ shapeword --run examples/walk.json --out renders
 |---|---|
 | **Modeling** | Primitives and rounded boxes; [extrusions, lathes, lofts and tubes along 3D paths](docs/GUIDE.md#mcp-tools); terrain worn by water; 3D text in installed fonts; [face editing](docs/GUIDE.md#face-editing) (extrude, inset, grids of windows); [sculpting described in words](docs/GUIDE.md#sculpting) (raise, carve, crease, folds, wrinkles); booleans through Manifold; [grass, fur and hair](docs/GUIDE.md#grass-fur-and-hair) grown out of any surface |
 | **Modifier stack** | [15 modifiers that stay adjustable](docs/GUIDE.md#modifiers): bevel, array, mirror, boolean, subdivision, bend, twist, taper, displace, solidify, conform, uv_project, weld, decimate, remesh |
-| **Materials** | Metallic and roughness; [31 presets](docs/GUIDE.md#material-presets) that open as [node graphs](docs/GUIDE.md#node-materials) the AI can change; [procedural patterns](docs/GUIDE.md#patterns) such as wood, bricks and marble; image textures with [normal, roughness, metallic, occlusion and emission maps](docs/GUIDE.md#text-images-lights-and-animation); cut-out and see-through surfaces; glass; glow; subsurface scattering; volumes such as smoke, clouds, glowing gas and liquid in glass; flat shading |
+| **Materials** | Metallic and roughness; [36 presets](docs/GUIDE.md#material-presets) that open as [node graphs](docs/GUIDE.md#node-materials) the AI can change; [procedural patterns](docs/GUIDE.md#patterns) such as wood, bricks and marble; image textures with [normal, roughness, metallic, occlusion and emission maps](docs/GUIDE.md#text-images-lights-and-animation); cut-out and see-through surfaces; glass; glow; subsurface scattering; volumes such as smoke, clouds, glowing gas and liquid in glass; flat shading |
 | **Light and rendering** | Point, spot and area lights; a studio, a daylight sky or an HDRI panorama; fog, also ground fog that thins with height; depth of field; [a denoised path tracer](docs/GUIDE.md#final-rendering) on the CPU or [on the graphics card](docs/GUIDE.md#on-the-graphics-card) with motion blur, rendering to PNG, GIF and H.264 `.mp4`; a viewer with lamp shadows, ambient occlusion, wireframe and x-ray |
 | **Animation** | Keyframes with bounce, elastic and overshoot easings; paths that bank into turns or loop the loop; tracking; [bones with automatic skinning](docs/GUIDE.md#bones-and-posing), volume-preserving joints, posing and live IK with poles; [animation clips](docs/GUIDE.md#animation-clips) that loop, sequence and blend, also loaded from animation files onto a character, retargeted from other skeletons; [shape keys](docs/GUIDE.md#shape-keys); [parts that move when clicked, and exploded views](docs/GUIDE.md#things-that-move-when-clicked) |
 | **Layout** | [Rest objects on surfaces, drop them to fall and settle, align, distribute and scatter](docs/GUIDE.md#layout); raycast and measure; [ready-made things](docs/GUIDE.md#ready-made-things) |
@@ -136,7 +136,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 84 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Made for** | An AI, through 85 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 6.6 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64, Linux x64, macOS (Apple silicon) | Windows, macOS, Linux |
 | **License** | MIT | GPL |
@@ -144,7 +144,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 | **Sculpting** | Strokes described in words (raise, carve, inflate, smooth, flatten, pinch, crease, fold, wrinkles, roughen) around a point, along a path or over picked faces, on a surface that is cut finer where they reach | Brushes under a mouse or pen, with dynamic topology and multiresolution |
 | **Modifiers** | 15 that stay adjustable | About 50, plus geometry nodes |
 | **UV mapping** | Unwrapping into few pieces with little stretch, with seams by path, and projections (box, plane, cylinder, sphere, smart) | Interactive seams and unwrapping, plus projections |
-| **Materials** | Node graphs the AI writes as JSON (noise, voronoi, waves, gradients, color ramps, mixing, math), metallic and roughness with 31 presets that open as graphs, 7 procedural patterns, image textures with normal, roughness, metallic, occlusion and emission maps, cut-out and see-through surfaces, glass, glow, subsurface scattering, volumes (smoke, clouds, glowing gas) | A node editor with any shader |
+| **Materials** | Node graphs the AI writes as JSON (noise, voronoi, waves, gradients, color ramps, mixing, math), metallic and roughness with 36 presets that open as graphs, 7 procedural patterns, image textures with normal, roughness, metallic, occlusion and emission maps, cut-out and see-through surfaces, glass, glow, subsurface scattering, volumes (smoke, clouds, glowing gas) | A node editor with any shader |
 | **Rendering** | A path tracer with a denoiser, fog and volumes, on the CPU or on any Vulkan graphics card (the same picture), plus an OpenGL preview with shadows, ambient occlusion, wireframe and x-ray | Cycles on CPU and GPU, EEVEE and Workbench |
 | **Animation** | Keyframes with easings, paths with banking, tracking, bones with automatic weights and dual quaternion skinning, live IK, clips (also from animation files, put onto a character by bone name or retargeted from another skeleton) and shape keys | All of these, plus graph editing, many more constraints, drivers and grease pencil |
 | **Simulation** | Dropping objects to fall, roll and settle, and cloth, both pushed and carried by animated objects | Rigid and soft bodies, cloth, fluids, smoke and particles |
