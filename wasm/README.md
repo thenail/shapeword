@@ -40,13 +40,22 @@ ctest --preset wasm
 Serve the four files in `build/wasm/dist` from one folder, the .wasm file as `application/wasm`. No
 special headers are needed.
 
+### With threads
+
+`cmake --preset wasm-threads` and `cmake --build --preset wasm-threads` make a core that renders on all processor
+cores. Put its `shapeword-core.js` and `.wasm` in a folder `threads` beside the others and pass `{ threads: true }`:
+`createShapewordWorker` uses it where the page is
+[cross-origin isolated](https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated), and the other
+core elsewhere. The server has to send two headers for that, as in `demo/_headers`.
+
 ## Demo page
 
 The page is online at https://demo.shapeword.app. The build puts it in `build/wasm/demo`, with everything it
-needs, for any static host (`wrangler.jsonc` is for Cloudflare). To try it locally:
+needs, for any static host (`wrangler.jsonc` is for Cloudflare). Build `wasm-threads` first and it renders on all
+cores where the host sends the headers in `_headers`. To try it locally:
 
 ```
-python -m http.server 8080 --bind 127.0.0.1 --directory build/wasm/demo
+node wasm/serve.mjs
 ```
 
 and open http://127.0.0.1:8080. It builds the scenes in `demo/scenes`, runs any command, renders, and opens

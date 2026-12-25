@@ -2,7 +2,9 @@
 
 import { createShapeword } from "./shapeword.js";
 
-const ready = createShapeword();
+const one = () => createShapeword();
+// A browser that cannot start the core with threads gets the other one.
+const ready = self.location.search === "?threads" ? createShapeword({}, { threads: true }).catch(one) : one();
 
 self.onmessage = async ({ data: { id, method, args } }) => {
     try {

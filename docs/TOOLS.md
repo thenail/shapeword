@@ -531,7 +531,7 @@ Read-only: it does not change the scene.
 
 ## import_mesh
 
-Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an STL, a 3MF or a PLY file as new objects. 3MF files keep their units, parts, part names and colors; a part with several colors keeps them as a picture on its surface. OBJ files are taken as Y up and turned Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. PLY files (3D scans, point-cloud tools) are taken as Z up and in meters, as Blender reads them; their vertex colors and texture coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working directory. Check the size of what you got with get_scene. When the design has changed (a new version from Claude's 3D Builds or a slicer), import it again with update: true: the new shapes take the place of the old ones, and where they stand, their materials, lights, cameras and animation stay.
+Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an STL, a 3MF or a PLY file as new objects. 3MF files keep their units, parts, part names and colors; a part with several colors keeps them as a picture on its surface; filament colors set or painted in Bambu Studio, OrcaSlicer or PrusaSlicer are read. OBJ files are taken as Y up and turned Z up; each 'o' or group becomes an object, split where the material changes. STL files carry no units: they are read as millimeters (scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. PLY files (3D scans, point-cloud tools) are taken as Z up and in meters, as Blender reads them; their vertex colors and texture coordinates are kept, edges and points skipped. Each object's origin is the middle of its shape. A relative path is read from Shapeword's working directory. Check the size of what you got with get_scene. When the design has changed (a new version from Claude's 3D Builds or a slicer), import it again with update: true: the new shapes take the place of the old ones, and where they stand, their materials, lights, cameras and animation stay.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -1385,13 +1385,14 @@ Read-only: it does not change the scene.
 
 ## present_model
 
-Turn a 3D print design into finished pictures in one call: a 3MF or STL file from Claude's 3D Builds, a slicer or CAD, or objects already in the scene. It gives the parts a printed look with visible layers, stands the model at its true size in a studio, on a desk, on a shelf or against a wall, lights it, and sets up cameras for a main picture, a close-up, a turntable and, with several parts, an exploded view. Without 'folder' it returns a quick look; with 'folder' it saves the finished main picture and close-up there, for a shop listing or a post, in about a minute. 'pictures' asks for the videos too; each can take several minutes. Call it again to change the setting, filament or shape: the old stage is replaced and the model kept. With the path of a new version of the same file the new design takes the old one's place. Other objects in the scene are hidden, not deleted. Everything it adds is ordinary objects in the collection 'Presentation', to adjust as you like.
+Turn a 3D print design into finished pictures in one call: a 3MF or STL file from Claude's 3D Builds, a slicer or CAD, or objects already in the scene. It gives the parts a printed look with visible layers, stands the model at its true size in a studio, on a desk, on a shelf or against a wall, lights it, and sets up cameras for a main picture, a close-up, a turntable and, with several parts, an exploded view. Without 'folder' it returns a quick look; with 'folder' it saves the finished main picture and close-up there, for a shop listing or a post, in about a minute. 'pictures' asks for the videos too; each can take several minutes, so look at one with "draft": true first. Call it again to change the setting, filament or shape: the old stage is replaced and the model kept. With the path of a new version of the same file the new design takes the old one's place. Other objects in the scene are hidden, not deleted. Everything it adds is ordinary objects in the collection 'Presentation', to adjust as you like.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `background` | string |  | sRGB hex color of the backdrop or wall. |
 | `color` | string |  | sRGB hex color for all of it. Default: the colors it has. |
 | `device` | `cpu`, `gpu`, `auto` |  | Where to render, as in render_image. Default cpu; gpu is usually much faster for the videos. |
+| `draft` | boolean |  | With 'folder': small, grainy and quick versions, videos at 12 frames per second, to check framing and motion before the finished ones. Default false. |
 | `expected_revision` | integer (at least 0) |  |  |
 | `filament` | `pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg`, `none` |  | What it looks printed in, keeping the parts' colors; the layers go up the way the file has it. none keeps the materials as they are. Default: pla for a file, none for objects in the scene. |
 | `folder` | string |  | Render the finished pictures and videos into this folder (made if needed). |
@@ -1400,11 +1401,11 @@ Turn a 3D print design into finished pictures in one call: a 3MF or STL file fro
 | `path` | string |  | The model's file: .3mf, .stl, .obj or .ply. Without it: 'names', what was presented last, or else all visible objects. |
 | `pictures` | `picture`, `closeup`, `turntable`, `exploded`[] |  | With 'folder': which to render. Default: picture and closeup. turntable (4 s) and exploded (3.5 s) are videos and take minutes. |
 | `preview` | boolean |  | Without 'folder': return a quick picture. Default true. |
-| `rotation` | number[3] |  | [x, y, z] degrees to turn the model from how the file has it: a hook printed on its side stands up with [90, 0, 0]. Its front is -Y. |
+| `rotation` | number[3] |  | [x, y, z] degrees to turn the model from how the file has it: a hook printed on its side stands up with [90, 0, 0]. Its front is -Y. Default: as it was, and then the result may have a suggested_rotation to give here. |
 | `samples` | integer (1 to 4096) |  | With 'folder': samples per pixel. Default 64 for pictures, 16 for videos. |
 | `scale` | number |  | With 'path': meters per unit of the file, as in import_mesh, if the size comes out wrong. |
 | `setting` | `studio`, `desk`, `shelf`, `wall` |  | Where it is shown: studio (default), a seamless backdrop; desk, beside a mug and a notebook; shelf, beside books; wall, hung with its back (+Y) to a wall. |
-| `shape` | `landscape`, `square`, `portrait` |  | Of the pictures: landscape 4:3 (default), square or portrait 3:4. |
+| `shape` | `landscape`, `wide`, `square`, `portrait` |  | Of the pictures: landscape 4:3 (default), wide 16:9, square or portrait 3:4. |
 
 ## tool_help
 

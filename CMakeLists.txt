@@ -44,6 +44,11 @@ if(EMSCRIPTEN)
     # exceptions work. SIMD and WebAssembly exceptions are in every current browser.
     add_compile_options(-fwasm-exceptions -msimd128 -msse2)
     add_link_options(-fwasm-exceptions)
+    option(SHAPEWORD_WASM_THREADS "Use several processor cores, on pages that may (preset \"wasm-threads\")" OFF)
+    if(SHAPEWORD_WASM_THREADS)
+        add_compile_options(-pthread)
+        add_link_options(-pthread)
+    endif()
 endif()
 
 if(SHAPEWORD_SMALL)

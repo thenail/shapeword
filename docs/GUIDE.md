@@ -116,7 +116,7 @@ shapeword --run examples/still_life.json --out renders
 | `race.json` | A car lapping a closed track on a path while a camera on a pole tracks it, rendered as a GIF |
 | `sign.json` | Glowing 3D text on a brick wall at night, exported to glTF |
 | `print_turntable.json` | A hexagonal planter and saucer modeled for printing, checked with `check_print`, saved as 3MF and loaded back as a file from Claude's 3D Builds or a slicer would be, then stacked on a turning disc and rendered as a GIF; put your own 3MF in `import_mesh` |
-| `present_print.json` | A pen cup saved as 3MF and turned into product pictures on a desk and in a studio by `present_model` |
+| `present_print.json` | A toy rocket saved as 3MF and turned into product pictures on a shelf and on a desk by `present_model` |
 
 A script is `{"description": "...", "steps": [{"tool": "...", "arguments": {...}}]}`; a step with
 `"save_image": "name.png"` saves the image `capture_view` returns. Steps run in order and the script
@@ -987,7 +987,9 @@ first line it happened on. A 550k-triangle OBJ loads in about 3 s.
 3MF files are read with their own units (micron to foot), every part the build places with its name,
 the transforms of build items and components (a mirrored part keeps facing out), parts kept in model
 files of their own (the production extension Bambu Studio and OrcaSlicer write) and colors from base
-materials and color groups; a part with several colors stays one object, its colors a picture on its surface. Support parts
+materials and color groups; a part with several colors stays one object, its colors a picture on its surface. Files saved by Bambu Studio,
+OrcaSlicer and PrusaSlicer also give their filament colors: each part has the one it is set to print in, and
+colors painted on by hand are read, also where a stroke crosses a triangle. Support parts
 are left out, texture coordinates are reported and left out, and the zip and XML are checked as
 untrusted: no document types or entities, sizes, nesting and triangles placed by components capped.
 
@@ -1009,13 +1011,13 @@ colors, with visible layers; the model stands at its true size in a `setting` (s
 mug and a notebook, shelf beside books, or wall); and it has four cameras: the main picture, a close-up
 with a soft background, a turntable of 4 seconds and, with several parts, an exploded view. It returns a quick
 look. With `folder` it saves the finished main picture and close-up; `pictures` asks for the `turntable` and
-`exploded` videos too, which take minutes each (`device: "gpu"` helps on a graphics card). `shape` makes them landscape, square or portrait, and
-`rotation` stands up what was printed on its side.
+`exploded` videos too, which take minutes each (`device: "gpu"` helps on a graphics card); `draft: true` makes small, quick ones first. `shape` makes them landscape, wide, square or portrait, and
+`rotation` stands up what was printed on its side. When a model lies on the wall as it lay on the printer's bed, or would
+fall over, the result has a `suggested_rotation`.
 
 Call it again with another setting, filament or shape and the stage is replaced; with the path of a new
 version of the same file, the model is. Everything else in the scene is hidden, not deleted, and the stage
-is ordinary objects in the collection "Presentation". Colors painted in a slicer are not read, only those
-the 3MF gives its parts and triangles.
+is ordinary objects in the collection "Presentation".
 
 ### Checking a print
 
@@ -1462,7 +1464,7 @@ disconnects or the window is closed.
 | Shift + click | Point at several things |
 | E | Take the clicked model apart, and put it back together |
 | Left or middle drag | Pan |
-| Right drag, or Shift + drag | Orbit |
+| Right drag, or Shift + drag | Orbit: around the middle of the scene when all of it shows, else around what is under the cursor |
 | Scroll | Zoom toward what is under the cursor |
 | F / Home | Frame the scene and follow it again |
 | C | Look through the active camera (any orbit or zoom leaves it) |

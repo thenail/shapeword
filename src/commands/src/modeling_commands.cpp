@@ -1754,7 +1754,8 @@ void register_modeling_commands(CommandProcessor& processor) {
         c.description =
             "Load a Wavefront OBJ (with its .mtl materials and image textures, read only from the same folder), an STL, "
             "a 3MF or a PLY file as new objects. 3MF files keep their units, parts, part names and colors; a part with "
-            "several colors keeps them as a picture on its surface. OBJ files are taken as Y up and turned Z up; each 'o' or group "
+            "several colors keeps them as a picture on its surface; filament colors set or painted in Bambu Studio, OrcaSlicer or "
+            "PrusaSlicer are read. OBJ files are taken as Y up and turned Z up; each 'o' or group "
             "becomes an object, split where the material changes. STL files carry no units: they are read as millimeters "
             "(scale 0.001), as 3D-printing files nearly always are, unless you give 'scale'. PLY files (3D scans, "
             "point-cloud tools) are taken as Z up and in meters, as Blender reads them; their vertex colors and texture "

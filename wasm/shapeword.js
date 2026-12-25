@@ -15,8 +15,9 @@ const FONTS = "/usr/share/fonts";
 
 // Runs in the calling thread, so long commands block it: for Node and for use inside a worker.
 // `moduleOptions` goes to Emscripten, e.g. { locateFile } when the .wasm file is served elsewhere.
-export async function createShapeword(moduleOptions = {}) {
-    const { default: createCore } = await import("./shapeword-core.js");
+// `threads`: use the core in threads/ (preset "wasm-threads"), which renders on all processor cores.
+export async function createShapeword(moduleOptions = {}, { threads = false } = {}) {
+    const { default: createCore } = await import(threads ? "./threads/shapeword-core.js" : "./shapeword-core.js");
     const core = await createCore(moduleOptions);
     core.FS.mkdirTree(FOLDER);
     core.FS.mkdirTree(FONTS);
@@ -84,8 +85,10 @@ class Shapeword {
 }
 
 // The same interface in a Web Worker, where every method returns a promise; terminate() ends it.
-export async function createShapewordWorker() {
-    const worker = new Worker(new URL("./shapeword-worker.js", import.meta.url), { type: "module" });
+// `threads`: as for createShapeword, where the page may use them (it is cross-origin isolated); else one core.
+export async function createShapewordWorker({ threads = false } = {}) {
+    const several = threads && globalThis.crossOriginIsolated;
+    const worker = new Worker(new URL(`./shapeword-worker.js${several ? "?threads" : ""}`, import.meta.url), { type: "module" });
     const waiting = new Map();
     let last = 0;
     let stopped = null;

@@ -1,0 +1,5 @@
+# Cloudflare sends these with every file. They let the page use threads (SharedArrayBuffer): it may not open
+# windows that can reach it, and everything it loads comes from here.
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp

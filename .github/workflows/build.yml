@@ -264,6 +264,14 @@ jobs:
           cmake --build --preset wasm -- -k 0
           ctest --preset wasm -j 3
 
+      # The core the demo page uses where it may have threads, tested, and put into the page.
+      - name: Build and test with threads
+        run: |
+          cmake --preset wasm-threads
+          cmake --build --preset wasm-threads
+          "$(find "$EMSDK/node" -name node -type f | head -1)" wasm/test.mjs build/wasm-threads/dist .
+          cmake --build --preset wasm
+
       # The page and everything it needs, the module included (its shapeword folder).
       - name: Upload the demo page
         uses: actions/upload-artifact@v7

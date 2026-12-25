@@ -18,6 +18,14 @@ target_link_options(shapeword_wasm PRIVATE
     -sSTACK_SIZE=8MB  # the default 64 KB is too little for the recursive mesh code
     -sFORCE_FILESYSTEM=1
     -sEXPORTED_RUNTIME_METHODS=FS)
+if(SHAPEWORD_WASM_THREADS)
+    # The threads are there from the start: one that is only made when asked for waits for the calling thread to be
+    # idle, which it is not while it waits for them. Past these, starting one fails instead of waiting forever.
+    target_link_options(shapeword_wasm PRIVATE
+        "-sPTHREAD_POOL_SIZE=globalThis.navigator?.hardwareConcurrency??4"
+        -sPTHREAD_POOL_SIZE_STRICT=2
+        -Wno-pthreads-mem-growth)
+endif()
 
 add_custom_target(shapeword_wasm_js ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -56,6 +64,10 @@ if(SHAPEWORD_BUILD_DEMO)
             "${_demo}/three/addons/utils"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dejavu_SOURCE_DIR}/ttf/DejaVuSans.ttf" "${dejavu_SOURCE_DIR}/LICENSE" "${_demo}/fonts"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "${_demo}"
+        # The core with threads, when preset "wasm-threads" has been built.
+        COMMAND ${CMAKE_COMMAND} "-DFROM=${PROJECT_SOURCE_DIR}/build/wasm-threads/dist" "-DTO=${_demo}/shapeword/threads"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/copy_threads.cmake"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_page}/_headers" "${_demo}"
         VERBATIM)
     add_dependencies(shapeword_wasm_demo shapeword_wasm_js)
 endif()

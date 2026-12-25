@@ -21,7 +21,7 @@ let sw;
 let commands = [];
 let busy = 0;
 let print = null;  // the file name of the 3D print on show, or null
-let printTurn = [0, 0, 0];  // how it is turned from how the file has it
+let printTurn = null;  // how the user turned it from how the file has it, or null
 const view = new SceneView($("view"));
 view.ignoredCameras.add(VIEW_CAMERA).add(VIEW_CAMERA.replaceAll(" ", "_"));  // three.js changes the spaces
 
@@ -221,8 +221,14 @@ async function showPrint(path) {
     view.moved = false;
     view.still = true;  // as its picture will be; its turn and exploded view are for videos
     closePicture();
-    const shape = view.aspect < 0.85 ? "portrait" : view.aspect < 1.15 ? "square" : "landscape";
-    const { data } = await must("present_model", { ...(path && { path }), setting: $("print-setting").value, filament: $("print-filament").value, rotation: printTurn, shape, preview: false });
+    const shape = view.aspect < 0.85 ? "portrait" : view.aspect < 1.15 ? "square" : view.aspect < 1.55 ? "landscape" : "wide";
+    const present = () => must("present_model", { ...(path && { path }), setting: $("print-setting").value, filament: $("print-filament").value, shape, preview: false, ...(printTurn && { rotation: printTurn }) });
+    let { data } = await present();
+    if (data.suggested_rotation && !printTurn) {  // it lies on the wall, or would fall over
+        printTurn = data.suggested_rotation;
+        path = null;
+        ({ data } = await present());
+    }
     await refreshing;
     return `${data.model}: ${data.size_mm.map((v) => Math.round(v)).join(" × ")} mm${data.parts.length > 1 ? `, ${data.parts.length} parts` : ""}`;
 }
@@ -234,7 +240,7 @@ async function openPrint(file) {
     const again = print === file.name;  // a new version of it takes its place
     const turned = printTurn;
     if (!again) {
-        printTurn = [0, 0, 0];
+        printTurn = null;
         await must("clear_scene");
     }
     try {
@@ -350,7 +356,7 @@ function connectPage() {
     $("print").addEventListener("change", () => task(() => showPrint()));
     for (const [button, axis] of [["print-tip", 0], ["print-turn", 2]]) {
         onClick(button, () => {
-            printTurn = printTurn.map((angle, i) => (i === axis ? (angle + 90) % 360 : angle));
+            printTurn = (printTurn ?? [0, 0, 0]).map((angle, i) => (i === axis ? (angle + 90) % 360 : angle));
             return showPrint();
         });
     }
@@ -417,7 +423,7 @@ async function start() {
     connectPage();
     setBusy(true);
     try {
-        sw = await createShapewordWorker();
+        sw = await createShapewordWorker({ threads: true });
         const font = await fetch("fonts/DejaVuSans.ttf");
         if (font.ok) await sw.addFont(new Uint8Array(await font.arrayBuffer()));
         commands = await sw.commands();

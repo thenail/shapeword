@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -280,6 +281,81 @@ void test_import() {
     CHECK(io::import_3mf(package({{"3D/3dmodel.model", model}}, false), "file").objects.size() == 3);
 }
 
+// Colors given in a slicer: a filament per part, and paint on triangles, split where a stroke crosses them.
+void test_slicer_colors() {
+    test::context = "3mf slicer colors";
+    const std::string head = "<model unit=\"millimeter\" xmlns:slic3rpe=\"http://schemas.slic3r.org/3mf/2017/06\"><resources>";
+    const auto tetra = [](const std::string& paint) {
+        return "<mesh><vertices><vertex x=\"0\" y=\"0\" z=\"0\"/><vertex x=\"10\" y=\"0\" z=\"0\"/><vertex x=\"0\" y=\"10\" z=\"0\"/>"
+               "<vertex x=\"0\" y=\"0\" z=\"10\"/></vertices><triangles><triangle v1=\"0\" v2=\"2\" v3=\"1\" " + paint +
+               "/><triangle v1=\"0\" v2=\"1\" v3=\"3\"/><triangle v1=\"1\" v2=\"2\" v3=\"3\"/><triangle v1=\"0\" v2=\"3\" v3=\"2\"/></triangles></mesh>";
+    };
+    const auto file = [&](const std::string& paint, const std::string& config, const std::string& settings) {
+        io::ZipWriter zip;
+        zip.add("3D/3dmodel.model", head + "<object id=\"1\">" + tetra(paint) + "</object><object id=\"2\">" + tetra("") +
+                                        "</object><object id=\"8\" name=\"Plate\"><components><component objectid=\"1\"/><component objectid=\"2\"/></components></object>"
+                                        "</resources><build><item objectid=\"8\"/></build></model>");
+        if (!config.empty()) zip.add("Metadata/project_settings.config", config);
+        if (!settings.empty()) zip.add("Metadata/model_settings.config", settings);
+        return io::import_3mf(zip.finish(), "file");
+    };
+    // The area of each color of a part, in square millimeters.
+    const auto areas = [](const io::ImportedObject& o) {
+        std::map<std::string, double> out;
+        const Mesh& m = *o.mesh;
+        for (std::size_t i = 0; i < m.indices.size(); i += 3) {
+            const glm::vec3 a = m.positions[m.indices[i]], b = m.positions[m.indices[i + 1]], c = m.positions[m.indices[i + 2]];
+            std::string key = "plain";
+            if (const Image* image = o.material.image.get()) {
+                const glm::vec2 uv = m.uvs[m.indices[i]];
+                const std::uint8_t* px = &image->rgba[4 * (static_cast<std::size_t>(uv.y * static_cast<float>(image->height)) * static_cast<std::size_t>(image->width) +
+                                                          static_cast<std::size_t>(uv.x * static_cast<float>(image->width)))];
+                key = px[0] > 200 ? "red" : px[1] > 200 ? "green" : px[2] > 200 ? "blue" : "black";
+            }
+            out[key] += 0.5e6 * glm::length(glm::cross(b - a, c - a));
+        }
+        return out;
+    };
+    const std::string colors = "{\"filament_colour\": [\"#FF0000\", \"#00FF00FF\", \"#0000FF\", \"#101010\"]}";
+    const std::string parts = "<config><object id=\"8\"><metadata key=\"extruder\" value=\"3\"/><part id=\"2\" subtype=\"normal_part\">"
+                              "<metadata key=\"extruder\" value=\"2\"/></part></object></config>";
+    // Without paint: the object's filament, and the part's own.
+    io::ImportResult r = file("", colors, parts);
+    CHECK(r.objects.size() == 2 && r.warnings.empty());
+    CHECK(test::approx(r.objects[0].material.base_color, glm::vec3(0, 0, 1), 1e-5f) && test::approx(r.objects[1].material.base_color, glm::vec3(0, 1, 0), 1e-5f));
+    // The whole triangle in filament 1 (state 1: digit 4), then in filament 4 (state 4: C, then 1 after it).
+    CHECK(std::abs(areas(file("paint_color=\"4\"", colors, parts).objects[0])["red"] - 50.0) < 1e-3);
+    CHECK(std::abs(areas(file("paint_color=\"1C\"", colors, parts).objects[0])["black"] - 50.0) < 1e-3);
+    // Split at one side (digit 1, then its pieces from last to first): the half with corner v2 stays, the other is filament 2.
+    r = file("paint_color=\"801\"", colors, parts);
+    auto a = areas(r.objects[0]);
+    CHECK(std::abs(a["green"] - 25.0) < 1e-3 && ops::is_closed(*r.objects[0].mesh));
+    // At all three (3), its middle piece in filament 1: a quarter. The sides it split are split in the neighbors too.
+    r = file("slic3rpe:mmu_segmentation=\"00043\"", colors, parts);
+    a = areas(r.objects[0]);
+    CHECK(std::abs(a["red"] - 12.5) < 1e-3 && ops::is_closed(*r.objects[0].mesh) && std::abs(ops::signed_volume(*r.objects[0].mesh) - 1e-6 / 6.0) < 1e-10);
+    // At two (2): the corner piece, the first, comes last.
+    a = areas(file("paint_color=\"4002\"", colors, parts).objects[0]);
+    CHECK(std::abs(a["red"] - 12.5) < 1e-3);
+    // Nonsense is left out and said, as are settings that cannot be read; paint without named colors gets some.
+    for (const char* bad : {"3", "G", "44", "D", "C"}) {
+        r = file(std::string("paint_color=\"") + bad + "\"", colors, parts);
+        CHECK(r.objects[0].material.image == nullptr && r.warnings.size() == 1);
+    }
+    CHECK(file("", colors, "<config><object").warnings.size() == 1);
+    CHECK(file("", "{\"filament_colour\": [\"pink\"]}", parts).warnings.size() == 1);
+    CHECK(file("paint_color=\"8\"", "", "").warnings.size() == 1);
+    // PrusaSlicer: lines, and a range of triangles for each part of an object.
+    io::ZipWriter zip;
+    zip.add("3D/3dmodel.model", head + "<object id=\"1\">" + tetra("") + "</object></resources><build><item objectid=\"1\"/></build></model>");
+    zip.add("Metadata/Slic3r_PE.config", std::string("; generated\n; extruder_colour = \"\";#00FF00\n; filament_colour = #FF0000;#0000FF\n"));
+    zip.add("Metadata/Slic3r_PE_model.config", std::string("<config><object id=\"1\"><metadata type=\"object\" key=\"extruder\" value=\"1\"/>"
+                                                           "<volume firstid=\"0\" lastid=\"0\"><metadata type=\"volume\" key=\"extruder\" value=\"2\"/></volume></object></config>"));
+    r = io::import_3mf(zip.finish(), "file");
+    a = areas(r.objects[0]);
+    CHECK(r.warnings.empty() && std::abs(a["green"] - 50.0) < 1e-3 && a["red"] > 100.0 && a.size() == 2);
+}
+
 void test_untrusted() {
     test::context = "3mf untrusted";
     const std::string head = "<model xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"><resources><object id=\"1\">";
@@ -388,6 +464,7 @@ void run_3mf_tests() {
     test_zip();
     test_export_and_back();
     test_import();
+    test_slicer_colors();
     test_untrusted();
     test_check_print();
 }

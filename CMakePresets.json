@@ -97,6 +97,16 @@
         "CMAKE_BUILD_TYPE": "Release",
         "SHAPEWORD_BUILD_VIEWER": "OFF"
       }
+    },
+    {
+      "name": "wasm-threads",
+      "displayName": "WebAssembly with threads: the core the demo page uses where it may",
+      "inherits": "wasm",
+      "cacheVariables": {
+        "SHAPEWORD_WASM_THREADS": "ON",
+        "SHAPEWORD_BUILD_DEMO": "OFF",
+        "SHAPEWORD_BUILD_TESTS": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -107,7 +117,8 @@
     { "name": "linux-release", "configurePreset": "linux-release" },
     { "name": "macos-debug", "configurePreset": "macos-debug" },
     { "name": "macos-release", "configurePreset": "macos-release" },
-    { "name": "wasm", "configurePreset": "wasm" }
+    { "name": "wasm", "configurePreset": "wasm" },
+    { "name": "wasm-threads", "configurePreset": "wasm-threads" }
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },

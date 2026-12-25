@@ -276,4 +276,5 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     on a wall, with cameras for a main picture, a close-up, a turntable and an exploded view; printed finishes
     (`pla`, `matte_pla`, `silk_pla`, `petg`, `clear_petg`) with 0.2 mm layers; `import_mesh` `update` puts a new version of a
     design in place of the old one and keeps its look, lights, cameras and animation; the browser demo makes a
-    product picture of a 3MF or STL dropped on it *(done)*
+    product picture of a 3MF or STL dropped on it, on all processor cores; filament colors and colors painted in
+    Bambu Studio, OrcaSlicer and PrusaSlicer are read *(done)*

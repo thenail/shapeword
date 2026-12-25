@@ -209,7 +209,7 @@ const Seeds& seeds(const std::filesystem::path& work) {
         "<m:colorgroup id=\"6\"> <m:color color=\"#00FF00\" /> </m:colorgroup>\n"
         "<object id=\"1\" type=\"model\" name=\"Tetra\" pid=\"5\" pindex=\"0\"> <mesh> <vertices>\n"
         "<vertex x=\"0\" y=\"0\" z=\"0\" /> <vertex x=\"10\" y=\"0\" z=\"0\" /> <vertex x=\"0\" y=\"10\" z=\"0\" /> <vertex x=\"0\" y=\"0\" z=\"10\" />\n"
-        "</vertices> <triangles>\n<triangle v1=\"0\" v2=\"2\" v3=\"1\" /> <triangle v1=\"0\" v2=\"1\" v3=\"3\" pid=\"5\" p1=\"1\" />\n"
+        "</vertices> <triangles>\n<triangle v1=\"0\" v2=\"2\" v3=\"1\" /> <triangle v1=\"0\" v2=\"1\" v3=\"3\" pid=\"5\" p1=\"1\" paint_color=\"1C080043\" />\n"
         "<triangle v1=\"1\" v2=\"2\" v3=\"3\" pid=\"6\" p1=\"0\" /> <triangle v1=\"0\" v2=\"3\" v3=\"2\" />\n</triangles> </mesh> </object>\n"
         "<object id=\"2\" name=\"Pair\"> <components> <component objectid=\"1\" /> "
         "<component objectid=\"1\" transform=\"0 1 0 -1 0 0 0 0 1 100 0 0\" /> "

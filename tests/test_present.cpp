@@ -13,6 +13,7 @@
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/core/material_graph.hpp"
 #include "shapeword/io/scene_file.hpp"
+#include "shapeword/io/video.hpp"
 #include "shapeword/ops/material_graph.hpp"
 
 using namespace shapeword;
@@ -192,10 +193,30 @@ void test_present(const std::filesystem::path& dir) {
         CHECK(get(p, "Base").animation.location.size() == 4 || get(p, "Knob").animation.location.size() == 4);
     }
     CHECK(p.scene().find_by_name("Desk") == nullptr && p.scene().find_by_name("Shelf") == nullptr);
+    // In every shape of picture the whole model is in it, and fills it well: a tall one its height.
+    for (const auto& [shape, aspect] : {std::pair{"wide", 16.0f / 9.0f}, std::pair{"landscape", 4.0f / 3.0f}, std::pair{"square", 1.0f}, std::pair{"portrait", 0.75f}}) {
+        CommandProcessor tall;
+        run(tall, "create_primitive", {{"shape", "box"}, {"name", "Tower"}, {"dimensions", {0.02, 0.02, 0.12}}});
+        run(tall, "present_model", {{"shape", shape}, {"preview", false}});
+        const Object& camera = get(tall, "Picture camera");
+        const glm::mat4 view = glm::inverse(tall.scene().world_matrix(camera));
+        const Bounds tower = box_of(tall, "Tower");
+        const float across = 18.0f / camera.camera.lens, up = aspect >= 1.0f ? across / aspect : across;
+        float low = 1.0f, high = -1.0f;
+        for (int k = 0; k < 8; ++k) {
+            const glm::vec4 c = view * glm::vec4((k & 1) ? tower.max.x : tower.min.x, (k & 2) ? tower.max.y : tower.min.y, (k & 4) ? tower.max.z : tower.min.z, 1);
+            low = std::min(low, c.y / -c.z / up);
+            high = std::max(high, c.y / -c.z / up);
+        }
+        CHECK(low > -0.85f && high < 0.85f && high - low > 1.5f);
+    }
     // Against a wall it touches it with its back and stays, while the camera passes.
     run(p, "present_model", {{"setting", "wall"}, {"rotation", {90, 0, 0}}, {"preview", false}});
     CHECK(test::approx(p.scene().world_bounds(get(p, "Base")).max.y, 0.0f, 1e-5f) || test::approx(box_of(p, "Knob").max.y, 0.0f, 1e-5f));
     CHECK(get(p, "Turntable").animation.rotation.empty() && get(p, "Turntable camera").animation.location.size() > 8);
+    // A new stage keeps the turn.
+    run(p, "present_model", {{"preview", false}});
+    CHECK(test::approx(box_of(p, "Base").size(), glm::vec3(0.04f, 0.02f, 0.03f), 1e-5f));
     // Turning is from how the file has it, not on top of the last turn.
     run(p, "present_model", {{"rotation", {0, 0, 0}}, {"preview", false}});
     CHECK(test::approx(box_of(p, "Base").size(), glm::vec3(0.04f, 0.03f, 0.02f), 1e-5f));
@@ -206,12 +227,43 @@ void test_present(const std::filesystem::path& dir) {
     CHECK(!p.execute("present_model", {{"filament", "wood"}}).ok);
     CHECK(p.scene().find_by_name("Turntable") != nullptr);  // a refusal changes nothing
 
+    test::context = "present: the better way up";
+    {
+        // A hook printed on its side: a back plate at -X, an arm toward +X. Its plate belongs to the wall, its length up.
+        CommandProcessor h;
+        run(h, "create_extrusion", {{"name", "Hook"}, {"height", 0.02}, {"points", {{0, 0}, {0.008, 0}, {0.008, 0.03}, {0.05, 0.03}, {0.05, 0.038}, {0.008, 0.038}, {0.008, 0.09}, {0, 0.09}}}});
+        CHECK(!run(h, "present_model", {{"preview", false}}).data.contains("suggested_rotation"));
+        const CommandResult lying = run(h, "present_model", {{"setting", "wall"}, {"preview", false}});
+        CHECK(lying.data.contains("suggested_rotation") && warned(lying, "printer's bed"));
+        run(h, "present_model", {{"rotation", lying.data["suggested_rotation"]}, {"setting", "wall"}, {"preview", false}});
+        const Object& hook = get(h, "Hook");
+        const glm::mat4 world = h.scene().world_matrix(hook);
+        CHECK(test::approx(glm::vec3(world * glm::vec4(-1, 0, 0, 0)), glm::vec3(0, 1, 0), 1e-4f));
+        CHECK(test::approx(glm::vec3(world * glm::vec4(0, 1, 0, 0)), glm::vec3(0, 0, 1), 1e-4f));
+        // A sign's back is its underside; a ball on a stick stands on neither end's tip but does not fall lying down.
+        CommandProcessor sign;
+        run(sign, "create_primitive", {{"shape", "box"}, {"name", "Sign"}, {"dimensions", {0.06, 0.1, 0.004}}});
+        CHECK(run(sign, "present_model", {{"setting", "wall"}, {"preview", false}}).data["suggested_rotation"] == json::array({90.0, 0.0, 0.0}));
+        // An L stood on its short foot's edge falls; upright it does not.
+        CommandProcessor lamp;
+        run(lamp, "create_extrusion", {{"name", "Arm"}, {"height", 0.02}, {"points", {{0, 0}, {0.01, 0}, {0.01, 0.08}, {0.1, 0.08}, {0.1, 0.1}, {0, 0.1}}}});
+        run(lamp, "set_transform", {{"name", "Arm"}, {"rotation", {90, 0, 0}}});
+        const CommandResult falling = run(lamp, "present_model", {{"preview", false}});
+        CHECK(falling.data.contains("suggested_rotation") && warned(falling, "fall over"));
+        CHECK(!run(lamp, "present_model", {{"rotation", falling.data["suggested_rotation"]}, {"preview", false}}).data.contains("suggested_rotation"));
+        CHECK(box_of(lamp, "Arm").size().z < 0.0201f || box_of(lamp, "Arm").size().z > 0.09f);
+    }
+
     test::context = "present: files";
     std::filesystem::remove_all(dir / "pictures");
     const json call = {{"folder", "pictures"}, {"pictures", {"picture", "closeup"}}, {"samples", 1}};
     const CommandResult saved = run(p, "present_model", call);
     CHECK(saved.images.size() == 2 && std::filesystem::exists(dir / "pictures" / "box_picture.png") && std::filesystem::exists(dir / "pictures" / "box_closeup.png"));
     CHECK(!p.execute("present_model", call).ok);  // no overwrite without asking
+    if (io::video_supported()) {
+        run(p, "present_model", {{"folder", "pictures"}, {"pictures", {"exploded"}}, {"samples", 1}, {"draft", true}});
+        CHECK(std::filesystem::exists(dir / "pictures" / "box_exploded_draft.mp4") && !std::filesystem::exists(dir / "pictures" / "box_exploded_draft_frames"));
+    }
     CommandProcessor single;
     run(single, "create_primitive", {{"shape", "cube"}, {"name", "Cube"}, {"size", 0.02}});
     CHECK(!single.execute("present_model", {{"pictures", {"exploded"}}, {"preview", false}}).ok);

@@ -423,7 +423,8 @@ GraphOut graph_shade(out vec3 slope) {
                 }
                 slope = u_bump * grad;
                 // Fine relief (a 3D print's layers) fades where a pixel covers more than its steps, or it would shimmer.
-                if (e < 0.0005) slope *= 1.0 - smoothstep(3.0, 9.0, footprint / e);
+                // It is softer than in renders, where light comes from more sides and evens it out.
+                if (e < 0.0005) slope *= 0.4 * (1.0 - smoothstep(3.0, 9.0, footprint / e));
             }
         }
     }

@@ -39,8 +39,13 @@ Linux machine to try them on by hand: [reports are very welcome](https://github.
 | ![A watch movement with brass gears, steel bridges and ruby jewels](docs/images/watch.jpg) | ![A chrome rangefinder camera with a brass lens](docs/images/camera.jpg) |
 | ![A hexagonal planter and saucer turning on a turntable, loaded from a 3MF print file](docs/images/print_turntable.gif) | **From a 3D print file to a turntable.** A planter and saucer checked with `check_print`, saved as 3MF and loaded back as a design from Claude's 3D Builds or a slicer would be, then rendered turning. Swap in your own 3MF to show off a print. |
 
+![A toy rocket three times: grey as it comes out of its 3MF file, in silk red and silver on a shelf beside books, and close up with its printed layers showing](docs/images/present_print.jpg)
+
+**From a 3D print file to product pictures, in one call.** Left, a 3MF without its colors; then two pictures `present_model` made of it.
+It takes 3MF and STL files, from Claude's 3D Builds, a slicer or CAD, and you can try it [in the browser](https://demo.shapeword.app) with a print of your own.
+
 *An AI built and rendered every image here with Shapeword. The lander, noodle bar, synthesizer, orrery, glass sculpture, stove, car, robot, watch
-and camera come from the scripts in [showpieces/](showpieces/); the print turntable is an [example script](examples/print_turntable.json)
+and camera come from the scripts in [showpieces/](showpieces/); the [turntable](examples/print_turntable.json) and the [rocket](examples/present_print.json) are example scripts
 you can run yourself.*
 
 ## Why it suits an AI

@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -28,6 +29,7 @@ namespace {
 
 constexpr const char* kStage = "Presentation";  // the collection of everything this adds
 constexpr const char* kTurntable = "Turntable";
+constexpr const char* kHolder = "Presented model";
 constexpr const char* kPictureCamera = "Picture camera";
 constexpr const char* kCloseCamera = "Close-up camera";
 constexpr const char* kTurnCamera = "Turntable camera";
@@ -72,10 +74,11 @@ struct Shape {
 };
 
 Shape shape_named(const std::string& name) {
+    if (name == "wide") return {16.0f / 9.0f, 1920, 1080, 960, 540};
     if (name == "landscape") return {4.0f / 3.0f, 1600, 1200, 960, 720};
     if (name == "square") return {1.0f, 1400, 1400, 720, 720};
     if (name == "portrait") return {3.0f / 4.0f, 1200, 1600, 720, 960};
-    throw std::invalid_argument("'shape' must be landscape, square or portrait");
+    throw std::invalid_argument("'shape' must be landscape, wide, square or portrait");
 }
 
 // Whether `id` is one of `ids` or below one.
@@ -218,6 +221,112 @@ void build_setting(const Runner& run, const std::string& setting, const Subject&
     }
 }
 
+struct Suggestion {
+    glm::vec3 rotation;
+    std::string why;
+};
+
+// How a model should rather be turned, when it lies on a wall as it lay on the printer's bed, or would fall over.
+std::optional<Suggestion> better_position(const Scene& scene, const Subject& s, const std::string& setting) {
+    // For each side of its box (+X, -X, +Y, ...): how much of it is flat surface of the model, 0 to 1.
+    std::array<float, 6> flat{};
+    glm::vec3 middle(0.0f);
+    float area = 0.0f;
+    const glm::vec3 size = glm::max(s.bounds.size(), glm::vec3(1e-6f));
+    std::vector<glm::vec3> points;
+    for (const ObjectId id : s.parts) {
+        const Object& o = *scene.find(id);
+        const glm::mat4 world = scene.world_matrix(o);
+        const Mesh& m = *o.shown_mesh();
+        const std::size_t first = points.size();
+        for (const glm::vec3& p : m.positions) points.emplace_back(world * glm::vec4(p, 1.0f));
+        for (std::size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+            const glm::vec3 a = points[first + m.indices[i]], b = points[first + m.indices[i + 1]], c = points[first + m.indices[i + 2]];
+            const glm::vec3 n = 0.5f * glm::cross(b - a, c - a), at = (a + b + c) / 3.0f;
+            const float share = glm::length(n);
+            middle += share * at;
+            area += share;
+            for (int axis = 0; axis < 3; ++axis) {
+                if (std::abs(n[axis]) < 0.99f * share) continue;
+                const bool low = std::abs(at[axis] - s.bounds.min[axis]) < 0.02f * size[axis];
+                const bool high = std::abs(at[axis] - s.bounds.max[axis]) < 0.02f * size[axis];
+                const float face = size[(axis + 1) % 3] * size[(axis + 2) % 3];
+                if (low || high) flat[static_cast<std::size_t>(2 * axis + (high ? 0 : 1))] += std::abs(n[axis]) / face;
+            }
+        }
+    }
+    if (!(area > 0.0f)) return std::nullopt;
+    middle /= area;
+    const auto side = [](int k) {
+        glm::vec3 d(0.0f);
+        d[k / 2] = k % 2 == 0 ? 1.0f : -1.0f;
+        return d;
+    };
+    // The angles that bring `from` to `to` and `up` to +Z, with `to` level.
+    const auto turned = [](const glm::vec3& from, const glm::vec3& to, const glm::vec3& up) {
+        const glm::mat3 now(from, up, glm::cross(from, up)), then(to, glm::vec3(0, 0, 1), glm::cross(to, glm::vec3(0, 0, 1)));
+        const glm::mat3 r = then * glm::transpose(now);  // columns: where X, Y and Z go; r = Rz * Ry * Rx
+        const float y = std::asin(std::clamp(-r[0][2], -1.0f, 1.0f));
+        const bool locked = std::abs(r[0][2]) > 0.999f;
+        const glm::vec3 angles(locked ? std::atan2(-r[2][1], r[1][1]) : std::atan2(r[1][2], r[2][2]), y, locked ? 0.0f : std::atan2(r[0][1], r[0][0]));
+        return glm::round(glm::degrees(angles)) + 0.0f;
+    };
+    const auto text = [](const glm::vec3& v) {
+        const auto n = [](float x) { return std::to_string(static_cast<int>(x)); };
+        return "[" + n(v.x) + ", " + n(v.y) + ", " + n(v.z) + "]";
+    };
+
+    if (setting == "wall") {
+        if (size.z >= 0.7f * std::max(size.x, size.y)) return std::nullopt;  // it stands up already
+        // It lies. Its back is its flattest side, the longest measure along that goes up (Y of the file if in doubt).
+        std::vector<std::pair<float, Suggestion>> found;
+        for (int k = 0; k < 6; ++k) {
+            if (k == 4 || flat[static_cast<std::size_t>(k)] < 0.3f) continue;  // its top on the bed is what is seen
+            const int one = k / 2 == 1 ? 0 : 1, other = k / 2 == 2 ? 0 : 2;
+            const int up = size[one] >= 0.95f * size[other] ? one : other;
+            found.push_back({flat[static_cast<std::size_t>(k)] + (k == 5 ? 0.05f : 0.0f), {turned(side(k), {0, 1, 0}, side(2 * up)), k == 5 ? "its underside" : "a flat side of it"}});
+        }
+        if (found.empty()) return std::nullopt;
+        std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::string why = "the model lies against the wall as it lay on the printer's bed. To hang it with " + found.front().second.why +
+                          " to the wall give rotation " + text(found.front().second.rotation);
+        for (std::size_t i = 1; i < std::min<std::size_t>(found.size(), 3); ++i) why += (i == 1 ? "; other ways: " : ", ") + text(found[i].second.rotation);
+        return Suggestion{found.front().second.rotation, why};
+    }
+
+    // Standing: would it fall over with a side down? Its middle has to be above what it stands on, seen from every way.
+    const auto falls = [&](const glm::vec3& down) {
+        const glm::vec3 u = std::abs(down.x) > 0.5f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0), v = glm::cross(down, u);
+        float lowest = -1e30f, highest = 1e30f;
+        for (const glm::vec3& p : points) {
+            lowest = std::max(lowest, glm::dot(p, down));
+            highest = std::min(highest, glm::dot(p, down));
+        }
+        const float band = std::max(0.0003f, 0.01f * (lowest - highest));
+        float beyond = -1e30f;
+        for (int i = 0; i < 48; ++i) {
+            const float a = glm::two_pi<float>() * static_cast<float>(i) / 48.0f;
+            const glm::vec3 d = std::cos(a) * u + std::sin(a) * v;
+            float reach = -1e30f;
+            for (const glm::vec3& p : points) {
+                if (glm::dot(p, down) >= lowest - band) reach = std::max(reach, glm::dot(p, d));
+            }
+            beyond = std::max(beyond, glm::dot(middle, d) - reach);
+        }
+        return beyond > 0.02f * s.size;
+    };
+    if (points.size() > 2'000'000 || !falls({0, 0, -1})) return std::nullopt;
+    int best = -1;
+    for (int k = 0; k < 6; ++k) {
+        if (k != 5 && flat[static_cast<std::size_t>(k)] > 0.05f && (best < 0 || flat[static_cast<std::size_t>(k)] > flat[static_cast<std::size_t>(best)]) && !falls(side(k))) best = k;
+    }
+    if (best < 0) return std::nullopt;
+    const glm::vec3 up = -side(best);
+    const glm::vec3 back = best / 2 == 1 ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);  // what was its top or its back stays behind
+    const glm::vec3 rotation = turned(back, {0, 1, 0}, up);
+    return Suggestion{rotation, "the model would fall over as it stands: rotation " + text(rotation) + " stands it on its largest flat side"};
+}
+
 // A soft key light from the front left, a rim from the back right and fill, as far away as the model is large.
 void light_setting(const Runner& run, const std::string& setting, const Subject& s) {
     const bool room = setting != "studio";
@@ -225,13 +334,14 @@ void light_setting(const Runner& run, const std::string& setting, const Subject&
     const glm::vec3 middle = s.bounds.center();
     const glm::vec3 key = middle + k * (setting == "wall" ? glm::vec3(-3.4f, -3.2f, 3.0f) : glm::vec3(-3.0f, -3.0f, 3.8f));
     run.add("create_light", {{"type", "area"}, {"name", "Key light"}, {"location", {key.x, key.y, key.z}}, {"look_at", {middle.x, middle.y, middle.z}},
-                             {"size", (room ? 2.6f : 3.4f) * k}, {"power", (setting == "shelf" ? 1250.0f : 950.0f) * k * k}, {"color", "#fff6ea"}});
+                             {"size", (room ? 2.6f : 3.4f) * k}, {"power", (setting == "shelf" || setting == "wall" ? 625.0f : 475.0f) * k * k}, {"color", "#fff6ea"}});
     if (setting == "studio" || setting == "desk") {
         const glm::vec3 rim = middle + k * (room ? glm::vec3(3.2f, -0.6f, 2.6f) : glm::vec3(3.0f, 1.2f, 2.6f));
         run.add("create_light", {{"type", "area"}, {"name", "Rim light"}, {"location", {rim.x, rim.y, rim.z}}, {"look_at", {middle.x, middle.y, middle.z}},
                                  {"size", 2.0f * k}, {"power", 330.0f * k * k}, {"color", "#e6eeff"}});
     }
-    run("set_environment", {{"sky", "studio"}, {"sun_strength", 0}, {"ambient", room ? 0.3 : 0.35}, {"view_transform", "agx"}, {"exposure", 0},
+    // "standard" shows a filament in its own color; "agx" would wash bright ones out.
+    run("set_environment", {{"sky", "studio"}, {"sun_strength", 0}, {"ambient", room ? 0.3 : 0.35}, {"view_transform", "standard"}, {"exposure", 0},
                             {"background", "#b9b6b0"}, {"fog", 0}});
 }
 
@@ -242,18 +352,15 @@ void add_camera(const Runner& run, Scene& scene, const char* name, const glm::ve
     if (scene.find_by_name(name) == nullptr) throw std::logic_error("the camera got another name");
 }
 
-void set_cameras(const Runner& run, Scene& scene, const std::string& setting, const Subject& s, const Shape& shape, const std::vector<std::string>& tops) {
+void set_cameras(const Runner& run, Scene& scene, const std::string& setting, const Subject& s, const Shape& shape) {
     const bool hung = setting == "wall";
     const float elevation = setting == "shelf" ? 8.0f : hung ? 4.0f : setting == "desk" ? 22.0f : 18.0f;
     const float lens = 70.0f, side = hung ? -28.0f : -26.0f;
-    const float margin = setting == "studio" ? 0.1f : hung ? 0.22f : 0.27f;
+    const float margin = setting == "studio" ? 0.1f : hung ? 0.2f : 0.22f;
     const glm::vec3 back = view_from(side, elevation);
     const std::array<glm::vec3, 8> box = corners(s.bounds);
     const std::vector<glm::vec3> all(box.begin(), box.end());
     add_camera(run, scene, kPictureCamera, stand_back(all, back, lens, shape.aspect, margin), back, lens, s.size, true);
-    // It goes on framing the model when that changes. The relation counts on a landscape picture: an upright one shows less across.
-    const float kept = shape.aspect >= 1.0f ? margin : 0.5f * (1.0f - shape.aspect * (1.0f - 2.0f * margin));
-    run("set_relations", {{"names", {kPictureCamera}}, {"frames", tops}, {"from", {back.x, back.y}}, {"elevation", elevation}, {"margin", 0.75f * kept}});
     if (setting != "studio") {  // the room a little out of focus
         Object& camera = *scene.find_by_name(kPictureCamera);
         const float distance = glm::distance(glm::vec3(scene.world_matrix(camera)[3]), s.bounds.center());
@@ -305,10 +412,13 @@ void set_cameras(const Runner& run, Scene& scene, const std::string& setting, co
 }
 
 // Takes away the stage of an earlier call and gives the model back as it was; returns the model's topmost objects.
-std::vector<ObjectId> strike_stage(Scene& scene, bool forget_turn) {
+// `turn`: how it was turned from how its file has it.
+std::vector<ObjectId> strike_stage(Scene& scene, glm::vec3& turn) {
     std::vector<ObjectId> model, stage;
     for (const Object& o : scene.objects()) {
-        if (o.collection == kStage) stage.push_back(o.id);
+        if (o.collection != kStage) continue;
+        stage.push_back(o.id);
+        if (o.name == kHolder) turn = o.transform.rotation;
     }
     const std::set<ObjectId> staged(stage.begin(), stage.end());
     for (const ObjectId id : stage) {
@@ -318,7 +428,7 @@ std::vector<ObjectId> strike_stage(Scene& scene, bool forget_turn) {
         }
     }
     for (const ObjectId id : model) {
-        if (forget_turn) scene.set_parent(id, 0, false);
+        scene.set_parent(id, 0, false);
         for (const ObjectId part : ops::with_descendants(scene, id)) scene.find(part)->animation.location.clear();  // the exploded view's keys
     }
     for (const ObjectId id : stage) scene.remove(id);
@@ -381,6 +491,9 @@ void render_all(const Runner& run, const Wanted& wanted, const Shape& shape, con
                 const json& args, CommandResult& result) {
     const bool overwrite = args.value("overwrite", false);
     const bool video = io::video_supported();
+    const bool draft = args.value("draft", false);  // to see the motion and framing: half the size, half the frames
+    const int smaller = draft ? 2 : 1;
+    const float fps = draft ? 12.0f : kFps;
     const std::string movie = video ? ".mp4" : ".gif";
     struct Job {
         const char* name;
@@ -396,7 +509,7 @@ void render_all(const Runner& run, const Wanted& wanted, const Shape& shape, con
     std::filesystem::create_directories(folder, error);
     if (!std::filesystem::is_directory(folder, error)) throw std::invalid_argument("the folder '" + utf8(folder) + "' could not be made");
     const auto file_of = [&](const Job& job) {
-        const std::string name = stem + "_" + job.name + (job.end > job.start ? movie : ".png");
+        const std::string name = stem + "_" + job.name + (draft ? "_draft" : "") + (job.end > job.start ? movie : ".png");
         return folder / std::filesystem::path(std::u8string(name.begin(), name.end()));
     };
     for (const Job& job : jobs) {
@@ -427,15 +540,15 @@ void render_all(const Runner& run, const Wanted& wanted, const Shape& shape, con
                     std::filesystem::remove_all(folder, ignored);
                 }
             } const cleaner{frames};
-            call.update({{"width", shape.video_width}, {"height", shape.video_height}, {"samples", args.value("samples", 16)}, {"max_seconds", 20},
-                         {"path", utf8(frames / "f_####.png")}, {"fps", kFps}, {"frame_start", std::lround(job.start * kFps)},
+            call.update({{"width", shape.video_width / smaller}, {"height", shape.video_height / smaller}, {"samples", args.value("samples", draft ? 4 : 16)}, {"max_seconds", draft ? 5 : 20},
+                         {"path", utf8(frames / "f_####.png")}, {"fps", fps}, {"frame_start", std::lround(job.start * fps)},
                          // The turn's last frame would be its first again.
-                         {"frame_end", std::lround(job.end * kFps) - (job.start == 0.0f ? 1 : 0)}, {video ? "video" : "gif", true}});
+                         {"frame_end", std::lround(job.end * fps) - (job.start == 0.0f ? 1 : 0)}, {video ? "video" : "gif", true}});
             rendered = run("render_image", call);
             std::filesystem::rename(frames / ("f" + movie), file, error);
             if (error) throw std::runtime_error("could not write '" + utf8(file) + "': " + error.message());
         } else {
-            call.update({{"width", shape.width}, {"height", shape.height}, {"samples", args.value("samples", 64)}, {"max_seconds", 180},
+            call.update({{"width", shape.width / smaller}, {"height", shape.height / smaller}, {"samples", args.value("samples", draft ? 16 : 64)}, {"max_seconds", draft ? 20 : 180},
                          {"path", utf8(file)}, {"overwrite", overwrite}, {"time", 0}});
             rendered = run("render_image", call);
         }
@@ -458,10 +571,12 @@ CommandResult present_model(CommandProcessor& processor, Scene& scene, const jso
     if (args.contains("path") && args.contains("names")) throw std::invalid_argument("give 'path' or 'names', not both");
     if (args.contains("scale") && !args.contains("path")) throw std::invalid_argument("'scale' goes with 'path': it says what the file's numbers mean");
     json warnings = json::array();
+    std::optional<Suggestion> suggested;
     ops::evaluate_modifiers(scene);
 
+    glm::vec3 turn(0.0f);
     // What to present: what an earlier call presented, a file, objects by name, or all there is.
-    std::vector<ObjectId> model = strike_stage(scene, args.contains("rotation"));
+    std::vector<ObjectId> model = strike_stage(scene, turn);
     const bool again = !model.empty();
     bool from_file = false;
     std::string title;
@@ -480,8 +595,10 @@ CommandResult present_model(CommandProcessor& processor, Scene& scene, const jso
             if (o.source && o.source->file == file) model.push_back(o.id);
         }
         from_file = !known;
+        if (!known) turn = glm::vec3(0.0f);
     } else if (args.contains("names")) {
         model.clear();
+        turn = glm::vec3(0.0f);
         for (const std::string& name : required_names(args, "names")) model.push_back(require_object(scene, name).id);
     } else if (model.empty()) {
         for (const Object& o : scene.objects()) {
@@ -524,22 +641,21 @@ CommandResult present_model(CommandProcessor& processor, Scene& scene, const jso
         if (scene.find_by_name(name) != nullptr) throw std::invalid_argument(std::string("an object here is called '") + name + "', a name present_model needs: rename it first");
     }
     Object holder;
-    holder.name = "Presented model";
+    holder.name = kHolder;
     holder.kind = "group";
     holder.collection = kStage;
     holder.parent = pivot_id;
     const ObjectId holder_id = scene.add(std::move(holder));
-    std::vector<std::string> tops;
     for (const ObjectId id : roots) {
         Object& o = *scene.find(id);
         o.relations.clear();  // it stands here now, not where it stood
         o.nudge = glm::vec3(0.0f);
         o.visible = true;
         scene.set_parent(id, holder_id, true);
-        tops.push_back(o.name);
     }
-    if (const auto turn = optional_vec3(args, "rotation")) scene.find(holder_id)->transform.rotation = *turn;
     ops::evaluate_modifiers(scene);
+    if (!args.contains("rotation") && turn == glm::vec3(0.0f)) suggested = better_position(scene, measure_subject(scene, pivot_id, roots), setting);
+    scene.find(holder_id)->transform.rotation = optional_vec3(args, "rotation").value_or(turn);
     Subject subject = measure_subject(scene, pivot_id, roots);
     const glm::vec3 center = subject.bounds.center();
     const float foot = setting == "studio" ? 0.0f : setting == "desk" ? kDeskHeight : setting == "shelf" ? kShelfHeight : kWallHeight - 0.5f * subject.bounds.size().z;
@@ -557,7 +673,7 @@ CommandResult present_model(CommandProcessor& processor, Scene& scene, const jso
 
     build_setting(run, setting, subject, background);
     light_setting(run, setting, subject);
-    set_cameras(run, scene, setting, subject, shape, tops);
+    set_cameras(run, scene, setting, subject, shape);
 
     if (setting != "wall") {
         std::vector<Keyframe>& keys = scene.find(pivot_id)->animation.rotation;
@@ -592,6 +708,10 @@ CommandResult present_model(CommandProcessor& processor, Scene& scene, const jso
         if (hidden.size() > 20) hidden = std::to_string(hidden.size()) + " objects";
         result.data["hidden"] = hidden;
     }
+    if (suggested) {
+        warnings.push_back(suggested->why);
+        result.data["suggested_rotation"] = {suggested->rotation.x, suggested->rotation.y, suggested->rotation.z};
+    }
     if (!warnings.empty()) result.data["warnings"] = warnings;
 
     if (const auto folder = optional_string(args, "folder")) {
@@ -618,7 +738,7 @@ void register_present_commands(CommandProcessor& processor) {
         "already in the scene. It gives the parts a printed look with visible layers, stands the model at its true size in a studio, on a desk, "
         "on a shelf or against a wall, lights it, and sets up cameras for a main picture, a close-up, a turntable and, with several parts, "
         "an exploded view. Without 'folder' it returns a quick look; with 'folder' it saves the finished main picture and close-up there, for a shop "
-        "listing or a post, in about a minute. 'pictures' asks for the videos too; each can take several minutes. Call it again to change the setting, filament or shape: "
+        "listing or a post, in about a minute. 'pictures' asks for the videos too; each can take several minutes, so look at one with \"draft\": true first. Call it again to change the setting, filament or shape: "
         "the old stage is replaced and the model kept. With the path of a new version of the same file the new design takes the old one's place. "
         "Other objects in the scene are hidden, not deleted. Everything it adds is ordinary objects in the collection 'Presentation', to adjust as you like.";
     c.input_schema = json::parse(R"({
@@ -631,12 +751,13 @@ void register_present_commands(CommandProcessor& processor) {
             "filament": {"type": "string", "enum": ["pla", "matte_pla", "silk_pla", "petg", "clear_petg", "none"], "description": "What it looks printed in, keeping the parts' colors; the layers go up the way the file has it. none keeps the materials as they are. Default: pla for a file, none for objects in the scene."},
             "color": {"type": "string", "description": "sRGB hex color for all of it. Default: the colors it has."},
             "background": {"type": "string", "description": "sRGB hex color of the backdrop or wall."},
-            "rotation": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "[x, y, z] degrees to turn the model from how the file has it: a hook printed on its side stands up with [90, 0, 0]. Its front is -Y."},
-            "shape": {"type": "string", "enum": ["landscape", "square", "portrait"], "description": "Of the pictures: landscape 4:3 (default), square or portrait 3:4."},
+            "rotation": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "[x, y, z] degrees to turn the model from how the file has it: a hook printed on its side stands up with [90, 0, 0]. Its front is -Y. Default: as it was, and then the result may have a suggested_rotation to give here."},
+            "shape": {"type": "string", "enum": ["landscape", "wide", "square", "portrait"], "description": "Of the pictures: landscape 4:3 (default), wide 16:9, square or portrait 3:4."},
             "folder": {"type": "string", "description": "Render the finished pictures and videos into this folder (made if needed)."},
             "pictures": {"type": "array", "items": {"type": "string", "enum": ["picture", "closeup", "turntable", "exploded"]}, "minItems": 1, "description": "With 'folder': which to render. Default: picture and closeup. turntable (4 s) and exploded (3.5 s) are videos and take minutes."},
             "samples": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "With 'folder': samples per pixel. Default 64 for pictures, 16 for videos."},
             "device": {"type": "string", "enum": ["cpu", "gpu", "auto"], "description": "Where to render, as in render_image. Default cpu; gpu is usually much faster for the videos."},
+            "draft": {"type": "boolean", "description": "With 'folder': small, grainy and quick versions, videos at 12 frames per second, to check framing and motion before the finished ones. Default false."},
             "overwrite": {"type": "boolean", "description": "Replace files already in 'folder'. Default false."},
             "preview": {"type": "boolean", "description": "Without 'folder': return a quick picture. Default true."}
         },

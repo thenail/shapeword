@@ -1,7 +1,8 @@
 // 3MF, the 3D Manufacturing Format slicers (PrusaSlicer, Bambu Studio, Cura, OrcaSlicer) and CAD
 // programs exchange: a zip holding an XML model. Written with each object as its own part with its
 // name and color; read with its parts, colors (base materials and color groups), components and
-// build transforms, also the production extension's separate model files (Bambu Studio, OrcaSlicer).
+// build transforms, also the production extension's separate model files (Bambu Studio, OrcaSlicer), and
+// the filament colors slicers keep beside the model: per part, and painted on by hand.
 
 #include <algorithm>
 #include <cmath>
@@ -19,6 +20,7 @@
 #include <glm/mat3x3.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/matrix.hpp>
+#include <nlohmann/json.hpp>
 
 #include "numbers.hpp"
 #include "palette.hpp"
@@ -305,6 +307,7 @@ struct ModelObject {
     std::vector<std::uint32_t> triangles;
     std::vector<std::uint32_t> property;  // per triangle its property group and index (two entries), or empty
     std::uint32_t pid = kNone, pindex = 0;
+    std::map<std::uint32_t, std::string> paint;  // triangles painted in a slicer, as it writes them
     std::vector<Component> components;
 };
 
@@ -351,6 +354,13 @@ public:
         ModelFile& m = files_[key];
         parse(m, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), key);
         return m;
+    }
+
+    // A small file beside the models, or nothing.
+    std::string text(const std::string& path) const {
+        if (!zip_.contains(path)) return {};
+        const std::vector<std::uint8_t> bytes = zip_.read(path, 32u << 20);
+        return std::string(bytes.begin(), bytes.end());
     }
 
 private:
@@ -406,6 +416,10 @@ private:
                         object->property.push_back(kNone);
                         object->property.push_back(kNone);
                     }
+                    // Bambu Studio and OrcaSlicer, then PrusaSlicer (slic3rpe:mmu_segmentation).
+                    std::string_view paint = attribute(a, "paint_color");
+                    if (paint.empty()) paint = attribute(a, "mmu_segmentation");
+                    if (!paint.empty()) object->paint.emplace(static_cast<std::uint32_t>(object->triangles.size() / 3 - 1), paint);
                 } else if (name == "component" && object) {
                     Component c;
                     c.object = index_of(attribute(a, "objectid"), "an object id", kNone);
@@ -449,17 +463,236 @@ private:
     std::size_t read_bytes_ = 0;
 };
 
+// What a slicer keeps beside the model: the colors of its filaments, and which of them each part is printed
+// with (counted from 1; 0: not said).
+struct SlicerSettings {
+    struct Part {
+        std::uint32_t id = kNone;                 // the component's object (Bambu Studio, OrcaSlicer)
+        std::uint32_t first = kNone, last = 0;    // or a range of triangles (PrusaSlicer)
+        std::uint32_t filament = 0;
+    };
+    struct Of {
+        std::uint32_t filament = 0;
+        std::vector<Part> parts;
+    };
+    std::vector<glm::vec4> filaments;
+    std::map<std::uint32_t, Of> objects;  // by the build item's object
+
+    std::uint32_t filament_of(std::uint32_t object, std::uint32_t part, std::uint32_t triangle) const {
+        const auto found = objects.find(object);
+        if (found == objects.end()) return 1;
+        for (const Part& p : found->second.parts) {
+            if (p.filament != 0 && (p.first != kNone ? triangle >= p.first && triangle <= p.last : p.id == part)) return p.filament;
+        }
+        return std::max(found->second.filament, 1u);
+    }
+
+    glm::vec4 color(std::uint32_t filament) const {
+        if (filament >= 1 && filament <= filaments.size()) return filaments[filament - 1];
+        // Painted, but the file does not say with what: colors that can be told apart.
+        static constexpr const char* kOthers[] = {"#D9D4C8", "#D8432E", "#2F6FB5", "#E9B83A", "#3C8F55", "#7D4C9E", "#E07F2F", "#2B2D31"};
+        return color_of(kOthers[(std::max(filament, 1u) - 1) % std::size(kOthers)]);
+    }
+};
+
+glm::vec4 filament_color(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '"')) text.remove_prefix(1);
+    while (!text.empty() && (text.back() == ' ' || text.back() == '"' || text.back() == '\r')) text.remove_suffix(1);
+    return color_of(text);
+}
+
+SlicerSettings slicer_settings(const Package& package) {
+    SlicerSettings s;
+    constexpr std::size_t kMaxFilaments = 256;
+    // Bambu Studio and OrcaSlicer: JSON with a list of colors.
+    if (const std::string text = package.text("Metadata/project_settings.config"); !text.empty()) {
+        const nlohmann::json settings = nlohmann::json::parse(text, nullptr, false);
+        if (settings.is_object() && settings.contains("filament_colour") && settings["filament_colour"].is_array()) {
+            for (const nlohmann::json& c : settings["filament_colour"]) {
+                if (c.is_string() && s.filaments.size() < kMaxFilaments) s.filaments.push_back(filament_color(c.get_ref<const std::string&>()));
+            }
+        }
+    }
+    // PrusaSlicer: lines "; key = value"; an extruder without a color of its own has its filament's.
+    if (const std::string text = package.text("Metadata/Slic3r_PE.config"); s.filaments.empty() && !text.empty()) {
+        const auto list = [&](const std::string& key) {
+            std::vector<std::string> values;
+            const std::size_t at = text.find("; " + key + " = ");
+            if (at == std::string::npos) return values;
+            std::size_t from = at + key.size() + 5;
+            const std::size_t end = std::min(text.find('\n', from), text.size());
+            while (from <= end && values.size() < kMaxFilaments) {
+                const std::size_t next = std::min(text.find(';', from), end);
+                values.push_back(text.substr(from, next - from));
+                from = next + 1;
+            }
+            return values;
+        };
+        const std::vector<std::string> extruders = list("extruder_colour"), filaments = list("filament_colour");
+        for (std::size_t i = 0; i < std::max(extruders.size(), filaments.size()); ++i) {
+            const bool own = i < extruders.size() && extruders[i].find('#') != std::string::npos;
+            const std::string& c = own ? extruders[i] : i < filaments.size() ? filaments[i] : extruders[i];
+            s.filaments.push_back(c.find('#') != std::string::npos ? filament_color(c) : s.color(static_cast<std::uint32_t>(i + 1)));
+        }
+    }
+    for (const char* path : {"Metadata/model_settings.config", "Metadata/Slic3r_PE_model.config"}) {
+        const std::string text = package.text(path);
+        if (text.empty()) continue;
+        SlicerSettings::Of* object = nullptr;
+        SlicerSettings::Part* part = nullptr;
+        parse_xml(
+            text, "the slicer's settings",
+            [&](std::string_view name, const std::vector<XmlAttribute>& a, std::size_t) {
+                if (name == "object") {
+                    object = &s.objects[index_of(attribute(a, "id"), "an object id")];
+                } else if (object && (name == "part" || name == "volume")) {
+                    part = &object->parts.emplace_back();
+                    if (name == "part") {
+                        part->id = index_of(attribute(a, "id"), "a part id");
+                    } else {
+                        part->first = index_of(attribute(a, "firstid"), "a triangle number");
+                        part->last = index_of(attribute(a, "lastid"), "a triangle number", 0);
+                    }
+                } else if (object && name == "metadata" && attribute(a, "key") == "extruder") {
+                    (part ? part->filament : object->filament) = index_of(attribute(a, "value"), "a filament number", 0);
+                }
+            },
+            [&](std::string_view name) {
+                if (name == "object") object = nullptr;
+                if (name == "part" || name == "volume") part = nullptr;
+            });
+    }
+    return s;
+}
+
+// A painted triangle as slicers write it: a tree of splits in hex digits, the last digit first. Its low two bits
+// say how many sides are split, its high two bits at which corner it begins; of a piece that is not split they say
+// the filament (3: more digits follow). A piece's own pieces follow from last to first.
+struct Piece {
+    std::uint32_t v[3];
+    std::uint32_t triangle;
+    std::uint32_t filament;  // 0: not painted
+};
+
+class PaintReader {
+public:
+    PaintReader(std::vector<glm::vec3>& positions, std::map<std::uint64_t, std::uint32_t>& middles) : positions_(positions), middles_(middles) {}
+
+    // Adds the triangle's pieces to `out`; false, and nothing added, when the text makes no sense.
+    bool read(const std::string& text, const Piece& whole, std::vector<Piece>& out) {
+        text_ = &text;
+        at_ = 0;
+        const std::size_t before = out.size();
+        if (piece(whole, 0, out) && at_ == text.size()) return true;
+        out.resize(before);
+        return false;
+    }
+
+private:
+    int digit() {
+        if (at_ >= text_->size()) return -1;
+        const char c = (*text_)[text_->size() - 1 - at_++];
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+    }
+
+    std::uint32_t middle(std::uint32_t a, std::uint32_t b) {
+        const std::uint64_t key = std::uint64_t{std::min(a, b)} << 32 | std::max(a, b);
+        const auto [it, added] = middles_.emplace(key, static_cast<std::uint32_t>(positions_.size()));
+        if (added) positions_.push_back(0.5f * (positions_[a] + positions_[b]));
+        return it->second;
+    }
+
+    bool piece(const Piece& p, int depth, std::vector<Piece>& out) {
+        const int code = digit();
+        if (code < 0 || depth > 24) return false;
+        const int splits = code & 3, high = code >> 2;
+        if (splits == 0) {
+            std::uint32_t filament = static_cast<std::uint32_t>(high);
+            for (int more = high == 3 ? 15 : 0; more == 15;) {
+                more = digit();
+                if (more < 0) return false;
+                filament += static_cast<std::uint32_t>(more);
+            }
+            out.push_back({{p.v[0], p.v[1], p.v[2]}, p.triangle, filament});
+            return true;
+        }
+        if (high == 3) return false;
+        const std::uint32_t a = p.v[high], b = p.v[(high + 1) % 3], c = p.v[(high + 2) % 3];
+        Piece parts[4] = {p, p, p, p};
+        const auto set = [&](int i, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+            parts[i].v[0] = x;
+            parts[i].v[1] = y;
+            parts[i].v[2] = z;
+        };
+        if (splits == 1) {
+            const std::uint32_t bc = middle(b, c);
+            set(0, a, b, bc);
+            set(1, bc, c, a);
+        } else if (splits == 2) {
+            const std::uint32_t ab = middle(a, b), ca = middle(c, a);
+            set(0, a, ab, ca);
+            set(1, ab, b, ca);
+            set(2, b, c, ca);
+        } else {
+            const std::uint32_t ab = middle(a, b), bc = middle(b, c), ca = middle(c, a);
+            set(0, a, ab, ca);
+            set(1, ab, b, bc);
+            set(2, bc, c, ca);
+            set(3, ab, bc, ca);
+        }
+        for (int i = splits; i >= 0; --i) {
+            if (!piece(parts[i], depth + 1, out)) return false;
+        }
+        return true;
+    }
+
+    std::vector<glm::vec3>& positions_;
+    std::map<std::uint64_t, std::uint32_t>& middles_;
+    const std::string* text_ = nullptr;
+    std::size_t at_ = 0;
+};
+
+// Where a painted triangle was split along a side, its neighbor has to be split there too, or the mesh would be open.
+void close_seams(std::vector<glm::vec3>& positions, const std::map<std::uint64_t, std::uint32_t>& middles, std::vector<Piece>& pieces) {
+    if (middles.empty()) return;
+    std::vector<Piece> out;
+    out.reserve(pieces.size());
+    std::vector<std::uint32_t> around;
+    const auto side = [&](const auto& self, std::uint32_t a, std::uint32_t b) -> void {
+        const auto found = middles.find(std::uint64_t{std::min(a, b)} << 32 | std::max(a, b));
+        if (found == middles.end()) {
+            around.push_back(a);
+            return;
+        }
+        self(self, a, found->second);
+        self(self, found->second, b);
+    };
+    for (const Piece& p : pieces) {
+        around.clear();
+        for (int k = 0; k < 3; ++k) side(side, p.v[k], p.v[(k + 1) % 3]);
+        if (around.size() == 3) {
+            out.push_back(p);
+            continue;
+        }
+        const auto center = static_cast<std::uint32_t>(positions.size());
+        positions.push_back((positions[p.v[0]] + positions[p.v[1]] + positions[p.v[2]]) / 3.0f);
+        for (std::size_t k = 0; k < around.size(); ++k) out.push_back({{around[k], around[(k + 1) % around.size()], center}, p.triangle, p.filament});
+    }
+    pieces = std::move(out);
+}
+
 struct Leaf {
     std::string name;
     const ModelObject* object;
     const ModelFile* file;
     glm::mat4 world;
+    std::uint32_t item = kNone, part = kNone;  // the build item's object, and the one with the mesh
 };
 
 // Every mesh the build places, through components, with its transform.
 void collect(Package& package, const ModelFile& file, const std::string& file_path, const Component& use, const glm::mat4& parent,
              const std::string& parent_name, int depth, std::vector<Leaf>& out, std::uint64_t& triangles, std::size_t max_triangles,
-             std::size_t& skipped, std::uint64_t& placements) {
+             std::size_t& skipped, std::uint64_t& placements, std::uint32_t item) {
     if (depth > 16) bad("the 3MF model's parts are nested more than 16 deep (or refer to themselves)");
     // Components of components multiply: count every placement, also of parts with no triangles.
     if (++placements > kMaxPlacements) bad("the 3MF model places parts more than " + std::to_string(kMaxPlacements) + " times");
@@ -477,9 +710,9 @@ void collect(Package& package, const ModelFile& file, const std::string& file_pa
     if (!o.triangles.empty()) {
         triangles += o.triangles.size() / 3;
         if (triangles > max_triangles) bad("the 3MF model places more than " + std::to_string(max_triangles) + " triangles");
-        out.push_back({name, &o, &where, world});
+        out.push_back({name, &o, &where, world, item, use.object});
     }
-    for (const Component& c : o.components) collect(package, where, path, c, world, name, depth + 1, out, triangles, max_triangles, skipped, placements);
+    for (const Component& c : o.components) collect(package, where, path, c, world, name, depth + 1, out, triangles, max_triangles, skipped, placements, item);
 }
 
 // Smooth normals where faces meet gently, crisp at sharp edges. `kept` gets for each triangle of the
@@ -700,7 +933,7 @@ ImportResult import_3mf(const std::vector<std::uint8_t>& file, const std::string
     std::size_t skipped = 0;
     std::uint64_t placements = 0;
     const std::string stem = name.empty() ? std::string("Imported") : name;
-    for (const Component& item : model.build) collect(package, model, root, item, glm::mat4(1.0f), stem, 0, leaves, triangles, max_triangles, skipped, placements);
+    for (const Component& item : model.build) collect(package, model, root, item, glm::mat4(1.0f), stem, 0, leaves, triangles, max_triangles, skipped, placements, item.object);
     if (leaves.empty()) bad("the 3MF file's build places no shapes");
     if (skipped) result.warnings.push_back(std::to_string(skipped) + " support or other non-printing part(s) were left out");
 
@@ -708,6 +941,14 @@ ImportResult import_3mf(const std::vector<std::uint8_t>& file, const std::string
     const auto warn = [&](const std::string& w) {
         if (std::find(result.warnings.begin(), result.warnings.end(), w) == result.warnings.end()) result.warnings.push_back(w);
     };
+    SlicerSettings slicer;
+    try {
+        slicer = slicer_settings(package);
+    } catch (const std::invalid_argument&) {
+        slicer = {};
+        warn("the slicer's settings in the file could not be read, so its filament colors were left out");
+    }
+    std::uint64_t made = 0;  // triangles, with those that painting splits
     const glm::vec4 grey(0.6038f, 0.6038f, 0.6038f, 1.0f);
     for (const Leaf& leaf : leaves) {
         const ModelObject& o = *leaf.object;
@@ -717,14 +958,33 @@ ImportResult import_3mf(const std::vector<std::uint8_t>& file, const std::string
         // face through a palette picture, as vertex colors do.
         Mesh mesh;
         std::vector<glm::vec4> face;
-        std::vector<std::uint32_t> remap(o.positions.size(), kNone);
-        for (std::size_t t = 0; t < count; ++t) {
-            std::uint32_t v[3];
-            for (int k = 0; k < 3; ++k) {
-                v[k] = o.triangles[3 * t + static_cast<std::size_t>(k)];
-                if (v[k] >= o.positions.size()) bad("the 3MF model has a triangle with a vertex number past its vertices");
+        std::vector<glm::vec3> positions = o.positions;
+        std::vector<Piece> pieces;
+        pieces.reserve(count);
+        {
+            std::map<std::uint64_t, std::uint32_t> middles;
+            PaintReader paint(positions, middles);
+            for (std::size_t t = 0; t < count; ++t) {
+                Piece p{{o.triangles[3 * t], o.triangles[3 * t + 1], o.triangles[3 * t + 2]}, static_cast<std::uint32_t>(t), 0};
+                for (const std::uint32_t v : p.v) {
+                    if (v >= o.positions.size()) bad("the 3MF model has a triangle with a vertex number past its vertices");
+                }
+                if (p.v[0] == p.v[1] || p.v[1] == p.v[2] || p.v[0] == p.v[2]) continue;
+                const auto painted = o.paint.find(p.triangle);
+                if (painted != o.paint.end()) {
+                    if (paint.read(painted->second, p, pieces)) continue;
+                    warn("some painted colors could not be read and were left out");
+                }
+                pieces.push_back(p);
             }
-            if (v[0] == v[1] || v[1] == v[2] || v[0] == v[2]) continue;
+            close_seams(positions, middles, pieces);
+        }
+        made += pieces.size();
+        if (made > max_triangles) bad("the 3MF model has more than " + std::to_string(max_triangles) + " triangles, with those its painted colors split");
+        std::vector<std::uint32_t> remap(positions.size(), kNone);
+        for (const Piece& piece : pieces) {
+            const std::size_t t = piece.triangle;
+            std::uint32_t v[3] = {piece.v[0], piece.v[1], piece.v[2]};
             std::uint32_t pid = o.pid, p = o.pindex;
             if (!o.property.empty() && o.property[2 * t] != kNone) pid = o.property[2 * t];
             if (!o.property.empty() && o.property[2 * t + 1] != kNone) p = o.property[2 * t + 1];
@@ -733,7 +993,15 @@ ImportResult import_3mf(const std::vector<std::uint8_t>& file, const std::string
                 texture_warned = true;
             }
             const auto group = leaf.file->colors.find(pid);
-            const glm::vec4 color = group != leaf.file->colors.end() && p < group->second.size() ? group->second[p] : grey;
+            glm::vec4 color = grey;
+            if (piece.filament != 0) {
+                color = slicer.color(piece.filament);
+                if (slicer.filaments.empty()) warn("the file does not name the colors of its painted filaments: they were given ones that can be told apart");
+            } else if (group != leaf.file->colors.end() && p < group->second.size()) {
+                color = group->second[p];
+            } else if (!slicer.filaments.empty() || !o.paint.empty()) {
+                color = slicer.color(slicer.filament_of(leaf.item, leaf.part, piece.triangle));
+            }
             if (color.a < 0.999f && !alpha_warned) {
                 result.warnings.push_back("see-through colors were read as solid");
                 alpha_warned = true;
@@ -742,7 +1010,7 @@ ImportResult import_3mf(const std::vector<std::uint8_t>& file, const std::string
             for (const std::uint32_t i : v) {
                 if (remap[i] == kNone) {
                     remap[i] = static_cast<std::uint32_t>(mesh.positions.size());
-                    mesh.positions.push_back(glm::vec3(leaf.world * glm::vec4(o.positions[i], 1.0f)));
+                    mesh.positions.push_back(glm::vec3(leaf.world * glm::vec4(positions[i], 1.0f)));
                 }
                 mesh.indices.push_back(remap[i]);
             }
