@@ -6,6 +6,53 @@ line, building, robustness and performance. Back to the [README](../README.md); 
 
 ## Install
 
+In PowerShell on Windows:
+
+```powershell
+irm https://shapeword.app/install.ps1 | iex
+```
+
+In a terminal on Linux (x64) or macOS (Apple silicon):
+
+```sh
+curl -fsSL https://shapeword.app/install.sh | sh
+```
+
+This downloads the newest release from GitHub, compares it with the release's checksums, installs it for you alone
+(no administrator rights), registers it with Claude Desktop and Claude Code, and makes a first picture in the folder
+`Shapeword` in your home folder. Run it again to update. Then restart Claude Desktop from its tray icon, open the
+window (**Shapeword** in the Start menu, `shapeword --watch` elsewhere) and ask for something: *"Build a small wooden
+table with a red ball on it."* The window fills in as the AI works (see
+[Watching the AI build](#watching-the-ai-build)).
+
+| Windows | Linux and macOS | |
+|---|---|---|
+| `-DryRun` | `--dry-run` | Say what would be done, and change nothing |
+| `-NoSetup` | `--no-setup` | Do not register it with Claude |
+| `-NoPicture` | `--no-picture` | Do not make the first picture |
+| `-Uninstall` | `--uninstall` | Take it out of Claude's settings and delete it |
+
+With an option the lines become:
+
+```powershell
+& ([scriptblock]::Create((irm https://shapeword.app/install.ps1))) -Uninstall
+```
+
+```sh
+curl -fsSL https://shapeword.app/install.sh | sh -s -- --uninstall
+```
+
+Shapeword goes to `%LOCALAPPDATA%\Programs\Shapeword` on Windows, and elsewhere to `~/.local/share/shapeword` with a
+link in `~/.local/bin`. The scripts are [install.ps1](../packaging/online/install.ps1) and
+[install.sh](../packaging/online/install.sh).
+
+You can also let Claude Code do it:
+
+> Install Shapeword, a 3D engine you can drive over MCP, by following "Install" in
+> https://github.com/thenail/shapeword/blob/main/docs/GUIDE.md. Do the dry run first and tell me what it will change.
+
+### By hand
+
 1. Download `Shapeword-1.36.1-windows-x64.zip` from the [releases](https://github.com/thenail/shapeword/releases)
    (or build it: `./build.ps1 release -Package`) and unpack it.
 2. In the unpacked folder run:

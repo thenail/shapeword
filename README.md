@@ -76,25 +76,32 @@ project, not part of Claude.
 
 ## Quick start
 
-1. Download the zip from the [releases](https://github.com/thenail/shapeword/releases) and unpack it.
-2. In that folder, run:
+1. On Windows, paste this in PowerShell:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File install.ps1
+   irm https://shapeword.app/install.ps1 | iex
    ```
 
-   This needs no administrator rights. It registers Shapeword with Claude Desktop and Claude Code,
-   and adds it to the Start menu.
-3. Open **Shapeword** from the Start menu so you can watch. Then ask your AI:
+   On Linux (x64) or macOS (Apple silicon), paste this in a terminal:
+
+   ```sh
+   curl -fsSL https://shapeword.app/install.sh | sh
+   ```
+
+   It downloads the newest release, checks it against the release's checksums, registers it with Claude Desktop
+   and Claude Code, and makes a first picture. It needs no administrator rights; run it again to update.
+2. Restart Claude. Open **Shapeword** from the Start menu (`shapeword --watch` on Linux and macOS) so you can watch.
+3. Ask your AI:
 
    > *Build a breakfast table by a window: a coffee cup, a stack of pancakes and a vase of flowers in the morning
    > sun. Build it piece by piece so I can watch it come together, then render it.*
 
 Or get it from the [Microsoft Store](https://apps.microsoft.com/detail/9P6D63SP6M8M), which also keeps it up to date (a new version can take some days to
-get there). Start Claude once, then run `shapeword --setup` in a terminal instead of step 2.
+get there). Start Claude once, then run `shapeword --setup` in a terminal instead of step 1.
 
-On Linux and macOS, unpack the `.tar.gz` and run `./shapeword --setup` in its folder; a Mac first has to be told to
-trust it (see [Install](docs/GUIDE.md#linux-and-macos)).
+To see what the installers do first, read [install.ps1](packaging/online/install.ps1) and
+[install.sh](packaging/online/install.sh), or download a package from the
+[releases](https://github.com/thenail/shapeword/releases) and [install it by hand](docs/GUIDE.md#by-hand).
 
 For any other MCP client, configure a stdio server that runs `shapeword.exe --mcp`.
 [Install](docs/GUIDE.md#install) covers the options, `--setup --dry-run` and uninstalling.
