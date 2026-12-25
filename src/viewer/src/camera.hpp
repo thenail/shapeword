@@ -21,7 +21,8 @@ struct OrbitCamera {
     glm::mat4 view() const;
     glm::mat4 projection(float aspect) const;
 
-    void orbit(float dx_pixels, float dy_pixels);
+    // Turns around `pivot`, which stays where it is in the picture.
+    void orbit(float dx_pixels, float dy_pixels, const glm::vec3& pivot);
     void pan(float dx_pixels, float dy_pixels, float viewport_height_pixels);
     // Moves toward `toward` (or away from it), which stays where it is in the picture.
     void zoom(float scroll_steps, const glm::vec3& toward);
@@ -31,6 +32,9 @@ struct OrbitCamera {
     void frame(const Bounds& bounds, float aspect);
     // Sets the viewing direction for a named view. Does nothing for ViewPreset::Current.
     void set_direction(ViewPreset preset);
+
+private:
+    glm::mat3 axes() const;  // right, up and forward of the picture, in the world
 };
 
 }  // namespace shapeword::detail

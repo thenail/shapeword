@@ -92,11 +92,12 @@ void drop_stage(std::vector<Thing>& things) {
     }
 }
 
-bool is_seen_well(const Bounds& region, const OrbitCamera& camera, float aspect) {
+// `slack`: how far past the edge still counts, 1 being the edge.
+bool is_seen_well(const Bounds& region, const OrbitCamera& camera, float aspect, float slack = 1.0f) {
     const glm::mat4 to_view = camera.projection(aspect) * camera.view();
     for (const glm::vec3& corner : corners_of(region)) {
         const glm::vec4 p = to_view * glm::vec4(corner, 1.0f);
-        if (p.w <= 0.0f || std::abs(p.x) > p.w || std::abs(p.y) > p.w) return false;
+        if (p.w <= 0.0f || std::abs(p.x) > slack * p.w || std::abs(p.y) > slack * p.w) return false;
     }
     return true;
 }
@@ -165,6 +166,18 @@ float seen_past(const std::vector<Thing>& walls, const Bounds& region, const glm
 
 float seen_share(const Scene& scene, const Bounds& region, const OrbitCamera& camera) {
     return region.empty ? 1.0f : seen_past(in_the_way(measure(scene), region), region, camera.eye());
+}
+
+std::optional<glm::vec3> middle_in_view(const Scene& scene, const OrbitCamera& camera, float aspect) {
+    std::vector<Thing> things = measure(scene);
+    drop_stage(things);
+    Bounds all;
+    for (const Thing& t : things) {
+        all.expand(t.bounds.min);
+        all.expand(t.bounds.max);
+    }
+    if (all.empty || !is_seen_well(all, camera, aspect, 1.25f)) return std::nullopt;
+    return all.center();
 }
 
 OrbitCamera between(const OrbitCamera& from, const OrbitCamera& to, float share) {

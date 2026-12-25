@@ -41,6 +41,7 @@ struct InputState {
     // The left button: a press that moves less than kClickSlack is a click, not a drag.
     bool left_down = false;
     bool dragging = false;
+    bool turns = false;  // Shift was down when the left or middle button was: that drag orbits to its end
     double press_x = 0.0;
     double press_y = 0.0;
     bool explode_requested = false;
@@ -96,6 +97,7 @@ void on_button(GLFWwindow* window, int button, int action, int mods) {
     if (action == GLFW_PRESS) {
         input.last_x = x;
         input.last_y = y;
+        if (button != GLFW_MOUSE_BUTTON_RIGHT) input.turns = (mods & GLFW_MOD_SHIFT) != 0;
     }
     if (button != GLFW_MOUSE_BUTTON_LEFT) return;
     if (action == GLFW_PRESS) {
@@ -349,6 +351,7 @@ struct Viewer::Impl {
     std::optional<Glide> glide;  // the view on its way there
     Bounds last_bounds;
     std::optional<std::uint64_t> bounds_version;  // the scene last_bounds is of
+    std::optional<glm::vec3> pivot;               // what the view turns around, while it is being turned
     std::optional<glm::vec3> zoom_point;          // what the last scroll went toward, still under the cursor
     double zoom_x = 0.0;                          // where the cursor was then
     double zoom_y = 0.0;
@@ -511,6 +514,24 @@ struct Viewer::Impl {
     double moved_at = -1.0;                       // glfwGetTime() when the view last moved
     int slow_frames = 0;                          // in a row, while the view moved
 
+    // What to turn the view around when a drag starts at x, y: the middle of the scene when all of it shows, so that it
+    // turns in place; else the surface under the cursor, or the one in the middle of the picture.
+    glm::vec3 pivot_at(const Scene& scene, bool from_camera, double x, double y) const {
+        int width = 0, height = 0, fb_width = 0, fb_height = 0;
+        glfwGetWindowSize(window.get(), &width, &height);
+        glfwGetFramebufferSize(window.get(), &fb_width, &fb_height);
+        if (width <= 0 || height <= 0 || fb_width <= 0 || fb_height <= 0) return camera.target;
+        const float aspect = aspect_of(fb_width, fb_height);
+        if (const auto middle = detail::middle_in_view(scene, camera, aspect)) return *middle;
+        const detail::RenderView view = orbit_view(camera, aspect);
+        if (!from_camera && x >= 0.0 && y >= 0.0 && x < width && y < height) {  // else the cursor was on another picture
+            const auto point = renderer->surface_at(view, fb_width, fb_height, static_cast<int>(x / width * fb_width),
+                                                    static_cast<int>((1.0 - y / height) * fb_height));
+            if (point) return *point;
+        }
+        return renderer->surface_at(view, fb_width, fb_height, fb_width / 2, fb_height / 2).value_or(camera.target);
+    }
+
     // Whether something has come in that update() must act on. A button held without moving is nothing.
     bool input_waiting() const {
         GLFWwindow* w = window.get();
@@ -642,10 +663,8 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
     int win_width = 0;
     int win_height = 0;
     glfwGetWindowSize(w, &win_width, &win_height);
-    const bool shift =
-        glfwGetKey(w, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(w, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
     const bool pan_button = pressed(w, GLFW_MOUSE_BUTTON_LEFT) || pressed(w, GLFW_MOUSE_BUTTON_MIDDLE);
-    const bool orbit_button = pressed(w, GLFW_MOUSE_BUTTON_RIGHT) || (pan_button && shift);
+    const bool orbit_button = pressed(w, GLFW_MOUSE_BUTTON_RIGHT) || (pan_button && m.input.turns);
     const bool moving = dx != 0.0f || dy != 0.0f;
     if (m.input.camera_toggled) {
         m.input.camera_toggled = false;
@@ -659,12 +678,14 @@ void Viewer::update(const Scene& scene, std::uint64_t version, double idle_secon
     int fb_height = 0;
     glfwGetFramebufferSize(w, &fb_width, &fb_height);
     if (orbit_button) {
-        m.camera.orbit(dx, dy);
+        if (moving && !m.pivot) m.pivot = m.pivot_at(scene, from_camera, x - dx, y - dy);
+        if (moving) m.camera.orbit(dx, dy, *m.pivot);
         m.follow_scene = m.follow_scene && !moving;
     } else if (pan_button) {
         m.camera.pan(dx, dy, static_cast<float>(win_height));
         m.follow_scene = m.follow_scene && !moving;
     }
+    if (!orbit_button || m.input.scroll != 0.0) m.pivot.reset();
     if (moving || x != m.zoom_x || y != m.zoom_y || m.bounds_version != version) m.zoom_point.reset();
     m.zoom_x = x;
     m.zoom_y = y;

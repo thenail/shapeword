@@ -33,9 +33,18 @@ glm::mat4 OrbitCamera::projection(float aspect) const {
     return glm::perspective(fov_y, aspect, near_plane, far_plane);
 }
 
-void OrbitCamera::orbit(float dx_pixels, float dy_pixels) {
+glm::mat3 OrbitCamera::axes() const {
+    const float cp = std::cos(pitch);
+    const glm::vec3 forward = -glm::vec3(cp * std::cos(yaw), cp * std::sin(yaw), std::sin(pitch));
+    const glm::vec3 right = glm::normalize(glm::cross(forward, kWorldUp));
+    return {right, glm::cross(right, forward), forward};
+}
+
+void OrbitCamera::orbit(float dx_pixels, float dy_pixels, const glm::vec3& pivot) {
+    const glm::vec3 from_pivot = (target - pivot) * axes();  // as the picture has it
     yaw -= dx_pixels * kOrbitSpeed;
     pitch = std::clamp(pitch + dy_pixels * kOrbitSpeed, -kMaxPitch, kMaxPitch);
+    target = pivot + axes() * from_pivot;
 }
 
 void OrbitCamera::pan(float dx_pixels, float dy_pixels, float viewport_height_pixels) {

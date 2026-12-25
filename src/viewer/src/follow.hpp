@@ -28,6 +28,9 @@ private:
 // How much of `region` is seen from `camera`, 0 to 1. Only what is large next to it counts as in the way.
 float seen_share(const Scene& scene, const Bounds& region, const OrbitCamera& camera);
 
+// The middle of what the scene shows, without a wide ground or sky, if all of it is in the picture or nearly so.
+std::optional<glm::vec3> middle_in_view(const Scene& scene, const OrbitCamera& camera, float aspect);
+
 // Between two views, `share` 0 to 1.
 OrbitCamera between(const OrbitCamera& from, const OrbitCamera& to, float share);
 

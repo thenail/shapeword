@@ -27,6 +27,7 @@ export class SceneView {
     #stale = true;  // the picture shows something that has changed since
     #zoomedAt = "";  // where the cursor was at the last zoom
     #zoomPoint = null;  // the surface it was on then
+    #pivot = null;  // while the view is being turned: { point } it goes around, and where the camera has it, { seen }
     onParting = () => {};  // told whether the model is apart (or on its way) whenever that changes
     ignoredCameras = new Set();  // names of cameras not to look through when a scene is first shown
     moved = false;  // whether the user has turned the view since it last framed the scene
@@ -54,11 +55,20 @@ export class SceneView {
         this.#controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
         this.#controls.zoomToCursor = true;
         this.#controls.addEventListener("start", () => (this.moved = true));
-        canvas.addEventListener("pointerdown", () => (this.#zoomedAt = ""));
+        canvas.addEventListener("pointerdown", (event) => {
+            this.#zoomedAt = "";
+            // A second finger pans and zooms.
+            const turns = event.isPrimary && (event.pointerType === "touch" || event.button === 2 || event.shiftKey || event.ctrlKey || event.metaKey);
+            this.#pivot = turns ? this.#pivotAt(event, canvas) : null;
+        });
+        for (const end of ["pointerup", "pointercancel"]) canvas.addEventListener(end, () => (this.#pivot = null));
         this.#camera.position.set(4, 3, 5);
         new ResizeObserver(() => this.#resize(canvas)).observe(canvas.parentElement);
         this.#resize(canvas);
-        this.#controls.addEventListener("change", () => (this.#stale = true));
+        this.#controls.addEventListener("change", () => {
+            this.#stale = true;
+            this.#keepPivot();
+        });
         canvas.addEventListener("webglcontextrestored", () => this.#sceneChanged());
         // Draws only when something changed or an animation plays, so the graphics card rests otherwise.
         this.#renderer.setAnimationLoop((now) => {
@@ -180,20 +190,48 @@ export class SceneView {
     // (the view stays the same), so scrolling slows down toward that surface and does not go through it.
     #aimZoom({ clientX, clientY }, canvas) {
         const at = `${clientX},${clientY}`;
+        this.#pivot = null;
         if (!this.#model) return;
         this.#camera.updateMatrixWorld();
         if (at !== this.#zoomedAt) {  // else it is still under the cursor
             this.#zoomedAt = at;
-            const { left, top, width, height } = canvas.getBoundingClientRect();
-            const cursor = new THREE.Vector2((2 * (clientX - left)) / width - 1, 1 - (2 * (clientY - top)) / height);
-            const ray = new THREE.Raycaster();
-            ray.setFromCamera(cursor, this.#camera);
-            this.#zoomPoint = ray.intersectObject(this.#model, true)[0]?.point ?? null;
+            this.#zoomPoint = this.#surfaceAt(clientX, clientY, canvas);
         }
         if (!this.#zoomPoint) return;
         const forward = this.#camera.getWorldDirection(new THREE.Vector3());
         const depth = this.#zoomPoint.clone().sub(this.#camera.position).dot(forward);
         this.#controls.target.copy(this.#camera.position).addScaledVector(forward, Math.max(depth, this.#controls.minDistance));
+    }
+
+    #surfaceAt(clientX, clientY, canvas) {
+        const { left, top, width, height } = canvas.getBoundingClientRect();
+        const cursor = new THREE.Vector2((2 * (clientX - left)) / width - 1, 1 - (2 * (clientY - top)) / height);
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(cursor, this.#camera);
+        return ray.intersectObject(this.#model, true)[0]?.point ?? null;
+    }
+
+    // What to turn around: the middle of the scene when all of it shows, so that it turns in place; else the
+    // surface under the cursor. null for the point OrbitControls has.
+    #pivotAt({ clientX, clientY }, canvas) {
+        if (!this.#model) return null;
+        this.#camera.updateMatrixWorld();
+        const ball = this.#bounds(true);
+        const seen = ball?.center.clone().applyMatrix4(this.#camera.matrixWorldInverse);
+        const up = Math.tan(THREE.MathUtils.degToRad(this.#camera.fov / 2));
+        const inside = (across, half) => Math.abs(across) + 0.8 * ball.radius < -seen.z * half * 1.25;
+        const whole = seen && inside(seen.x, up * this.#camera.aspect) && inside(seen.y, up);
+        const point = whole ? ball.center.clone() : this.#surfaceAt(clientX, clientY, canvas);
+        return point && { point, seen: point.clone().applyMatrix4(this.#camera.matrixWorldInverse) };
+    }
+
+    // OrbitControls turns around the point the camera looks at. Moving both keeps the pivot in its place in the picture.
+    #keepPivot() {
+        if (!this.#pivot) return;
+        this.#camera.updateMatrixWorld();
+        const by = this.#pivot.point.clone().sub(this.#pivot.seen.clone().applyMatrix4(this.#camera.matrixWorld));
+        this.#camera.position.add(by);
+        this.#controls.target.add(by);
     }
 
     #resize(canvas) {

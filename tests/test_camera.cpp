@@ -171,6 +171,34 @@ void run_camera_tests() {
         }
     }
 
+    // Turning keeps what it goes around in its place in the picture and as far away, up to the poles.
+    for (const glm::vec3& point : {beside, nearer, farther}) {
+        detail::OrbitCamera camera = start;
+        for (const glm::vec2& drag : {glm::vec2(120.0f, 0.0f), glm::vec2(-300.0f, 40.0f), glm::vec2(5.0f, 900.0f), glm::vec2(80.0f, -2000.0f)}) {
+            camera.orbit(drag.x, drag.y, point);
+            CHECK(glm::length(seen_at(camera, point, kAspect) - cursor) < 1e-2f);
+            CHECK(test::approx(glm::distance(camera.eye(), point), glm::distance(start.eye(), point), 1e-3f));
+        }
+        CHECK(camera.distance == start.distance && camera.yaw != start.yaw);
+    }
+    detail::OrbitCamera around = start;
+    around.orbit(50.0f, 20.0f, around.target);
+    CHECK(glm::length(around.target - start.target) < 1e-5f);
+
+    // A scene that is all in the picture turns around its middle, also when it was dragged aside; its ground does not
+    // count. One that is only partly there does not.
+    Scene scene;
+    box(scene, "Ground", {300.0f, 300.0f, 0.1f}, {0.0f, 0.0f, -0.05f});
+    box(scene, "Left", {1.0f, 1.0f, 2.0f}, {-1.0f, 0.0f, 1.0f});
+    box(scene, "Right", {1.0f, 1.0f, 2.0f}, {1.0f, 0.0f, 1.0f});
+    detail::OrbitCamera view;
+    view.pan(150.0f, 60.0f, 900.0f);
+    const auto middle = detail::middle_in_view(scene, view, kAspect);
+    CHECK(middle && glm::distance(*middle, glm::vec3(0.0f, 0.0f, 1.0f)) < 1e-4f);
+    view.distance = 1.5f;
+    CHECK(!detail::middle_in_view(scene, view, kAspect));
+    CHECK(!detail::middle_in_view(Scene{}, view, kAspect));
+
     // Toward the target it is a plain zoom.
     detail::OrbitCamera plain = start;
     plain.zoom(3.0f, plain.target);
