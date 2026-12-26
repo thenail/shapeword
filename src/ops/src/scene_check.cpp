@@ -157,6 +157,13 @@ bool grown(const Scene& scene, const Object& object) {
     return whole != nullptr && (whole->scattered_from != 0 || (whole->recipe && whole->recipe->tool == "create_tree"));
 }
 
+// Whether it is a crown of separate leaves or needles: thousands of small faces every way, among which nobody
+// sees two in one plane flicker.
+bool leafy(const Shape& s) {
+    const std::string& kind = s.object->kind;
+    return (kind == "tree crown" || kind == "bush" || kind == "leaves") && s.mesh->triangle_count() > 2000;
+}
+
 // Whether it is a scattered copy (or part of one) that stands on the other thing: rooted there, it is as deep in the
 // surface as its slope and curve ask for (leaves on a crown, stones on a hill).
 bool rooted_on(const Scene& scene, const Object& copy, const Object& other) {
@@ -527,12 +534,14 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         const Shape& a = ck.shapes[i_smaller ? i : j];
         const Shape& b = ck.shapes[i_smaller ? j : i];
         glm::vec3 normal(0.0f, 0.0f, 1.0f);
-        const float shared = coplanar_area(ck, a, b, neighbors[i_smaller ? i : j], normal);
         const float smaller = std::min(area_of(i), area_of(j));
+        // Of leaves only a second plant in the very same place is worth telling.
+        const bool same_shape = a.mesh == b.mesh || (a.mesh->triangle_count() == b.mesh->triangle_count() && std::abs(area_of(i) - area_of(j)) <= 0.01f * smaller);
+        const bool twins = same_shape && glm::length(a.bounds.min - b.bounds.min) + glm::length(a.bounds.max - b.bounds.max) < ck.tol * 4.0f;
+        const float shared = leafy(a) || leafy(b) ? (twins ? smaller : 0.0f) : coplanar_area(ck, a, b, neighbors[i_smaller ? i : j], normal);
         if (shared > std::max(1e-4f, smaller * 0.002f)) {
             const std::string step = length_text(std::max(0.001f, ck.tol * 2.0f));
-            const bool same_shape = a.mesh == b.mesh || (a.mesh->triangle_count() == b.mesh->triangle_count() && std::abs(area_of(i) - area_of(j)) <= 0.01f * smaller);
-            if (same_shape && glm::length(a.bounds.min - b.bounds.min) + glm::length(a.bounds.max - b.bounds.max) < ck.tol * 4.0f) {
+            if (twins) {
                 add("coplanar_faces", {a.object->id, b.object->id},
                     name(a) + " and " + name(b) + " are the same shape in the same place (a duplicate left on top?): "
                     "their surfaces flicker (z-fighting). Delete one, or move it");

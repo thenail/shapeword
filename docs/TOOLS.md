@@ -576,19 +576,20 @@ Sculpt a mesh object's surface with strokes described in words, as a sculptor's 
 
 ## create_tree
 
-Add a finished tree or bush: a trunk with a leafy crown (the crown is a child object named '<name> crown'). Styles: round (a broadleaf tree), pine (tiers of branches), low_poly (faceted, for stylized scenes) and bush (a leafy mound without a trunk). Different seeds give differently shaped trees: make two or three and scatter_objects each for a natural wood. Its origin is the middle of its footprint on the ground, so a location with z = 0 stands it on the floor (or use place_on).
+Add a finished tree or bush: a trunk with a leafy crown (the crown is a child object named '<name> crown'). Styles: round (a broadleaf tree), pine (whorls of branches with needles), low_poly (faceted, for stylized scenes), bush (leafy down to the ground, without a trunk) and houseplant (leafy stems in a pot, for rooms). They have real branches and leaves: do not add leaves to them. Different seeds give differently shaped trees: make two or three and scatter_objects each for a natural wood. Its origin is the middle of its footprint on the ground, so a location with z = 0 stands it on the floor (or use place_on).
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `expected_revision` | integer (at least 0) |  |  |
-| `height` | number |  | Meters from the ground to the top. Default 4 (bush 1). |
+| `height` | number |  | Meters from the ground to the top. Default 4 (bush and houseplant 1). |
 | `leaf_color` | string |  | sRGB hex leaf color. Default a green that suits the style. |
 | `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `name` | string |  | Object name. Default "Tree". |
+| `pot_color` | string |  | houseplant: sRGB hex color of the pot. Default terracotta "#b5623f". |
 | `rotation` | number[3] |  | [x, y, z] Euler degrees. |
 | `scale` | number[3] |  | [x, y, z] factors. |
 | `seed` | integer (at least 0) |  | Picks the shape. Default 1. |
-| `style` | `round`, `pine`, `low_poly`, `bush` |  | Default round. |
+| `style` | `round`, `pine`, `low_poly`, `bush`, `houseplant` |  | Default round. |
 | `trunk_color` | string |  | sRGB hex bark color. Default a brown "#5b4331". |
 
 ## create_rock

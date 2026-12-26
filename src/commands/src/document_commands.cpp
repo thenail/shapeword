@@ -838,7 +838,7 @@ private:
         const std::string kind = maker.key;
         json fields = entry["material"].is_string() ? json{{"preset", entry["material"]}} : entry["material"];
         if (!fields.is_object()) throw std::invalid_argument("'material' must be a preset name or an object of set_material's fields");
-        if (kind == "tree") throw std::invalid_argument("a tree's look is 'trunk_color' and 'leaf_color' in its 'make'; its crown is '<name> crown'");
+        if (kind == "tree") throw std::invalid_argument("a tree's look is 'trunk_color', 'leaf_color' and a houseplant's 'pot_color' in its 'make'; its crown is '<name> crown'");
         if (kind != "furniture") return;  // one part: set_material does it
         for (const auto& [key, unused] : fields.items()) {
             if (key != "preset" && key != "color") return;  // more than its maker takes: on its main part

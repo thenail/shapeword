@@ -15,6 +15,7 @@ add_library(shapeword_ops
     src/material_graph.cpp
     src/pattern.cpp
     src/physics.cpp
+    src/plants.cpp
     src/pointing.cpp
     src/primitives.cpp
     src/print_check.cpp

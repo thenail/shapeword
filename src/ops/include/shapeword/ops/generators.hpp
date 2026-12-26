@@ -38,7 +38,7 @@ struct Generated {
     std::vector<GeneratedLight> lights;
 };
 
-enum class TreeStyle { Round, Pine, LowPoly, Bush };
+enum class TreeStyle { Round, Pine, LowPoly, Bush, Houseplant };
 
 struct TreeOptions {
     TreeStyle style = TreeStyle::Round;
@@ -46,6 +46,7 @@ struct TreeOptions {
     std::uint32_t seed = 1;
     std::optional<glm::vec3> trunk_color;  // linear RGB
     std::optional<glm::vec3> leaf_color;
+    std::optional<glm::vec3> pot_color;  // houseplant only
 };
 Generated make_tree(const TreeOptions& options);
 

@@ -147,7 +147,7 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `create_lathe` | Spins a `[radius, z]` profile around Z, cornered or `smooth` through its points (vases, bottles, cups, columns) |
 | `create_text` | Extruded 3D text in an installed font, with alignment, line and letter spacing, and rounded front and back edges (`bevel`) |
 | `list_fonts` | Lists installed font families and their styles |
-| `create_tree` / `create_rock` | A finished tree (round, pine, low_poly) or bush with its crown as a child, or a rock with a flat base; the seed picks the shape |
+| `create_tree` / `create_rock` | A finished tree (round, pine, low_poly), bush or houseplant with its crown as a child, or a rock with a flat base; the seed picks the shape |
 | `create_furniture` | A table, chair, stool, bench, bookcase, sofa, armchair, crate, table lamp or floor lamp (lamps with a glowing shade and a light), at default or given dimensions, optionally in a material preset (walnut, leather, brass, ...) |
 | `create_backdrop` | A seamless photo-studio sweep: a floor curving up into a wall, no horizon line |
 | `grow_hair` | Grass, fur or hair strands grown out of an object as its child: length, density, thickness, droop, curl, clump, slope limit, root-to-tip colors |
@@ -702,8 +702,10 @@ location on the floor puts it on the floor, and `place_on` and `scatter_objects`
 else. Parts with their own material (a tree's crown, a sofa's cushions and legs, a lamp's shade and light)
 are children named after the object, such as `Oak crown`, so they move, scale and scatter with it and can
 be restyled with `set_material`. The same seed always gives the same tree or rock; scatter two or three
-different ones for a natural wood. Round and low-poly trees branch into three to five boughs below the
-crown, and rocks are cut by two or three planes into flat facets and sharp edges, as broken stone is. Chairs, sofas, armchairs and benches face -Y, and the backdrop's wall stands at +Y.
+different ones for a natural wood. Trees, bushes and houseplants are grown: a trunk or stems, branches, twigs,
+and thousands of small leaves or needles, with gaps that let light through, so they need no leaves added.
+Low-poly trees keep a faceted crown on three to five boughs. A `houseplant` stands in a pot (`pot_color`) with
+soil. Rocks are cut by two or three planes into flat facets and sharp edges, as broken stone is. Chairs, sofas, armchairs and benches face -Y, and the backdrop's wall stands at +Y.
 `create_furniture` takes a `material` preset for its main part: a walnut table, a leather sofa (cushions
 included, unless `accent_color` gives them their own), a brass lamp.
 
@@ -1274,7 +1276,7 @@ Agents place things best when they do not have to compute heights and spacings t
   off for grass, leaves and pebbles that may overlap), stands each on its lowest point however it is
   turned, and lowers upright copies on a slope until their low side touches. It places copies over the parts of a surface that face up within `max_slope`, weighted
   by area, at least `min_distance` apart, not under other objects (`uncovered_only`) and not into
-  them (`avoid_objects`: every object, or only the ones named, such as a path or a house), and only where the surface holds them up, not over an edge or on a rim (fruit lands in a crate, not on its walls). When copies do not fit, the warning names what covered or blocked the spots. Objects attached to the source (its children) are copied with it, so a tree
+  them (`avoid_objects`: every object, or only the ones named, such as a path or a house; named ones count when they are hidden too, so a hidden marker can keep a clearing free), and only where the surface holds them up, not over an edge or on a rim (fruit lands in a crate, not on its walls). When copies do not fit, the warning names what covered or blocked the spots. Objects attached to the source (its children) are copied with it, so a tree
   built from a trunk and a crown scatters whole. The copies share the original's meshes and hang from
   one group object, so a thousand trees are cheap and move as one. They follow the surface when it changes
   (see `set_relations` above). The same `seed` always gives the same layout.

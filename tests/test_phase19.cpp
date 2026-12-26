@@ -10,6 +10,7 @@
 
 #include "check.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/ops/bvh.hpp"
 #include "shapeword/ops/generators.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/scene_check.hpp"
@@ -49,13 +50,19 @@ bool sound(const ops::Generated& g) {
 
 void test_trees() {
     test::context = "create_tree";
-    for (const ops::TreeStyle style : {ops::TreeStyle::Round, ops::TreeStyle::Pine, ops::TreeStyle::LowPoly, ops::TreeStyle::Bush}) {
+    for (const ops::TreeStyle style : {ops::TreeStyle::Round, ops::TreeStyle::Pine, ops::TreeStyle::LowPoly, ops::TreeStyle::Bush,
+                                      ops::TreeStyle::Houseplant}) {
         ops::TreeOptions options;
         options.style = style;
         options.height = 3.0f;
         const ops::Generated tree = ops::make_tree(options);
         CHECK(sound(tree));
-        CHECK(tree.parts.size() == (style == ops::TreeStyle::Bush ? 1u : 2u));
+        CHECK(tree.parts.size() == (style == ops::TreeStyle::Bush ? 1u : style == ops::TreeStyle::Houseplant ? 4u : 2u));
+        // Leaves and needles, but few enough that a forest of copies still opens and renders quickly.
+        std::size_t triangles = 0;
+        for (const ops::GeneratedPart& p : tree.parts) triangles += p.mesh.triangle_count();
+        CHECK(style == ops::TreeStyle::LowPoly || triangles > 2000);
+        CHECK(triangles < (style == ops::TreeStyle::Houseplant ? 60000u : 100000u));
         Bounds all = tree.parts[0].mesh.bounds();
         for (const ops::GeneratedPart& p : tree.parts) all.max = glm::max(all.max, p.mesh.bounds().max);
         CHECK(test::approx(all.min.z, 0.0f, 1e-3f) && test::approx(all.max.z, 3.0f, 1e-3f));
@@ -78,6 +85,35 @@ void test_trees() {
     CHECK(test::approx(b5.min.z, 0.0f, 1e-3f) && test::approx(b5.max.z, 5.0f, 1e-3f));
     CHECK(std::abs((b5.min.x + b5.max.x) * 0.5f - 2.0f) < 0.5f);
     CHECK(!p.execute("create_tree", {{"style", "palm"}}).ok);
+    CHECK(!p.execute("create_tree", {{"style", "round"}, {"pot_color", "#ffffff"}}).ok);
+    // A houseplant is its pot; what grows in it hangs from the pot.
+    const CommandResult plant = p.execute("create_tree", {{"style", "houseplant"}, {"height", 0.8}, {"pot_color", "#ffffff"}, {"location", {-3, 0, 0}}});
+    CHECK(plant.ok && plant.data["parts"] == json::array({"Houseplant soil", "Houseplant stems", "Houseplant crown"}));
+    const Object* pot = p.scene().find_by_name("Houseplant");
+    CHECK(pot && test::approx(pot->material.base_color, glm::vec3(1.0f)));
+    // Leaves have gaps between them: seen from the side, light comes through a round tree's crown.
+    const ops::Generated open = ops::make_tree(a);
+    const Mesh& leaves = open.parts[1].mesh;
+    std::vector<glm::vec3> corners;
+    for (const std::uint32_t i : leaves.indices) corners.push_back(leaves.positions[i]);
+    const ops::Bvh bvh(std::move(corners));
+    const Bounds crown_box = leaves.bounds();
+    int through = 0, met = 0;
+    for (int i = 0; i < 40; ++i) {
+        for (int k = 0; k < 40; ++k) {
+            // Over the middle half of the crown, where a solid ball would let nothing through.
+            const glm::vec3 share(0.0f, 0.25f + 0.5f * (static_cast<float>(i) + 0.5f) / 40.0f, 0.25f + 0.5f * (static_cast<float>(k) + 0.5f) / 40.0f);
+            glm::vec3 from = crown_box.min + share * crown_box.size();
+            from.x = crown_box.min.x - 1.0f;
+            ops::Ray ray;
+            ray.origin = from;
+            ray.direction = glm::vec3(1.0f, 0.0f, 0.0f);
+            ray.t_max = 100.0f;
+            ++(bvh.occluded(ray) ? met : through);
+        }
+    }
+    std::printf("    a round tree: light comes through %.0f%% of the middle of its crown\n", 100.0 * through / (through + met));
+    CHECK(through > 16 && met > 1100);  // over 1%, and still mostly leaves
     CHECK(!p.execute("create_tree", {{"height", -1}}).ok);
 
     // Scattered whole: every copy brings its crown.

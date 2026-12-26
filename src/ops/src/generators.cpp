@@ -10,6 +10,8 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "plants.hpp"
+#include "random.hpp"
 #include "shapeword/ops/deform.hpp"
 #include "shapeword/ops/mesh_tools.hpp"
 #include "shapeword/ops/primitives.hpp"
@@ -26,23 +28,6 @@ glm::vec3 srgb(std::uint32_t hex) {
     };
     return {channel(hex >> 16), channel(hex >> 8), channel(hex)};
 }
-
-// Small deterministic random numbers (splitmix64).
-class Random {
-public:
-    explicit Random(std::uint64_t seed) : state_(seed * 0x9e3779b97f4a7c15ull + 0x632be59bd9b4e019ull) {}
-    float next() {
-        std::uint64_t z = (state_ += 0x9e3779b97f4a7c15ull);
-        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
-        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
-        z ^= z >> 31;
-        return static_cast<float>(z >> 40) * (1.0f / 16777216.0f);
-    }
-    float range(float low, float high) { return low + (high - low) * next(); }
-
-private:
-    std::uint64_t state_;
-};
 
 float hash01(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
     std::uint32_t h = a * 0x8da6b343u ^ b * 0xd8163841u ^ c * 0xcb1ab31fu;
@@ -151,84 +136,28 @@ Mesh trunk(float radius, float top, int segments) {
     return make_lathe({{0.0f, 0.0f}, {radius * 1.35f, 0.0f}, {radius, top * 0.1f}, {radius * 0.6f, top}, {0.0f, top}}, segments);
 }
 
-// A lumpy ball of leaves: `radius` across, squashed by `squash` in z, around `center`.
-Mesh crown(float radius, float squash, const glm::vec3& center, bool low_poly, Random& random, std::uint32_t seed) {
-    Mesh mesh = ball(low_poly ? 1 : 3);
+// A lumpy ball for the crown of a low-poly tree: `radius` across, squashed by `squash` in z, around `center`.
+Mesh crown(float radius, float squash, const glm::vec3& center, Random& random, std::uint32_t seed) {
+    Mesh mesh = ball(1);
     // Drawn one by one: in one call each compiler takes them in its own order, and trees differ by machine.
     const float deep = random.range(0.9f, 1.1f);
     const float wide = random.range(0.9f, 1.1f);
     mesh = scaled(mesh, glm::vec3(radius * wide, radius * deep, radius * squash));
-    if (low_poly) {
-        mesh = displace(mesh, radius * 0.2f, radius * 0.8f, seed);
-    } else {
-        mesh = displace(mesh, radius * 0.24f, radius * 0.7f, seed);
-        mesh = displace(mesh, radius * 0.06f, radius * 0.22f, seed + 7u);
-    }
+    mesh = displace(mesh, radius * 0.2f, radius * 0.8f, seed);
     return moved(mesh, center);
 }
 
-// Leaves standing out of `mound`, each a flat closed pod of four triangles: what makes a bush a bush and not
-// a mossy stone. Their normals lean toward the mound's own, so the whole is lit as one soft shape.
-void add_leaves(Mesh& mound, int count, float length, Random& random) {
-    std::vector<float> until(mound.triangle_count());
-    float area = 0.0f;
-    for (std::size_t t = 0; t < until.size(); ++t) {
-        const glm::vec3 a = mound.positions[mound.indices[3 * t]], b = mound.positions[mound.indices[3 * t + 1]], c = mound.positions[mound.indices[3 * t + 2]];
-        until[t] = area += 0.5f * glm::length(glm::cross(b - a, c - a));
-    }
-    mound.uvs.clear();
-    mound.uvs2.clear();
-    const std::size_t faces = until.size();
-    for (int i = 0; i < count; ++i) {
-        const float pick = random.range(0.0f, area);
-        const std::size_t t = std::min<std::size_t>(static_cast<std::size_t>(std::lower_bound(until.begin(), until.end(), pick) - until.begin()), faces - 1);
-        float u = random.range(0.0f, 1.0f), v = random.range(0.0f, 1.0f);
-        if (u + v > 1.0f) u = 1.0f - u, v = 1.0f - v;
-        const std::uint32_t ia = mound.indices[3 * t], ib = mound.indices[3 * t + 1], ic = mound.indices[3 * t + 2];
-        const glm::vec3 a = mound.positions[ia], b = mound.positions[ib], c = mound.positions[ic];
-        const glm::vec3 out = glm::normalize(mound.normals[ia] * (1.0f - u - v) + mound.normals[ib] * u + mound.normals[ic] * v + glm::vec3(0.0f, 0.0f, 1e-4f));
-        const float turn = random.range(0.0f, glm::two_pi<float>()), size = length * random.range(0.7f, 1.2f);
-        const glm::vec3 across = glm::normalize(glm::cross(out, std::abs(out.z) < 0.9f ? glm::vec3(0, 0, 1) : glm::vec3(1, 0, 0)));
-        const glm::vec3 around = std::cos(turn) * across + std::sin(turn) * glm::cross(out, across);
-        // Along the surface and out of it, a little up toward the light.
-        const glm::vec3 along = glm::normalize(around + out * random.range(0.25f, 1.0f) + glm::vec3(0.0f, 0.0f, 0.3f));
-        const glm::vec3 side = glm::normalize(glm::cross(along, out) + around * 1e-4f), face = glm::cross(side, along);
-        const glm::vec3 root = a + (b - a) * u + (c - a) * v + out * (size * random.range(-0.25f, 0.45f));
-        const glm::vec3 middle = root + along * (size * 0.45f) - face * (size * 0.07f);
-        const std::array<glm::vec3, 4> points = {root, middle + side * (size * 0.27f), root + along * size - face * (size * 0.12f), middle - side * (size * 0.27f)};
-        if (std::any_of(points.begin(), points.end(), [](const glm::vec3& p) { return p.z < 0.0f; })) continue;
-        const auto base = static_cast<std::uint32_t>(mound.positions.size());
-        const glm::vec3 normal = glm::normalize(out + face * 0.8f);
-        for (const glm::vec3& p : points) {
-            mound.positions.push_back(p);
-            mound.normals.push_back(normal);
-        }
-        // Folded along the middle on top, flat below.
-        for (const std::uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u, 0u, 3u, 1u, 1u, 3u, 2u}) mound.indices.push_back(base + k);
-    }
-}
-
-// A cone of branches for a pine: a tier from `bottom` to `top` with a ragged, drooping rim.
-Mesh tier(float radius, float bottom, float top, int segments, std::uint32_t index, std::uint32_t seed) {
-    const float h = top - bottom;
-    Mesh mesh = make_lathe({{0.0f, bottom + 0.2f * h}, {radius, bottom}, {0.0f, top}}, segments);
-    const float turn = hash01(index, seed, 5u) * glm::two_pi<float>();
-    for (glm::vec3& p : mesh.positions) {
-        const float r = std::hypot(p.x, p.y);
-        if (r < radius * 0.7f) continue;
-        const float angle = std::atan2(p.y, p.x);
-        const int k = (static_cast<int>(std::lround(angle / glm::two_pi<float>() * segments)) % segments + segments) % segments;
-        const float jag = hash01(static_cast<std::uint32_t>(k), index, seed);
-        const float f = 1.0f + 0.25f * (jag - 0.5f);
-        p.x *= f;
-        p.y *= f;
-        p.z -= 0.06f * h * jag;
-        // Turn each tier so their points do not line up.
-        const float c = std::cos(turn), s = std::sin(turn);
-        p = glm::vec3(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
-    }
-    recompute_normals(mesh);
-    return mesh;
+// Leaves or needles. Twigs are `color` or lighter: leaves shade each other, so a crown looks darker than
+// the leaves it is made of. Some light passes through them, or a crown with the sun behind it turns black;
+// how far it spreads inside goes with their size, or they would lose their green.
+Material foliage(const glm::vec3& color, float height) {
+    Material m = matte(color, 0.6f);
+    m.pattern = Pattern::Noise;
+    m.pattern_color = glm::min(color * 1.7f, glm::vec3(1.0f));
+    m.pattern_scale = 0.09f * height;
+    m.subsurface = 0.6f;
+    m.subsurface_radius = 0.0011f * height;
+    return m;
 }
 
 }  // namespace
@@ -245,11 +174,17 @@ Generated make_tree(const TreeOptions& options) {
     GeneratedPart leaves{" crown", "tree crown", {}, {}};
 
     switch (options.style) {
-        case TreeStyle::Round:
+        case TreeStyle::Round: {
+            Plant plant = grow_broadleaf(options.seed);
+            wood_part.mesh = std::move(plant.wood);
+            leaves.mesh = std::move(plant.leaves);
+            leaves.material = foliage(options.leaf_color.value_or(srgb(0x5a8a3a)), options.height);
+            break;
+        }
         case TreeStyle::LowPoly: {
-            const glm::vec3 green = options.leaf_color.value_or(srgb(low_poly ? 0x5a9a3a : 0x3f7a2e));
-            leaves.material = low_poly ? matte(green, 0.85f) : mottled(green, 0.85f, 0.6f, 0.5f, 0.004f);
-            wood_part.mesh = trunk(0.045f * H, 0.62f * H, low_poly ? 6 : 12);
+            const glm::vec3 green = options.leaf_color.value_or(srgb(0x5a9a3a));
+            leaves.material = matte(green, 0.85f);
+            wood_part.mesh = trunk(0.045f * H, 0.62f * H, 6);
             // A few boughs from the trunk up into the crown, so the trunk does not just stop in the
             // leaves and gaps between them show wood, as on a real tree.
             const int boughs = 3 + static_cast<int>(random.range(0.0f, 2.99f));
@@ -258,35 +193,47 @@ Generated make_tree(const TreeOptions& options) {
                 const float turn = turn0 + glm::two_pi<float>() * (static_cast<float>(i) + random.range(-0.2f, 0.2f)) / static_cast<float>(boughs);
                 const float tilt = glm::radians(random.range(35.0f, 55.0f));
                 const float from = H * random.range(0.38f, 0.5f);
-                const Mesh bough = trunk(0.022f * H, 0.3f * H * random.range(0.8f, 1.1f), low_poly ? 5 : 8);
+                const Mesh bough = trunk(0.022f * H, 0.3f * H * random.range(0.8f, 1.1f), 5);
                 const glm::mat4 place = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, from}) *
                                         glm::rotate(glm::mat4(1.0f), turn, glm::vec3(0, 0, 1)) *
                                         glm::rotate(glm::mat4(1.0f), tilt, glm::vec3(0, 1, 0));
                 append(wood_part.mesh, transformed(bough, place));
             }
-            leaves.mesh = crown(0.3f * H, 0.85f, {0.0f, 0.0f, 0.66f * H}, low_poly, random, options.seed);
+            leaves.mesh = crown(0.3f * H, 0.85f, {0.0f, 0.0f, 0.66f * H}, random, options.seed);
             break;
         }
         case TreeStyle::Pine: {
-            const glm::vec3 green = options.leaf_color.value_or(srgb(0x2f5d34));
-            leaves.material = mottled(green, 0.85f, 0.65f, 0.4f, 0.004f);
-            wood_part.mesh = trunk(0.03f * H, 0.85f * H, 10);
-            constexpr int kTiers = 4;
-            for (int i = 0; i < kTiers; ++i) {
-                const float t = static_cast<float>(i) / (kTiers - 1);
-                const float bottom = H * (0.18f + 0.19f * i);
-                const float radius = 0.3f * H * (1.0f - 0.6f * t) * random.range(0.92f, 1.08f);
-                append(leaves.mesh, tier(radius, bottom, bottom + 0.36f * H * (1.0f - 0.3f * t), 16, static_cast<std::uint32_t>(i), options.seed));
-            }
+            Plant plant = grow_pine(options.seed);
+            wood_part.mesh = std::move(plant.wood);
+            leaves.mesh = std::move(plant.leaves);
+            leaves.material = foliage(options.leaf_color.value_or(srgb(0x3d6b3c)), options.height);
             break;
         }
         case TreeStyle::Bush: {
-            const glm::vec3 green = options.leaf_color.value_or(srgb(0x46803a));
-            wood_part.material = mottled(green, 0.85f, 0.6f, 0.4f, 0.004f);
+            // One object: its thin stems are as green as its leaves.
+            Plant plant = grow_bush(options.seed);
             wood_part.kind = "bush";
-            wood_part.mesh = crown(0.55f * H, 0.8f, {0.0f, 0.0f, 0.4f * H}, false, random, options.seed);
-            flatten_below(wood_part.mesh, 0.0f);
-            add_leaves(wood_part.mesh, 3000, 0.1f * H, random);
+            wood_part.mesh = std::move(plant.wood);
+            append(wood_part.mesh, plant.leaves);
+            wood_part.material = foliage(options.leaf_color.value_or(srgb(0x55883d)), options.height);
+            break;
+        }
+        case TreeStyle::Houseplant: {
+            // A pot with soil in it; the stems and leaves hang from the pot.
+            constexpr float kSoil = 0.205f, kInside = 0.106f;
+            GeneratedPart pot{"", "houseplant", {}, matte(options.pot_color.value_or(srgb(0xb5623f)), 0.8f)};
+            pot.mesh = make_lathe({{0.0f, 0.0f}, {0.092f, 0.0f}, {0.122f, 0.205f}, {0.13f, 0.207f}, {0.133f, 0.24f},
+                                   {0.119f, 0.24f}, {kInside, kSoil - 0.01f}, {0.0f, kSoil - 0.01f}}, 48);
+            GeneratedPart soil{" soil", "soil", post(kInside + 0.002f, 0.012f, {0.0f, 0.0f, kSoil - 0.012f}, 32),
+                               mottled(srgb(0x3a2a1e), 0.95f, 0.5f, 0.02f * options.height, 0.002f)};
+            Plant plant = grow_houseplant(options.seed, kSoil - 0.004f, kInside);
+            wood_part = {" stems", "stems", std::move(plant.wood), mottled(options.trunk_color.value_or(srgb(0x6b7a45)), 0.7f, 0.7f, 0.1f, 0.0f)};
+            leaves.kind = "leaves";
+            leaves.mesh = std::move(plant.leaves);
+            leaves.material = foliage(options.leaf_color.value_or(srgb(0x3f7a38)), options.height);
+            leaves.material.roughness = 0.4f;
+            g.parts.push_back(std::move(pot));
+            g.parts.push_back(std::move(soil));
             break;
         }
     }

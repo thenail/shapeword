@@ -589,22 +589,36 @@ void test_forest_check() {
         }
         return count;
     };
-    CommandProcessor p;
-    put(p, {{"Ground", {{"make", {{"shape", "plane"}, {"size", 12}}}}},
-            {"Oak", {{"make", {{"tree", "round"}, {"height", 6}}}, {"location", {60, 0, 0}}}},
-            {"Bush", {{"make", {{"tree", "bush"}, {"height", 1}}}, {"location", {70, 0, 0}}}},
-            {"Trees", {{"make", {{"scatter", "Oak"}, {"over", "Ground"}, {"count", 40}, {"min_distance", 1.0}, {"keep_apart", false}, {"seed", 2}}}}},
-            {"Bushes", {{"make", {{"scatter", "Bush"}, {"over", "Ground"}, {"count", 60}, {"min_distance", 0.4}, {"keep_apart", false}, {"seed", 5}}}}}});
-    CHECK(said(p, nullptr) == 0);
-    // Not because nothing touches: the same shapes, no longer known for a forest, are full of it.
-    Scene plain = p.scene();
-    for (Object& o : plain.objects_for_update()) {
-        o.scattered_from = 0;
-        o.recipe = nullptr;
+    // Leafy crowns, and the solid ones of low-poly trees, which would be reported if they were not a forest's.
+    for (const bool solid : {false, true}) {
+        CommandProcessor p;
+        put(p, {{"Ground", {{"make", {{"shape", "plane"}, {"size", 12}}}}},
+                {"Oak", {{"make", {{"tree", solid ? "low_poly" : "round"}, {"height", 6}}}, {"location", {60, 0, 0}}}},
+                {"Bush", {{"make", {{"tree", solid ? "low_poly" : "bush"}, {"height", solid ? 3 : 1}, {"seed", 7}}}, {"location", {70, 0, 0}}}},
+                {"Trees", {{"make", {{"scatter", "Oak"}, {"over", "Ground"}, {"count", 40}, {"min_distance", 1.0}, {"keep_apart", false}, {"seed", 2}}}}},
+                {"Bushes", {{"make", {{"scatter", "Bush"}, {"over", "Ground"}, {"count", 60}, {"min_distance", 0.4}, {"keep_apart", false}, {"seed", 5}}}}}});
+        CHECK(said(p, nullptr) == 0);
+        if (!solid) continue;
+        // Not because nothing touches: the same shapes, no longer known for a forest, are full of it.
+        Scene plain = p.scene();
+        for (Object& o : plain.objects_for_update()) {
+            o.scattered_from = 0;
+            o.recipe = nullptr;
+        }
+        const std::size_t told = ops::check_scene(plain, 100).issues.size();
+        std::printf("    a dense forest: 0 problems, %zu if it were not one\n", told);
+        CHECK(told > 10);
     }
-    const std::size_t told = ops::check_scene(plain, 100).issues.size();
-    std::printf("    a dense forest: 0 problems, %zu if it were not one\n", told);
-    CHECK(told > 10);
+    // The same leafy plant twice in one place is told, though leaves are not searched for faces in one plane.
+    {
+        CommandProcessor p;
+        put(p, {{"First", {{"make", {{"tree", "bush"}, {"height", 1}}}, {"location", {0, 0, 0}}}}});
+        put(p, {{"Second", {{"make", {{"copy", "First"}}}, {"location", {0, 0, 0}}}}});
+        const std::vector<ops::SceneIssue> issues = ops::check_scene(p.scene(), 100).issues;
+        CHECK(std::count_if(issues.begin(), issues.end(), [](const ops::SceneIssue& issue) { return contains(issue.message, "same shape in the same place"); }) >= 1);
+        put(p, {{"Second", {{"location", {0.7, 0, 0}}}}});
+        CHECK(said(p, nullptr) == 0);
+    }
     // Trees set down one by one may touch too; a thing among them that runs into one is told.
     CommandProcessor q;
     put(q, {{"A", {{"make", {{"tree", "round"}, {"height", 6}}}, {"location", {0, 0, 0}}}},

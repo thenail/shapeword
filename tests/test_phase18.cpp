@@ -114,6 +114,20 @@ void test_avoid_list() {
     }
     CHECK(on_path == 0 && on_bench > 0);
 
+    // One named is avoided when it is hidden too: a flat marker that keeps a clearing free.
+    CommandProcessor h;
+    lawn(h);
+    CHECK(h.execute("set_visibility", {{"names", {"Path"}}, {"visible", false}}).ok);
+    CHECK(h.execute("scatter_objects", {{"source", "Tree"}, {"target", "Lawn"}, {"count", 60}, {"seed", 5}, {"avoid_objects", {"Path"}}}).ok);
+    int copies = 0;
+    for (const Object& o : h.scene().objects()) {
+        if (o.parent == 0 || o.name.rfind("Tree", 0) != 0) continue;
+        ++copies;
+        const Bounds b = h.scene().world_bounds(o);
+        CHECK(b.max.y <= -0.45f || b.min.y >= 0.45f);
+    }
+    CHECK(copies > 20 && !h.scene().find_by_name("Path")->visible);
+
     CommandProcessor q;
     lawn(q);
     CHECK(!q.execute("scatter_objects", {{"source", "Tree"}, {"target", "Lawn"}, {"avoid_objects", {"Nowhere"}}}).ok);

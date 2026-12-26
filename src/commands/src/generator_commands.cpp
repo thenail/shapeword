@@ -92,20 +92,22 @@ void register_generator_commands(CommandProcessor& processor) {
         c.makes_object = true;
         c.description = std::string(
                             "Add a finished tree or bush: a trunk with a leafy crown (the crown is a child "
-                            "object named '<name> crown'). Styles: round (a broadleaf tree), pine (tiers of "
-                            "branches), low_poly (faceted, for stylized scenes) and bush (a leafy mound without "
-                            "a trunk). Different seeds give differently shaped trees: make two or three and "
+                            "object named '<name> crown'). Styles: round (a broadleaf tree), pine (whorls of "
+                            "branches with needles), low_poly (faceted, for stylized scenes), bush (leafy down to "
+                            "the ground, without a trunk) and houseplant (leafy stems in a pot, for rooms). They "
+                            "have real branches and leaves: do not add leaves to them. Different seeds give differently shaped trees: make two or three and "
                             "scatter_objects each for a natural wood.") +
                         kStandsOnGround;
         c.input_schema = schema(std::string(R"({
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "Object name. Default \"Tree\"."},
-                "style": {"type": "string", "enum": ["round", "pine", "low_poly", "bush"], "description": "Default round."},
-                "height": {"type": "number", "description": "Meters from the ground to the top. Default 4 (bush 1)."},
+                "style": {"type": "string", "enum": ["round", "pine", "low_poly", "bush", "houseplant"], "description": "Default round."},
+                "height": {"type": "number", "description": "Meters from the ground to the top. Default 4 (bush and houseplant 1)."},
                 "seed": {"type": "integer", "minimum": 0, "description": "Picks the shape. Default 1."},
                 "trunk_color": {"type": "string", "description": "sRGB hex bark color. Default a brown \"#5b4331\"."},
-                "leaf_color": {"type": "string", "description": "sRGB hex leaf color. Default a green that suits the style."},)") +
+                "leaf_color": {"type": "string", "description": "sRGB hex leaf color. Default a green that suits the style."},
+                "pot_color": {"type": "string", "description": "houseplant: sRGB hex color of the pot. Default terracotta \"#b5623f\"."},)") +
                                 kTransformProperties + R"(
             },
             "additionalProperties": false
@@ -117,12 +119,16 @@ void register_generator_commands(CommandProcessor& processor) {
             else if (style == "pine") options.style = ops::TreeStyle::Pine;
             else if (style == "low_poly") options.style = ops::TreeStyle::LowPoly;
             else if (style == "bush") options.style = ops::TreeStyle::Bush;
-            else throw std::invalid_argument("'style' must be one of round, pine, low_poly, bush");
-            options.height = optional_number(args, "height").value_or(options.style == ops::TreeStyle::Bush ? 1.0f : 4.0f);
+            else if (style == "houseplant") options.style = ops::TreeStyle::Houseplant;
+            else throw std::invalid_argument("'style' must be one of round, pine, low_poly, bush, houseplant");
+            const bool bush = options.style == ops::TreeStyle::Bush, potted = options.style == ops::TreeStyle::Houseplant;
+            options.height = optional_number(args, "height").value_or(bush || potted ? 1.0f : 4.0f);
             options.seed = seed_of(args);
             options.trunk_color = optional_color(args, "trunk_color");
             options.leaf_color = optional_color(args, "leaf_color");
-            return add_generated(scene, ops::make_tree(options), args, options.style == ops::TreeStyle::Bush ? "Bush" : "Tree");
+            options.pot_color = optional_color(args, "pot_color");
+            if (options.pot_color && !potted) throw std::invalid_argument("'pot_color' is for style houseplant");
+            return add_generated(scene, ops::make_tree(options), args, bush ? "Bush" : potted ? "Houseplant" : "Tree");
         };
         processor.add(std::move(c));
     }

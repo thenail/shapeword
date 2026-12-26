@@ -844,13 +844,14 @@ CommandResult scatter_one(Scene& scene, const json& args) {
     const std::unordered_set<ObjectId> skip(source_body.begin(), source_body.end());
     const ops::SceneGeometry everything(scene, [&](const Object& o) { return skip.count(o.id) == 0; });
     const float top = everything.bounds().max.z + 1.0f;
-    // Boxes of the other objects, for avoid_objects.
+    // Boxes of the other objects, for avoid_objects. One named there counts when it is hidden too: a
+    // marker that keeps a clearing free.
     std::vector<Bounds> obstacles;
     std::vector<ObjectId> obstacle_ids;
     if (avoid_objects) {
         for (const Object& o : scene.objects()) {
-            if (o.id == target_id || skip.count(o.id) != 0 || !o.visible || o.type != ObjectType::Mesh) continue;
-            if (!avoid_only.empty() && avoid_only.count(o.id) == 0) continue;
+            if (o.id == target_id || skip.count(o.id) != 0 || o.type != ObjectType::Mesh) continue;
+            if (avoid_only.empty() ? !o.visible : avoid_only.count(o.id) == 0) continue;
             const Bounds b = scene.world_bounds(o);
             if (!b.empty) {
                 obstacles.push_back(b);
@@ -861,7 +862,11 @@ CommandResult scatter_one(Scene& scene, const json& args) {
     // Their shapes too: the box of a road or path that follows hilly ground spans all its
     // heights, so a copy standing on a rise beside it would clear the box but overhang it.
     const std::unordered_set<ObjectId> obstacle_set(obstacle_ids.begin(), obstacle_ids.end());
-    const ops::SceneGeometry obstacle_shapes(scene, [&](const Object& o) { return obstacle_set.count(o.id) != 0; });
+    Scene shown = scene;  // with the hidden ones too
+    for (const ObjectId id : obstacle_ids) {
+        if (!shown.find(id)->visible) shown.find(id)->visible = true;
+    }
+    const ops::SceneGeometry obstacle_shapes(shown, [&](const Object& o) { return obstacle_set.count(o.id) != 0; });
     const float tolerance = 1e-4f * (1.0f + glm::length(everything.bounds().size()));
     // What the copies stay on when it changes: the whole thing, if the target is a part of it.
     const Object* whole = &target_object;
