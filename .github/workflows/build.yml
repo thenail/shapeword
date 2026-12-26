@@ -6,7 +6,13 @@ on:
     # Texts and pictures that no build, test or package reads.
     paths-ignore: ['docs/ROADMAP.md', 'docs/images/**', 'showpieces/**', 'bench/**', 'wasm/README.md', 'packaging/winget/**']
   pull_request:
+  # Windows alone is built and tested for now. For all systems, as a release needs: gh workflow run build.yml -f all=true
   workflow_dispatch:
+    inputs:
+      all:
+        description: Linux, macOS, WebAssembly and the plugin too
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -68,6 +74,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    if: inputs.all
     name: Linux (${{ matrix.preset }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -138,6 +145,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: inputs.all
     name: macOS (${{ matrix.preset }})
     runs-on: macos-latest
     timeout-minutes: 60
@@ -228,6 +236,7 @@ jobs:
           if-no-files-found: error
 
   webassembly:
+    if: inputs.all
     name: WebAssembly
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -282,8 +291,8 @@ jobs:
 
   # The plugin for AI clients (packaging/plugin/README.md), when the workflow is started by hand: for a release.
   plugin:
+    if: inputs.all
     name: Plugin
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
