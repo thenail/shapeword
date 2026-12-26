@@ -1127,11 +1127,15 @@ shrunk. While a render runs, the MCP server and its window wait for it.
 With `purpose: "final"` the first call in a scene saves nothing yet. It returns a small picture (up to 900 pixels
 and 25 seconds) for a critical look, with what can be measured in it: which things show and how much of the
 picture each fills, dim or flat light, one color over most of it, bare stretches of floor or wall, things made of
-one plain shape, cut off by the frame or not in the picture at all, every warning of `check_scene` once more, and
+one plain shape, cut off by the frame or not in the picture at all, a product or a room that is lit by hand although a
+[look](#light-in-one-setting) would do it, every warning of `check_scene` once more, and
 four questions for whoever knows what was asked for. Write down all that is wrong, correct it, and make the same
 call again with that list as `corrected`: it then renders and saves. It comes once per scene, so not again after a later change, and not for a scene opened from a
 file. `purpose: "review"` gives it whenever you ask, `purpose: "draft"` renders a quick small picture, and without
 `purpose` the picture is rendered at once.
+
+The final picture itself warns when its main thing is cut off by one edge, as happens when something was made taller
+under a camera that stands still. Give the camera `frames` and it follows.
 
 ### On the graphics card
 
@@ -1182,8 +1186,10 @@ which of these to change.
 - **`evening`** is a room or a street with its lamps on: a setting sun, the dusk sky, weak violet light in the windows,
   and `bloom` 0.3. The lamps are yours to make.
 - **`product`** is a thing on a backdrop in a photo studio: a tall narrow strip light on each side that draws a long crisp
-  streak down whatever is glossy, a wide soft light overhead, and a light of its own for the wall behind. All of it is laid
-  out from the size of the product and the camera, and stays out of the picture. The exposure is measured on the
+  streak down whatever is glossy, a soft light overhead, a wide dim one from behind the camera so that the front keeps its
+  color, and a light of its own for the wall behind. All of it is laid out from the size of the product and the camera, and
+  stays out of the picture. `light_from` (`left` or `right`) makes that side the main light and the other a weaker one;
+  without it both sides are about as bright. The exposure is measured on the
   surroundings as if they were white, so white ground comes out white and a dark backdrop stays dark.
 - **`none`** removes the lights a look made. The sky, sun and exposure stay; undo brings the earlier ones back.
 

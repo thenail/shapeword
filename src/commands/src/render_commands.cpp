@@ -454,6 +454,13 @@ void register_render_commands(CommandProcessor& processor) {
             if (!result.contains("warnings")) result["warnings"] = json::array();
             result["warnings"].push_back(*warning);
         }
+        if (purpose == "final") {
+            const Object* through = settings.camera ? scene.find(*settings.camera) : scene.active_camera();
+            if (auto cut = cut_subject(scene, *through, static_cast<float>(image.width) / static_cast<float>(image.height))) {
+                if (!result.contains("warnings")) result["warnings"] = json::array();
+                result["warnings"].push_back(*cut);
+            }
+        }
         if (!path.empty()) {
             write_png(path, image);
             result["path"] = utf8(path);

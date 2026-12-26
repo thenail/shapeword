@@ -1481,7 +1481,7 @@ private:
         const json now = environment_fields(scene_.environment()), fallback = environment_fields(Environment{});
         json changes = json::object();
         for (const auto& [key, value] : environment_.items()) {
-            if (key == "look") continue;  // last, when everything stands
+            if (key == "look" || key == "light_from") continue;  // last, when everything stands
             const json wanted = value.is_null() ? fallback.value(key, json()) : value;
             if (wanted.is_null() && !fallback.contains(key)) throw std::invalid_argument("environment '" + key + "' has no default to go back to");
             if (!now.contains(key) || now[key] != wanted) changes[key] = wanted;

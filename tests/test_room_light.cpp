@@ -170,7 +170,7 @@ void test_product() {
     for (const Case c : {Case{"white", 1.0f, "#f3f2f0"}, Case{"fifteen times as large", 15.0f, "#f3f2f0"}, Case{"black", 1.0f, "#0c0c0e"}}) {
         CommandProcessor p;
         run(p, "apply_scene", {{"objects", jar(c.size, c.ground)}, {"environment", {{"look", "product"}}}, {"capture", false}});
-        CHECK(look_lights(p.scene(), "Look strip").size() == 2 && look_lights(p.scene(), "Look top").size() == 1 && look_lights(p.scene(), "Look backdrop").size() == 1);
+        CHECK(look_lights(p.scene(), "Look strip").size() == 2 && look_lights(p.scene(), "Look top").size() == 1 && look_lights(p.scene(), "Look front").size() == 1 && look_lights(p.scene(), "Look backdrop").size() == 1);
         const float e = p.scene().environment().exposure;
         if (exposure == 0.0f) exposure = e;
         CHECK(std::abs(e - exposure) < 0.45f);  // the same light at any size, and a black backdrop is not brightened
@@ -207,12 +207,39 @@ void test_product() {
     CHECK(bare.data["look"].contains("note"));  // no backdrop
     CHECK(bare.data["look"]["also_lit_by"]["lights"] == json::array({"Old lamp"}));
     CHECK(std::abs(p.scene().environment().ambient - 0.5f) < 1e-6f);
-    CHECK(p.scene().objects().size() == before + 3);
+    CHECK(p.scene().objects().size() == before + 4);
     run(p, "set_environment", {{"look", "none"}});
     CHECK(p.scene().objects().size() == before);
     CommandProcessor q;
     CHECK(run(q, "set_environment", {{"look", "product"}}).data["look"].contains("note"));
     CHECK(q.scene().objects().empty());
+}
+
+// The main light from one side: brighter there, on the jar and in its strips, and the other way round.
+void test_light_from() {
+    double sides[2][2] = {};
+    for (int k = 0; k < 2; ++k) {
+        CommandProcessor p;
+        run(p, "apply_scene", {{"objects", jar(1.0f, "#f3f2f0")}, {"environment", {{"look", "product"}, {"light_from", k == 0 ? "left" : "right"}}}, {"capture", false}});
+        CHECK(look_lights(p.scene(), "Look strip").size() == 2);
+        render::RenderSettings s;
+        s.width = 180;
+        s.height = 120;
+        s.samples = 48;
+        const render::RenderResult r = render::render(p.scene(), s);
+        CHECK(!exposure_warning(r.rgb.data(), r.rgb.size() / 3));
+        for (int y = 50; y < 74; ++y) {
+            for (int x = 70; x < 110; ++x) sides[k][x < 90 ? 0 : 1] += r.rgb[3 * static_cast<std::size_t>(y * 180 + x)] / (255.0 * 24 * 20);
+        }
+        double ground = 0.0;
+        for (int y = 96; y < 118; ++y) for (int x = 5; x < 175; ++x) ground += r.rgb[3 * static_cast<std::size_t>(y * 180 + x)] / (255.0 * 22 * 170);
+        std::printf("  light from the %s: jar %.2f and %.2f, floor %.2f\n", k == 0 ? "left" : "right", sides[k][0], sides[k][1], ground);
+        CHECK(ground > 0.72);
+    }
+    CHECK(sides[0][0] > sides[0][1] + 0.05 && sides[1][1] > sides[1][0] + 0.05);
+    CommandProcessor p;
+    CHECK(!p.execute("set_environment", {{"look", "product"}, {"light_from", "behind"}}).ok);
+    CHECK(!p.execute("set_environment", {{"look", "evening"}, {"light_from", "left"}}).ok);
 }
 
 void test_dusk() {
@@ -329,4 +356,7 @@ void run_room_light_tests() {
     test_manners();
 }
 
-void run_product_light_tests() { test_product(); }
+void run_product_light_tests() {
+    test_product();
+    test_light_from();
+}
