@@ -489,12 +489,38 @@ bool same_mesh(const std::shared_ptr<const Mesh>& a, const std::shared_ptr<const
     return a->positions == b->positions;
 }
 
+// An open shade around a point lamp, as found by Tracer::add_shade: the space inside it, round about an axis through
+// the lamp, from `low` to `high` along it. The bulb lights the inside from so close that a ray from the room, which
+// seldom finds its way in, would bring back far too much light: blotches on every wall. What bounces out of the shade
+// is a lamp of its own in each opening instead, and rays from the room take no light from the bulb in there.
+struct Shade {
+    static constexpr int kRadii = 8;
+    glm::vec3 center, axis;
+    float low = 0.0f, high = 0.0f;
+    std::array<float, kRadii> radii{};  // of the inside, evenly spaced from `low` to `high`
+
+    float radius(float height) const {
+        const float at = std::clamp((height - low) / std::max(high - low, 1e-6f), 0.0f, 1.0f) * static_cast<float>(kRadii - 1);
+        const int k = std::min(static_cast<int>(at), kRadii - 2);
+        return glm::mix(radii[static_cast<std::size_t>(k)], radii[static_cast<std::size_t>(k) + 1], at - static_cast<float>(k));
+    }
+    bool holds(const glm::vec3& point) const {
+        const glm::vec3 d = point - center;
+        const float height = glm::dot(d, axis);
+        if (height < low || height > high) return false;
+        const float r = radius(height) * 1.005f + 0.0015f;  // with the inner surface, without the outer
+        const glm::vec3 across = d - axis * height;
+        return glm::dot(across, across) < r * r;
+    }
+};
+
 struct Lamp {
     glm::vec3 position;
     glm::vec3 axis;       // spot direction
     glm::vec3 intensity;  // radiant intensity, in this renderer's units
     bool spot = false;
     float cos_outer = -2.0f, cos_inner = -1.0f;
+    int shade = -1;       // the shade around it, or -1
 };
 
 // A glowing rectangle shining from one side (Blender's area light). It is not a solid: rays pass
@@ -505,6 +531,7 @@ struct AreaLamp {
     glm::vec3 normal;          // the side it shines from
     float area = 1.0f;
     glm::vec3 radiance;        // in this renderer's units
+    bool opening = false;      // the light that bounces out of a lamp shade: only for rays from the room
 };
 
 // An area lamp as seen from one point, for choosing points on it by the solid angle they cover
@@ -852,6 +879,8 @@ private:
             }
         }
 
+        for (Lamp& lamp : lamps_) add_shade(lamp);
+
         max_bounces_ = std::clamp(settings.max_bounces, 0, 32);
         clamp_ = std::max(settings.clamp, 0.0f);
         if (environment_.sun_strength > 0.0f && glm::length(environment_.sun_direction) > 0.0f) {
@@ -1123,7 +1152,7 @@ public:
         }
         p.offsets0.w = static_cast<std::uint32_t>(g.data.size());
         for (const Lamp& l : lamps_) {
-            g.data.push_back(rec(l.position, l.spot ? 1.0f : 0.0f));
+            g.data.push_back(rec(l.position, l.spot ? 1.0f : l.shade >= 0 ? static_cast<float>(l.shade + 2) : 0.0f));
             g.data.push_back(rec(l.axis, l.cos_outer));
             g.data.push_back(rec(l.intensity, l.cos_inner));
         }
@@ -1132,8 +1161,15 @@ public:
             g.data.push_back(rec(a.center, a.area));
             g.data.push_back(rec(a.half_x, 0.0f));
             g.data.push_back(rec(a.half_y, 0.0f));
-            g.data.push_back(rec(a.normal, 0.0f));
+            g.data.push_back(rec(a.normal, a.opening ? 1.0f : 0.0f));
             g.data.push_back(rec(a.radiance, 0.0f));
+        }
+        for (const Shade& shade : shades_) {  // right behind the area lamps
+            g.data.push_back(rec(shade.center, shade.low));
+            g.data.push_back(rec(shade.axis, shade.high));
+            for (std::size_t k = 0; k < shade.radii.size(); k += 4) {
+                g.data.push_back(rec(glm::vec3(shade.radii[k], shade.radii[k + 1], shade.radii[k + 2]), shade.radii[k + 3]));
+            }
         }
         p.offsets1.y = static_cast<std::uint32_t>(g.data.size());
         if (sky_total_ > 0.0f) {
@@ -1214,7 +1250,7 @@ public:
         p.background = glm::vec4(background_, environment_.show_sky ? 1.0f : 0.0f);
         p.totals = glm::vec4(sky_total_, 0.0f, environment_.shadows ? 1.0f : 0.0f, 0.0f);
         p.size.w = static_cast<std::uint32_t>(max_bounces_);
-        p.counts = glm::uvec4(static_cast<std::uint32_t>(lamps_.size()), static_cast<std::uint32_t>(area_lamps_.size()), 0u, has_glass_ ? 1u : 0u);
+        p.counts = glm::uvec4(static_cast<std::uint32_t>(lamps_.size()), static_cast<std::uint32_t>(area_lamps_.size()), static_cast<std::uint32_t>(shades_.size()), has_glass_ ? 1u : 0u);
         if (panorama_) p.sky_info = glm::uvec4(1u, static_cast<std::uint32_t>(panorama_->width), static_cast<std::uint32_t>(panorama_->height),
                                                static_cast<std::uint32_t>(sky_w_));
         p.sky_info2 = glm::uvec4(static_cast<std::uint32_t>(sky_h_), static_cast<std::uint32_t>(sky_alias_.size()), 0u, 0u);
@@ -1263,6 +1299,7 @@ public:
         // are skipped: counting both made everything behind or under glass too bright.
         bool light_sampled = false, lamps_sampled = false;  // sky and glowing surfaces; lamps
         bool after_fog = false;  // the ray left a point in the fog
+        bool in_room = false;    // scattered outside of every lamp shade: see Shade
         glm::vec3 sampled_from(0.0f);  // where that surface is
         int glass_since_sampled = 0;
         // Nested glass: the glass objects the path is inside, the one it entered last (the one it is
@@ -1344,6 +1381,7 @@ public:
                 const float end = segment_end;
                 for (const AreaLamp& a : area_lamps_) {
                     float t = 0.0f;
+                    if (a.opening && !in_room) continue;  // seen in a mirror, say: the shade itself is there
                     if (!area_hit(a, ray, end, t)) continue;
                     float weight = 1.0f;
                     if (!specular_before || lamps_sampled) {  // light sampling could have found it too
@@ -1376,7 +1414,7 @@ public:
                 }
                 throughput *= scatter_medium < 0 ? fog_albedo_ : volumes_[static_cast<std::size_t>(scatter_medium)].albedo;
                 if (throughput.r + throughput.g + throughput.b <= 0.0f) break;  // all absorbed (soot, ink)
-                radiance += limit(throughput * direct_light(f, -ray.direction, random, throughput, false), diffuse_seen);  // lamps: above
+                radiance += limit(throughput * direct_light(f, -ray.direction, random, throughput, false, true), diffuse_seen);  // lamps: above
                 if (bounces++ >= max_bounces_) break;
                 const glm::vec3 wi = sample_phase(ray.direction, f.phase_g, random.uniform(), random.uniform());
                 only_through_glass = false;
@@ -1385,6 +1423,7 @@ public:
                 light_sampled = true;
                 lamps_sampled = true;
                 after_fog = true;  // lamps seen from fog were counted along the stretch
+                in_room = true;
                 sampled_from = f.position;
                 glass_since_sampled = 0;
                 last_pdf = henyey_greenstein(glm::dot(wi, ray.direction), f.phase_g);
@@ -1465,7 +1504,7 @@ public:
                     wo = s.normal;
                 }
             }
-            if (!glass) radiance += limit(throughput * direct_light(s, wo, random, throughput, s.alpha >= kSmoothAlpha), diffuse_seen);
+            if (!glass) radiance += limit(throughput * direct_light(s, wo, random, throughput, s.alpha >= kSmoothAlpha, in_room), diffuse_seen);
             if (glass ? ++glass_surfaces > max_bounces_ + kGlassBounces : bounces++ >= max_bounces_) break;
 
             glm::vec3 wi, weight;
@@ -1518,6 +1557,7 @@ public:
                 lamps_visible = s.alpha < kSmoothAlpha;  // a mirror: lamps are found by the reflected ray
                 light_sampled = true;
                 lamps_sampled = !lamps_visible;
+                in_room = in_room || (lamps_sampled && !in_shade(s.position));
                 sampled_from = s.position;
                 glass_since_sampled = 0;
                 last_pdf = pdf;
@@ -1691,6 +1731,133 @@ private:
             lamp.cos_inner = std::max(lamp.cos_outer + (1.0f - lamp.cos_outer) * std::clamp(l.spot_blend, 0.0f, 1.0f), lamp.cos_outer + 1e-4f);
         }
         if (l.power > 0.0f) lamps_.push_back(lamp);
+    }
+
+    bool in_shade(const glm::vec3& point) const {
+        for (const Shade& shade : shades_) {
+            if (shade.holds(point)) return true;
+        }
+        return false;
+    }
+
+    // Looks for an open shade around a point lamp and, if there is one, puts lamps in its openings that shine with the
+    // light that bounces out of it. A shade closes the lamp in all the way around, close by, and ends in a rim.
+    void add_shade(Lamp& lamp) {
+        constexpr int kAround = 16;
+        constexpr float kReach = 0.6f;       // meters from the lamp to its shade, at most
+        constexpr float kWall = 0.85f;       // share of the directions around that must meet it
+        constexpr float kRim = 1.25f;        // the next hit this much farther away: past the rim
+        constexpr int kPhotons = 4096;
+        if (lamp.spot) return;
+        const auto nearest = [&](const Ray& ray, ops::InstanceHit& hit) {
+            const FilterContext context{this, nullptr, ray_seed(ray.origin, ray.direction)};
+            if (!bvh_->intersect(ray, hit, ops::kEverySlice, filter(context))) return false;
+            const SurfaceObject& o = objects_[hit.instance];
+            return o.slice == ops::kEverySlice && o.object->material.transmission <= 0.0f;
+        };
+        for (const glm::vec3& axis : {glm::vec3(0.0f, 0.0f, 1.0f), -lamp.axis}) {
+            glm::vec3 side, front;
+            frame(axis, side, front);
+            // The typical distance of what is around at an elevation, in degrees; nothing where it is open.
+            const auto wall_at = [&](int elevation) {
+                const float up = glm::radians(static_cast<float>(elevation));
+                std::vector<float> distances;
+                for (int k = 0; k < kAround; ++k) {
+                    const float turn = 2.0f * kPi * (static_cast<float>(k) + 0.37f) / static_cast<float>(kAround);
+                    const Ray ray{lamp.position, axis * std::sin(up) + (side * std::cos(turn) + front * std::sin(turn)) * std::cos(up), kReach};
+                    ops::InstanceHit hit;
+                    if (nearest(ray, hit)) distances.push_back(hit.t);
+                }
+                if (static_cast<float>(distances.size()) < kWall * static_cast<float>(kAround)) return -1.0f;
+                std::nth_element(distances.begin(), distances.begin() + static_cast<std::ptrdiff_t>(distances.size() / 2), distances.end());
+                return distances[distances.size() / 2];
+            };
+            const float level = wall_at(0);
+            if (level < 0.0f) continue;
+            std::vector<glm::vec2> profile{{0.0f, level}};  // height, radius
+            bool open[2] = {false, false};                  // below, above
+            for (const int way : {-1, 1}) {
+                float last = level;
+                for (int e = 1; e < 90; ++e) {
+                    const float d = wall_at(way * e);
+                    if (d < 0.0f || d > last * kRim) {
+                        open[way > 0 ? 1 : 0] = true;
+                        break;
+                    }
+                    last = d;
+                    const float up = glm::radians(static_cast<float>(way * e));
+                    profile.push_back({d * std::sin(up), d * std::cos(up)});
+                }
+            }
+            if (!open[0] && !open[1]) continue;  // closed in: a box, a niche with a door
+            std::sort(profile.begin(), profile.end(), [](const glm::vec2& a, const glm::vec2& b) { return a.x < b.x; });
+            Shade shade;
+            shade.center = lamp.position;
+            shade.axis = axis;
+            shade.low = profile.front().x;
+            shade.high = profile.back().x;
+            if (!(shade.high - shade.low > 0.02f)) continue;
+            for (int k = 0; k < Shade::kRadii; ++k) {
+                const float height = glm::mix(shade.low, shade.high, static_cast<float>(k) / static_cast<float>(Shade::kRadii - 1));
+                auto next = std::lower_bound(profile.begin(), profile.end(), height, [](const glm::vec2& a, float h) { return a.x < h; });
+                if (next == profile.begin()) ++next;
+                if (next == profile.end()) --next;
+                const glm::vec2 a = *(next - 1), b = *next;
+                shade.radii[static_cast<std::size_t>(k)] = b.x > a.x ? glm::mix(a.y, b.y, std::clamp((height - a.x) / (b.x - a.x), 0.0f, 1.0f)) : b.y;
+            }
+
+            // Light from the bulb, followed until it leaves: what bounced at least once goes to the opening it leaves by.
+            Random random(0x5badeull);
+            glm::vec3 leaving[2] = {glm::vec3(0.0f), glm::vec3(0.0f)};
+            for (int k = 0; k < kPhotons; ++k) {
+                glm::vec3 start;
+                do {
+                    start = glm::vec3(random.uniform(), random.uniform(), random.uniform()) * 2.0f - 1.0f;
+                } while (glm::dot(start, start) > 1.0f);
+                const float z = 1.0f - 2.0f * random.uniform(), turn = 2.0f * kPi * random.uniform(), flat = std::sqrt(std::max(0.0f, 1.0f - z * z));
+                Ray ray{lamp.position + start * kLampRadius, glm::vec3(flat * std::cos(turn), flat * std::sin(turn), z), kInfinity};
+                if (!shade.holds(ray.origin)) continue;
+                glm::vec3 share(1.0f);
+                for (int bounce = 0; bounce < 64; ++bounce) {
+                    ops::InstanceHit hit;
+                    const bool found = nearest(ray, hit);
+                    if (!found || !shade.holds(ray.origin + ray.direction * hit.t)) {
+                        if (bounce > 0) leaving[glm::dot(ray.direction, axis) > 0.0f ? 1 : 0] += share;
+                        break;
+                    }
+                    // Closer than its radius a lamp shines no brighter, as in direct_light.
+                    if (bounce == 0) share *= std::min(1.0f, hit.t * hit.t / (kLampRadius * kLampRadius));
+                    const glm::vec3 wo = -ray.direction;
+                    const Surface s = surface(ray, hit, wo);
+                    glm::vec3 wi, weight;
+                    float p = 0.0f;
+                    if (!sample_bsdf(s, wo, random, wi, weight, p)) break;
+                    share *= weight;
+                    if (std::max({share.r, share.g, share.b}) < 1e-3f) break;
+                    ray = {offset(s, wi), wi, kInfinity};
+                }
+            }
+            bool any = false;
+            for (const int up : {0, 1}) {
+                if (!open[up]) continue;
+                const float radius = up == 1 ? shade.radii.back() : shade.radii.front();
+                AreaLamp a;
+                a.normal = up == 1 ? axis : -axis;
+                a.center = lamp.position + axis * (up == 1 ? shade.high + 0.003f : shade.low - 0.003f);
+                a.half_x = side * (radius * 0.5f * std::sqrt(kPi));  // a square as large as the round opening
+                a.half_y = front * (radius * 0.5f * std::sqrt(kPi));
+                a.area = kPi * radius * radius;
+                a.radiance = lamp.intensity * leaving[up] * (4.0f * kPi / (static_cast<float>(kPhotons) * kPi * a.area));
+                a.opening = true;
+                if (!(a.area > 1e-8f) || !(luminance(a.radiance) > 0.0f)) continue;
+                area_lamps_.push_back(a);
+                any = true;
+            }
+            if (!any) continue;  // a black inside: nothing to replace
+            lamp.shade = static_cast<int>(shades_.size());
+            shades_.push_back(shade);
+            return;
+        }
     }
 
     // Where a shadow ray toward `direction` starts: from the lifted point on the lit side.
@@ -2584,7 +2751,7 @@ private:
     // each. A light that could add only a little to this path (`throughput` times what it gives
     // here, below kShadowWorth) is tested only now and then, with its light raised to make up for
     // the times it is not: the same on average, for far fewer rays at deep bounces and faint glows.
-    glm::vec3 direct_light(const Surface& s, const glm::vec3& wo, Random& random, const glm::vec3& throughput, bool sample_lamps = true) const {
+    glm::vec3 direct_light(const Surface& s, const glm::vec3& wo, Random& random, const glm::vec3& throughput, bool sample_lamps, bool in_room) const {
         glm::vec3 light(0.0f);
         const auto worth = [&](const glm::vec3& unshadowed, float& scale) {
             scale = 1.0f;
@@ -2612,6 +2779,7 @@ private:
         }
         for (const Lamp& lamp : lamps_) {
             if (!sample_lamps) break;  // a mirror: the reflected ray finds the lamp instead
+            if (in_room && lamp.shade >= 0 && shades_[static_cast<std::size_t>(lamp.shade)].holds(s.position)) continue;
             // A point on the lamp's small sphere, for soft shadows.
             glm::vec3 jitter;
             do {
@@ -2723,6 +2891,7 @@ private:
     bool see_through_ = false;                            // anything has see-through parts
     std::vector<Lamp> lamps_;
     std::vector<AreaLamp> area_lamps_;
+    std::vector<Shade> shades_;
     // Fog: how much it scatters per meter (0 for none), its color, and the box it fills.
     float fog_ = 0.0f;
     glm::vec3 fog_albedo_{1.0f};
@@ -3070,6 +3239,7 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
     input.width = width;
     input.height = height;
     input.samples = done;
+    input.threads = static_cast<int>(threads);
     input.color.resize(pixels);
     input.variance.resize(pixels);
     input.albedo.resize(pixels);

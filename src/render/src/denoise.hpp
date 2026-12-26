@@ -13,6 +13,7 @@ struct DenoiseInput {
     int width = 0;
     int height = 0;
     int samples = 1;                // per pixel
+    int threads = 1;                // to work with
     std::vector<glm::vec3> color;   // linear light, the average of the samples
     std::vector<float> variance;    // of each pixel's average luminance
     std::vector<glm::vec3> albedo;  // surface color of the first rough surface seen

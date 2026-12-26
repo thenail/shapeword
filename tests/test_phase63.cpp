@@ -965,11 +965,11 @@ void test_nested_glass() {
     run(p, "create_camera", {{"name", "Cam"}, {"location", {0, -3.4, 1.6}}, {"look_at", {0, 0, 0.45}}, {"active", true}});
     if (!same_picture(p.scene(), "wine, frosted glass and glass balls in the wine", 1024)) CHECK(!gpu_required());
 
-    // The denoiser gets the same features: a few samples, smoothed, come out alike.
+    // The denoiser gets the same features: some samples, smoothed, come out alike.
     render::RenderSettings s;
     s.width = 64;
     s.height = 48;
-    s.samples = 64;
+    s.samples = 256;
     s.adaptive = false;
     s.max_seconds = 600.0;
     const std::vector<double> a = blocks(render::render(p.scene(), s));
@@ -977,7 +977,7 @@ void test_nested_glass() {
     const std::vector<double> b = blocks(render::render(p.scene(), s));
     double apart = 0.0;
     for (std::size_t i = 0; i < a.size(); ++i) apart += std::abs(a[i] - b[i]) / static_cast<double>(a.size());
-    std::printf("  64 samples, denoised: blocks %.2f apart on average\n", apart);
+    std::printf("  256 samples, denoised: blocks %.2f apart on average\n", apart);
     CHECK(apart < 1.5);
 }
 

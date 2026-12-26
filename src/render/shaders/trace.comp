@@ -17,11 +17,11 @@ layout(std140, binding = 0) uniform Params {
     vec4 background;     // .w: 1 when the camera sees the sky
     vec4 totals;         // sky total, -, 1 when the sun casts shadows
     uvec4 size;          // width, height, blocks across, max bounces
-    uvec4 counts;        // lamps, area lamps, -, 1 with glass or see-through (blend) surfaces
+    uvec4 counts;        // lamps, area lamps, lamp shades, 1 with glass or see-through (blend) surfaces
     uvec4 sky_info;      // 1 with a panorama, its width, height, sky grid width
     uvec4 sky_info2;     // sky grid height, alias slots, first row, rows
     uvec4 offsets0;      // in `data`: objects, emitters, -, lamps
-    uvec4 offsets1;      // area lamps, alias table, panorama, ggx table
+    uvec4 offsets1;      // area lamps and then lamp shades, alias table, panorama, ggx table
     uvec4 offsets2;      // glass table, -, the fog and volumes
 } P;
 
@@ -1942,10 +1942,11 @@ float emitter_pdf(int index, vec3 from, vec3 to) {
     return (b.w / total) / a.w * distance2 / cos_light;
 }
 
-// Area lamps: center + area, half_x, half_y, normal, radiance.
+// Area lamps: center + area, half_x, half_y, normal + 1 in the opening of a lamp shade, radiance.
 struct AreaLamp {
     vec3 center, half_x, half_y, normal, radiance;
     float area;
+    bool opening;  // the light that bounces out of a lamp shade: only for rays from the room
 };
 
 AreaLamp area_lamp(uint i) {
@@ -1956,7 +1957,9 @@ AreaLamp area_lamp(uint i) {
     a.area = c.w;
     a.half_x = f4(o + 1u).xyz;
     a.half_y = f4(o + 2u).xyz;
-    a.normal = f4(o + 3u).xyz;
+    const vec4 n = f4(o + 3u);
+    a.normal = n.xyz;
+    a.opening = n.w > 0.5;
     a.radiance = f4(o + 4u).xyz;
     return a;
 }
@@ -2030,7 +2033,28 @@ vec3 sample_lamp_view(LampView v, float u1, float u2) {
     return v.origin + v.x * xu + v.y * yv + v.z * v.z0;
 }
 
-// Point and spot lamps: position + spot, axis + cos outer, intensity + cos inner.
+// Whether a point is inside a lamp shade: center + low, axis + high, 8 radii (Shade::holds).
+bool shade_holds(uint i, vec3 point) {
+    const uint o = P.offsets1.x + 5u * P.counts.y + 4u * i;
+    const vec4 a = f4(o), b = f4(o + 1u);
+    const vec3 d = point - a.xyz;
+    const float height = dot(d, b.xyz);
+    if (height < a.w || height > b.w) return false;
+    const float at = clamp((height - a.w) / max(b.w - a.w, 1e-6), 0.0, 1.0) * 7.0;
+    const uint k = min(uint(at), 6u);
+    const float r = mix(f4(o + 2u + k / 4u)[k % 4u], f4(o + 2u + (k + 1u) / 4u)[(k + 1u) % 4u], at - float(k)) * 1.005 + 0.0015;
+    const vec3 across = d - b.xyz * height;
+    return dot(across, across) < r * r;
+}
+
+bool in_shade(vec3 point) {
+    for (uint i = 0u; i < P.counts.z; ++i) {
+        if (shade_holds(i, point)) return true;
+    }
+    return false;
+}
+
+// Point and spot lamps: position + (1: spot, 2 and more: 2 + its shade), axis + cos outer, intensity + cos inner.
 vec3 lamp_seen(vec3 origin, vec3 direction, float lim) {
     vec3 seen = vec3(0.0);
     float nearest = lim;
@@ -2044,7 +2068,7 @@ vec3 lamp_seen(vec3 origin, vec3 direction, float lim) {
         const float t = along - sqrt(kLampRadius * kLampRadius - miss2);
         if (t <= 1e-4 || t >= nearest) continue;
         float cone = 1.0;
-        if (a.w > 0.5) cone = smoothstep(b.w, c.w, dot(-direction, b.xyz));
+        if (a.w == 1.0) cone = smoothstep(b.w, c.w, dot(-direction, b.xyz));
         nearest = t;
         seen = c.xyz * (cone / (kPi * kLampRadius * kLampRadius));
     }
@@ -2065,7 +2089,7 @@ bool worth(vec3 throughput, vec3 unshadowed) {
 // One light's share, before asking what is in the way: `i` counts the sun, the lamps, the area lamps,
 // the sky and the glowing surfaces, in that order. False when it gives nothing worth a shadow ray.
 // The ray goes from `origin` along `wi` as far as `reach` (negative: nothing casts a shadow).
-bool light_share(uint i, Surface s, vec3 wo, vec3 throughput, bool sample_lamps, out vec3 unshadowed, out vec3 origin, out vec3 wi, out float reach) {
+bool light_share(uint i, Surface s, vec3 wo, vec3 throughput, bool sample_lamps, bool in_room, out vec3 unshadowed, out vec3 origin, out vec3 wi, out float reach) {
     unshadowed = vec3(0.0);
     origin = vec3(0.0);
     wi = vec3(0.0, 0.0, 1.0);
@@ -2089,6 +2113,7 @@ bool light_share(uint i, Surface s, vec3 wo, vec3 throughput, bool sample_lamps,
         if (!sample_lamps) return false;
         const uint o = P.offsets0.w + 3u * i;
         const vec4 la = f4(o), lb = f4(o + 1u), lc = f4(o + 2u);
+        if (in_room && la.w > 1.5 && shade_holds(uint(la.w) - 2u, s.position)) return false;
         vec3 jitter;
         do {
             const float jx = uniform_random();
@@ -2104,7 +2129,7 @@ bool light_share(uint i, Surface s, vec3 wo, vec3 throughput, bool sample_lamps,
         wi = to_light / distance;
         if (!faces(s, wi)) return false;
         float cone = 1.0;
-        if (la.w > 0.5) cone = smoothstep(lb.w, lc.w, dot(-wi, lb.xyz));
+        if (la.w == 1.0) cone = smoothstep(lb.w, lc.w, dot(-wi, lb.xyz));
         if (cone <= 0.0) return false;
         unshadowed = brdf(s, wo, wi) * lc.xyz * (cone * cosine(s, wi) / distance2);
         if (unshadowed.r + unshadowed.g + unshadowed.b <= 0.0 || !worth(throughput, unshadowed)) return false;
@@ -2214,12 +2239,12 @@ bool light_share(uint i, Surface s, vec3 wo, vec3 throughput, bool sample_lamps,
 
 // Every light goes through one shadow ray call: the ray search, with what it asks of see-through
 // materials, is a lot of code to compile over and over.
-vec3 direct_light(Surface s, vec3 wo, vec3 throughput, bool sample_lamps) {
+vec3 direct_light(Surface s, vec3 wo, vec3 throughput, bool sample_lamps, bool in_room) {
     vec3 light = vec3(0.0);
     for (uint i = 0u; i < P.counts.x + P.counts.y + 3u; ++i) {
         vec3 unshadowed, origin, wi;
         float reach;
-        if (!light_share(i, s, wo, throughput, sample_lamps, unshadowed, origin, wi, reach)) continue;
+        if (!light_share(i, s, wo, throughput, sample_lamps, in_room, unshadowed, origin, wi, reach)) continue;
         light += unshadowed * (reach < 0.0 ? vec3(1.0) : visibility(origin, wi, reach)) * g_scale;
     }
     return light;
@@ -2262,7 +2287,7 @@ vec3 media_lamp_light(uint spans, vec3 origin, vec3 direction) {
             const float d2 = dot(to_light, to_light), distance = sqrt(d2);
             if (distance <= 1e-6) continue;
             wi = to_light / distance;
-            const float cone = la.w > 0.5 ? smoothstep(lb.w, lc.w, dot(-wi, lb.xyz)) : 1.0;
+            const float cone = la.w == 1.0 ? smoothstep(lb.w, lc.w, dot(-wi, lb.xyz)) : 1.0;
             light = lc.xyz * (cone / (max(d2, kLampRadius * kLampRadius) * p));
             reach = distance * 0.9999;
         } else {
@@ -2393,6 +2418,7 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
     Walk walk;
     walk.left = 0;
     bool after_fog = false;  // the ray left a point in the fog or a volume
+    bool in_room = false;    // scattered outside of every lamp shade (Shade in path_tracer.cpp)
     for (;;) {
         Hit hit;
         const bool inside = kHasSubsurface && walk.left > 0;
@@ -2433,6 +2459,7 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
             for (uint i = 0u; i < P.counts.y; ++i) {
                 const AreaLamp a = area_lamp(i);
                 float t = 0.0;
+                if (a.opening && !in_room) continue;
                 if (!area_hit(a, origin, direction, segment_end, t)) continue;
                 float weight = 1.0;
                 if (!specular_before || lamps_sampled) {
@@ -2565,7 +2592,7 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
                 }
             }
         }
-        if (!glass) radiance += limit_light(throughput * direct_light(s, wo, throughput, !scattered && s.alpha >= kSmoothAlpha), diffuse_seen);
+        if (!glass) radiance += limit_light(throughput * direct_light(s, wo, throughput, !scattered && s.alpha >= kSmoothAlpha, in_room || scattered), diffuse_seen);
         if (glass ? ++glass_surfaces > max_bounces + kGlassBounces : bounces++ >= max_bounces) break;
 
         vec3 wi, weight;
@@ -2615,6 +2642,7 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
             sampled_from = s.position;
             glass_since_sampled = 0;
             last_pdf = henyey_greenstein(dot(wi, direction), s.phase_g);
+            in_room = true;
             diffuse_seen = true;
         } else {
             float p = 0.0;
@@ -2624,6 +2652,7 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
             lamps_visible = s.alpha < kSmoothAlpha;
             light_sampled = true;
             lamps_sampled = !lamps_visible;
+            in_room = in_room || (lamps_sampled && !in_shade(s.position));
             sampled_from = s.position;
             glass_since_sampled = 0;
             last_pdf = p;
