@@ -805,7 +805,7 @@ Show or hide objects, by name or a whole collection. Hidden objects are not draw
 
 ## create_light
 
-Add a point, spot or area light to light part of the scene: desk and ceiling lamps, candles, spotlights on a product, light from windows (area). To light a product on a backdrop, a room or an evening street, ask set_environment for a look first: it places softboxes and window light itself. The scene's sun and soft studio light (set_environment) light everything already; add lights for local, colored or dramatic light, and lower the environment's ambient for a dark mood. Only the sun casts shadows in the viewer.
+Add a point, spot or area light to light part of the scene: desk and ceiling lamps, candles, spotlights on a product, window light (area). For a product on a backdrop, a room or an evening street, first ask set_environment for a look: it places softboxes and window light. The scene's sun and soft studio light (set_environment) light everything already; add lights for local, colored or dramatic light, and lower the environment's ambient for a dark mood. Only the sun casts shadows in the viewer.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -877,7 +877,7 @@ Change a camera's lens, clipping or depth of field, or make it the active camera
 
 ## set_environment
 
-Set the scene-wide lighting: what surrounds the scene (sky), the sun (direction, color, strength; it casts the shadows), how strongly the surroundings light the scene (ambient) and the background. sky "studio" (default) is a soft grey photo studio for models; for a picture of a product use look "product". sky "sky" is a daylight sky that follows the sun: blue at noon, orange and warm with a low sun, dark at night; it lights the scene and shows in reflections and (show_sky) behind the scene. sky "image" surrounds the scene with a panorama picture ('image': an equirectangular .hdr HDRI, or a PNG/JPEG panorama) for realistic light and reflections; the sun is aimed at the picture's own sun when it has one. Examples: warm evening: sky "sky", sun_direction [-1, -0.4, 0.15], sun_color "#ffb070"; night interior lit by lamps: sun_strength 0, ambient 0.15, background "#0b0d14". sky "dusk" is the sky while the sun sets, on every side: orange toward the sun, pink and violet across from it. For a room, a street or a product 'look' does all of this. Arguments you leave out keep their value.
+Set the scene-wide lighting: what surrounds the scene (sky), the sun (direction, color, strength; it casts the shadows), how strongly the surroundings light the scene (ambient) and the background. sky "studio" (default) is a soft grey photo studio. sky "sky" is a daylight sky that follows the sun: blue at noon, orange and warm with a low sun, dark at night; it lights the scene and shows in reflections and (show_sky) behind the scene. sky "image" surrounds the scene with a panorama picture ('image': an equirectangular .hdr HDRI, or a PNG/JPEG panorama) for realistic light and reflections; the sun is aimed at the picture's own sun when it has one. A night lit by lamps: sun_strength 0, ambient 0.15, background "#0b0d14". sky "dusk" is the sky while the sun sets, on every side: orange toward the sun, pink and violet across from it. For a room, a street or a product 'look' does all of this. Arguments you leave out keep their value.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -887,20 +887,20 @@ Set the scene-wide lighting: what surrounds the scene (sky), the sun (direction,
 | `expected_revision` | integer (at least 0) |  |  |
 | `exposure` | number |  | Brightness of the picture in stops, like a camera's exposure, for renders and the viewer: -1 halves it, +1 doubles it, -10 to 10. Default 0. The quickest fix when a picture comes out too bright or too dark. |
 | `fog` | number |  | Haze filling the space around the scene (the box around all objects and lamps), in render_image: light from lamps, spots and the sun through windows shows as beams, and far things fade. How much it scatters per meter: 0 (default) none, 0.02-0.1 light haze, 0.2-0.5 thick fog, up to 10. Needs more samples (256+) to look smooth. The viewer shows a simple haze. |
-| `fog_anisotropy` | number |  | Which way the fog scatters light, -0.95 to 0.95. 0 (default) evenly; 0.3-0.8 mostly forward, so beams and the air around the sun and lamps glow bright when looking toward them, as in real haze. |
-| `fog_color` | string |  | sRGB hex color of the fog: white (default) scatters all light alike; a color tints it (smoke, dust). |
-| `fog_height` | number |  | Ground fog: the fog thins with height, to about a third every this many meters above the ground (z = 0), so it lies in valleys and low over water while the sky above stays clear. 0 (default) the same everywhere. |
+| `fog_anisotropy` | number |  | Which way the fog scatters light, -0.95 to 0.95. 0 (default) evenly; 0.3-0.8 forward, so beams and the air around the sun and lamps glow as in real haze. |
+| `fog_color` | string |  | sRGB hex color of the fog: default white; a color tints it (smoke, dust). |
+| `fog_height` | number |  | Ground fog: it thins to about a third every this many meters above z = 0, so it lies in valleys and low over water. 0 (default) the same everywhere. |
 | `image` | string |  | sky "image": the panorama file, .hdr (best: real light levels), .png or .jpg, twice as wide as tall. Relative paths are in the working folder. Giving it chooses sky "image". |
-| `light_from` | `left`, `right` |  | look "product": the main light comes softly from this side of the picture, with a weaker one from the other. Default: both about as bright. |
-| `look` | `interior`, `evening`, `product`, `none` |  | Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on, while the sun sets: soft light in the windows it finds, a fill from the side left open for the camera, the sun through the largest window, sky, film tones and bloom; the lamps are yours to make. product: things on a backdrop, as in a photo studio: strip lights for long crisp reflections, soft light overhead, a light for the wall behind; light_from says which side is brighter. All measure the exposure through the camera. What you give beside it (sun_direction, exposure, ...) stays as you say; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away. |
+| `light_from` | `left`, `right` |  | look "product": soft main light from this side of the picture, weaker from the other. Default: about even. |
+| `look` | `interior`, `evening`, `product`, `none` |  | Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on, while the sun sets: soft light in the windows it finds, a fill from the side left open for the camera, the sun through the largest window, sky, film tones and bloom; the lamps are yours to make. product: things on a backdrop, as in a photo studio: strip lights for long crisp reflections, soft light, a bright wall behind; light_from picks the brighter side. All measure the exposure through the camera. What you give beside it (sun_direction, exposure, ...) stays as you say; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away. |
 | `shadows` | boolean |  | Whether the sun casts shadows. Default true. |
 | `show_sky` | boolean |  | Show the sky behind the scene instead of the background color. Default: true for sky and image, false for studio. |
 | `sky` | `studio`, `sky`, `dusk`, `image` |  | What surrounds and lights the scene. Default "studio". |
-| `sky_rotation` | number |  | sky "image": degrees to turn the panorama about the vertical axis, to bring its sun or view where you want it. Default 0. |
+| `sky_rotation` | number |  | sky "image": degrees to turn the panorama about the vertical axis. Default 0. |
 | `sun_color` | string |  | sRGB hex sunlight color. Default white. |
 | `sun_direction` | number[3] |  | [x, y, z] pointing from the scene toward the sun; z > 0 is above the horizon. Clear glass lets the sun through: if none falls into a room, something solid is in its way (a tree or house outside, a wall, the roof), so move that or turn the sun, and keep the window pane. Default [0.45, -0.35, 0.82]. |
 | `sun_strength` | number |  | 0 (off) to 100, as in Blender. Default 3. |
-| `view_transform` | `standard`, `agx` |  | How light becomes screen colors. "standard" (default) clips anything brighter than white to pure white; "agx" (Blender's default) rolls bright light off softly like film, so white products, white walls and sunlit or lamp-lit surfaces keep their shading. Use agx for bright or high-contrast scenes; a look sets what suits it. |
+| `view_transform` | `standard`, `agx` |  | How light becomes screen colors. "standard" (default) clips anything brighter than white to pure white; "agx" (Blender's default) rolls bright light off softly like film, so white walls and sunlit or lamp-lit surfaces keep their shading. Use agx for bright or high-contrast scenes; a look sets its own. |
 
 ## set_keyframe
 
