@@ -85,6 +85,7 @@ add_executable(shapeword_tests
     test_second_look.cpp
     test_parts.cpp
     test_room_light.cpp
+    test_furniture.cpp
     ${PROJECT_SOURCE_DIR}/app/client_setup.cpp
     ${PROJECT_SOURCE_DIR}/app/scripts.cpp
     ${PROJECT_SOURCE_DIR}/app/live_link.cpp

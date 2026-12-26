@@ -173,24 +173,34 @@ void register_generator_commands(CommandProcessor& processor) {
         c.makes_object = true;
         c.description = std::string(
                             "Add a finished piece of furniture with realistic proportions and rounded edges: "
-                            "table, chair, stool, bench, bookcase (with shelves), sofa or armchair (frame, cushions "
-                            "and legs as parts), crate (an open slatted box: scatter_objects fruit onto it, and make it shallow, height "
+                            "table, chair, stool, bench, bookcase, sofa or armchair (frame, cushions "
+                            "and legs as parts), lounge_chair (a wooden frame with cushions, for living rooms), "
+                            "counter (a kitchen cabinet with worktop), "
+                            "curtains (a pair on a rod), cushion, picture (a framed abstract print or your 'image'), "
+                            "books (a row), crate (an open slatted box: scatter_objects fruit onto it, and make it shallow, height "
                             "0.12, for a market display), table_lamp or floor_lamp (a glowing shade with a warm light inside, "
                             "parts '<name> shade' and '<name> light'). Wooden pieces are wood-patterned. Chairs, "
-                            "sofas, armchairs and benches face -Y: turn them with rotation [0, 0, angle]. Change a part's "
+                            "sofas, armchairs, counters, pictures, curtains and benches face -Y: turn them with rotation [0, 0, angle]. Change a part's "
                             "look later with set_material.") +
                         kStandsOnGround;
         c.input_schema = schema(std::string(R"({
             "type": "object",
             "properties": {
-                "kind": {"type": "string", "enum": ["table", "chair", "stool", "bench", "bookcase", "sofa", "armchair", "crate", "table_lamp", "floor_lamp"]},
+                "kind": {"type": "string", "enum": ["table", "chair", "stool", "bench", "bookcase", "sofa", "armchair", "crate", "table_lamp", "floor_lamp", "lounge_chair", "counter", "curtains", "cushion", "picture", "books"]},
                 "name": {"type": "string", "description": "Object name. Default the kind, e.g. \"Table\"."},
                 "dimensions": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
-                               "description": "[width x, depth y, height z] in meters. Defaults: table [1.6, 0.9, 0.75], chair [0.45, 0.5, 0.9], stool [0.36, 0.36, 0.65], bench [1.4, 0.38, 0.45], bookcase [0.9, 0.32, 1.8], sofa [2, 0.9, 0.82], armchair [0.9, 0.85, 0.8], crate [0.5, 0.35, 0.25], table_lamp [0.3, 0.3, 0.5], floor_lamp [0.4, 0.4, 1.6]."},
+                               "description": "[width x, depth y, height z] in meters. Defaults: table [1.6, 0.9, 0.75], chair [0.45, 0.5, 0.9], stool [0.36, 0.36, 0.65], bench [1.4, 0.38, 0.45], bookcase [0.9, 0.32, 1.8], sofa [2, 0.9, 0.82], armchair [0.9, 0.85, 0.8], crate [0.5, 0.35, 0.25], table_lamp [0.3, 0.3, 0.5], floor_lamp [0.4, 0.4, 1.6], lounge_chair [0.7, 0.78, 0.8], counter [1.5, 0.62, 0.9] without splashback, curtains [2.2, 0.14, 2.3], cushion [0.45, 0.15, 0.45], picture [0.8, 0.03, 0.55], books [0.3, 0.17, 0.24]."},
+                "style": {"type": "string", "enum": ["modern", "simple", "classic"], "description": "table, chair, sofa, armchair: modern (default), classic (turned legs, rolled arms) or simple (straight blocks)."},
+                "filled": {"type": "number", "minimum": 0, "maximum": 1, "description": "bookcase: how full of books and ornaments. Default 0; 0.8 looks lived in."},
+                "cushions": {"type": "integer", "minimum": 0, "maximum": 12, "description": "sofa, armchair: loose cushions, parts '<name> cushion 1', ... Default 0."},
+                "splashback": {"type": "number", "minimum": 0, "maximum": 3, "description": "counter: meters of glazed tiles above it, on a low wall of their own. Default 0."},
+                "drawn": {"type": "number", "minimum": 0, "maximum": 1, "description": "curtains: 0 open (default), 1 closed."},
+                "image": {"type": "string", "description": "picture: a PNG or JPEG file to frame instead of the abstract print."},
+                "seed": {"type": "integer", "minimum": 0, "description": "Picks another arrangement of books, print, cushions or tiles. Default 1."},
                 "material": {"type": "string", "enum": )") + material_preset_names_json() + R"(,
                              "description": "A ready-made surface for the main part (the wood, a sofa's frame and cushions, a lamp's base): walnut or pine instead of the default oak-like wood, leather or fabric for a sofa, brass or chrome for a lamp. 'color' given with it tints it."},
-                "color": {"type": "string", "description": "sRGB hex main color: the wood, the sofa's fabric, a lamp's base."},
-                "accent_color": {"type": "string", "description": "sRGB hex color of sofa or armchair cushions, or a lamp shade."},
+                "color": {"type": "string", "description": "sRGB hex main color: wood, fabric, a lamp's base, a counter's doors."},
+                "accent_color": {"type": "string", "description": "sRGB hex color of the cushions (a chair gets one), lamp shade, counter's tiles, curtain rod or bookcase's ornaments."},
                 "light": {"type": "boolean", "description": "Lamps: a glowing shade with a light inside. Default true."},)" +
                                 kTransformProperties + R"(
             },
@@ -203,8 +213,12 @@ void register_generator_commands(CommandProcessor& processor) {
                 {"stool", ops::FurnitureKind::Stool},       {"bench", ops::FurnitureKind::Bench},
                 {"bookcase", ops::FurnitureKind::Bookcase}, {"sofa", ops::FurnitureKind::Sofa},
                 {"armchair", ops::FurnitureKind::Armchair}, {"crate", ops::FurnitureKind::Crate},
-                {"table_lamp", ops::FurnitureKind::TableLamp}, {"floor_lamp", ops::FurnitureKind::FloorLamp}};
-            static const char* const kNames[] = {"Table", "Chair", "Stool", "Bench", "Bookcase", "Sofa", "Armchair", "Crate", "Table lamp", "Floor lamp"};
+                {"table_lamp", ops::FurnitureKind::TableLamp}, {"floor_lamp", ops::FurnitureKind::FloorLamp},
+                {"lounge_chair", ops::FurnitureKind::LoungeChair}, {"counter", ops::FurnitureKind::Counter},
+                {"curtains", ops::FurnitureKind::Curtains}, {"cushion", ops::FurnitureKind::Cushion},
+                {"picture", ops::FurnitureKind::Picture},   {"books", ops::FurnitureKind::Books}};
+            static const char* const kNames[] = {"Table", "Chair", "Stool", "Bench", "Bookcase", "Sofa", "Armchair", "Crate", "Table lamp", "Floor lamp",
+                                                 "Lounge chair", "Counter", "Curtains", "Cushion", "Picture", "Books"};
             const std::string kind = required_string(args, "kind");
             ops::FurnitureOptions options;
             const char* fallback = nullptr;
@@ -214,7 +228,7 @@ void register_generator_commands(CommandProcessor& processor) {
                     fallback = kNames[i];
                 }
             }
-            if (!fallback) throw std::invalid_argument("'kind' must be one of table, chair, stool, bench, bookcase, sofa, armchair, crate, table_lamp, floor_lamp");
+            if (!fallback) throw std::invalid_argument("'kind' must be one of table, chair, stool, bench, bookcase, sofa, armchair, crate, table_lamp, floor_lamp, lounge_chair, counter, curtains, cushion, picture, books");
             options.dimensions = optional_vec3(args, "dimensions");
             options.color = optional_color(args, "color");
             options.accent_color = optional_color(args, "accent_color");
@@ -222,15 +236,41 @@ void register_generator_commands(CommandProcessor& processor) {
                 if (!args.at("light").is_boolean()) throw std::invalid_argument("'light' must be true or false");
                 options.light = args.at("light").get<bool>();
             }
+            if (const std::optional<std::string> style = optional_string(args, "style")) {
+                if (*style == "simple") options.style = ops::FurnitureStyle::Simple;
+                else if (*style == "classic") options.style = ops::FurnitureStyle::Classic;
+                else if (*style != "modern") throw std::invalid_argument("'style' must be modern, simple or classic");
+            }
+            const auto only_for = [&](const char* key, std::initializer_list<ops::FurnitureKind> kinds, const char* names) {
+                if (args.contains(key) && std::find(kinds.begin(), kinds.end(), options.kind) == kinds.end()) throw std::invalid_argument(std::string("'") + key + "' is for " + names);
+            };
+            only_for("filled", {ops::FurnitureKind::Bookcase}, "a bookcase");
+            only_for("cushions", {ops::FurnitureKind::Sofa, ops::FurnitureKind::Armchair}, "a sofa or armchair");
+            only_for("splashback", {ops::FurnitureKind::Counter}, "a counter");
+            only_for("drawn", {ops::FurnitureKind::Curtains}, "curtains");
+            only_for("image", {ops::FurnitureKind::Picture}, "a picture");
+            options.filled = optional_number(args, "filled").value_or(0.0f);
+            options.throw_cushions = optional_integer(args, "cushions").value_or(0);
+            options.splashback = optional_number(args, "splashback").value_or(0.0f);
+            options.drawn = optional_number(args, "drawn").value_or(0.0f);
+            options.seed = seed_of(args);
             ops::Generated generated = ops::make_furniture(options);
+            if (args.contains("image")) {
+                // The picture instead of the print, and none of the print's shapes.
+                std::erase_if(generated.parts, [](const ops::GeneratedPart& part) { return part.kind == "print" && part.suffix != " print"; });
+                for (ops::GeneratedPart& part : generated.parts) {
+                    if (part.suffix == " print") apply_material_args(part.material, {{"image", args.at("image")}, {"image_mapping", "fit"}});
+                }
+            }
             if (const std::optional<std::string> preset = optional_string(args, "material")) {
                 // The preset replaces the main part's look, and the cushions' too unless they have a
                 // color of their own; a color given with it tints it, as on the other tools.
                 json look = {{"material", *preset}};
                 if (args.contains("color")) look["color"] = args.at("color");
                 apply_material_args(generated.parts.front().material, look);
+                const bool upholstered = options.kind == ops::FurnitureKind::Sofa || options.kind == ops::FurnitureKind::Armchair;
                 for (ops::GeneratedPart& part : generated.parts) {
-                    if (part.suffix == " cushions" && !options.accent_color) apply_material_args(part.material, look);
+                    if (upholstered && part.suffix == " cushions" && !options.accent_color) apply_material_args(part.material, look);
                 }
             }
             return add_generated(scene, std::move(generated), args, fallback);

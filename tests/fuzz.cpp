@@ -538,7 +538,7 @@ json document_entries(shapeword::CommandProcessor& p, Random& r) {
     const std::vector<std::string> names = object_names(p.scene());
     if (names.empty()) return {{"Box", {{"make", {{"shape", "box"}}}, {"on", "ground"}}}};
     const json all = p.execute("get_scene_document", json::object()).data.value("objects", json::object());
-    const std::vector<json> makes = {{{"shape", "box"}, {"dimensions", {1, 0.5, 0.2}}}, {{"furniture", "table"}}, {{"furniture", "floor_lamp"}}, {{"text", "Ab"}},
+    const std::vector<json> makes = {{{"shape", "box"}, {"dimensions", {1, 0.5, 0.2}}}, {{"furniture", "table"}}, {{"furniture", "floor_lamp"}}, {{"furniture", "sofa"}, {"cushions", 2}}, {{"furniture", "bookcase"}, {"filled", 0.6}}, {{"text", "Ab"}},
                                             {{"lathe", {{0, 0}, {0.3, 0}, {0.2, 0.5}}}}, {{"rock", 0.5}}, {{"scatter", names.front()}, {"over", r.pick(names)}, {"count", 5}}, {{"count", 3}}, {{"shape", "sphere"}, {"text", "x"}}, json::object()};
     static const std::vector<std::string> places = {"on", "inside", "against", "beside", "between", "facing", "parent", "look_at", "frames"};
     json out = json::object();

@@ -6,6 +6,7 @@ add_library(shapeword_ops
     src/deform.cpp
     src/explode.cpp
     src/face_edit.cpp
+    src/furniture.cpp
     src/generators.cpp
     src/loft.cpp
     src/sparse_cholesky.cpp

@@ -319,7 +319,7 @@ const MaterialPreset kMaterialPresets[] = {
     {"walnut", "#6b4a32", 0.5f, 0.0f, Pattern::Timber, "#3e2a1a", 0.6f, 0.0008f},
     {"pine", "#d6b88a", 0.6f, 0.0f, Pattern::Timber, "#a8875c", 0.6f, 0.0008f},
     // Cloth, plastics and soft things
-    {"fabric", "#6e7f8c", 0.95f, 0.0f, Pattern::Noise, "#5a6873", 0.05f, 0.0006f},
+    {"fabric", "#6e7f8c", 0.95f, 0.0f, Pattern::Checker, "#5f6e79", 0.006f, 0.0004f},
     {"leather", "#6b3a22", 0.45f, 0.0f, Pattern::Noise, "#52301c", 0.05f, 0.0008f},
     {"rubber", "#2a2a2a", 0.9f},
     {"plastic", "#e0e0e0", 0.3f},

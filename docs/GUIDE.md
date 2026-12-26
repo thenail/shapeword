@@ -148,7 +148,7 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `create_text` | Extruded 3D text in an installed font, with alignment, line and letter spacing, and rounded front and back edges (`bevel`) |
 | `list_fonts` | Lists installed font families and their styles |
 | `create_tree` / `create_rock` | A finished tree (round, pine, low_poly), bush or houseplant with its crown as a child, or a rock with a flat base; the seed picks the shape |
-| `create_furniture` | A table, chair, stool, bench, bookcase, sofa, armchair, crate, table lamp or floor lamp (lamps with a glowing shade and a light), at default or given dimensions, optionally in a material preset (walnut, leather, brass, ...) |
+| `create_furniture` | A table, chair, stool, bench, bookcase (empty or filled), sofa, armchair, lounge chair, kitchen counter, curtains, cushion, framed picture, row of books, crate, table lamp or floor lamp (lamps with a glowing shade and a light), at default or given dimensions, optionally in a material preset (walnut, leather, brass, ...) |
 | `create_backdrop` | A seamless photo-studio sweep: a floor curving up into a wall, no horizon line |
 | `grow_hair` | Grass, fur or hair strands grown out of an object as its child: length, density, thickness, droop, curl, clump, slope limit, root-to-tip colors |
 | `create_tube` | Sweeps a circle or custom profile along a smooth or cornered 3D path, open or closed, of one `radius` or a `radii` list that changes along it (pipes, rails, handles, rings, horns, tentacles) |
@@ -744,6 +744,25 @@ Low-poly trees keep a faceted crown on three to five boughs. A `houseplant` stan
 soil. Rocks are cut by two or three planes into flat facets and sharp edges, as broken stone is. Chairs, sofas, armchairs and benches face -Y, and the backdrop's wall stands at +Y.
 `create_furniture` takes a `material` preset for its main part: a walnut table, a leather sofa (cushions
 included, unless `accent_color` gives them their own), a brass lamp.
+
+Tables, chairs, sofas and armchairs come in three styles (`style`): `modern`, the default, with slim tapered legs and
+soft cushions; `classic`, with turned legs, spindles and rolled arms; and `simple`, the straight blocks of earlier
+versions. Scenes saved before keep the furniture they have; made again with `set_recipe`, it gets the new shape.
+
+What makes a room look lived in:
+
+| Give | And get |
+|---|---|
+| `bookcase` with `filled` 0.8 | Books that stand, lean and lie, a few ornaments, some gaps. 0, the default, is empty |
+| `sofa` or `armchair` with `cushions` 3 | Loose cushions leaning in the corners, each an object of its own to color |
+| `chair` with `accent_color` | A seat cushion |
+| `lounge_chair` | An open wooden frame that leans back, with loose cushions |
+| `counter` with `splashback` 0.5 | A cabinet with drawers, doors and worktop, and glazed tiles 50 cm high on a low wall of their own |
+| `curtains` | A pair on a rod, down to the floor. `drawn` 1 closes them. Their back (+Y) goes to the wall |
+| `picture` | A frame with a mount and one of three abstract prints, picked by `seed`, or your own `image` |
+| `books`, `cushion` | A row of books, and a loose cushion that stands up |
+
+`seed` picks another arrangement. Every piece is exactly as large as its `dimensions` say.
 
 ### Grass, fur and hair
 
