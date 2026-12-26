@@ -166,7 +166,7 @@ the window shows on screen for a few seconds).
 
 **What's new in this version**
 
-> The Shapeword window now goes to what your AI is building: each step moves the view to the things that were added or changed, and turns it when a wall or a roof hides them. Move the view yourself and it stays where you put it; press F to see the whole scene and follow again.
+> Your AI now receives all of Shapeword's instructions in Claude Code; the end used to be cut off. Wooden furniture has a grain that follows each part, plaster and snow no longer show a repeating pattern, bushes have real leaves and grass has blades. The window goes closer to what your AI is building, also beside a large garden.
 
 **Features**
 
