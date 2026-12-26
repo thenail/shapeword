@@ -171,8 +171,7 @@ void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
     CommandSpec c;
     c.name = "capture_view";
     c.description =
-        "Render the scene to an image so you can see it. Use it after building or changing something to check "
-        "shapes, proportions, placement and colors. 'current' shows the scene from a three-quarter view above (or, "
+        "Render the scene to an image so you can see it. 'current' shows the scene from a three-quarter view above (or, "
         "when Shapeword was started with its own window, what that window shows); "
         "the other views look from that side and frame the whole scene, or only the 'focus' objects. Front looks along +Y, right looks "
         "along -X, top looks down. 'camera' renders through the scene's active camera (or the one named in "

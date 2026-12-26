@@ -1288,8 +1288,7 @@ void register_layout_commands(CommandProcessor& processor) {
         c.name = "drop_objects";
         c.description =
             "Let objects fall under gravity and settle where they come to rest, tumbling, sliding and piling "
-            "onto each other and onto everything else: fruit into a bowl, a heap of rocks or crates, books "
-            "tipped over on a shelf, pillows on a sofa, dice thrown on a table. Raise or turn them first "
+            "onto each other and onto everything else: fruit into a bowl, a heap of rocks, books tipped over on a shelf, dice on a table. Raise or turn them first "
             "(set_transform, scatter_objects) so they fall from where you want; they start at rest unless 'each' "
             "throws them. Each one (with everything attached to it) collides as the convex outlines of its parts "
             "and separate pieces, so a chair stands on four legs, but a cup cannot catch anything inside it; "
@@ -1588,8 +1587,7 @@ void register_layout_commands(CommandProcessor& processor) {
         CommandSpec c;
         c.name = "scatter_objects";
         c.description =
-            "Scatter copies of an object over the surface of another: trees on terrain, rocks on a beach, "
-            "flowers in a bed, books on a table, crowds on a square. Copies rest on the surface with their "
+            "Scatter copies of an object over the surface of another: trees on terrain, flowers in a bed, crowds on a square. Copies rest on the surface with their "
             "bottom, get random turns about their up axis and random sizes, keep 'min_distance' apart, and by "
             "default only go where the surface faces up within 'max_slope' and is not covered by other objects, "
             "and only where the surface holds them up (not hanging over an edge or perched on a rim). "

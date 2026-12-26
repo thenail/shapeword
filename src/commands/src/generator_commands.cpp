@@ -172,14 +172,14 @@ void register_generator_commands(CommandProcessor& processor) {
         c.name = "create_furniture";
         c.makes_object = true;
         c.description = std::string(
-                            "Add a finished piece of furniture with realistic proportions and rounded edges: "
+                            "Add a finished piece of furniture: "
                             "table, chair, stool, bench, bookcase, sofa or armchair (frame, cushions "
-                            "and legs as parts), lounge_chair (a wooden frame with cushions, for living rooms), "
+                            "and legs as parts), lounge_chair (a wooden frame with cushions), "
                             "counter (a kitchen cabinet with worktop), "
                             "curtains (a pair on a rod), cushion, picture (a framed abstract print or your 'image'), "
-                            "books (a row), crate (an open slatted box: scatter_objects fruit onto it, and make it shallow, height "
+                            "books (a row), crate (an open slatted box; shallow, height "
                             "0.12, for a market display), table_lamp or floor_lamp (a glowing shade with a warm light inside, "
-                            "parts '<name> shade' and '<name> light'). Wooden pieces are wood-patterned. Chairs, "
+                            "parts '<name> shade' and '<name> light'). Chairs, "
                             "sofas, armchairs, counters, pictures, curtains and benches face -Y: turn them with rotation [0, 0, angle]. Change a part's "
                             "look later with set_material.") +
                         kStandsOnGround;
@@ -198,7 +198,7 @@ void register_generator_commands(CommandProcessor& processor) {
                 "image": {"type": "string", "description": "picture: a PNG or JPEG file to frame instead of the abstract print."},
                 "seed": {"type": "integer", "minimum": 0, "description": "Picks another arrangement of books, print, cushions or tiles. Default 1."},
                 "material": {"type": "string", "enum": )") + material_preset_names_json() + R"(,
-                             "description": "A ready-made surface for the main part (the wood, a sofa's frame and cushions, a lamp's base): walnut or pine instead of the default oak-like wood, leather or fabric for a sofa, brass or chrome for a lamp. 'color' given with it tints it."},
+                             "description": "Surface of the main part (the wood, a sofa's frame and cushions, a lamp's base): walnut or pine instead of oak, leather or fabric for a sofa, brass for a lamp. 'color' with it tints it."},
                 "color": {"type": "string", "description": "sRGB hex main color: wood, fabric, a lamp's base, a counter's doors."},
                 "accent_color": {"type": "string", "description": "sRGB hex color of the cushions (a chair gets one), lamp shade, counter's tiles, curtain rod or bookcase's ornaments."},
                 "light": {"type": "boolean", "description": "Lamps: a glowing shade with a light inside. Default true."},)" +
