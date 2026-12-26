@@ -127,6 +127,7 @@ int main(int argc, char** argv) {
     run("second look", run_second_look_tests);
     run("parts", run_parts_tests);
     run("room light", run_room_light_tests);
+    run("product light", run_product_light_tests);
     run("first scene", run_first_scene_tests);
     run("present", run_present_tests);
     run("fuzz", run_fuzz_tests);

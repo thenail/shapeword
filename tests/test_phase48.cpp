@@ -189,9 +189,40 @@ void test_grow_hair_tool() {
     CHECK(!p.execute("grow_hair", {{"target", "Lamp"}}).ok);
 }
 
+// More ground than strands: they go where the camera looks, dense near it, and what is out of the picture stays bare.
+void test_meadow() {
+    CommandProcessor p;
+    run(p, "create_primitive", {{"shape", "plane"}, {"name", "Meadow"}, {"size", 80.0}});
+    run(p, "create_camera", {{"name", "Cam"}, {"location", {0, -30, 1.6}}, {"look_at", {0, 0, 1.0}}, {"lens", 35}});
+    const CommandResult r = run(p, "grow_hair", {{"target", "Meadow"}, {"max_strands", 60000}});
+    CHECK(r.data.contains("spread") && !r.data.contains("warnings"));
+    const Object* grass = p.scene().find_by_name("Meadow grass");
+    if (!grass) return;
+    const std::size_t each = 13;  // corners of a blade
+    CHECK(grass->mesh->positions.size() > 50000 * each && grass->mesh->positions.size() <= 60000 * each);
+    // Per square meter of ground, straight ahead of the camera.
+    const auto density = [&](float x0, float y0, float x1, float y1) {
+        int n = 0;
+        for (std::size_t v = 0; v < grass->mesh->positions.size(); v += each) {
+            const glm::vec3& root = grass->mesh->positions[v];
+            if (root.x > x0 && root.x < x1 && root.y > y0 && root.y < y1) ++n;
+        }
+        return static_cast<float>(n) / ((x1 - x0) * (y1 - y0));
+    };
+    const float near = density(-0.5f, -27.5f, 0.5f, -26.5f), middle = density(-3, -15, 3, -9), far = density(-5, 20, 5, 30);
+    std::printf("  meadow: %.0f blades per square meter near, %.0f and %.1f further away\n", near, middle, far);
+    CHECK(near > 1100 && middle < 0.6f * near && far < 0.5f * middle && far > 1.0f);
+    CHECK(density(-39, -39, 39, -31) == 0.0f && density(30, -28, 39, -20) == 0.0f);
+    // The same call gives the same grass.
+    const std::shared_ptr<const Mesh> first = grass->mesh;
+    run(p, "grow_hair", {{"target", "Meadow"}, {"max_strands", 60000}});
+    CHECK(p.scene().find_by_name("Meadow grass")->mesh->positions == first->positions);
+}
+
 }  // namespace
 
 void run_phase48_tests() {
+    test_meadow();
     test_counts_and_shape();
     test_same_seed_same_strands();
     test_droop_lowers_tips();

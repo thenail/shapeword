@@ -645,7 +645,7 @@ Add a seamless photo-studio backdrop: a floor that curves up into a wall at the 
 
 ## grow_hair
 
-Grow grass, fur or hair on an object's surface: thousands of thin strands as one child object of kind 'hair' (default name '<target> grass', '<target> fur' or '<target> hair') that moves with it. grass: folded blades 15 cm long on the parts that face up (a lawn on a plane, a meadow on terrain, moss on a rock); fur: short dense strands all over (an animal, a rug, a teddy); hair: long fine strands that hang (a head, a mop, a tassel). Strands are spread evenly by area and the same seed gives the same strands; growing again with the same name replaces them, so tune and grow again. Strands are colored from 'color' at the root to 'tip_color' at the tip.
+Grow grass, fur or hair on an object's surface: thousands of thin strands as one child object of kind 'hair' (default name '<target> grass', '<target> fur' or '<target> hair') that moves with it. grass: folded blades 15 cm long on the parts that face up (a lawn on a plane, a meadow on terrain, moss on a rock); fur: short dense strands all over (an animal, a rug, a teddy); hair: long fine strands that hang (a head, a mop, a tassel). Strands are spread evenly by area and the same seed gives the same strands; growing again with the same name replaces them. Ground of any size: where the limit is too low, grass grows only where the active camera sees it, dense near and thinner far away, so grow it last. Strands are colored from 'color' at the root to 'tip_color' at the tip.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -657,7 +657,7 @@ Grow grass, fur or hair on an object's surface: thousands of thin strands as one
 | `expected_revision` | integer (at least 0) |  |  |
 | `length` | number |  | Strand length in meters. Default grass 0.15, fur 0.03, hair 0.3. |
 | `max_slope` | number (0 to 180) |  | Steepest surface in degrees from facing up that grows strands. Default grass 60, fur and hair 180 (everywhere). |
-| `max_strands` | integer (1 to 300000) |  | Upper limit on the strand count. Default 100000. |
+| `max_strands` | integer (1 to 300000) |  | Upper limit on the strand count. Default 100000, for grass before a camera 200000. |
 | `name` | string |  | Name of the hair object. Default '<target> <style>'. |
 | `randomness` | number (0 to 1) |  | Spread of length and direction. Default 0.4. |
 | `seed` | integer (at least 0) |  | Picks the strands. Default 1. |
@@ -877,7 +877,7 @@ Change a camera's lens, clipping or depth of field, or make it the active camera
 
 ## set_environment
 
-Set the scene-wide lighting: what surrounds the scene (sky), the sun (direction, color, strength; it casts the shadows), how strongly the surroundings light the scene (ambient) and the background. sky "studio" (default) is a soft grey photo studio, best for products and models. sky "sky" is a daylight sky that follows the sun: blue at noon, orange and warm with a low sun, dark at night; it lights the scene and shows in reflections and (show_sky) behind the scene. sky "image" surrounds the scene with a panorama picture ('image': an equirectangular .hdr HDRI, or a PNG/JPEG panorama) for realistic light and reflections; the sun is aimed at the picture's own sun when it has one. Examples: warm evening: sky "sky", sun_direction [-1, -0.4, 0.15], sun_color "#ffb070"; night interior lit by lamps: sun_strength 0, ambient 0.15, background "#0b0d14". sky "dusk" is the sky while the sun sets, on every side: orange toward the sun, pink and violet across from it. For a room or a street 'look' does all of this. Arguments you leave out keep their value.
+Set the scene-wide lighting: what surrounds the scene (sky), the sun (direction, color, strength; it casts the shadows), how strongly the surroundings light the scene (ambient) and the background. sky "studio" (default) is a soft grey photo studio, best for products and models. sky "sky" is a daylight sky that follows the sun: blue at noon, orange and warm with a low sun, dark at night; it lights the scene and shows in reflections and (show_sky) behind the scene. sky "image" surrounds the scene with a panorama picture ('image': an equirectangular .hdr HDRI, or a PNG/JPEG panorama) for realistic light and reflections; the sun is aimed at the picture's own sun when it has one. Examples: warm evening: sky "sky", sun_direction [-1, -0.4, 0.15], sun_color "#ffb070"; night interior lit by lamps: sun_strength 0, ambient 0.15, background "#0b0d14". sky "dusk" is the sky while the sun sets, on every side: orange toward the sun, pink and violet across from it. For a room, a street or a product 'look' does all of this. Arguments you leave out keep their value.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
@@ -891,7 +891,7 @@ Set the scene-wide lighting: what surrounds the scene (sky), the sun (direction,
 | `fog_color` | string |  | sRGB hex color of the fog: white (default) scatters all light alike; a color tints it (smoke, dust). |
 | `fog_height` | number |  | Ground fog: the fog thins with height, to about a third every this many meters above the ground (z = 0), so it lies in valleys and low over water while the sky above stays clear. 0 (default) the same everywhere. |
 | `image` | string |  | sky "image": the panorama file, .hdr (best: real light levels), .png or .jpg, twice as wide as tall. Relative paths are in the working folder. Giving it chooses sky "image". |
-| `look` | `interior`, `evening`, `none` |  | Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on, while the sun sets. Finds the room's windows, puts soft light in them, a fill on the side left open for the camera and the sun through the largest window, sets sky, film tones and bloom, and measures the exposure through the camera. The lamps are yours to make. What you give beside it (sun_direction, exposure, ...) stays as you say; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away. |
+| `look` | `interior`, `evening`, `product`, `none` |  | Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on, while the sun sets: soft light in the windows it finds, a fill from the side left open for the camera, the sun through the largest window, sky, film tones and bloom; the lamps are yours to make. product: things on a backdrop: strip lights for long crisp reflections, soft light overhead, a light for the wall behind. All measure the exposure through the camera. What you give beside it (sun_direction, exposure, ...) stays as you say; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away. |
 | `shadows` | boolean |  | Whether the sun casts shadows. Default true. |
 | `show_sky` | boolean |  | Show the sky behind the scene instead of the background color. Default: true for sky and image, false for studio. |
 | `sky` | `studio`, `sky`, `dusk`, `image` |  | What surrounds and lights the scene. Default "studio". |
@@ -1014,7 +1014,7 @@ Read-only: it does not change the scene.
 | `overwrite` | boolean |  | Replace existing files at 'path'. Default false. |
 | `path` | string |  | Also save the image here, as a .png file. With frames: the file name pattern, # marking the frame number ("walk_####.png"); without #, "_####" is added before .png. |
 | `purpose` | `draft`, `review`, `final` |  | final: the finished picture; the first time in a scene it is a second look first, and nothing is saved. review: that second look by itself, whenever you want it (a scene opened from a file counts as looked at). draft: a quick one, 640 x 480 with 32 samples unless you give others. Without it the picture is rendered as asked. |
-| `samples` | integer (1 to 4096) |  | Samples per pixel at most: 16 for a quick look, 64 (default) for a good image, 256+ for a clean final one. Smooth parts of the picture (walls, sky) stop early, so the time goes where the noise is. |
+| `samples` | integer (1 to 4096) |  | Samples per pixel at most: 16 for a quick look, 64 (default) for a clean image, 128-256 for the finest shadows, glass and textures. Smooth parts (walls, sky) stop early. |
 | `skip_existing` | boolean |  | Frames: keep frames already saved at 'path' instead of rendering them again, to finish a long sequence over several calls (render 0-99, then 0-199 with skip_existing...). The GIF and video still get every frame. Default false. |
 | `time` | number (at least 0) |  | Seconds into the animation. Default: the scene's time. |
 | `video` | boolean |  | Frames: also save the animation as an H.264 .mp4 video next to them ("renders/walk_####.png" gives "renders/walk.mp4"), full size, which plays in any player, browser or video editor. Default false. |

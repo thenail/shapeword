@@ -747,6 +747,10 @@ included, unless `accent_color` gives them their own), a brass lamp.
 
 ### Grass, fur and hair
 
+`grow_hair` covers ground of any size: where `max_strands` is too low for the density, grass grows only where the active
+camera sees it, as dense as asked near the camera, thinner and with wider blades beyond. Grow it again after moving the
+camera or changing the ground.
+
 `grow_hair` grows thousands of thin strands out of an object's surface, as one child object of kind
 `hair` (`Lawn grass`, `Bear fur`, `Head hair`) that moves, turns and scales with it:
 
@@ -1170,13 +1174,17 @@ which of these to change.
 
 ### Light in one setting
 
-`set_environment` `look` lights a room, or a street in the evening, the way a photographer would. It works in
+`set_environment` `look` lights a room, a street in the evening or a product the way a photographer would. It works in
 `apply_scene`'s `environment` too.
 
 - **`interior`** is a room by day: soft light as large as the window in each window, the sun through the largest
   one onto the wall the camera faces, a weak fill, and film tones.
 - **`evening`** is a room or a street with its lamps on: a setting sun, the dusk sky, weak violet light in the windows,
   and `bloom` 0.3. The lamps are yours to make.
+- **`product`** is a thing on a backdrop in a photo studio: a tall narrow strip light on each side that draws a long crisp
+  streak down whatever is glossy, a wide soft light overhead, and a light of its own for the wall behind. All of it is laid
+  out from the size of the product and the camera, and stays out of the picture. The exposure is measured on the
+  surroundings as if they were white, so white ground comes out white and a dark backdrop stays dark.
 - **`none`** removes the lights a look made. The sky, sun and exposure stay; undo brings the earlier ones back.
 
 Shapeword finds the room by itself: a floor with a wall at least 2 m high on one of its sides. Windows may be holes or
@@ -1204,12 +1212,13 @@ sun glow, white paper does not. It shows in `render_image` only, not in `capture
   both followed and weighed, so panes and what is behind them render without grain on the processor.
   Shadows of glass are lighter and tinted: a clear pane takes next to nothing of the sun falling into a room. The viewer draws glass see-through and tinted, without
   refraction.
-- **Denoising** (`denoise`, on by default) filters the remaining grain with an edge-aware a-trous
-  wavelet filter guided by each pixel's surface color, normal, depth and measured noise. Textures and
-  edges stay sharp, so 32-64 samples usually look clean. Its noise test is wide, so the rare bright
-  bounces of lamp-lit rooms are spread out instead of left as soft blotches on the walls.
-  `denoise: false` shows the raw samples.
-- **Open Image Denoise** (optional) is Intel's trained denoiser; it keeps more detail at few samples. Shapeword does
+- **Denoising** (`denoise`, on by default) removes the remaining grain with a small neural network that knows each
+  pixel's surface color and normal. Its weights are those Intel publishes with Open Image Denoise, and its pictures match
+  that library's; they are part of the program, so there is nothing to install. Rooms come out clean from very few
+  samples, and more samples bring out finer shadows and textures. It takes a few seconds for a picture of 1200 x 800.
+  `denoise: false` shows the raw samples. The WebAssembly module leaves the weights out and uses a simpler filter,
+  which needs 32-64 samples.
+- **Open Image Denoise** (optional) itself, Intel's library, gives the same picture and may be faster. Shapeword does
   not come with it and does not download it. To use it, unpack
   [its release for your system](https://github.com/RenderKit/oidn/releases) (version 2) and either name the folder
   `oidn` and put it beside the Shapeword program, or set the environment variable `SHAPEWORD_OIDN` to the folder's full path

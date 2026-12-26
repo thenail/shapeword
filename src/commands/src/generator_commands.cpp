@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -277,7 +278,8 @@ void register_generator_commands(CommandProcessor& processor) {
             "folded blades 15 cm long on the parts that face up (a lawn on a plane, a meadow on terrain, moss on a "
             "rock); fur: short dense strands all over (an animal, a rug, a teddy); hair: long fine strands that "
             "hang (a head, a mop, a tassel). Strands are spread evenly by area and the same seed gives the same "
-            "strands; growing again with the same name replaces them, so tune and grow again. Strands are colored "
+            "strands; growing again with the same name replaces them. Ground of any size: where the limit is too low, grass grows "
+            "only where the active camera sees it, dense near and thinner far away, so grow it last. Strands are colored "
             "from 'color' at the root to 'tip_color' at the tip.";
         c.input_schema = schema(R"({
             "type": "object",
@@ -287,7 +289,7 @@ void register_generator_commands(CommandProcessor& processor) {
                 "name": {"type": "string", "description": "Name of the hair object. Default '<target> <style>'."},
                 "length": {"type": "number", "description": "Strand length in meters. Default grass 0.15, fur 0.03, hair 0.3."},
                 "density": {"type": "number", "description": "Strands per square meter. Default grass 2000, fur 20000, hair 30000."},
-                "max_strands": {"type": "integer", "minimum": 1, "maximum": 300000, "description": "Upper limit on the strand count. Default 100000."},
+                "max_strands": {"type": "integer", "minimum": 1, "maximum": 300000, "description": "Upper limit on the strand count. Default 100000, for grass before a camera 200000."},
                 "thickness": {"type": "number", "description": "Meters across a blade or strand at the root. Default grass 0.008, fur 0.0015, hair 0.001."},
                 "droop": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 stands straight out, 1 hangs down. Default grass 0.15, fur 0.2, hair 0.6."},
                 "curl": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 straight, 1 tight curls. Default 0."},
@@ -342,7 +344,13 @@ void register_generator_commands(CommandProcessor& processor) {
             fraction("randomness", o.randomness);
             o.max_slope = optional_number(args, "max_slope").value_or(o.max_slope);
             if (!(o.max_slope >= 0.0f && o.max_slope <= 180.0f)) throw std::invalid_argument("'max_slope' must be between 0 and 180");
-            const int max_strands = optional_integer(args, "max_strands").value_or(100000);
+            const Object* const camera = style == "grass" ? scene.active_camera() : nullptr;
+            if (camera) {
+                const glm::mat4 lens = scene.world_matrix(*camera);
+                const float half = 18.0f / std::max(camera->camera.lens, 1.0f);  // the picture's half width per meter
+                o.view = ops::HairView{glm::vec3(lens[3]), -glm::normalize(glm::vec3(lens[2])), 1.3f * half};
+            }
+            const int max_strands = optional_integer(args, "max_strands").value_or(camera ? 200000 : 100000);
             if (max_strands < 1 || max_strands > 300000) throw std::invalid_argument("'max_strands' must be between 1 and 300000");
             if (o.curl > 0.0f) o.segments = std::max(o.segments, 8);
             o.seed = seed_of(args);
@@ -471,7 +479,12 @@ void register_generator_commands(CommandProcessor& processor) {
             result["created"] = describe(scene, *existing);
             result["strands"] = grown.strands;
             result["triangles"] = existing->mesh->indices.size() / 3;
-            if (grown.wanted > grown.strands) {
+            if (grown.full_to > 0.0f) {
+                char text[300];
+                std::snprintf(text, sizeof text, "grown where '%s' sees it: the full density up to %.1f m away, thinner with wider blades beyond (all of the ground would take %zu). Grow it again after moving the camera or changing the ground",
+                              scene.active_camera()->name.substr(0, 60).c_str(), static_cast<double>(grown.full_to), grown.wanted);
+                result["spread"] = text;
+            } else if (grown.wanted > grown.strands) {
                 result["warnings"] = json::array({"the density asked for " + std::to_string(grown.wanted) + " strands; grew " +
                                                   std::to_string(grown.strands) + " (raise max_strands, up to 300000, or lower density)"});
             }

@@ -145,7 +145,7 @@ void register_render_commands(CommandProcessor& processor) {
             "camera": {"type": "string", "description": "Camera to render through. Default: the active camera."},
             "width": {"type": "integer", "minimum": 16, "maximum": 4096, "description": "Image width in pixels. Default 1024."},
             "height": {"type": "integer", "minimum": 16, "maximum": 4096, "description": "Image height in pixels. Default 768."},
-            "samples": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "Samples per pixel at most: 16 for a quick look, 64 (default) for a good image, 256+ for a clean final one. Smooth parts of the picture (walls, sky) stop early, so the time goes where the noise is."},
+            "samples": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "Samples per pixel at most: 16 for a quick look, 64 (default) for a clean image, 128-256 for the finest shadows, glass and textures. Smooth parts (walls, sky) stop early."},
             "max_seconds": {"type": "number", "minimum": 1, "maximum": 600, "description": "Stop early, with fewer samples, after this long. Default 60."},
             "time": {"type": "number", "minimum": 0, "description": "Seconds into the animation. Default: the scene's time."},
             "denoise": {"type": "boolean", "description": "Smooth away the remaining noise, keeping edges. Default true; turn off to see the raw samples."},

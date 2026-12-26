@@ -149,6 +149,72 @@ void test_manners() {
     CHECK(look_lights(q.scene(), "Look").empty());
 }
 
+// A jar with a lid on a backdrop, `size` times 10 cm wide, seen from the front.
+json jar(float size, const char* ground) {
+    const auto at = [&](double v) { return v * static_cast<double>(size); };
+    json o;
+    if (ground != nullptr) o["Backdrop"] = {{"make", {{"backdrop", at(4)}, {"depth", at(2.4)}, {"height", at(2)}}}, {"material", {{"color", ground}, {"roughness", 0.9}}}};
+    o["Jar"] = {{"make", {{"shape", "cylinder"}, {"radius", at(0.05)}, {"depth", at(0.1)}, {"segments", 96}}}, {"location", {0, 0, at(0.05)}}, {"material", {{"color", "#7a2020"}, {"roughness", 0.08}}}};
+    o["Lid"] = {{"make", {{"shape", "cylinder"}, {"radius", at(0.045)}, {"depth", at(0.03)}, {"segments", 96}}}, {"location", {0, 0, at(0.115)}}, {"material", "brass"}};
+    o["Cam"] = {{"camera", {{"lens", 100}, {"active", true}, {"clip_start", at(0.01)}}}, {"location", {0, at(-0.84), at(0.165)}}, {"look_at", {0, 0, at(0.065)}}};
+    return o;
+}
+
+void test_product() {
+    float exposure = 0.0f;
+    struct Case {
+        const char* name;
+        float size;
+        const char* ground;
+    };
+    for (const Case c : {Case{"white", 1.0f, "#f3f2f0"}, Case{"fifteen times as large", 15.0f, "#f3f2f0"}, Case{"black", 1.0f, "#0c0c0e"}}) {
+        CommandProcessor p;
+        run(p, "apply_scene", {{"objects", jar(c.size, c.ground)}, {"environment", {{"look", "product"}}}, {"capture", false}});
+        CHECK(look_lights(p.scene(), "Look strip").size() == 2 && look_lights(p.scene(), "Look top").size() == 1 && look_lights(p.scene(), "Look backdrop").size() == 1);
+        const float e = p.scene().environment().exposure;
+        if (exposure == 0.0f) exposure = e;
+        CHECK(std::abs(e - exposure) < 0.45f);  // the same light at any size, and a black backdrop is not brightened
+        render::RenderSettings s;
+        s.width = 180;
+        s.height = 120;
+        s.samples = 48;
+        const render::RenderResult r = render::render(p.scene(), s);
+        const auto light = [&](int x, int y) {
+            const std::size_t i = 3 * static_cast<std::size_t>(y * 180 + x);
+            return (0.2126 * r.rgb[i] + 0.7152 * r.rgb[i + 1] + 0.0722 * r.rgb[i + 2]) / 255.0;
+        };
+        const auto mean = [&](int x0, int y0, int x1, int y1) {
+            double sum = 0.0;
+            for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) sum += light(x, y);
+            return sum / ((x1 - x0) * (y1 - y0));
+        };
+        const double wall = mean(5, 5, 40, 40), floor = mean(5, 95, 40, 118), right = mean(140, 5, 175, 40);
+        // A streak on each side of the jar, much brighter than its front.
+        double left_streak = 0.0, right_streak = 0.0;
+        for (int x = 60; x < 120; ++x) (x < 90 ? left_streak : right_streak) = std::max(x < 90 ? left_streak : right_streak, mean(x, 58, x + 1, 66));
+        const double front = mean(86, 58, 94, 66);
+        std::printf("  %s: exposure %.2f, wall %.2f and %.2f, floor %.2f, jar %.2f with streaks %.2f and %.2f\n", c.name, e, wall, right, floor, front, left_streak, right_streak);
+        if (c.ground[1] == 'f') CHECK(wall > 0.75 && right > 0.75 && floor > 0.75 && std::abs(wall - floor) < 0.15);
+        else CHECK(wall < 0.35 && floor < 0.35);
+        CHECK(left_streak > front + 0.2 && right_streak > front + 0.15);
+    }
+    CommandProcessor p;
+    json objects = jar(1.0f, nullptr);
+    objects["Old lamp"] = {{"light", {{"type", "point"}, {"power", 0.5}}}, {"location", {0.3, -0.3, 0.4}}};
+    run(p, "apply_scene", {{"objects", objects}, {"capture", false}});
+    const std::size_t before = p.scene().objects().size();
+    const CommandResult bare = run(p, "set_environment", {{"look", "product"}, {"ambient", 0.5}});
+    CHECK(bare.data["look"].contains("note"));  // no backdrop
+    CHECK(bare.data["look"]["also_lit_by"]["lights"] == json::array({"Old lamp"}));
+    CHECK(std::abs(p.scene().environment().ambient - 0.5f) < 1e-6f);
+    CHECK(p.scene().objects().size() == before + 3);
+    run(p, "set_environment", {{"look", "none"}});
+    CHECK(p.scene().objects().size() == before);
+    CommandProcessor q;
+    CHECK(run(q, "set_environment", {{"look", "product"}}).data["look"].contains("note"));
+    CHECK(q.scene().objects().empty());
+}
+
 void test_dusk() {
     const glm::vec3 sun = glm::normalize(glm::vec3(1, 0, 0.05f));
     const glm::vec3 toward = dusk_sky(sun, glm::normalize(glm::vec3(1, 0.5f, 0.08f))), across = dusk_sky(sun, glm::normalize(glm::vec3(-1, 0, 0.08f)));
@@ -262,3 +328,5 @@ void run_room_light_tests() {
     test_rooms();
     test_manners();
 }
+
+void run_product_light_tests() { test_product(); }
