@@ -851,6 +851,7 @@ json environment_to_json(const Environment& e) {
                    {"ambient", round4(e.ambient)},
                    {"shadows", e.shadows}};
     if (e.exposure != 0.0f) result["exposure"] = round4(e.exposure);
+    if (e.bloom != 0.0f) result["bloom"] = round4(e.bloom);
     if (e.view_transform != ViewTransform::Standard) result["view_transform"] = to_string(e.view_transform);
     if (e.fog > 0.0f) {
         result["fog"] = {{"density", round4(e.fog)}, {"color", color_to_hex(e.fog_color)}};

@@ -47,6 +47,25 @@ glm::vec3 daylight_sky(const glm::vec3& sun_direction, const glm::vec3& sun_colo
     return glm::mix(night, sky, day);
 }
 
+glm::vec3 dusk_sky(const glm::vec3& sun_direction, const glm::vec3& direction) {
+    const glm::vec3 sun = glm::length(sun_direction) > 0.0f ? glm::normalize(sun_direction) : glm::vec3(1, 0, 0);
+    const glm::vec3 dir = glm::length(direction) > 0.0f ? glm::normalize(direction) : glm::vec3(0, 0, 1);
+    const auto level = [](const glm::vec3& v) { return glm::vec2(v.x, v.y) / std::max(std::hypot(v.x, v.y), 1e-4f); };
+    const float toward = 0.5f + 0.5f * glm::dot(level(sun), level(dir));  // 1 on the sun's side, 0 across from it
+    const float near = std::pow(toward, 1.4f);
+    const float up = std::max(dir.z, 0.0f);
+    // Three bands that melt into each other: at the horizon, some 15 degrees up, and overhead.
+    const glm::vec3 low = glm::mix(glm::vec3(0.55f, 0.19f, 0.15f), glm::vec3(1.05f, 0.34f, 0.06f), near);
+    const glm::vec3 middle = glm::mix(glm::vec3(0.26f, 0.12f, 0.24f), glm::vec3(0.55f, 0.22f, 0.16f), near);
+    const glm::vec3 high(0.045f, 0.065f, 0.17f);
+    glm::vec3 sky = glm::mix(low, middle, glm::smoothstep(0.0f, 0.26f, up));
+    sky = glm::mix(sky, high, glm::smoothstep(0.12f, 0.85f, up));
+    sky += glm::vec3(1.0f, 0.45f, 0.14f) * (0.9f * std::pow(std::max(glm::dot(dir, sun), 0.0f), 40.0f));
+    if (dir.z < 0.0f) sky = glm::mix(low, glm::vec3(0.045f, 0.04f, 0.045f), glm::smoothstep(0.0f, 0.06f, -dir.z));
+    const glm::vec3 night = glm::vec3(0.008f, 0.012f, 0.03f) * (dir.z >= 0.0f ? 1.0f : 0.4f);
+    return glm::mix(night, sky, glm::smoothstep(-0.25f, -0.02f, sun.z));
+}
+
 glm::vec3 studio_sky(const glm::vec3& dir) {
     const glm::vec3 floor_color(0.16f, 0.155f, 0.15f), horizon(0.85f), sky(0.55f, 0.60f, 0.68f);
     const float blur = 0.15f;
@@ -91,18 +110,21 @@ std::shared_ptr<const SkyImage> sky_panorama(const Environment& environment, int
     switch (environment.sky) {
         case SkyMode::Studio: return nullptr;
         case SkyMode::Image: return environment.sky_image;
-        case SkyMode::Sky: break;
+        case SkyMode::Sky:
+        case SkyMode::Dusk: break;
     }
     auto image = std::make_shared<SkyImage>();
     image->width = std::max(bake_width, 8);
     image->height = image->width / 2;
-    image->source = "daylight sky";
+    const bool dusk = environment.sky == SkyMode::Dusk;
+    image->source = dusk ? "dusk sky" : "daylight sky";
     image->rgb.resize(static_cast<std::size_t>(image->width) * static_cast<std::size_t>(image->height) * 3);
     for (int y = 0; y < image->height; ++y) {
         for (int x = 0; x < image->width; ++x) {
             const glm::vec2 uv((static_cast<float>(x) + 0.5f) / static_cast<float>(image->width),
                                (static_cast<float>(y) + 0.5f) / static_cast<float>(image->height));
-            const glm::vec3 c = daylight_sky(environment.sun_direction, environment.sun_color, panorama_direction(uv, 0.0f));
+            const glm::vec3 direction = panorama_direction(uv, 0.0f);
+            const glm::vec3 c = dusk ? dusk_sky(environment.sun_direction, direction) : daylight_sky(environment.sun_direction, environment.sun_color, direction);
             float* p = &image->rgb[(static_cast<std::size_t>(y) * static_cast<std::size_t>(image->width) + static_cast<std::size_t>(x)) * 3];
             p[0] = c.r;
             p[1] = c.g;

@@ -16,11 +16,15 @@ namespace shapeword {
 // The sun's own disk is not included: the sun is a light of its own.
 glm::vec3 daylight_sky(const glm::vec3& sun_direction, const glm::vec3& sun_color, const glm::vec3& direction);
 
+// The sky while the sun sets, dimmer than by day so that lamps show against it: orange low on the side of the sun,
+// pink and violet across from it, deep blue overhead, and dark once the sun is well below the horizon.
+glm::vec3 dusk_sky(const glm::vec3& sun_direction, const glm::vec3& direction);
+
 // The soft grey photo studio around the scene (radiance, before the environment's strength).
 glm::vec3 studio_sky(const glm::vec3& direction);
 
 // The environment's surroundings as a panorama: its picture for SkyMode::Image, the daylight sky
-// baked `bake_width` pixels wide for SkyMode::Sky, null for the studio (or a missing picture).
+// or dusk baked `bake_width` pixels wide for SkyMode::Sky and Dusk, null for the studio (or a missing picture).
 std::shared_ptr<const SkyImage> sky_panorama(const Environment& environment, int bake_width = 512);
 
 // Where a direction lands in a panorama (u across, v down, both 0..1) and back. `rotation` is in

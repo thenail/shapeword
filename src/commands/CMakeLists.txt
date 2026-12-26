@@ -16,6 +16,7 @@ add_library(shapeword_commands
     src/clip_commands.cpp
     src/cloth_commands.cpp
     src/shape_commands.cpp
+    src/room_light.cpp
     src/scene_commands.cpp
     src/second_look.cpp
     src/recipe_commands.cpp

@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    const std::filesystem::path work = std::filesystem::temp_directory_path() / "shapeword_fuzz";
+    const std::filesystem::path work = std::filesystem::temp_directory_path() / ("shapeword_fuzz_" + std::to_string(seed));  // several may run at once
     std::filesystem::remove_all(work);
     std::filesystem::create_directories(work);
     if (!save_file.empty()) {

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "shapeword/core/display.hpp"
+
 namespace shapeword {
 
 std::optional<std::string> exposure_warning(const std::uint8_t* rgb, std::size_t pixels) {
@@ -33,6 +35,21 @@ std::optional<std::string> exposure_warning(const std::uint8_t* rgb, std::size_t
     return std::nullopt;
 }
 
+float metered_exposure(const std::vector<glm::vec3>& linear, ViewTransform view, float middle) {
+    std::vector<float> light;
+    for (const glm::vec3& c : linear) light.push_back(0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b);
+    if (light.empty()) return 0.0f;
+    const auto half = light.begin() + static_cast<std::ptrdiff_t>(light.size() / 2);
+    std::nth_element(light.begin(), half, light.end());
+    if (!(*half > 1e-7f)) return 0.0f;
+    float low = -6.0f, high = 8.0f;
+    for (int k = 0; k < 30; ++k) {
+        const float exposure = 0.5f * (low + high);
+        (display_color(glm::vec3(*half), view, exposure).g < middle ? low : high) = exposure;
+    }
+    return 0.5f * (low + high);
+}
+
 std::vector<std::string> light_faults(const std::uint8_t* rgb, std::size_t pixels) {
     std::vector<std::string> faults;
     if (rgb == nullptr || pixels == 0) return faults;
@@ -52,7 +69,7 @@ std::vector<std::string> light_faults(const std::uint8_t* rgb, std::size_t pixel
     };
     const auto percent = [](float share) { return std::to_string(static_cast<int>(std::lround(100.0f * share))) + "%"; };
     const float middle = at(light, 0.5), bright = at(light, 0.99);
-    if (middle < 0.23f) faults.push_back("dim: half of the picture is darker than " + percent(middle) + " of white");
+    if (middle < 0.31f) faults.push_back("dim: half of the picture is darker than " + percent(middle) + " of white");
     if (bright < 0.55f) faults.push_back("flat: almost nothing in the picture is brighter than " + percent(bright) + " of white, so it has no highlight");
     const float to_red = at(red, 0.5), to_blue = at(blue, 0.5);
     std::size_t alike = 0;

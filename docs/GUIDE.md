@@ -1132,6 +1132,29 @@ light keeps its shading. It is fitted to Blender 5.2's own AgX output: on colors
 is within 1.2/255 on average. Renders and camera captures that come out mostly white or black warn, and say
 which of these to change.
 
+### Light in one setting
+
+`set_environment` `look` lights a room, or a street in the evening, the way a photographer would. It works in
+`apply_scene`'s `environment` too.
+
+- **`interior`** is a room by day: soft light as large as the window in each window, the sun through the largest
+  one onto the wall the camera faces, a weak fill, and film tones.
+- **`evening`** is a room or a street with its lamps on: a setting sun, the dusk sky, weak violet light in the windows,
+  and `bloom` 0.3. The lamps are yours to make.
+- **`none`** removes the lights a look made. The sky, sun and exposure stay; undo brings the earlier ones back.
+
+Shapeword finds the room by itself: a floor with a wall at least 2 m high on one of its sides. Windows may be holes or
+glass. A wall left out for the camera gets the fill, and in a room with a ceiling a dark board out of view keeps the
+sun from shining in there. The exposure is measured through the active camera with a small quick render. The result
+says what was found and made.
+
+The lights are ordinary objects in the collection `Look`, so they can be changed like any other. Asking for a look again
+replaces them, which is worth doing after large changes to the room or the camera. Your own lights are left alone, and
+whatever you give in the same call (`exposure`, `sun_direction`, `sky` and so on) is used instead of the look's value.
+
+`bloom` (0 to 1) lets light brighter than white spill over its surroundings, as in a photograph: lamps, neon and the
+sun glow, white paper does not. It shows in `render_image` only, not in `capture_view` or the live window.
+
 ### Glass, glow and denoising
 
 - **Glowing surfaces** (`emission` color, `emission_strength`) are light sources in renders: a light
@@ -1165,7 +1188,8 @@ import reads them back.
 
 - **Surroundings** (`set_environment` `sky`): `studio` is the soft grey photo studio (the default).
   `sky` is a daylight sky that follows `sun_direction`: deep blue overhead and pale at the horizon at
-  noon, orange around a low sun, dark at night. `image` surrounds the scene with an equirectangular
+  noon, orange around a low sun, dark at night. `dusk` is the sky while the sun sets: orange toward it, pink and
+  violet across from it, deep blue overhead. `image` surrounds the scene with an equirectangular
   panorama: a Radiance `.hdr` HDRI (keeps real light levels, so a sun in it casts sharp shadows) or a
   PNG/JPEG panorama, turned with `sky_rotation`. The middle of the picture faces +X, as in Blender.
   `ambient` sets how strongly the surroundings light the scene. `show_sky` shows them behind the scene

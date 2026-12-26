@@ -2037,9 +2037,9 @@ void Renderer::update_sky(const Environment& environment) {
     char key[200] = "";
     if (environment.sky == SkyMode::Image && environment.sky_image) {
         std::snprintf(key, sizeof key, "image %p", static_cast<const void*>(environment.sky_image.get()));
-    } else if (environment.sky == SkyMode::Sky) {
+    } else if (environment.sky == SkyMode::Sky || environment.sky == SkyMode::Dusk) {
         const glm::vec3 d = environment.sun_direction, c = environment.sun_color;
-        std::snprintf(key, sizeof key, "sky %.4f %.4f %.4f %.4f %.4f %.4f", d.x, d.y, d.z, c.r, c.g, c.b);
+        std::snprintf(key, sizeof key, "%s %.4f %.4f %.4f %.4f %.4f %.4f", to_string(environment.sky), d.x, d.y, d.z, c.r, c.g, c.b);
     }
     if (key == sky_key_) return;
     sky_key_ = key;

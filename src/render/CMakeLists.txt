@@ -16,6 +16,7 @@ else()
 endif()
 
 add_library(shapeword_render
+    src/bloom.cpp
     src/denoise.cpp
     src/oidn.cpp
     src/path_tracer.cpp

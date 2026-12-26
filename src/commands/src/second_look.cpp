@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <utility>
 #include <vector>
@@ -96,6 +97,7 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
     settings.max_seconds = std::min(settings.max_seconds, kSeconds);
     settings.denoise = true;
     settings.shutter = 0.0f;
+    settings.keep_linear = true;
     const render::RenderResult image = render::render(scene, settings);
     const ops::CameraSight sight = ops::camera_sight(scene, *camera, aspect);
 
@@ -140,7 +142,16 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
     }
 
     json found = json::array();
-    for (const std::string& fault : light_faults(image.rgb.data(), image.rgb.size() / 3)) found.push_back(fault);
+    const Environment& around = scene.environment();
+    for (std::string fault : light_faults(image.rgb.data(), image.rgb.size() / 3)) {
+        if (fault.rfind("dim", 0) == 0) {  // how much light it lacks
+            char text[80];
+            std::snprintf(text, sizeof text, "; set_environment exposure %.1f (now %.1f) would show it at normal brightness",
+                          metered_exposure(image.linear, around.view_transform, 0.42f), around.exposure);
+            fault += text;
+        }
+        found.push_back(fault);
+    }
     for (const ops::BareStretch& bare : sight.bare) {
         const Object* o = scene.find(bare.object);
         if (o->kind == "backdrop") continue;  // empty on purpose
@@ -151,7 +162,6 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
     if (!hidden.empty()) found.push_back("not in the picture at all: " + joined(counted(hidden), kListed));
 
     json look = {{"in_picture", joined(in_picture, kNamed)}, {"found", found}};
-    const Environment& around = scene.environment();
     if (around.sun_strength > 0.0f && glm::length(around.sun_direction) > 0.0f) {
         const float height = glm::degrees(std::asin(glm::clamp(glm::normalize(around.sun_direction).z, -1.0f, 1.0f)));
         look["sun"] = std::to_string(std::lround(height)) + " degrees above the horizon" + (height > 0.0f && height < 25.0f ? " (sunset: 0 to 3)" : "");

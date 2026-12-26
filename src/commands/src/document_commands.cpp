@@ -157,7 +157,7 @@ json material_fields(const Material& m) {
 json environment_fields(const Environment& e) {
     json out = {{"sky", to_string(e.sky)}, {"show_sky", e.show_sky}, {"background", color_to_hex(e.background)}, {"sun_direction", to_json(glm::normalize(e.sun_direction))},
                 {"sun_color", color_to_hex(e.sun_color)}, {"sun_strength", round4(e.sun_strength)}, {"ambient", round4(e.ambient)}, {"shadows", e.shadows},
-                {"fog", round4(e.fog)}, {"exposure", round4(e.exposure)}, {"view_transform", to_string(e.view_transform)}};
+                {"fog", round4(e.fog)}, {"exposure", round4(e.exposure)}, {"view_transform", to_string(e.view_transform)}, {"bloom", round4(e.bloom)}};
     if (e.fog > 0.0f) {
         out["fog_color"] = color_to_hex(e.fog_color);
         out["fog_height"] = round4(e.fog_height);
@@ -705,6 +705,7 @@ public:
             if (entry.contains("animation")) animate(name, entry["animation"]);
         });
         if (!clips_.is_null()) apply_clips();
+        light_as_asked();
         return result(report);
     }
 
@@ -1435,6 +1436,7 @@ private:
         const json now = environment_fields(scene_.environment()), fallback = environment_fields(Environment{});
         json changes = json::object();
         for (const auto& [key, value] : environment_.items()) {
+            if (key == "look") continue;  // last, when everything stands
             const json wanted = value.is_null() ? fallback.value(key, json()) : value;
             if (wanted.is_null() && !fallback.contains(key)) throw std::invalid_argument("environment '" + key + "' has no default to go back to");
             if (!now.contains(key) || now[key] != wanted) changes[key] = wanted;
@@ -1447,6 +1449,21 @@ private:
         if (changes.empty()) return;
         try {
             run_("set_environment", changes);
+        } catch (const std::exception& e) {
+            throw std::invalid_argument("'environment': " + std::string(e.what()) + "; nothing was changed");
+        }
+        environment_changed_ = true;
+    }
+
+    // The look goes by where the windows, the open side and the camera came to be.
+    void light_as_asked() {
+        if (!environment_.is_object() || !environment_.contains("look") || environment_["look"].is_null()) return;
+        json asked = json::object();
+        for (const auto& [key, value] : environment_.items()) {
+            if (!value.is_null()) asked[key] = value;
+        }
+        try {
+            look_ = run_("set_environment", asked).value("look", json());
         } catch (const std::exception& e) {
             throw std::invalid_argument("'environment': " + std::string(e.what()) + "; nothing was changed");
         }
@@ -1519,6 +1536,7 @@ private:
         if (!changed_.empty()) out["changed"] = list(changed_);
         if (!deleted_.empty()) out["deleted"] = list(deleted_);
         if (environment_changed_) out["environment"] = "changed";
+        if (!look_.is_null()) out["look"] = look_;
         if (!changed_clips_.empty()) out["clips"] = list(changed_clips_);
         if (!scattered_.empty()) out["scattered"] = scattered_;
         json placed = json::object();
@@ -1550,6 +1568,7 @@ private:
     FreshBuilds fresh_;
     json entries_ = json::object();
     json environment_, clips_;
+    json look_;  // what the look did, for the result
     std::map<std::string, json> scatters_;  // by group: scatter_objects' arguments
     std::set<std::string> hide_sources_;
     json scattered_ = json::object();

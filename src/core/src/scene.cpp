@@ -606,6 +606,7 @@ const char* to_string(SkyMode mode) {
         case SkyMode::Studio: return "studio";
         case SkyMode::Sky: return "sky";
         case SkyMode::Image: return "image";
+        case SkyMode::Dusk: return "dusk";
     }
     return "studio";
 }

@@ -206,6 +206,7 @@ enum class SkyMode {
     Studio,  // a soft grey photo studio
     Sky,     // a daylight sky that follows the sun: blue at noon, orange at sunset, dark at night
     Image,   // a panorama picture (sky_image)
+    Dusk,    // the sky while the sun sets, on every side: orange low toward it, pink and violet away from it
 };
 
 const char* to_string(SkyMode mode);
@@ -240,6 +241,7 @@ struct Environment {
     // the view transform from light to screen colors.
     float exposure = 0.0f;
     ViewTransform view_transform = ViewTransform::Standard;
+    float bloom = 0.0f;  // 0..1, renders: how much light brighter than white spills over its surroundings
     bool operator==(const Environment&) const = default;
 };
 

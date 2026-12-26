@@ -41,12 +41,14 @@ struct RenderSettings {
     // paths as the processor (the same picture, give or take the grain), and otherwise on the
     // processor; RenderResult says which and why.
     RenderDevice device = RenderDevice::Cpu;
+    bool keep_linear = false;  // also hand back the light itself, before exposure and film tones
 };
 
 struct RenderResult {
     int width = 0;
     int height = 0;
     std::vector<std::uint8_t> rgb;  // 8-bit sRGB rows, top row first
+    std::vector<glm::vec3> linear;  // with keep_linear: the same picture as light, without bloom
     int samples = 0;                // samples per pixel actually taken, in the busiest parts
     double average_samples = 0.0;   // over the whole picture (lower with adaptive sampling)
     bool out_of_time = false;       // stopped before the samples asked for to stay within max_seconds

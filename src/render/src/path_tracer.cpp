@@ -25,6 +25,7 @@
 #include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
 
+#include "bloom.hpp"
 #include "denoise.hpp"
 #include "oidn.hpp"
 #include "gpu.hpp"
@@ -1614,7 +1615,7 @@ private:
         }
         // The daylight sky changes slowly (its sun is a light of its own): a coarse grid samples it
         // as well and stays in the processor's cache. Pictures may hold a small bright sun.
-        const bool smooth = environment_.sky == SkyMode::Sky;
+        const bool smooth = environment_.sky == SkyMode::Sky || environment_.sky == SkyMode::Dusk;
         sky_w_ = std::min(w, smooth ? kSmoothSkyGridWidth : kSkyGridWidth);
         sky_h_ = std::min(h, smooth ? kSmoothSkyGridWidth / 2 : kSkyGridHeight);
         sky_cells_.assign(static_cast<std::size_t>(sky_w_) * static_cast<std::size_t>(sky_h_), 0.0f);
@@ -3292,6 +3293,8 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
     }
     if (gpu) result.device = gpu->device();
     result.gpu_note = gpu_note;
+    if (settings.keep_linear) result.linear = image;
+    detail::add_bloom(image, width, height, rest_scene.environment().bloom, rest_scene.environment().exposure);
     result.rgb.resize(pixels * 3);
     for (std::size_t i = 0; i < pixels; ++i) {
         const glm::vec3 c = display_color(image[i], rest_scene.environment().view_transform, rest_scene.environment().exposure);

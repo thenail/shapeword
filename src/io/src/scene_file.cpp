@@ -816,6 +816,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
     if (const Object* camera = scene.active_camera()) document["active_camera"] = object_index.at(camera->id);
     if (e.fog_height > 0.0f) document["environment"]["fog_height"] = e.fog_height;
     if (e.fog_anisotropy != 0.0f) document["environment"]["fog_anisotropy"] = e.fog_anisotropy;
+    if (e.bloom != 0.0f) document["environment"]["bloom"] = e.bloom;
     if (!scene.clips().empty()) {
         json clips = json::array();
         for (const Clip& clip : scene.clips()) {
@@ -1617,7 +1618,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     environment.shadows = bool_field(e, "shadows");
     // The sky settings were added after the first files were written: optional.
     if (e.contains("sky")) {
-        constexpr SkyMode kSkyModes[] = {SkyMode::Studio, SkyMode::Sky, SkyMode::Image};
+        constexpr SkyMode kSkyModes[] = {SkyMode::Studio, SkyMode::Sky, SkyMode::Image, SkyMode::Dusk};
         environment.sky = enum_field(e, "sky", kSkyModes);
     }
     if (e.contains("sky_rotation")) environment.sky_rotation = number_field(e, "sky_rotation", -360.0f, 360.0f);
@@ -1626,6 +1627,7 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
     if (e.contains("fog_color")) environment.fog_color = vec3_field(e, "fog_color");
     if (e.contains("fog_height")) environment.fog_height = number_field(e, "fog_height", 0.0f, 10000.0f);
     if (e.contains("fog_anisotropy")) environment.fog_anisotropy = number_field(e, "fog_anisotropy", -0.95f, 0.95f);
+    if (e.contains("bloom")) environment.bloom = number_field(e, "bloom", 0.0f, 1.0f);
     if (e.contains("exposure")) environment.exposure = number_field(e, "exposure", -10.0f, 10.0f);
     if (e.contains("view_transform")) {
         constexpr ViewTransform kViews[] = {ViewTransform::Standard, ViewTransform::AgX};

@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdio>
 #include <optional>
 #include <stdexcept>
@@ -9,9 +10,11 @@
 #include <glm/trigonometric.hpp>
 
 #include "args.hpp"
+#include "room_light.hpp"
 #include "scene_commands.hpp"
 #include "shapeword/core/sky.hpp"
 #include "shapeword/commands/command_processor.hpp"
+#include "shapeword/ops/modifiers.hpp"
 
 namespace shapeword::detail {
 namespace {
@@ -301,11 +304,14 @@ void register_lighting_commands(CommandProcessor& processor) {
             "panorama) for realistic light and reflections; the sun is aimed at the picture's own sun when it "
             "has one. Examples: warm evening: sky \"sky\", sun_direction [-1, -0.4, 0.15], sun_color "
             "\"#ffb070\"; night interior lit by lamps: sun_strength 0, ambient 0.15, background \"#0b0d14\". "
-            "Arguments you leave out keep their value.";
+            "sky \"dusk\" is the sky while the sun sets, on every side: orange toward the sun, pink and violet across from it. "
+            "For a room or a street 'look' does all of this. Arguments you leave out keep their value.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "sky": {"type": "string", "enum": ["studio", "sky", "image"], "description": "What surrounds and lights the scene. Default \"studio\"."},
+                "look": {"type": "string", "enum": ["interior", "evening", "none"], "description": "Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on, while the sun sets. Finds the room's windows, puts soft light in them, a fill on the side left open for the camera and the sun through the largest window, sets sky, film tones and bloom, and measures the exposure through the camera. The lamps are yours to make. What you give beside it (sun_direction, exposure, ...) stays as you say; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away."},
+                "bloom": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much light brighter than white (lamps, neon, the sun on metal) spills over its surroundings, as in a camera, in render_image: 0 (default) none, 0.3 a soft glow, 1 strong."},
+                "sky": {"type": "string", "enum": ["studio", "sky", "dusk", "image"], "description": "What surrounds and lights the scene. Default \"studio\"."},
                 "image": {"type": "string", "description": "sky \"image\": the panorama file, .hdr (best: real light levels), .png or .jpg, twice as wide as tall. Relative paths are in the working folder. Giving it chooses sky \"image\"."},
                 "sky_rotation": {"type": "number", "description": "sky \"image\": degrees to turn the panorama about the vertical axis, to bring its sun or view where you want it. Default 0."},
                 "show_sky": {"type": "boolean", "description": "Show the sky behind the scene instead of the background color. Default: true for sky and image, false for studio."},
@@ -335,10 +341,12 @@ void register_lighting_commands(CommandProcessor& processor) {
                     mode = SkyMode::Studio;
                 } else if (*text == "sky") {
                     mode = SkyMode::Sky;
+                } else if (*text == "dusk") {
+                    mode = SkyMode::Dusk;
                 } else if (*text == "image") {
                     mode = SkyMode::Image;
                 } else {
-                    throw std::invalid_argument("'sky' must be \"studio\", \"sky\" or \"image\"");
+                    throw std::invalid_argument("'sky' must be \"studio\", \"sky\", \"dusk\" or \"image\"");
                 }
             }
             if (auto path = optional_string(args, "image")) {
@@ -425,13 +433,28 @@ void register_lighting_commands(CommandProcessor& processor) {
                 else throw std::invalid_argument("'view_transform' must be \"standard\" or \"agx\"");
                 changed = true;
             }
-            if (!changed) throw std::invalid_argument("give at least one setting to change");
-            if (e.sky == SkyMode::Sky && glm::normalize(e.sun_direction).z < -0.1f) {
+            if (args.contains("bloom")) {
+                e.bloom = ranged(args, "bloom", e.bloom, 0.0f, 1.0f);
+                changed = true;
+            }
+            const std::optional<std::string> look = optional_string(args, "look");
+            if (!changed && !look) throw std::invalid_argument("give at least one setting to change");
+            const float sun_height = glm::normalize(e.sun_direction).z;
+            if (e.sky == SkyMode::Dusk && args.contains("sun_direction") && sun_height > 0.12f) {
+                notes.push_back("the sun stands " + std::to_string(std::lround(glm::degrees(std::asin(sun_height)))) + " degrees high: at dusk it is at 0 to 6, z about 0.05 for a direction of length 1");
+            }
+            if (e.sky == SkyMode::Sky && sun_height < -0.1f) {
                 notes.push_back("the sun is below the horizon: the sky is dark; add lamps or raise ambient");
             }
             if (e.sky != SkyMode::Image) e.sky_image.reset();  // let the picture go
             scene.environment() = e;
-            json result = {{"environment", environment_to_json(e)}};
+            json looked;
+            if (look) {
+                ops::evaluate_modifiers(scene);
+                looked = apply_look(scene, *look, args);
+            }
+            json result = {{"environment", environment_to_json(scene.environment())}};
+            if (look) result["look"] = std::move(looked);
             if (!notes.empty()) result["notes"] = std::move(notes);
             return CommandResult::success(result);
         };
