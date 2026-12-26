@@ -109,6 +109,9 @@ public:
     // counts as looked at, and it is due again once most of what was there then is gone.
     bool second_look_due() const;
     void note_second_look();  // the scene check's problems are then all told again
+    // After a look the next final picture comes with the list of what was corrected.
+    bool corrections_due() const { return corrections_due_; }
+    void set_corrections_due(bool due) { corrections_due_ = due; }
 
     static constexpr std::size_t kMaxUndo = 200;
     static constexpr std::size_t kMaxSteps = 500;  // of one run_tools call
@@ -139,6 +142,7 @@ private:
     std::uint64_t environment_changed_at_ = 0;
     std::set<std::string> told_;  // the scene check's problems already told of, by kind and objects
     std::vector<ObjectId> looked_at_;  // what was in the scene at its second look
+    bool corrections_due_ = false;
     std::map<std::uint64_t, nlohmann::json> kept_documents_;  // apply_scene's arguments that were not applied, by number
     std::uint64_t last_kept_ = 0;
     std::filesystem::path export_directory_;

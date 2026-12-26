@@ -155,7 +155,11 @@ void test_once() {
 
     // The correction, and then the real one; after that no second look, also not for a change.
     run(p, "delete_objects", {{"names", {"Lost"}}});
-    const CommandResult second = run(p, "render_image", call);
+    CHECK(!p.execute("render_image", call).ok);  // not without the list
+    CHECK(!std::filesystem::exists(folder / "final.png"));
+    json answered = call;
+    answered["corrected"] = {"a box behind the wall: deleted"};
+    const CommandResult second = run(p, "render_image", answered);
     CHECK(!second.data.contains("second_look"));
     CHECK(std::filesystem::exists(folder / "final.png"));
     json again = call;
@@ -164,7 +168,16 @@ void test_once() {
     CHECK(!run(p, "render_image", again).data.contains("second_look"));
     json review = again;
     review["purpose"] = "review";
-    CHECK(run(p, "render_image", review).data.contains("second_look"));  // unless it is asked for
+    const CommandResult reviewed = run(p, "render_image", review);  // unless it is asked for
+    CHECK(reviewed.data.contains("second_look"));
+    CHECK(reviewed.data["next"].get<std::string>().find("purpose \"final\"") != std::string::npos);  // a review again would save nothing
+
+    CHECK(!p.execute("render_image", again).ok);
+    CHECK(run(p, "render_image", {{"purpose", "draft"}, {"width", 32}, {"height", 24}, {"samples", 1}}).ok);  // only the final one waits for it
+    again["corrected"] = {"nothing"};
+    run(p, "render_image", again);
+    again.erase("corrected");
+    CHECK(run(p, "render_image", again).ok);
 
     // Opened from a file it counts as looked at; another scene made in its place does not.
     run(p, "save_scene", {{"path", "room.shapeword"}});
@@ -191,6 +204,7 @@ void test_once() {
     json frames = {{"purpose", "final"}, {"path", "walk_####.png"}, {"width", 48}, {"height", 32}, {"samples", 2}, {"frame_start", 0}, {"frame_end", 2}};
     CHECK(run(r, "render_image", frames).data.contains("second_look"));
     CHECK(!std::filesystem::exists(folder / "walk_0000.png"));
+    frames["corrected"] = {"nothing"};
     CHECK(!run(r, "render_image", frames).data.contains("second_look"));
     CHECK(std::filesystem::exists(folder / "walk_0002.png"));
     CHECK(!r.execute("render_image", {{"purpose", "best"}}).ok);

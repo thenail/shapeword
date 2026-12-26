@@ -1088,8 +1088,8 @@ With `purpose: "final"` the first call in a scene saves nothing yet. It returns 
 and 25 seconds) for a critical look, with what can be measured in it: which things show and how much of the
 picture each fills, dim or flat light, one color over most of it, bare stretches of floor or wall, things made of
 one plain shape, cut off by the frame or not in the picture at all, every warning of `check_scene` once more, and
-four questions for whoever knows what was asked for. Correct what you find and make the same call again: it then
-renders and saves. It comes once per scene, so not again after a later change, and not for a scene opened from a
+four questions for whoever knows what was asked for. Write down all that is wrong, correct it, and make the same
+call again with that list as `corrected`: it then renders and saves. It comes once per scene, so not again after a later change, and not for a scene opened from a
 file. `purpose: "review"` gives it whenever you ask, `purpose: "draft"` renders a quick small picture, and without
 `purpose` the picture is rendered at once.
 

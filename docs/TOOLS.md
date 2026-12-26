@@ -999,6 +999,7 @@ Read-only: it does not change the scene.
 | `bounces` | integer (1 to 32) |  | Light bounces after the first surface: more brightens deep interiors and lights things through several glass panes, and takes longer. Default 6. |
 | `camera` | string |  | Camera to render through. Default: the active camera. |
 | `clamp` | number (0 to 1000) |  | Brightest light one sample may add after bouncing off a rough surface (as Cycles' clamp indirect): lower removes rare bright speckles but dims strongly bounced light. Default 10; 0 for no limit. |
+| `corrected` | string[] |  | With purpose final, after a second look: the list you made of all that was wrong, one line each, most visible first, saying what you did about it. |
 | `denoise` | boolean |  | Smooth away the remaining noise, keeping edges. Default true; turn off to see the raw samples. |
 | `device` | `cpu`, `gpu`, `auto` |  | Where to render: cpu (default), or gpu for the graphics card through Vulkan (any card with a Vulkan driver, built-in graphics too), which leaves the processor free. The card gives the same picture, give or take the grain, for plain and node materials, patterns, pictures and texture maps, see-through and cut-out surfaces, subsurface scattering, glass, fog, volumes, every light, the skies, depth of field and motion blur; what it cannot take (volumes folded very often, very detailed moving meshes) is rendered on the processor, and the result's gpu_note says why. auto: the card when it can. |
 | `fps` | number (1 to 240) |  | Frames per second of the animation. Default 24. |

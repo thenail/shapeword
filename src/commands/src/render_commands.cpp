@@ -141,6 +141,7 @@ void register_render_commands(CommandProcessor& processor) {
         "type": "object",
         "properties": {
             "purpose": {"type": "string", "enum": ["draft", "review", "final"], "description": "final: the finished picture; the first time in a scene it is a second look first, and nothing is saved. review: that second look by itself, whenever you want it (a scene opened from a file counts as looked at). draft: a quick one, 640 x 480 with 32 samples unless you give others. Without it the picture is rendered as asked."},
+            "corrected": {"type": "array", "items": {"type": "string"}, "description": "With purpose final, after a second look: the list you made of all that was wrong, one line each, most visible first, saying what you did about it."},
             "camera": {"type": "string", "description": "Camera to render through. Default: the active camera."},
             "width": {"type": "integer", "minimum": 16, "maximum": 4096, "description": "Image width in pixels. Default 1024."},
             "height": {"type": "integer", "minimum": 16, "maximum": 4096, "description": "Image height in pixels. Default 768."},
@@ -243,8 +244,20 @@ void register_render_commands(CommandProcessor& processor) {
             ops::evaluate_modifiers(scene);
             CommandResult looked = second_look(scene, settings);
             processor.note_second_look();
+            processor.set_corrections_due(true);
             return looked;
         };
+        const json corrected = args.value("corrected", json::array());
+        if (!corrected.is_array() || !std::all_of(corrected.begin(), corrected.end(), [](const json& line) { return line.is_string(); })) {
+            throw std::invalid_argument("'corrected' must be a list of texts");
+        }
+        if (purpose == "final" && !look_first && processor.rendering() == CommandProcessor::Rendering::Attended && processor.corrections_due()) {
+            if (corrected.empty()) {
+                throw std::invalid_argument("the second look is not answered yet: list all that is wrong with that picture, correct it, and give the list as 'corrected', "
+                                            "one line each with what you did about it (or why it stays)");
+            }
+            processor.set_corrections_due(false);
+        }
         const auto plan = [&](const std::vector<std::filesystem::path>& written, int frames, bool overwrite) {
             json files = json::array();
             for (const std::filesystem::path& file : written) files.push_back(utf8(file.filename()));

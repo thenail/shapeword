@@ -378,7 +378,10 @@ CommandResult CommandProcessor::execute_whole(std::string_view name, const json&
         ops::evaluate_modifiers(scene_);
         add_modifier_warnings(result);
     }
-    if (result.ok && spec->replaces_scene) note_second_look();
+    if (result.ok && spec->replaces_scene) {
+        note_second_look();
+        corrections_due_ = false;
+    }
     if (pending_saved_) {
         pending_saved_ = false;
         if (result.ok) {

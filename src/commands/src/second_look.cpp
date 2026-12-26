@@ -169,8 +169,10 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
                  {"seconds", std::round(image.seconds * 10.0) / 10.0},
                  {"second_look", look},
                  {"next", "This is a small picture to look at once more; the final one is not rendered yet. Judge it as a stranger with a sharp eye "
-                          "would, who has only the request beside it. Correct all you find in one call, then call render_image again as you did: it "
-                          "then renders and saves the picture."}};
+                          "would, who has only the request beside it. First write down all that is wrong, one line each, most visible first: what was "
+                          "found above and your answers to the questions, for every large thing, the light and what is seen outside; a room or a street "
+                          "usually has ten or more. Then correct the whole list in one call, and call render_image with purpose \"final\" and the list as "
+                          "'corrected': it then renders and saves the picture."}};
     CommandResult result = CommandResult::success(std::move(data));
     if (auto warning = exposure_warning(image.rgb.data(), image.rgb.size() / 3)) result.data["warnings"] = json::array({*warning});
     result.images.push_back({"image/png", io::encode_png_rgb(image.width, image.height, image.rgb.data())});
