@@ -309,7 +309,7 @@ void register_lighting_commands(CommandProcessor& processor) {
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "look": {"type": "string", "enum": ["interior", "evening", "product", "none"], "description": "Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on at sunset. Puts soft light in the windows, a fill on the open side, aims the sun through the largest window onto the wall in view, sets sky, film tones and bloom. Make the lamps yourself. product: things on a backdrop, as in a photo studio: strip lights for long crisp reflections, soft light, a bright wall behind; light_from picks the brighter side. All measure the exposure through the camera. What you give beside it holds; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away."},
+                "look": {"type": "string", "enum": ["interior", "evening", "product", "none"], "description": "Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on at sunset. Puts soft light in the windows, a fill on the open side, aims the sun through the largest window onto the wall in view (so leave out sun_direction), sets sky, film tones and bloom. Make the lamps yourself. product: things on a backdrop, as in a photo studio: strip lights for long crisp reflections, soft light, a bright wall behind; light_from picks the brighter side. All measure the exposure through the camera. What you give beside it holds; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away."},
                 "light_from": {"type": "string", "enum": ["left", "right"], "description": "look \"product\": soft main light from this side of the picture, weaker from the other. Default: about even."},
                 "bloom": {"type": "number", "minimum": 0, "maximum": 1, "description": "Glow around light brighter than white (lamps, neon) in render_image: 0 (default) none, 0.3 soft, 1 strong."},
                 "sky": {"type": "string", "enum": ["studio", "sky", "dusk", "image"], "description": "What surrounds and lights the scene. Default \"studio\"."},
@@ -455,7 +455,14 @@ void register_lighting_commands(CommandProcessor& processor) {
                 looked = apply_look(scene, *look, args);
             }
             json result = {{"environment", environment_to_json(scene.environment())}};
-            if (look) result["look"] = std::move(looked);
+            if (look) {
+                // What makes the room look like a set is said where every other fault of the scene is.
+                if (looked.contains("faults")) {
+                    result["warnings"] = std::move(looked["faults"]);
+                    looked.erase("faults");
+                }
+                result["look"] = std::move(looked);
+            }
             if (!notes.empty()) result["notes"] = std::move(notes);
             return CommandResult::success(result);
         };

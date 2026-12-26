@@ -1,5 +1,6 @@
 #include "second_look.hpp"
 
+#include "room.hpp"
 #include "room_light.hpp"
 
 #include <algorithm>
@@ -175,9 +176,13 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
         found.push_back(fault);
     }
     if (const auto missed = look_missed(scene)) found.push_back(*missed);
+    const std::vector<std::string> room = room_faults(scene, *camera, aspect);
+    const bool empty_front = std::any_of(room.begin(), room.end(), [](const std::string& f) { return f.rfind("empty foreground", 0) == 0; });
+    for (const std::string& fault : room) found.push_back(fault);
     for (const ops::BareStretch& bare : sight.bare) {
         const Object* o = scene.find(bare.object);
         if (o->kind == "backdrop") continue;  // empty on purpose
+        if (empty_front && bare.box.bottom > 0.95f) continue;  // said already
         found.push_back("bare: " + percent(bare.share) + " of the picture, " + place(bare.box) + ", is nothing but " + quoted(*o));
     }
     if (!plain.empty()) found.push_back("made of one plain shape: " + joined(plain, kListed));

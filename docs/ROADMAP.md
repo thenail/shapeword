@@ -295,3 +295,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     when its main thing is cut off *(done)*
 85. **Furniture worth looking at**: chairs, tables, sofas and armchairs in three styles, lounge chairs, kitchen counters, curtains,
     cushions, pictures and books, bookcases filled with books and ornaments; every piece exactly as large as asked *(done)*
+86. **Rooms composed like a photograph**: the evening and day looks find a way for the sun past what stands outside, and a room
+    is told what makes it look like a stage set: a sun aimed at the floor, no ceiling, a wall missing in view, an empty
+    foreground, a cropped window, a chair apart, ground that ends *(done)*
