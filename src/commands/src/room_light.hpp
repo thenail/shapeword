@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -15,5 +16,9 @@ namespace shapeword::detail {
 // earlier look; 'none' only takes these away. Lights made otherwise stay. Returns what was done, for the result.
 // The modifiers must be up to date.
 nlohmann::json apply_look(Scene& scene, const std::string& look, const nlohmann::json& given);
+
+// When a thing on a backdrop or a room is lit without a look: that there is one, and how to ask for it.
+// The modifiers must be up to date.
+std::optional<std::string> look_missed(const Scene& scene);
 
 }  // namespace shapeword::detail

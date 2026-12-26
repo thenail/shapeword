@@ -211,10 +211,71 @@ void test_once() {
     std::filesystem::remove_all(folder);
 }
 
+// A thing on a backdrop or a room without a look: the second look says that there is one.
+void test_look_missed() {
+    const auto found = [](CommandProcessor& p) {
+        const CommandResult r = run(p, "render_image", {{"purpose", "review"}, {"width", 60}, {"height", 40}, {"samples", 2}});
+        return r.data.contains("second_look") ? text_of(r.data["second_look"]["found"]) : std::string("none");
+    };
+    json objects;
+    objects["Backdrop"] = {{"make", {{"backdrop", 4}}}};
+    objects["Vase"] = {{"make", {{"shape", "cylinder"}, {"radius", 0.2}, {"depth", 0.6}}}, {"on", "ground"}};
+    objects["Softbox"] = {{"light", {{"type", "area"}, {"power", 30}}}, {"location", {-1, -1, 1}}, {"look_at", {0, 0, 0.3}}};
+    objects["Cam"] = {{"camera", {{"lens", 85}, {"active", true}}}, {"frames", {"Vase"}}, {"location", {0, -3, 1}}};
+    CommandProcessor p;
+    run(p, "apply_scene", {{"objects", objects}, {"environment", {{"sun_strength", 0}}}, {"capture", false}});
+    const std::string by_hand = found(p);
+    CHECK(by_hand.find("\"look\": \"product\"") != std::string::npos && by_hand.find("'Softbox'") != std::string::npos);
+    run(p, "apply_scene", {{"objects", {{"Softbox", nullptr}}}, {"environment", {{"look", "product"}, {"light_from", "left"}}}, {"capture", false}});
+    CHECK(found(p).find("\"look\"") == std::string::npos);
+
+    json walls;
+    walls["Floor"] = {{"make", {{"shape", "box"}, {"dimensions", {5, 4, 0.1}}}}, {"location", {0, 0, -0.05}}};
+    walls["Back"] = {{"make", {{"shape", "box"}, {"dimensions", {5, 0.1, 2.6}}}}, {"location", {0, 2.05, 1.3}}};
+    walls["Cam"] = {{"camera", {{"lens", 24}, {"active", true}}}, {"location", {0, -4, 1.5}}, {"look_at", {0, 1.5, 1}}};
+    CommandProcessor q;
+    run(q, "apply_scene", {{"objects", walls}, {"environment", {{"sky", "sky"}, {"sun_direction", {-1, -0.5, 0.1}}}}, {"capture", false}});
+    CHECK(found(q).find("\"look\": \"evening\"") != std::string::npos);
+    run(q, "set_environment", {{"sun_direction", {-1, -0.5, 1}}});
+    CHECK(found(q).find("\"look\": \"interior\"") != std::string::npos);
+    run(q, "set_environment", {{"sun_strength", 0}});  // night
+    CHECK(found(q).find("\"look\"") == std::string::npos);
+    CommandProcessor field;  // neither
+    add_camera(field);
+    run(field, "create_primitive", box("Stone", {1, 1, 1}, {0, 0, 0}));
+    CHECK(found(field).find("\"look\"") == std::string::npos);
+}
+
+// The final picture says when its main thing is cut off, and not when it is whole, a close-up or nothing in particular.
+void test_cut_subject() {
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "shapeword_cut_subject";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    const auto warned = [&](double height, double z) {
+        CommandProcessor p;
+        p.set_export_directory(folder);
+        add_camera(p);
+        run(p, "create_primitive", box("Jar", {2, 1, height}, {0, 0, z}));
+        run(p, "render_image", {{"purpose", "review"}, {"width", 60}, {"height", 40}, {"samples", 1}});
+        const CommandResult r = run(p, "render_image", {{"purpose", "final"}, {"corrected", {"nothing"}}, {"path", "cut.png"}, {"overwrite", true}, {"width", 60}, {"height", 40}, {"samples", 2}});
+        for (const json& w : r.data.value("warnings", json::array())) {
+            if (w.get<std::string>().rfind("'Jar', the main thing", 0) == 0) return w.get<std::string>();
+        }
+        return std::string();
+    };
+    CHECK(warned(4, 0).empty());
+    CHECK(warned(5, 1.5).find("cut off by its top edge") != std::string::npos);
+    CHECK(warned(5, -1.5).find("cut off by its bottom edge") != std::string::npos);
+    CHECK(warned(12, 0).empty());
+    std::filesystem::remove_all(folder);
+}
+
 }  // namespace
 
 void run_second_look_tests() {
     test_sight();
     test_light_faults();
     test_once();
+    test_look_missed();
+    test_cut_subject();
 }

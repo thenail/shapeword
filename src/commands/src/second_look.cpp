@@ -1,5 +1,7 @@
 #include "second_look.hpp"
 
+#include "room_light.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -87,6 +89,26 @@ std::string plain_shape(const Scene& scene, const Object& o) {
 
 }  // namespace
 
+std::optional<std::string> cut_subject(const Scene& scene, const Object& camera, float aspect) {
+    const ops::CameraSight sight = ops::camera_sight(scene, camera, aspect);
+    for (const ops::SeenThing& seen : sight.seen) {  // largest first
+        const Object& o = *scene.find(seen.object);
+        if (o.kind == "backdrop" || scattered_in(scene, o) != nullptr) continue;
+        Bounds bounds;
+        for (const ObjectId part : ops::with_descendants(scene, o.id)) bounds.expand(scene.world_bounds(*scene.find(part)));
+        if (flat(bounds.size())) continue;
+        const bool middle = seen.box.left < 0.5f && seen.box.right > 0.5f && seen.box.top < 0.5f && seen.box.bottom > 0.5f;
+        if (!middle || seen.share < 0.05f) continue;
+        // Cut on two sides that face each other, it is a close-up; seen by half, one stands in it.
+        if (seen.inside > 0.985f || seen.inside < 0.5f || (seen.cut_left && seen.cut_right) || (seen.cut_top && seen.cut_bottom)) return std::nullopt;
+        const char* const edge = seen.cut_top ? "top" : seen.cut_bottom ? "bottom" : seen.cut_left ? "left" : seen.cut_right ? "right" : nullptr;
+        if (edge == nullptr) return std::nullopt;
+        return "'" + o.name + "', the main thing in the picture, is cut off by its " + edge + " edge, which looks like a mistake: move the camera back a little, or give it 'frames': [\"" +
+               o.name + "\"], which also follows when the thing changes";
+    }
+    return std::nullopt;
+}
+
 CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
     const Object* camera = settings.camera ? scene.find(*settings.camera) : scene.active_camera();
     const float aspect = static_cast<float>(settings.width) / static_cast<float>(settings.height);
@@ -152,6 +174,7 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
         }
         found.push_back(fault);
     }
+    if (const auto missed = look_missed(scene)) found.push_back(*missed);
     for (const ops::BareStretch& bare : sight.bare) {
         const Object* o = scene.find(bare.object);
         if (o->kind == "backdrop") continue;  // empty on purpose

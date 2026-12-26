@@ -290,6 +290,9 @@ void light_product(Scene& scene, const std::optional<Object>& camera, const json
     const glm::vec3 left(front.y, -front.x, 0.0f);  // of the picture
     const float distance = camera ? std::max(glm::dot(center - eye, view), 0.0f) : 6.0f * size;
     const float half = camera ? distance * widening : 1.2f * size;  // of the picture's width, at the subject
+    // Which side the main light comes from: left out, both sides are about as bright.
+    const std::string from = optional_string(given, "light_from").value_or("");
+    const float main_side = from == "right" ? -1.0f : 1.0f;
     json lights = json::array();
     // What a light shines with, against white ground in this light. An area light of one watt shines with 0.2 / area.
     const auto watts = [](float brightness, float width, float height) { return 5.0f * brightness * width * height; };
@@ -300,13 +303,28 @@ void light_product(Scene& scene, const std::optional<Object>& camera, const json
         const glm::vec3 at = glm::vec3(center.x, center.y, 0.5f * (low + high)) + out * away;
         add_light(scene, name, at, at - out, width, high - low, watts(brightness, width, high - low), "#ffffff");
     };
-    strip("Look strip left", 70.5f, 7.5f, 1.0f, 17.0f);
-    strip("Look strip right", 83.0f, 5.5f, -1.0f, 14.0f);
-    lights.push_back("a tall strip on each side, for long crisp reflections");
+    if (from.empty()) {
+        strip("Look strip left", 70.5f, 7.5f, 1.0f, 17.0f);
+        strip("Look strip right", 83.0f, 5.5f, -1.0f, 14.0f);
+        lights.push_back("a tall strip on each side, for long crisp reflections; light_from \"left\" or \"right\" makes that side the brighter one");
+    } else {
+        const bool left_main = from == "left";
+        strip(left_main ? "Look strip left" : "Look strip right", 66.0f, 11.0f, main_side, 19.0f);
+        strip(left_main ? "Look strip right" : "Look strip left", 83.0f, 5.5f, -main_side, 7.0f);
+        lights.push_back("the main light from the " + from + " and a weaker one from the other side, as tall strips for long crisp reflections");
+    }
     const float height = std::max(3.6f * size, 1.7f * half + size);
-    const glm::vec3 above = glm::vec3(center.x, center.y, base + height) + (front * 0.28f + left * 0.17f) * height;
-    add_light(scene, "Look top", above, glm::vec3(center.x, center.y, base), 1.1f * height, 1.1f * height, watts(1.6f, 1.1f * height, 1.1f * height), "#ffffff");
+    const glm::vec3 above = glm::vec3(center.x, center.y, base + height) + (front * 0.28f + left * (from.empty() ? 0.17f : 0.42f * main_side)) * height;
+    add_light(scene, "Look top", above, glm::vec3(center.x, center.y, base), 1.1f * height, 1.1f * height, watts(0.6f, 1.1f * height, 1.1f * height), "#ffffff");
     lights.push_back("a wide soft light overhead");
+    // Wide and dim, from behind the camera: what faces it gets its own color, and hardly mirrors it.
+    {
+        const float away = std::max(1.15f * distance, 4.0f * size), rise = glm::radians(38.0f), turn = glm::radians(from.empty() ? 6.0f : 20.0f);
+        const glm::vec3 out = (front * std::cos(turn) + left * (main_side * std::sin(turn))) * std::cos(rise) + glm::vec3(0, 0, std::sin(rise));
+        const float w = 2.6f * away, h = 1.2f * away;
+        add_light(scene, "Look front", center + out * away, center, w, h, watts(4.0f, w, h), "#ffffff");
+        lights.push_back("a wide dim one from the camera's side, so that the front keeps its color");
+    }
 
     // The wall behind, if there is one.
     const ops::SceneGeometry behind(scene, [&](const Object& o) { return std::find(surroundings.begin(), surroundings.end(), o.id) != surroundings.end() && !see_through(o); });
@@ -352,6 +370,10 @@ void light_product(Scene& scene, const std::optional<Object>& camera, const json
 json apply_look(Scene& scene, const std::string& look, const json& given) {
     if (look != "none" && look != "interior" && look != "evening" && look != "product") {
         throw std::invalid_argument("'look' must be interior, evening, product or none");
+    }
+    if (const auto from = optional_string(given, "light_from")) {
+        if (look != "product") throw std::invalid_argument("'light_from' goes with look \"product\"; for a room or a street, sun_direction says where the light comes from");
+        if (*from != "left" && *from != "right") throw std::invalid_argument("'light_from' must be left or right, as seen in the picture");
     }
     json done = {{"name", look}};
     std::vector<ObjectId> old;
@@ -452,6 +474,39 @@ json apply_look(Scene& scene, const std::string& look, const json& given) {
     e.exposure = std::round(metered_exposure(picture.linear, e.view_transform, evening ? (room ? 0.40f : 0.27f) : 0.54f) * 20.0f) / 20.0f;
     done["exposure"] = "measured through '" + camera->name + "'; give 'exposure' to change it";
     return done;
+}
+
+std::optional<std::string> look_missed(const Scene& scene) {
+    std::vector<std::string> own;
+    bool backdrop = false;
+    for (const Object& o : scene.objects()) {
+        if (!o.visible) continue;
+        if (o.type == ObjectType::Light) {
+            if (o.collection == kCollection && o.name.rfind("Look ", 0) == 0) return std::nullopt;
+            if (o.collection == "Presentation") return std::nullopt;  // present_model's own light
+            if (o.light.power > 0.0f) own.push_back(o.name);
+        }
+        backdrop = backdrop || o.kind == "backdrop";
+    }
+    const Environment& e = scene.environment();
+    if (e.sky == SkyMode::Image) return std::nullopt;  // light of its own
+    if (backdrop) {
+        std::string text = own.empty() ? "no light but the plain studio's" : "lit by hand";
+        text += ": environment {\"look\": \"product\"} lights things on a backdrop as a photo studio does, with crisp long reflections and a clean "
+                "background, and measures the exposure; light_from \"left\" or \"right\" says where the main light comes from";
+        if (!own.empty()) {
+            text += ". Take your own lights away with it: ";
+            for (std::size_t i = 0; i < own.size() && i < 8; ++i) text += (i == 0 ? "'" : ", '") + own[i] + "'";
+        }
+        return text + ". Leave out exposure, ambient and sun_strength, which it sets";
+    }
+    if (e.sun_strength <= 0.0f || glm::length(e.sun_direction) <= 0.0f) return std::nullopt;  // a night of its own
+    const ops::SceneGeometry shapes(scene, [](const Object& o) { return !see_through(o); });
+    if (!find_room(scene, shapes)) return std::nullopt;
+    const bool evening = e.sky == SkyMode::Dusk || glm::normalize(e.sun_direction).z < 0.25f;
+    return std::string("a room lit by hand: environment {\"look\": \"") + (evening ? "evening" : "interior") +
+           "\"} puts soft light in its windows, a fill in front and the sun through the largest window, and measures the exposure. Keep the lamps, take away "
+           "lights that only stood in for daylight, and leave out what it sets: sun, sky, ambient and exposure";
 }
 
 }  // namespace shapeword::detail

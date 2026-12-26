@@ -168,7 +168,8 @@ void register_lighting_commands(CommandProcessor& processor) {
         c.name = "create_light";
         c.description =
             "Add a point, spot or area light to light part of the scene: desk and ceiling lamps, candles, "
-            "spotlights on a product, softboxes and light from windows (area). The scene's sun and soft studio light (set_environment) light everything "
+            "spotlights on a product, window light (area). For a product on a backdrop, a room or an evening street, first ask set_environment for a look: "
+            "it places softboxes and window light. The scene's sun and soft studio light (set_environment) light everything "
             "already; add lights for local, colored or dramatic light, and lower the environment's ambient for "
             "a dark mood. Only the sun casts shadows in the viewer.";
         c.input_schema = schema(R"({
@@ -297,23 +298,23 @@ void register_lighting_commands(CommandProcessor& processor) {
         c.description =
             "Set the scene-wide lighting: what surrounds the scene (sky), the sun (direction, color, strength; it "
             "casts the shadows), how strongly the surroundings light the scene (ambient) and the background. "
-            "sky \"studio\" (default) is a soft grey photo studio, best for products and models. sky \"sky\" is "
+            "sky \"studio\" (default) is a soft grey photo studio. sky \"sky\" is "
             "a daylight sky that follows the sun: blue at noon, orange and warm with a low sun, dark at night; "
             "it lights the scene and shows in reflections and (show_sky) behind the scene. sky \"image\" "
             "surrounds the scene with a panorama picture ('image': an equirectangular .hdr HDRI, or a PNG/JPEG "
             "panorama) for realistic light and reflections; the sun is aimed at the picture's own sun when it "
-            "has one. Examples: warm evening: sky \"sky\", sun_direction [-1, -0.4, 0.15], sun_color "
-            "\"#ffb070\"; night interior lit by lamps: sun_strength 0, ambient 0.15, background \"#0b0d14\". "
+            "has one. A night lit by lamps: sun_strength 0, ambient 0.15, background \"#0b0d14\". "
             "sky \"dusk\" is the sky while the sun sets, on every side: orange toward the sun, pink and violet across from it. "
             "For a room, a street or a product 'look' does all of this. Arguments you leave out keep their value.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "look": {"type": "string", "enum": ["interior", "evening", "product", "none"], "description": "Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on, while the sun sets: soft light in the windows it finds, a fill from the side left open for the camera, the sun through the largest window, sky, film tones and bloom; the lamps are yours to make. product: things on a backdrop: strip lights for long crisp reflections, soft light overhead, a light for the wall behind. All measure the exposure through the camera. What you give beside it (sun_direction, exposure, ...) stays as you say; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away."},
+                "look": {"type": "string", "enum": ["interior", "evening", "product", "none"], "description": "Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on, while the sun sets: soft light in the windows it finds, a fill from the side left open for the camera, the sun through the largest window, sky, film tones and bloom; the lamps are yours to make. product: things on a backdrop, as in a photo studio: strip lights for long crisp reflections, soft light, a bright wall behind; light_from picks the brighter side. All measure the exposure through the camera. What you give beside it (sun_direction, exposure, ...) stays as you say; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away."},
+                "light_from": {"type": "string", "enum": ["left", "right"], "description": "look \"product\": soft main light from this side of the picture, weaker from the other. Default: about even."},
                 "bloom": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much light brighter than white (lamps, neon, the sun on metal) spills over its surroundings, as in a camera, in render_image: 0 (default) none, 0.3 a soft glow, 1 strong."},
                 "sky": {"type": "string", "enum": ["studio", "sky", "dusk", "image"], "description": "What surrounds and lights the scene. Default \"studio\"."},
                 "image": {"type": "string", "description": "sky \"image\": the panorama file, .hdr (best: real light levels), .png or .jpg, twice as wide as tall. Relative paths are in the working folder. Giving it chooses sky \"image\"."},
-                "sky_rotation": {"type": "number", "description": "sky \"image\": degrees to turn the panorama about the vertical axis, to bring its sun or view where you want it. Default 0."},
+                "sky_rotation": {"type": "number", "description": "sky \"image\": degrees to turn the panorama about the vertical axis. Default 0."},
                 "show_sky": {"type": "boolean", "description": "Show the sky behind the scene instead of the background color. Default: true for sky and image, false for studio."},
                 "background": {"type": "string", "description": "sRGB hex color behind the scene when the sky is not shown. Default \"#292929\"."},
                 "sun_direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
@@ -323,11 +324,11 @@ void register_lighting_commands(CommandProcessor& processor) {
                 "ambient": {"type": "number", "description": "How strongly the surroundings (studio, sky or picture) light the scene and show in reflections, 0 (none) to 10. Default 1."},
                 "shadows": {"type": "boolean", "description": "Whether the sun casts shadows. Default true."},
                 "fog": {"type": "number", "description": "Haze filling the space around the scene (the box around all objects and lamps), in render_image: light from lamps, spots and the sun through windows shows as beams, and far things fade. How much it scatters per meter: 0 (default) none, 0.02-0.1 light haze, 0.2-0.5 thick fog, up to 10. Needs more samples (256+) to look smooth. The viewer shows a simple haze."},
-                "fog_color": {"type": "string", "description": "sRGB hex color of the fog: white (default) scatters all light alike; a color tints it (smoke, dust)."},
-                "fog_height": {"type": "number", "description": "Ground fog: the fog thins with height, to about a third every this many meters above the ground (z = 0), so it lies in valleys and low over water while the sky above stays clear. 0 (default) the same everywhere."},
-                "fog_anisotropy": {"type": "number", "description": "Which way the fog scatters light, -0.95 to 0.95. 0 (default) evenly; 0.3-0.8 mostly forward, so beams and the air around the sun and lamps glow bright when looking toward them, as in real haze."},
+                "fog_color": {"type": "string", "description": "sRGB hex color of the fog: default white; a color tints it (smoke, dust)."},
+                "fog_height": {"type": "number", "description": "Ground fog: it thins to about a third every this many meters above z = 0, so it lies in valleys and low over water. 0 (default) the same everywhere."},
+                "fog_anisotropy": {"type": "number", "description": "Which way the fog scatters light, -0.95 to 0.95. 0 (default) evenly; 0.3-0.8 forward, so beams and the air around the sun and lamps glow as in real haze."},
                 "exposure": {"type": "number", "description": "Brightness of the picture in stops, like a camera's exposure, for renders and the viewer: -1 halves it, +1 doubles it, -10 to 10. Default 0. The quickest fix when a picture comes out too bright or too dark."},
-                "view_transform": {"type": "string", "enum": ["standard", "agx"], "description": "How light becomes screen colors. \"standard\" (default) clips anything brighter than white to pure white; \"agx\" (Blender's default) rolls bright light off softly like film, so white products, white walls and sunlit or lamp-lit surfaces keep their shading. Use agx for product shots and bright or high-contrast scenes."}
+                "view_transform": {"type": "string", "enum": ["standard", "agx"], "description": "How light becomes screen colors. \"standard\" (default) clips anything brighter than white to pure white; \"agx\" (Blender's default) rolls bright light off softly like film, so white walls and sunlit or lamp-lit surfaces keep their shading. Use agx for bright or high-contrast scenes; a look sets its own."}
             },
             "additionalProperties": false
         })");

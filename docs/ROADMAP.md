@@ -290,3 +290,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 83. **Clean pictures from few samples, product light, grass on whole landscapes**: the noise filter is a small neural network with
     the weights Intel publishes, part of the program; `set_environment` `look` `product` lights a thing on a backdrop as in a
     photo studio, and `evening` sets the sun off against cooler walls; `grow_hair` grows grass where the camera sees it *(done)*
+84. **Looks that are found and used**: the product light can come from the left or the right (`light_from`) and lights the front
+    too; the second look says when a product or a room is lit by hand although a look would do it; the final picture warns
+    when its main thing is cut off *(done)*
