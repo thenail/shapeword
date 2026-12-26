@@ -39,6 +39,12 @@ std::vector<const Object*> look_lights(const Scene& scene, const std::string& na
     return found;
 }
 
+std::string warned(const CommandResult& r) {
+    std::string all;
+    for (const json& w : r.data.value("warnings", json::array())) all += w.get<std::string>() + "\n";
+    return all;
+}
+
 // A room of 5 x 4 m, 2.6 m high: a wall behind, one at the left (with a window of 1.4 x 1.2 m), and where asked a wall
 // at the right, a ceiling, and one in front. The camera looks from the front to the back.
 json room(bool window, bool glass, bool closed) {
@@ -133,7 +139,9 @@ void test_manners() {
 
     // What is given beside it holds.
     const CommandResult own = run(p, "set_environment", {{"look", "evening"}, {"exposure", -1.5}, {"sun_direction", {-1, 0, 0.1}}, {"sky", "sky"}});
-    CHECK(own.data["look"].contains("sun"));  // which way the look would have aimed it
+    CHECK(own.data["look"].contains("sun_direction"));  // but a sun that misses the walls in view is turned to them, and said so
+    CHECK(p.scene().environment().sun_direction.y < -0.2f);
+    run(p, "set_environment", {{"sun_direction", {-1, 0, 0.1}}});  // unless it is given without the look
     CHECK(std::abs(p.scene().environment().exposure + 1.5f) < 1e-6f);
     CHECK(std::abs(p.scene().environment().sun_direction.y) < 1e-6f);
     CHECK(p.scene().environment().sky == SkyMode::Sky);
@@ -150,6 +158,63 @@ void test_manners() {
 }
 
 // A jar with a lid on a backdrop, `size` times 10 cm wide, seen from the front.
+// What makes a room look like a stage set is said with the look, and gone when it is put right.
+void test_room_faults() {
+    const auto says = [](const std::string& all, const char* what) { return all.find(what) != std::string::npos; };
+    json objects = room(true, true, false);
+    objects["Chair"] = {{"make", {{"furniture", "chair"}}}, {"location", {-2, -1.5}}, {"on", "Floor"}};
+    objects["Cam"] = {{"camera", {{"lens", 24}, {"active", true}}}, {"location", {0.5, -3.0, 2.2}}, {"look_at", {0.5, 1.0, 0.3}}};
+    CommandProcessor p;
+    const json low_sun = {{"look", "evening"}, {"sun_direction", {-1, 0.3, 0.35}}};
+    const std::string bad = warned(run(p, "apply_scene", {{"objects", objects}, {"environment", low_sun}, {"capture", false}}));
+    std::printf("%s", bad.c_str());
+    CHECK(says(bad, "Give the room a ceiling") && says(bad, "[5.00, 4.00, 0.10] at [0.00, 0.00, 2.6"));
+    CHECK(says(bad, "past the end of the walls on the right"));
+    CHECK(says(bad, "empty foreground"));
+    CHECK(says(bad, "'Chair' stands apart") && says(bad, "from 'Sofa'"));
+    CHECK(says(bad, "the ground outside ends in view"));
+    CHECK(says(bad, "'Chair' is a dining chair"));
+    const glm::vec3 aimed = p.scene().environment().sun_direction;  // the look turned it onto the wall behind; as asked, it is wrong
+    CHECK(aimed.y < -0.3f && aimed.z < 0.2f);
+    run(p, "set_environment", {{"sun_direction", {-1, 0.3, 0.35}}});
+    const CommandResult again = run(p, "render_image", {{"purpose", "review"}, {"width", 60}, {"height", 40}, {"samples", 1}});
+    CHECK(again.data["second_look"]["found"].dump().find("the sun falls on the floor: sun_direction") != std::string::npos);
+    // and one that lies well is left alone
+    run(p, "set_environment", {{"look", "evening"}, {"sun_direction", {aimed.x, aimed.y + 0.03, aimed.z}}});
+    CHECK(std::abs(p.scene().environment().sun_direction.y - aimed.y) > 0.005f);
+
+    json better;
+    better["Ceiling"] = {{"make", {{"shape", "box"}, {"dimensions", {5.2, 4.2, 0.1}}}}, {"location", {0, 0, 2.65}}};
+    better["Right"] = {{"make", {{"shape", "box"}, {"dimensions", {0.1, 4.2, 2.6}}}}, {"location", {2.55, 0, 1.3}}};
+    better["Outside"] = {{"make", {{"shape", "box"}, {"dimensions", {300, 300, 0.1}}}}, {"location", {0, 0, -0.2}}};
+    better["Chair"] = {{"location", {-1.3, 0.4}}};
+    better["Cam"] = {{"location", {0.5, -3.9, 1.2}}, {"look_at", {-0.6, 1.0, 1.0}}, {"camera", {{"lens", 24}}}};
+    const std::string good = warned(run(p, "apply_scene", {{"objects", better}, {"environment", {{"look", "evening"}, {"sun_direction", nullptr}}}, {"capture", false}}));
+    std::printf("%s", good.c_str());
+    for (const char* gone : {"the sun ", "a ceiling", "past the end", "'Chair' stands", "ground outside", "the window is cropped"}) CHECK(!says(good, gone));
+
+    // A tree in the sun's way: the look finds a gap beside it, or says so.
+    json trees;
+    trees["Hedge"] = {{"make", {{"shape", "box"}, {"dimensions", {1, 60, 12}}}}, {"location", {-9, 0, 6}}};
+    CHECK(says(warned(run(p, "apply_scene", {{"objects", trees}, {"environment", {{"look", "evening"}, {"sun_direction", nullptr}}}, {"capture", false}})), "'Hedge' stands outside in its way"));
+    trees["Hedge"] = {{"make", {{"shape", "box"}, {"dimensions", {1, 60, 2.2}}}}, {"location", {-9, 0, 1.1}}};
+    CHECK(!says(warned(run(p, "apply_scene", {{"objects", trees}, {"environment", {{"look", "evening"}, {"sun_direction", nullptr}}}, {"capture", false}})), "the sun "));
+
+    // Half a window in the picture.
+    run(p, "apply_scene", {{"objects", {{"Cam", {{"location", {0.5, -3.9, 1.2}}, {"look_at", {0.4, 1.0, 1.1}}}}, {"Hedge", nullptr}}}, {"capture", false}});
+    const CommandResult looked = run(p, "render_image", {{"purpose", "review"}, {"width", 60}, {"height", 40}, {"samples", 1}});
+    std::string found;
+    for (const json& f : looked.data["second_look"]["found"]) found += f.get<std::string>() + "\n";
+    std::printf("%s", found.c_str());
+    CHECK(says(found, "the window is cropped by the picture's left edge"));
+
+    // Nothing of a room is said of a field.
+    CommandProcessor field;
+    run(field, "create_primitive", {{"shape", "cube"}, {"name", "Chair"}});
+    run(field, "create_camera", {{"name", "Cam"}, {"location", {0, -6, 1}}, {"look_at", {0, 0, 0}}, {"active", true}});
+    CHECK(warned(run(field, "set_environment", {{"look", "evening"}})).empty());
+}
+
 json jar(float size, const char* ground) {
     const auto at = [&](double v) { return v * static_cast<double>(size); };
     json o;
@@ -354,6 +419,7 @@ void run_room_light_tests() {
     test_metering();
     test_rooms();
     test_manners();
+    test_room_faults();
 }
 
 void run_product_light_tests() {

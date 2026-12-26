@@ -1147,7 +1147,7 @@ With `purpose: "final"` the first call in a scene saves nothing yet. It returns 
 and 25 seconds) for a critical look, with what can be measured in it: which things show and how much of the
 picture each fills, dim or flat light, one color over most of it, bare stretches of floor or wall, things made of
 one plain shape, cut off by the frame or not in the picture at all, a product or a room that is lit by hand although a
-[look](#light-in-one-setting) would do it, every warning of `check_scene` once more, and
+[look](#light-in-one-setting) would do it, what makes a [room](#light-in-one-setting) look like a stage set, every warning of `check_scene` once more, and
 four questions for whoever knows what was asked for. Write down all that is wrong, correct it, and make the same
 call again with that list as `corrected`: it then renders and saves. It comes once per scene, so not again after a later change, and not for a scene opened from a
 file. `purpose: "review"` gives it whenever you ask, `purpose: "draft"` renders a quick small picture, and without
@@ -1214,12 +1214,21 @@ which of these to change.
 
 Shapeword finds the room by itself: a floor with a wall at least 2 m high on one of its sides. Windows may be holes or
 glass. A wall left out for the camera gets the fill, and in a room with a ceiling a dark board out of view keeps the
-sun from shining in there. The exposure is measured through the active camera with a small quick render. The result
+sun from shining in there. When something outside stands between the sun and the window, the sun is moved a little aside
+or higher, to a gap. The exposure is measured through the active camera with a small quick render. The result
 says what was found and made.
 
 The lights are ordinary objects in the collection `Look`, so they can be changed like any other. Asking for a look again
 replaces them, which is worth doing after large changes to the room or the camera. Your own lights are left alone, and
-whatever you give in the same call (`exposure`, `sun_direction`, `sky` and so on) is used instead of the look's value.
+whatever you give in the same call (`exposure`, `sky` and so on) is used instead of the look's value. One thing is
+different: a `sun_direction` whose light misses the walls the camera looks at is turned to them, and the result says so. To
+have yours all the same, give it in a call after the look, without `look`.
+
+A room gets warnings about what makes it look like a stage set, each with what to do about it: a sun that you aimed
+and that falls on the floor, a dining chair beside a sofa, sky over the walls (with the size and place of the missing ceiling), a view past the end of a
+wall, a foreground of bare floor (with a better place for the camera), a cropped window, a chair that stands apart, and
+ground outside that ends in view. The second look before the final picture says the same. A room seen from above, like a
+doll's house, is left alone.
 
 `bloom` (0 to 1) lets light brighter than white spill over its surroundings, as in a photograph: lamps, neon and the
 sun glow, white paper does not. It shows in `render_image` only, not in `capture_view` or the live window.

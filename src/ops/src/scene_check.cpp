@@ -477,7 +477,15 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
         all.expand(s.bounds);
         ck.shapes.push_back(std::move(s));
     }
-    if (!all.empty) ck.tol = std::max(0.0005f, glm::length(all.size()) * 2e-5f);
+    // How fine to look goes by the size of what is built: a ground that reaches to the horizon does not count.
+    if (!all.empty) {
+        Bounds built;
+        for (const Shape& s : ck.shapes) {
+            const glm::vec3 size = s.bounds.size();
+            if (size.z > 0.02f * std::max(size.x, size.y)) built.expand(s.bounds);
+        }
+        ck.tol = std::max(0.0005f, glm::length((built.empty ? all : built).size()) * 2e-5f);
+    }
 
     SceneCheck result;
     const auto add = [&](std::string kind, std::vector<ObjectId> objects, std::string message) {
