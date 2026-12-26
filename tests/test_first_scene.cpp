@@ -2,6 +2,7 @@
 // things, presets that keep their character in another color, tubes placed by their points with and without a
 // parent, and a scene check that leaves fitted parts alone and sees a stem go through the side of its vase.
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -236,16 +237,22 @@ void test_bush_and_grass() {
     CommandProcessor p;
     run(p, "create_tree", {{"style", "bush"}, {"name", "Bush"}});
     const Mesh& bush = *p.scene().find_by_name("Bush")->shown_mesh();
-    CHECK(bush.validate().empty() && bush.triangle_count() > 8000 && bush.triangle_count() < 16000);
+    CHECK(bush.validate().empty() && bush.triangle_count() > 20000 && bush.triangle_count() < 100000);
     // Its leaves do not hide what is stuck in it from the scene check.
     CommandProcessor s;
     run(s, "apply_scene", {{"capture", false}, {"objects", {{"Shrub", {{"make", {{"tree", "bush"}, {"height", 1}}}}}, {"Crate", box(0.3, 0, 0.3, 0.6, 0.6, 0.6)}, {"Lantern", box(0, 0, 0.4, 0.1, 0.1, 0.1)}}}});
     CHECK(count_issues(s, "hidden_inside") == 1 && count_issues(s, "buried") + count_issues(s, "intersecting") >= 1);
     // Leaves are closed, so it prints: every edge has a triangle on both sides, running opposite ways.
-    std::map<std::pair<std::uint32_t, std::uint32_t>, int> edges;
-    const std::size_t leaves = bush.indices.size() - 3 * 4000;  // the last thousand leaves
+    // By place, not by number: a leaf's upper and lower side have corners of their own, for their normals.
+    using Place = std::array<float, 3>;
+    const auto place = [&](std::size_t i) {
+        const glm::vec3& at = bush.positions[bush.indices[i]];
+        return Place{at.x, at.y, at.z};
+    };
+    std::map<std::pair<Place, Place>, int> edges;
+    const std::size_t leaves = bush.indices.size() - 3 * 8000;  // the last thousand leaves
     for (std::size_t i = leaves; i < bush.indices.size(); i += 3) {
-        for (std::size_t k = 0; k < 3; ++k) ++edges[{bush.indices[i + k], bush.indices[i + (k + 1) % 3]}];
+        for (std::size_t k = 0; k < 3; ++k) ++edges[{place(i + k), place(i + (k + 1) % 3)}];
     }
     bool closed = true;
     for (const auto& [edge, count] : edges) closed = closed && count == 1 && edges.contains({edge.second, edge.first});

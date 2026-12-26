@@ -278,3 +278,9 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     design in place of the old one and keeps its look, lights, cameras and animation; the browser demo makes a
     product picture of a 3MF or STL dropped on it, on all processor cores; filament colors and colors painted in
     Bambu Studio, OrcaSlicer and PrusaSlicer are read *(done)*
+80. **Clean final pictures and real branches**: a new noise filter that keeps edges and leaves no blotches, lamps in shades
+    without specks; trees with branches, twigs and leaves, bushes, and `houseplant` in a pot; the window draws only what can be
+    seen *(done)*
+81. **Light and a second look**: `set_environment` `look` lights a room in one setting (`interior`, `evening`), with a dusk sky,
+    bloom and measured exposure; before the final picture the AI gets what can be measured in it, and answers with what it
+    corrected *(done)*
