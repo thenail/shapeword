@@ -28,12 +28,15 @@ def instructions() -> str:
     if not viewer.search(text):
         sys.exit("make_plugin.py: the sentences about the viewer in app/mcp_tools.cpp have changed; look at instructions() here")
     text = viewer.sub("", text)
-    return text + (
+    text += (
         "\n\nThis is the portable build. Pictures while you work are small and take a few seconds; render_image runs on one"
         " processor core, so start with a width of 800 and 32 samples. Animations are saved as GIF or PNG frames, not .mp4."
         " Files are read from and written to the user's working folder only: give paths relative to it, and tell the user"
         " where results are ('written')."
     )
+    if len(text) > 4096:
+        sys.exit(f"make_plugin.py: the instructions are {len(text)} characters, and Claude Code cuts them off after 4096")
+    return text
 
 
 def write_json(path: Path, value: dict) -> None:

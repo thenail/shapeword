@@ -70,6 +70,7 @@ const groups = {
         assert.equal(started.serverInfo.name, "shapeword");
         assert.match(started.protocolVersion, /^2025/);
         assert.doesNotMatch(started.instructions, /Start menu|--watch/);
+        assert.ok(started.instructions.length <= 4096, `Claude Code would cut the instructions: ${started.instructions.length} characters`);
         const { tools } = (await raw("tools/list")).result;
         assert.ok(tools.length > 70);
         for (const t of tools) {
