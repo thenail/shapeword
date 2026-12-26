@@ -58,8 +58,10 @@ void test_edges() {
         }
     }
     const std::vector<glm::vec3> out = render::detail::denoise(in);
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)  // a page without threads has just the one
     in.threads = 4;
     CHECK(render::detail::denoise(in) == out);  // the same on any number of threads
+#endif
     float worst = 0.0f;
     int edge = 0;
     for (int y = 2; y < in.height - 2; ++y) {

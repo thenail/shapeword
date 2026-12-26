@@ -238,9 +238,9 @@ void test_bush_and_grass() {
     run(p, "create_tree", {{"style", "bush"}, {"name", "Bush"}});
     const Mesh& bush = *p.scene().find_by_name("Bush")->shown_mesh();
     CHECK(bush.validate().empty() && bush.triangle_count() > 20000 && bush.triangle_count() < 100000);
-    // Its leaves do not hide what is stuck in it from the scene check.
+    // Its leaves do not hide what is stuck in it from the scene check: a lantern deep in it is told, a bird near its top is seen.
     CommandProcessor s;
-    run(s, "apply_scene", {{"capture", false}, {"objects", {{"Shrub", {{"make", {{"tree", "bush"}, {"height", 1}}}}}, {"Crate", box(0.3, 0, 0.3, 0.6, 0.6, 0.6)}, {"Lantern", box(0, 0, 0.4, 0.1, 0.1, 0.1)}}}});
+    run(s, "apply_scene", {{"capture", false}, {"objects", {{"Shrub", {{"make", {{"tree", "bush"}, {"height", 1}}}}}, {"Crate", box(0.3, 0, 0.3, 0.6, 0.6, 0.6)}, {"Lantern", box(0, 0, 0.3, 0.1, 0.1, 0.1)}, {"Bird", box(0, 0, 0.8, 0.1, 0.1, 0.1)}}}});
     CHECK(count_issues(s, "hidden_inside") == 1 && count_issues(s, "buried") + count_issues(s, "intersecting") >= 1);
     // Leaves are closed, so it prints: every edge has a triangle on both sides, running opposite ways.
     // By place, not by number: a leaf's upper and lower side have corners of their own, for their normals.

@@ -98,6 +98,22 @@ struct Checker {
         return true;
     }
 
+    // How much of the way out of a point the shape blocks, 0 to 1. A crown has no inside, only leaves with air
+    // between them; this tells how well they hide what hangs there.
+    float covered(const Shape& s, const glm::vec3& p) {
+        constexpr int kWays = 32;
+        if (!spend(kWays)) return 0.0f;
+        const float reach = glm::length(s.bounds.size()) * 2.0f + 1.0f;
+        int blocked = 0;
+        for (int k = 0; k < kWays; ++k) {
+            const float z = 1.0f - (2.0f * static_cast<float>(k) + 1.0f) / kWays, r = std::sqrt(1.0f - z * z);
+            const float turn = 2.3999632f * static_cast<float>(k);  // the golden angle spreads them evenly
+            ShapeHit hit;
+            if (cast(s, p, {r * std::cos(turn), r * std::sin(turn), z}, reach, hit)) ++blocked;
+        }
+        return static_cast<float>(blocked) / kWays;
+    }
+
     // Where a ray from within the shape comes out of it; false when it starts outside. Closed pieces it only
     // passes through on the way do not count (the leaves in a bush, the parts of a machine made as one mesh).
     bool leaves(const Shape& s, const glm::vec3& p, const glm::vec3& d, float reach, ShapeHit& hit) {
@@ -548,6 +564,20 @@ SceneCheck check_scene(const Scene& scene, std::size_t max_issues) {
             const Shape& out = ck.shapes[outer];
             if (hidden[inner] || out.object->material.transmission > 0.5f) continue;
             if (!contains(out.bounds, in.bounds.min, ck.tol) || !contains(out.bounds, in.bounds.max, ck.tol)) continue;
+            // Among leaves nothing is inside, but deep in a bush they hide a thing as well.
+            if (leafy(out)) {
+                if (grown(scene, *in.object)) continue;
+                float covered = 0.0f;
+                for (int k = 0; k < 8; ++k) {
+                    covered += ck.covered(out, glm::mix(in.bounds.min, in.bounds.max, glm::vec3(k & 1, k >> 1 & 1, k >> 2))) / 8.0f;
+                }
+                if (covered > 0.88f) {
+                    hidden[inner] = true;
+                    add("hidden_inside", {in.object->id, out.object->id},
+                        name(in) + " is so deep among the leaves of " + name(out) + " that it can hardly be seen: move it out");
+                }
+                continue;
+            }
             bool all_inside = true;
             const std::size_t step = std::max<std::size_t>(1, in.mesh->positions.size() / 24);
             for (std::size_t v = 0; v < in.mesh->positions.size() && all_inside; v += step) {
