@@ -132,23 +132,6 @@ struct Checker {
 
 std::string name(const Shape& s) { return "'" + s.object->name + "'"; }
 
-// The thing an object is part of: its topmost parent with a shape or a bone. The parts of one
-// generated thing (a tree's trunk and crown, a sofa's frame and cushions) share it, and so do the
-// parts of a character (a body, arms and a helmet bent by one skeleton, a sword hung on a hand);
-// copies gathered under an empty group (a scatter) stay apart.
-ObjectId family_of(const Scene& scene, const Object& object) {
-    const Object* o = &object;
-    if (!object.skin.bones.empty()) {  // the skeleton it is bent by
-        if (const Object* bone = scene.find(object.skin.bones.front())) o = bone;
-    }
-    for (int depth = 0; depth < 64 && o->parent != 0; ++depth) {
-        const Object* up = scene.find(o->parent);
-        if (up == nullptr || (up->type != ObjectType::Bone && (up->type != ObjectType::Mesh || !up->mesh))) break;  // stop at a group
-        o = up;
-    }
-    return o->id;
-}
-
 // Whether it is one of many put down at random, or a tree: crowns and bushes grow into each other, stones lie
 // against each other, and nobody set them there one by one.
 bool grown(const Scene& scene, const Object& object) {

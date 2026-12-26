@@ -1082,6 +1082,17 @@ its shadow from the smooth surface, not from the facets (Hanika's shadow termina
 of its lit side does not show steps. Renders larger than 2048 pixels are saved to a PNG and returned
 shrunk. While a render runs, the MCP server and its window wait for it.
 
+### The second look
+
+With `purpose: "final"` the first call in a scene saves nothing yet. It returns a small picture (up to 900 pixels
+and 25 seconds) for a critical look, with what can be measured in it: which things show and how much of the
+picture each fills, dim or flat light, one color over most of it, bare stretches of floor or wall, things made of
+one plain shape, cut off by the frame or not in the picture at all, every warning of `check_scene` once more, and
+four questions for whoever knows what was asked for. Correct what you find and make the same call again: it then
+renders and saves. It comes once per scene, so not again after a later change, and not for a scene opened from a
+file. `purpose: "review"` gives it whenever you ask, `purpose: "draft"` renders a quick small picture, and without
+`purpose` the picture is rendered at once.
+
 ### On the graphics card
 
 `render_image` with `device: "gpu"` renders on the graphics card through Vulkan compute shaders, so

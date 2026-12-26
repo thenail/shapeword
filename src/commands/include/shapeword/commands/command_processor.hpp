@@ -105,6 +105,11 @@ public:
     void set_rendering(Rendering rendering) { rendering_ = rendering; }
     Rendering rendering() const { return rendering_; }
 
+    // The critical second look (render_image with purpose final) is given once per scene. One that was opened
+    // counts as looked at, and it is due again once most of what was there then is gone.
+    bool second_look_due() const;
+    void note_second_look();  // the scene check's problems are then all told again
+
     static constexpr std::size_t kMaxUndo = 200;
     static constexpr std::size_t kMaxSteps = 500;  // of one run_tools call
 
@@ -133,6 +138,7 @@ private:
     std::unordered_map<ObjectId, std::uint64_t> changed_at_;  // objects by the revision they last changed at
     std::uint64_t environment_changed_at_ = 0;
     std::set<std::string> told_;  // the scene check's problems already told of, by kind and objects
+    std::vector<ObjectId> looked_at_;  // what was in the scene at its second look
     std::map<std::uint64_t, nlohmann::json> kept_documents_;  // apply_scene's arguments that were not applied, by number
     std::uint64_t last_kept_ = 0;
     std::filesystem::path export_directory_;

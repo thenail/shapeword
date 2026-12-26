@@ -126,6 +126,19 @@ std::optional<SceneHit> SceneGeometry::cast(const glm::vec3& origin, const glm::
     return std::nullopt;
 }
 
+ObjectId family_of(const Scene& scene, const Object& object) {
+    const Object* o = &object;
+    if (!object.skin.bones.empty()) {  // the skeleton it is bent by
+        if (const Object* bone = scene.find(object.skin.bones.front())) o = bone;
+    }
+    for (int depth = 0; depth < 64 && o->parent != 0; ++depth) {
+        const Object* up = scene.find(o->parent);
+        if (up == nullptr || (up->type != ObjectType::Bone && (up->type != ObjectType::Mesh || !up->mesh))) break;  // stop at a group
+        o = up;
+    }
+    return o->id;
+}
+
 std::vector<ObjectId> with_descendants(const Scene& scene, ObjectId id) {
     std::vector<ObjectId> result{id};
     for (std::size_t i = 0; i < result.size(); ++i) {

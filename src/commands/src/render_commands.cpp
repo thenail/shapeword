@@ -12,6 +12,7 @@
 
 #include "args.hpp"
 #include "scene_commands.hpp"
+#include "second_look.hpp"
 #include "shapeword/core/job.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/commands/frames.hpp"
@@ -132,10 +133,14 @@ void register_render_commands(CommandProcessor& processor) {
         "'path' to also save a PNG; renders larger than 2048 pixels must be saved and come back shrunk. "
         "Animation: frame_start and frame_end (with fps, default 24) render every frame to numbered PNG files "
         "('path' such as \"renders/walk_####.png\", # marking the frame number) and return a contact sheet "
-        "of up to 16 of them; each frame takes up to max_seconds, so lower samples or size for long sequences.";
+        "of up to 16 of them; each frame takes up to max_seconds, so lower samples or size for long sequences. "
+        "Ask for the picture or animation you will hand over with purpose \"final\": the first time in a scene that "
+        "saves nothing yet, but returns a small picture with what Shapeword finds wrong and questions to look at it "
+        "with. Correct what you find, then make the same call again to render and save it.";
     c.input_schema = json::parse(R"({
         "type": "object",
         "properties": {
+            "purpose": {"type": "string", "enum": ["draft", "review", "final"], "description": "final: the finished picture; the first time in a scene it is a second look first, and nothing is saved. review: that second look by itself, whenever you want it (a scene opened from a file counts as looked at). draft: a quick one, 640 x 480 with 32 samples unless you give others. Without it the picture is rendered as asked."},
             "camera": {"type": "string", "description": "Camera to render through. Default: the active camera."},
             "width": {"type": "integer", "minimum": 16, "maximum": 4096, "description": "Image width in pixels. Default 1024."},
             "height": {"type": "integer", "minimum": 16, "maximum": 4096, "description": "Image height in pixels. Default 768."},
@@ -168,9 +173,12 @@ void register_render_commands(CommandProcessor& processor) {
         } else if (scene.active_camera() == nullptr) {
             throw std::invalid_argument("the scene has no camera; add one with create_camera (aim it with look_at)");
         }
-        settings.width = integer_in(args, "width", 1024, 16, kMaxSide);
-        settings.height = integer_in(args, "height", 768, 16, kMaxSide);
-        settings.samples = integer_in(args, "samples", 64, 1, 4096);
+        const std::string purpose = optional_string(args, "purpose").value_or("");
+        if (!purpose.empty() && purpose != "draft" && purpose != "review" && purpose != "final") throw std::invalid_argument("'purpose' must be draft, review or final");
+        const bool draft = purpose == "draft";
+        settings.width = integer_in(args, "width", draft ? 640 : 1024, 16, kMaxSide);
+        settings.height = integer_in(args, "height", draft ? 480 : 768, 16, kMaxSide);
+        settings.samples = integer_in(args, "samples", draft ? 32 : 64, 1, 4096);
         settings.max_bounces = integer_in(args, "bounces", 6, 1, 32);
         settings.clamp = optional_number(args, "clamp").value_or(10.0f);
         if (!(settings.clamp >= 0.0f && settings.clamp <= 1000.0f)) throw std::invalid_argument("'clamp' must be between 0 and 1000");
@@ -228,6 +236,14 @@ void register_render_commands(CommandProcessor& processor) {
             if (!args.contains(key)) return false;
             if (!args.at(key).is_boolean()) throw std::invalid_argument(std::string("'") + key + "' must be true or false");
             return args.at(key).get<bool>();
+        };
+        // Nobody is there to look when it only checks or renders for the queue.
+        const bool look_first = processor.rendering() == CommandProcessor::Rendering::Attended && (purpose == "review" || (purpose == "final" && processor.second_look_due()));
+        const auto look = [&]() {
+            ops::evaluate_modifiers(scene);
+            CommandResult looked = second_look(scene, settings);
+            processor.note_second_look();
+            return looked;
         };
         const auto plan = [&](const std::vector<std::filesystem::path>& written, int frames, bool overwrite) {
             json files = json::array();
@@ -288,6 +304,10 @@ void register_render_commands(CommandProcessor& processor) {
                     written.push_back(video_file);
                 }
                 return plan(written, last - first + 1, overwrite);
+            }
+            if (look_first) {
+                settings.time = static_cast<float>(first + (last - first) / 2) / fps;
+                return look();
             }
             ops::evaluate_modifiers(scene);
             if (!gif_file.empty()) gif = std::make_unique<io::GifWriter>(gif_file, settings.width, settings.height, fps);
@@ -396,6 +416,7 @@ void register_render_commands(CommandProcessor& processor) {
             if (path.empty()) throw std::invalid_argument("give a 'path' for the picture, such as \"renders/final.png\"");
             return plan({path}, 1, flag("overwrite"));
         }
+        if (look_first) return look();
         ops::evaluate_modifiers(scene);
         const render::RenderResult image = render::render(scene, settings);
         json result = {{"camera", settings.camera ? scene.find(*settings.camera)->name : scene.active_camera()->name},

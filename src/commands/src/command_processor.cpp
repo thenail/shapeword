@@ -378,7 +378,7 @@ CommandResult CommandProcessor::execute_whole(std::string_view name, const json&
         ops::evaluate_modifiers(scene_);
         add_modifier_warnings(result);
     }
-    if (result.ok && spec->replaces_scene) told_.clear();
+    if (result.ok && spec->replaces_scene) note_second_look();
     if (pending_saved_) {
         pending_saved_ = false;
         if (result.ok) {
@@ -393,6 +393,17 @@ CommandResult CommandProcessor::execute_whole(std::string_view name, const json&
         result.data["revision"] = revision_;
     }
     return result;
+}
+
+bool CommandProcessor::second_look_due() const {
+    const auto left = std::count_if(looked_at_.begin(), looked_at_.end(), [&](ObjectId id) { return scene_.find(id) != nullptr; });
+    return static_cast<std::size_t>(left) * 2 <= looked_at_.size();
+}
+
+void CommandProcessor::note_second_look() {
+    looked_at_.clear();
+    for (const Object& o : scene_.objects()) looked_at_.push_back(o.id);
+    told_.clear();
 }
 
 void CommandProcessor::stamp_changes(const Scene& before) {

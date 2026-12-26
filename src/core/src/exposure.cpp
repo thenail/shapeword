@@ -33,4 +33,37 @@ std::optional<std::string> exposure_warning(const std::uint8_t* rgb, std::size_t
     return std::nullopt;
 }
 
+std::vector<std::string> light_faults(const std::uint8_t* rgb, std::size_t pixels) {
+    std::vector<std::string> faults;
+    if (rgb == nullptr || pixels == 0) return faults;
+    // The thresholds were set on pictures judged side by side: the ones called dim or murky, and the ones preferred.
+    std::vector<float> light(pixels), red(pixels), blue(pixels);  // brightness as seen; color as how far it leans to red and to blue
+    for (std::size_t i = 0; i < pixels; ++i) {
+        const float r = static_cast<float>(rgb[3 * i]) / 255.0f, g = static_cast<float>(rgb[3 * i + 1]) / 255.0f, b = static_cast<float>(rgb[3 * i + 2]) / 255.0f;
+        const float mean = (r + g + b) / 3.0f + 0.03f;  // near black no color counts for much
+        light[i] = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        red[i] = (r - g) / mean;
+        blue[i] = (b - 0.5f * (r + g)) / mean;
+    }
+    const auto at = [&](std::vector<float> values, double share) {
+        const std::size_t k = std::min(pixels - 1, static_cast<std::size_t>(share * static_cast<double>(pixels)));
+        std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(k), values.end());
+        return values[k];
+    };
+    const auto percent = [](float share) { return std::to_string(static_cast<int>(std::lround(100.0f * share))) + "%"; };
+    const float middle = at(light, 0.5), bright = at(light, 0.99);
+    if (middle < 0.23f) faults.push_back("dim: half of the picture is darker than " + percent(middle) + " of white");
+    if (bright < 0.55f) faults.push_back("flat: almost nothing in the picture is brighter than " + percent(bright) + " of white, so it has no highlight");
+    const float to_red = at(red, 0.5), to_blue = at(blue, 0.5);
+    std::size_t alike = 0;
+    for (std::size_t i = 0; i < pixels; ++i) {
+        if (std::hypot(red[i] - to_red, blue[i] - to_blue) < 0.15f) ++alike;
+    }
+    const float share = static_cast<float>(alike) / static_cast<float>(pixels);
+    if (share >= 0.5f && std::hypot(to_red, to_blue) >= 0.3f) {
+        faults.push_back("one color: " + percent(share) + " of the picture has the same tint. Light from another side in another color, or things in other colors, set it off");
+    }
+    return faults;
+}
+
 }  // namespace shapeword

@@ -1,0 +1,180 @@
+#include "second_look.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <glm/geometric.hpp>
+#include <glm/trigonometric.hpp>
+
+#include "shapeword/core/exposure.hpp"
+#include "shapeword/io/png.hpp"
+#include "shapeword/ops/camera_sight.hpp"
+#include "shapeword/ops/scene_query.hpp"
+
+namespace shapeword::detail {
+namespace {
+
+using nlohmann::json;
+
+constexpr int kLongSide = 900;  // pixels: enough to see what is crude, and quick to render
+constexpr int kSamples = 32;
+constexpr double kSeconds = 25.0;
+constexpr std::size_t kNamed = 30;  // things listed as in the picture
+constexpr std::size_t kListed = 8;  // of each fault
+
+std::string percent(float share) {
+    return std::to_string(std::lround(100.0f * share)) + "%";
+}
+
+// "'A', 'B' and 3 more"
+std::string joined(const std::vector<std::string>& items, std::size_t most) {
+    std::string text;
+    for (std::size_t i = 0; i < items.size() && i < most; ++i) text += (i == 0 ? "" : ", ") + items[i];
+    if (items.size() > most) text += " and " + std::to_string(items.size() - most) + " more";
+    return text;
+}
+
+// Names that differ only in the number at their end ("Book 4", "Book 5", "Chair.001") as one: "Book x12".
+std::vector<std::string> counted(const std::vector<std::string>& names) {
+    std::vector<std::pair<std::string, std::vector<std::string>>> groups;
+    for (const std::string& name : names) {
+        std::string stem = name;
+        while (!stem.empty() && (std::isdigit(static_cast<unsigned char>(stem.back())) || stem.back() == '.' || stem.back() == ' ')) stem.pop_back();
+        if (stem.empty()) stem = name;
+        const auto known = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.first == stem; });
+        if (known != groups.end()) known->second.push_back(name);
+        else groups.push_back({stem, {name}});
+    }
+    std::vector<std::string> result;
+    for (const auto& [stem, members] : groups) result.push_back(members.size() == 1 ? members.front() : stem + " x" + std::to_string(members.size()));
+    return result;
+}
+
+std::string place(const ops::PictureBox& box) {
+    const float x = 0.5f * (box.left + box.right), y = 0.5f * (box.top + box.bottom);
+    const std::string down = y < 0.36f ? "top" : y > 0.64f ? "bottom" : "";
+    const std::string across = x < 0.36f ? "left" : x > 0.64f ? "right" : "";
+    if (down.empty() && across.empty()) return "in the middle";
+    return "at the " + down + (down.empty() || across.empty() ? "" : " ") + across;
+}
+
+// The group a scattered copy belongs to: a thousand blades are one thing to talk about.
+const Object* scattered_in(const Scene& scene, const Object& o) {
+    const Object* up = o.scattered_from != 0 && o.parent != 0 ? scene.find(o.parent) : nullptr;
+    return up != nullptr && up->scatter ? up : nullptr;
+}
+
+// Floors, walls, rugs and curtains: much thinner than they are wide.
+bool flat(const glm::vec3& size) {
+    return std::min({size.x, size.y, size.z}) < 0.08f * std::max({size.x, size.y, size.z});
+}
+
+// What a thing that is nothing but one ready-made round or blocky shape is; "" for anything else.
+std::string plain_shape(const Scene& scene, const Object& o) {
+    if (!o.recipe_holds() || o.recipe->tool != "create_primitive" || !o.recipe->edits.empty() || !o.modifiers.empty() || o.shapes || o.material.emits()) return "";
+    if (std::any_of(scene.objects().begin(), scene.objects().end(), [&](const Object& c) { return c.parent == o.id && c.visible && c.mesh; })) return "";
+    if (o.material.image || o.material.graph) return "";
+    if (o.kind == "uv_sphere") return "a ball";
+    if (o.kind == "cylinder" || o.kind == "cone" || o.kind == "torus") return "a " + o.kind;
+    if ((o.kind == "cube" || o.kind == "box") && !flat(scene.world_bounds(o).size())) return "a block";
+    return "";
+}
+
+}  // namespace
+
+CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
+    const Object* camera = settings.camera ? scene.find(*settings.camera) : scene.active_camera();
+    const float aspect = static_cast<float>(settings.width) / static_cast<float>(settings.height);
+    const float shrink = std::min(1.0f, static_cast<float>(kLongSide) / static_cast<float>(std::max(settings.width, settings.height)));
+    settings.width = std::max(16, static_cast<int>(std::lround(static_cast<float>(settings.width) * shrink)));
+    settings.height = std::max(16, static_cast<int>(std::lround(static_cast<float>(settings.height) * shrink)));
+    settings.samples = std::min(settings.samples, kSamples);
+    settings.max_seconds = std::min(settings.max_seconds, kSeconds);
+    settings.denoise = true;
+    settings.shutter = 0.0f;
+    const render::RenderResult image = render::render(scene, settings);
+    const ops::CameraSight sight = ops::camera_sight(scene, *camera, aspect);
+
+    const auto quoted = [](const Object& o) { return "'" + o.name + "'"; };
+    // What shows, with scattered copies counted together.
+    std::vector<std::pair<const Object*, float>> shown;
+    std::vector<std::string> hidden, plain, cut;
+    for (const ops::SeenThing& seen : sight.seen) {
+        const Object* o = scene.find(seen.object);
+        const Object* group = scattered_in(scene, *o);
+        const Object* named = group != nullptr ? group : o;
+        const auto known = std::find_if(shown.begin(), shown.end(), [&](const auto& s) { return s.first == named; });
+        if (known != shown.end()) {
+            known->second += seen.share;
+            continue;
+        }
+        shown.emplace_back(named, seen.share);
+        if (group != nullptr) continue;
+        if (seen.share >= 0.002f) {
+            if (const std::string shape = plain_shape(scene, *o); !shape.empty()) plain.push_back(quoted(*o) + " (" + shape + ")");
+        }
+        Bounds bounds;
+        for (const ObjectId part : ops::with_descendants(scene, o->id)) bounds.expand(scene.world_bounds(*scene.find(part)));
+        const bool across = seen.cut_left && seen.cut_right, down = seen.cut_top && seen.cut_bottom;
+        if (seen.share >= 0.004f && seen.inside < 0.9f && !across && !down && !flat(bounds.size())) {
+            const std::string edge = seen.cut_left ? "left" : seen.cut_right ? "right" : seen.cut_top ? "top" : seen.cut_bottom ? "bottom" : "";
+            if (!edge.empty()) cut.push_back(quoted(*o) + " (" + edge + " edge)");
+        }
+    }
+    std::stable_sort(shown.begin(), shown.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::vector<std::string> in_picture, small;
+    for (const auto& [o, share] : shown) {
+        if (share >= 0.01f) in_picture.push_back(o->name + " " + percent(share));
+        else small.push_back(o->name);
+    }
+    small = counted(small);
+    if (!small.empty() && !in_picture.empty()) small.front() = "and smaller: " + small.front();
+    in_picture.insert(in_picture.end(), small.begin(), small.end());
+    for (const ObjectId id : sight.unseen) {
+        const Object* o = scene.find(id);
+        if (scattered_in(scene, *o) == nullptr) hidden.push_back(o->name);
+    }
+
+    json found = json::array();
+    for (const std::string& fault : light_faults(image.rgb.data(), image.rgb.size() / 3)) found.push_back(fault);
+    for (const ops::BareStretch& bare : sight.bare) {
+        const Object* o = scene.find(bare.object);
+        if (o->kind == "backdrop") continue;  // empty on purpose
+        found.push_back("bare: " + percent(bare.share) + " of the picture, " + place(bare.box) + ", is nothing but " + quoted(*o));
+    }
+    if (!plain.empty()) found.push_back("made of one plain shape: " + joined(plain, kListed));
+    if (!cut.empty()) found.push_back("cut off by the frame: " + joined(cut, kListed));
+    if (!hidden.empty()) found.push_back("not in the picture at all: " + joined(counted(hidden), kListed));
+
+    json look = {{"in_picture", joined(in_picture, kNamed)}, {"found", found}};
+    const Environment& around = scene.environment();
+    if (around.sun_strength > 0.0f && glm::length(around.sun_direction) > 0.0f) {
+        const float height = glm::degrees(std::asin(glm::clamp(glm::normalize(around.sun_direction).z, -1.0f, 1.0f)));
+        look["sun"] = std::to_string(std::lround(height)) + " degrees above the horizon" + (height > 0.0f && height < 25.0f ? " (sunset: 0 to 3)" : "");
+    }
+    look["questions"] = json::array({
+        "Go through the request word by word and take it literally. Is each thing in it seen here, and as it says: how many and no more, how large, where, and as every adjective has it? Does the light, also in the sky and outside the windows, fit the time and weather it names?",
+        "What gives it away as computer-made?",
+        "What is the crudest thing in it? Make that one anew, with more parts or as a ready-made thing.",
+        "What would a real place or thing like this have that is missing here? Add it, unless the request leaves no room for it."});
+
+    json data = {{"saved", false},
+                 {"camera", camera->name},
+                 {"width", image.width},
+                 {"height", image.height},
+                 {"seconds", std::round(image.seconds * 10.0) / 10.0},
+                 {"second_look", look},
+                 {"next", "This is a small picture to look at once more; the final one is not rendered yet. Judge it as a stranger with a sharp eye "
+                          "would, who has only the request beside it. Correct all you find in one call, then call render_image again as you did: it "
+                          "then renders and saves the picture."}};
+    CommandResult result = CommandResult::success(std::move(data));
+    if (auto warning = exposure_warning(image.rgb.data(), image.rgb.size() / 3)) result.data["warnings"] = json::array({*warning});
+    result.images.push_back({"image/png", io::encode_png_rgb(image.width, image.height, image.rgb.data())});
+    return result;
+}
+
+}  // namespace shapeword::detail

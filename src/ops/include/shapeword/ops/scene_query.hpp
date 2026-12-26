@@ -65,6 +65,12 @@ std::vector<ObjectId> moving_objects(const Scene& scene, float start, float dura
 // outlive the result. At a moment some of them are hidden, they stay where they were at `start`.
 MovingSurface moving_surface(const Scene& scene, float start, const std::vector<ObjectId>& objects);
 
+// The thing an object is part of: its topmost parent with a shape or a bone. The parts of one
+// generated thing (a tree's trunk and crown, a sofa's frame and cushions) share it, and so do the
+// parts of a character (a body, arms and a helmet bent by one skeleton, a sword hung on a hand);
+// copies gathered under an empty group (a scatter) stay apart.
+ObjectId family_of(const Scene& scene, const Object& object);
+
 // The object and all its descendants, the object first.
 std::vector<ObjectId> with_descendants(const Scene& scene, ObjectId id);
 

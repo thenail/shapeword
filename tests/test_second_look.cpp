@@ -1,0 +1,206 @@
+// The critical second look: the first final picture of a scene is a small one with what can be measured in it and
+// questions, saved nowhere; the next one is the real one. And what a camera sees of a scene.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "check.hpp"
+#include "shapeword/commands/command_processor.hpp"
+#include "shapeword/core/exposure.hpp"
+#include "shapeword/ops/camera_sight.hpp"
+
+using namespace shapeword;
+using nlohmann::json;
+
+namespace {
+
+CommandResult run(CommandProcessor& p, const char* tool, const json& args) {
+    CommandResult r = p.execute(tool, args);
+    CHECK(r.ok);
+    if (!r.ok) std::printf("    %s %s\n", tool, r.data.dump().c_str());
+    return r;
+}
+
+bool near(float a, float b, float apart) {
+    if (std::abs(a - b) > apart) std::printf("    %.4f, not %.4f\n", a, b);
+    return std::abs(a - b) <= apart;
+}
+
+json box(const char* name, const json& size, const json& at) {
+    return {{"shape", "box"}, {"name", name}, {"dimensions", size}, {"location", at}};
+}
+
+const ops::SeenThing* seen(const ops::CameraSight& sight, const Scene& scene, const char* name) {
+    const Object* o = scene.find_by_name(name);
+    for (const ops::SeenThing& s : sight.seen) {
+        if (o != nullptr && s.object == o->id) return &s;
+    }
+    return nullptr;
+}
+
+bool missing(const ops::CameraSight& sight, const Scene& scene, const char* name) {
+    const Object* o = scene.find_by_name(name);
+    return o != nullptr && std::find(sight.unseen.begin(), sight.unseen.end(), o->id) != sight.unseen.end();
+}
+
+// Looks along +Y from 10 m away with a 36 mm lens: 10 m wide there, and 6.667 m high at 3:2.
+void add_camera(CommandProcessor& p) {
+    run(p, "create_camera", {{"name", "Cam"}, {"location", {0, -10, 0}}, {"rotation", {90, 0, 0}}, {"lens", 36}, {"active", true}});
+}
+
+void test_sight() {
+    CommandProcessor p;
+    add_camera(p);
+    run(p, "create_primitive", box("Middle", {2, 0.02, 2}, {0, 0.01, 0}));
+    run(p, "create_primitive", box("Edge", {2, 2, 2}, {5, 1, 0}));  // its middle on the right edge of the picture
+    run(p, "create_primitive", box("Behind", {0.5, 0.5, 0.5}, {0, 2, 0}));
+    run(p, "create_primitive", box("Beside", {1, 1, 1}, {40, 0, 0}));
+    run(p, "create_primitive", {{"shape", "uv_sphere"}, {"name", "Bead"}, {"radius", 0.003}, {"location", {-2.013, 0, 1.017}}});
+    run(p, "create_primitive", box("Pane", {3, 0.01, 3}, {0, -1, 0}));
+    run(p, "set_material", {{"names", {"Pane"}}, {"material", "glass"}});
+    const ops::CameraSight sight = ops::camera_sight(p.scene(), *p.scene().find_by_name("Cam"), 1.5f);
+
+    const ops::SeenThing* middle = seen(sight, p.scene(), "Middle");  // through the glass
+    CHECK(middle != nullptr);
+    if (middle != nullptr) {
+        CHECK(near(middle->share, 0.2f * 0.3f, 0.002f));
+        CHECK(near(middle->box.left, 0.4f, 0.006f));
+        CHECK(near(middle->box.right, 0.6f, 0.006f));
+        CHECK(near(middle->box.top, 0.35f, 0.01f));
+        CHECK(near(middle->inside, 1.0f, 1e-6f));
+        CHECK(!middle->cut_left && !middle->cut_right && !middle->cut_top && !middle->cut_bottom);
+    }
+    const ops::SeenThing* edge = seen(sight, p.scene(), "Edge");
+    CHECK(edge != nullptr);
+    if (edge != nullptr) {
+        CHECK(edge->cut_right && !edge->cut_left && !edge->cut_top && !edge->cut_bottom);
+        CHECK(edge->inside > 0.4f && edge->inside < 0.65f);
+    }
+    CHECK(seen(sight, p.scene(), "Bead") != nullptr);  // smaller than the gap between two rays
+    CHECK(missing(sight, p.scene(), "Behind"));
+    CHECK(missing(sight, p.scene(), "Beside"));
+    CHECK(!missing(sight, p.scene(), "Pane"));
+    CHECK(sight.bare.empty());
+
+    // A wall fills all but what stands before it: the bare part is the larger side of the picture.
+    run(p, "create_primitive", box("Wall", {30, 0.1, 30}, {0, 5, 0}));
+    const ops::CameraSight walled = ops::camera_sight(p.scene(), *p.scene().find_by_name("Cam"), 1.5f);
+    CHECK(!walled.bare.empty());
+    if (!walled.bare.empty()) {
+        CHECK(walled.bare.front().object == p.scene().find_by_name("Wall")->id);
+        CHECK(near(walled.bare.front().share, 0.4f, 0.03f));
+    }
+}
+
+void test_light_faults() {
+    const auto of = [](const std::vector<std::vector<std::uint8_t>>& colors) {
+        std::vector<std::uint8_t> rgb;
+        for (int i = 0; i < 1000; ++i) {
+            const auto& c = colors[static_cast<std::size_t>(i) % colors.size()];
+            rgb.insert(rgb.end(), c.begin(), c.end());
+        }
+        return light_faults(rgb.data(), 1000);
+    };
+    CHECK(of({{40, 40, 40}, {220, 220, 220}, {120, 120, 130}}).empty());
+    CHECK(of({{250, 250, 250}, {240, 240, 240}}).empty());  // a product before white: no color at all, so not one color
+    CHECK(of({{30, 30, 30}, {40, 40, 45}, {250, 250, 250}}).front().rfind("dim", 0) == 0);
+    CHECK(of({{90, 90, 90}, {100, 110, 100}}).front().rfind("flat", 0) == 0);
+    CHECK(of({{200, 130, 60}, {180, 117, 54}, {100, 65, 30}, {250, 250, 250}}).front().rfind("one color", 0) == 0);
+    CHECK(light_faults(nullptr, 0).empty());
+}
+
+std::string text_of(const json& list) {
+    std::string all;
+    for (const json& item : list) all += item.get<std::string>() + "\n";
+    return all;
+}
+
+void test_once() {
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "shapeword_second_look";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    CommandProcessor p;
+    p.set_export_directory(folder);
+    add_camera(p);
+    run(p, "create_primitive", box("Wall", {30, 0.1, 30}, {0, 5, 0}));
+    run(p, "create_primitive", {{"shape", "uv_sphere"}, {"name", "Plant"}, {"radius", 1}, {"location", {-2, 0, 0}}});
+    run(p, "create_primitive", {{"shape", "uv_sphere"}, {"name", "Head"}, {"radius", 1}, {"location", {2, 0, 0}}});  // of two parts
+    run(p, "create_primitive", {{"shape", "cone"}, {"name", "Hat"}, {"radius", 1}, {"depth", 1}, {"location", {2, 0, 1.2}}});
+    run(p, "set_parent", {{"names", {"Hat"}}, {"parent", "Head"}});
+    run(p, "create_primitive", box("Lost", {1, 1, 1}, {0, 40, 0}));
+    const json call = {{"purpose", "final"}, {"path", "final.png"}, {"width", 96}, {"height", 64}, {"samples", 4}};
+    const std::size_t undo = p.undo_depth();
+
+    const CommandResult first = run(p, "render_image", call);
+    CHECK(!std::filesystem::exists(folder / "final.png"));
+    CHECK(first.images.size() == 1);
+    CHECK(first.data.value("saved", true) == false);
+    CHECK(first.data.contains("second_look"));
+    if (first.data.contains("second_look")) {
+        const std::string found = text_of(first.data["second_look"]["found"]);
+        CHECK(found.find("'Plant' (a ball)") != std::string::npos);
+        CHECK(found.find("'Head'") == std::string::npos);
+        CHECK(found.find("not in the picture at all: Lost") != std::string::npos);
+        CHECK(found.find("is nothing but 'Wall'") != std::string::npos);
+        CHECK(first.data["second_look"]["questions"].size() == 4);
+        CHECK(first.data["second_look"]["in_picture"].get<std::string>().rfind("Wall ", 0) == 0);
+    }
+    CHECK(p.undo_depth() == undo);
+
+    // The correction, and then the real one; after that no second look, also not for a change.
+    run(p, "delete_objects", {{"names", {"Lost"}}});
+    const CommandResult second = run(p, "render_image", call);
+    CHECK(!second.data.contains("second_look"));
+    CHECK(std::filesystem::exists(folder / "final.png"));
+    json again = call;
+    again["overwrite"] = true;
+    run(p, "set_material", {{"names", {"Plant"}}, {"color", "#208040"}});
+    CHECK(!run(p, "render_image", again).data.contains("second_look"));
+    json review = again;
+    review["purpose"] = "review";
+    CHECK(run(p, "render_image", review).data.contains("second_look"));  // unless it is asked for
+
+    // Opened from a file it counts as looked at; another scene made in its place does not.
+    run(p, "save_scene", {{"path", "room.shapeword"}});
+    CommandProcessor q;
+    q.set_export_directory(folder);
+    run(q, "open_scene", {{"path", "room.shapeword"}});
+    CHECK(!run(q, "render_image", again).data.contains("second_look"));
+    run(q, "clear_scene", json::object());
+    add_camera(q);
+    run(q, "create_primitive", box("Wall", {30, 0.1, 30}, {0, 5, 0}));
+    CHECK(run(q, "render_image", again).data.contains("second_look"));
+
+    // Nothing is given a second look unasked, nor where nobody looks; an animation is, before its first frame.
+    CommandProcessor r;
+    r.set_export_directory(folder);
+    add_camera(r);
+    run(r, "create_primitive", box("Wall", {30, 0.1, 30}, {0, 5, 0}));
+    json plain = again;
+    plain.erase("purpose");
+    CHECK(!run(r, "render_image", plain).data.contains("second_look"));
+    r.set_rendering(CommandProcessor::Rendering::Unattended);
+    CHECK(!run(r, "render_image", again).data.contains("second_look"));
+    r.set_rendering(CommandProcessor::Rendering::Attended);
+    json frames = {{"purpose", "final"}, {"path", "walk_####.png"}, {"width", 48}, {"height", 32}, {"samples", 2}, {"frame_start", 0}, {"frame_end", 2}};
+    CHECK(run(r, "render_image", frames).data.contains("second_look"));
+    CHECK(!std::filesystem::exists(folder / "walk_0000.png"));
+    CHECK(!run(r, "render_image", frames).data.contains("second_look"));
+    CHECK(std::filesystem::exists(folder / "walk_0002.png"));
+    CHECK(!r.execute("render_image", {{"purpose", "best"}}).ok);
+    std::filesystem::remove_all(folder);
+}
+
+}  // namespace
+
+void run_second_look_tests() {
+    test_sight();
+    test_light_faults();
+    test_once();
+}
