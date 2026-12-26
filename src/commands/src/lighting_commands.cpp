@@ -38,7 +38,7 @@ const char* const kCameraProperties = R"(
     "lens": {"type": "number", "description": "Focal length in mm on a 36 mm sensor, as in Blender: 24 wide, 50 normal (default), 85+ telephoto."},
     "clip_start": {"type": "number", "description": "Nearest visible distance in meters. Default 0.1."},
     "clip_end": {"type": "number", "description": "Farthest visible distance in meters. Default 1000."},
-    "fstop": {"type": "number", "description": "Depth of field in render_image, as a lens f-number: 1.4 to 2.8 blurs strongly (close-ups with a long lens, e.g. 85 mm, show it best), 5.6 a little, 16 keeps nearly all sharp. 0 (default) keeps everything sharp. Blur needs more samples (128+) to look smooth. The viewer always shows everything sharp."},
+    "fstop": {"type": "number", "description": "Depth of field in render_image: f-number 1.4 to 2.8 blurs strongly (best close up with a long lens), 5.6 a little, 16 hardly, 0 (default) not at all. Blur needs more samples (128+) to look smooth."},
     "focus_on": {"type": "string", "description": "With fstop: the object to keep sharp (its center). \"\" stops following an object."},
     "focus_distance": {"type": "number", "description": "With fstop: keep sharp what is this many meters in front of the camera. 0 (default): focus on whatever is in the middle of the picture."},
     "active": {"type": "boolean", "description": "Make this the scene's camera, used by capture_view with view \"camera\" and exported as the main view."})";
@@ -305,11 +305,11 @@ void register_lighting_commands(CommandProcessor& processor) {
             "has one. Examples: warm evening: sky \"sky\", sun_direction [-1, -0.4, 0.15], sun_color "
             "\"#ffb070\"; night interior lit by lamps: sun_strength 0, ambient 0.15, background \"#0b0d14\". "
             "sky \"dusk\" is the sky while the sun sets, on every side: orange toward the sun, pink and violet across from it. "
-            "For a room or a street 'look' does all of this. Arguments you leave out keep their value.";
+            "For a room, a street or a product 'look' does all of this. Arguments you leave out keep their value.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
-                "look": {"type": "string", "enum": ["interior", "evening", "none"], "description": "Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on, while the sun sets. Finds the room's windows, puts soft light in them, a fill on the side left open for the camera and the sun through the largest window, sets sky, film tones and bloom, and measures the exposure through the camera. The lamps are yours to make. What you give beside it (sun_direction, exposure, ...) stays as you say; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away."},
+                "look": {"type": "string", "enum": ["interior", "evening", "product", "none"], "description": "Light it as a photographer would. interior: a room by day; evening: a room or street with its lamps on, while the sun sets: soft light in the windows it finds, a fill from the side left open for the camera, the sun through the largest window, sky, film tones and bloom; the lamps are yours to make. product: things on a backdrop: strip lights for long crisp reflections, soft light overhead, a light for the wall behind. All measure the exposure through the camera. What you give beside it (sun_direction, exposure, ...) stays as you say; your lights are left alone. Ask again after large changes: it replaces its own lights. none takes them away."},
                 "bloom": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much light brighter than white (lamps, neon, the sun on metal) spills over its surroundings, as in a camera, in render_image: 0 (default) none, 0.3 a soft glow, 1 strong."},
                 "sky": {"type": "string", "enum": ["studio", "sky", "dusk", "image"], "description": "What surrounds and lights the scene. Default \"studio\"."},
                 "image": {"type": "string", "description": "sky \"image\": the panorama file, .hdr (best: real light levels), .png or .jpg, twice as wide as tall. Relative paths are in the working folder. Giving it chooses sky \"image\"."},

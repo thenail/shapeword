@@ -307,6 +307,13 @@ Apache License
    limitations under the License.
 ```
 
+## Open Image Denoise weights
+
+https://github.com/RenderKit/oidn-weights, by Intel Corporation. The built-in noise filter uses the weights
+`rt_hdr_alb_nrm.tza`, unchanged. Its code follows the published source of
+[Open Image Denoise](https://github.com/RenderKit/oidn). Both are under the Apache License 2.0, as reproduced
+under Manifold above.
+
 ## Clipper2 (bundled with Manifold)
 
 https://github.com/AngusJohnson/Clipper2

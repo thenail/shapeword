@@ -841,6 +841,9 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
         document["environment"]["sky_image"] = std::move(sky);
     }
     if (!recipes.empty()) document["recipes"] = std::move(recipes);
+    if (scene.rules() && !live) {
+        if (json rules = json::parse(*scene.rules(), nullptr, false); rules.is_object()) document["rules"] = std::move(rules);
+    }
     if (live) {
         live->sent = std::move(live->used);
         live->used.clear();
@@ -848,7 +851,7 @@ static std::vector<std::uint8_t> write_scene(const Scene& scene, const std::stri
 
     if (folder != nullptr) {
         for (auto& [key, value] : document.items()) {
-            if (key != "recipes") blocks_to_assets(value, binary, folder->assets);
+            if (key != "recipes" && key != "rules") blocks_to_assets(value, binary, folder->assets);
         }
         numbers_to_names(document);
         folder->description = document.dump(1, ' ', false, json::error_handler_t::replace) + "\n";
@@ -973,6 +976,12 @@ LoadedScene read_scene(const std::vector<std::uint8_t>& file, LiveSceneReader::S
             result.warnings.push_back("image '" + source + "' was left out: " + e.what());
         }
         if (live) next.images.emplace(id, images.back());
+    }
+
+    // What it was described with (added later: optional). Read by apply_scene, which takes nothing in it for granted.
+    if (document.contains("rules")) {
+        if (!document.at("rules").is_object()) bad("'rules' must be an object");
+        scene.set_rules(document.at("rules").dump(-1, ' ', false, json::error_handler_t::replace));
     }
 
     // Recipes (added later: optional). They are only read here; set_recipe checks the tool and arguments.
@@ -1718,7 +1727,7 @@ LoadedScene load_scene_folder(const std::string& description, const std::functio
         }
     };
     for (auto& [key, value] : document.items()) {
-        if (key != "recipes") gather(value);
+        if (key != "recipes" && key != "rules") gather(value);
     }
     const std::string text = document.dump(-1, ' ', false, json::error_handler_t::replace);
     std::vector<std::uint8_t> file(kMagic, kMagic + 4);

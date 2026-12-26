@@ -58,7 +58,10 @@ int hex_digit(char c) {
 }  // namespace
 
 std::string check_arguments(const json& schema, const json& args, const json& quiet) {
-    const json properties = schema.value("properties", json::object());
+    // Looked at in place: a schema is large, and apply_scene checks the arguments of thousands of steps.
+    static const json none = json::object();
+    const auto given = schema.find("properties"), needed = schema.find("required");
+    const json& properties = given != schema.end() ? *given : none;
     for (const auto& [key, value] : args.items()) {
         if (!properties.contains(key) && !(quiet.is_object() && quiet.contains(key))) {
             std::string allowed;
@@ -69,7 +72,7 @@ std::string check_arguments(const json& schema, const json& args, const json& qu
                    (allowed.empty() ? std::string(" (this command takes no arguments)") : " (expected one of: " + allowed + ")");
         }
     }
-    for (const json& required : schema.value("required", json::array())) {
+    for (const json& required : needed != schema.end() ? *needed : none) {
         const std::string key = required.get<std::string>();
         if (!args.contains(key)) {
             return "missing required argument '" + key + "'";
@@ -921,7 +924,7 @@ const char* const kMaterialProperties = R"(
 
 const char* const kCreationMaterialProperties = R"(
     "material": {"anyOf": [{"type": "string", "enum": ["grass", "soil", "sand", "snow", "stone", "concrete", "asphalt", "brick", "marble", "plaster", "tiles", "oak", "walnut", "pine", "fabric", "leather", "rubber", "plastic", "ceramic", "paper", "wax", "brushed_steel", "chrome", "aluminum", "gold", "brass", "copper", "iron", "glass", "frosted_glass", "water", "pla", "matte_pla", "silk_pla", "petg", "clear_petg"]}, {"type": "object"}],
-                 "description": "A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {\"preset\": \"oak\", \"pattern_scale\": 2}, {\"color\": \"#d0e8ff\", \"transmission\": 1, \"roughness\": 0.02}, {\"emission\": \"#fff4e0\", \"emission_strength\": 10}."},
+                 "description": "A ready-made real surface, adjusted by color, roughness and metallic given beside it. Or any of set_material's fields: {\"preset\": \"oak\", \"pattern_scale\": 2}."},
     "color": {"type": "string", "description": "sRGB hex base color such as \"#ff8800\"."},
     "roughness": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 mirror-smooth, 1 fully matte. Default 0.5."},
     "metallic": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 non-metal, 1 metal. Default 0."})";

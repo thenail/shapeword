@@ -49,6 +49,23 @@ std::uint64_t cell_key(const glm::vec3& p, float cell) {
     return part(p.x) | (part(p.y) << 21) | (part(p.z) << 42);
 }
 
+// How much of the asked density a view needs at a place: all of it up to `full_to`, less with the square of the
+// distance beyond, none outside the picture. `radius`: anywhere within so much of the place.
+float needed(const HairView& view, const glm::vec3& p, float full_to, float radius = 0.0f) {
+    const glm::vec3 to = p - view.eye;
+    const float along = glm::dot(to, view.forward), off = glm::length(to - view.forward * along);
+    if (along < -radius || off > (along + radius) * view.widening + radius + 0.3f) return 0.0f;
+    const float ratio = full_to / std::max(glm::length(to) - radius, 1e-3f);
+    return std::min(1.0f, ratio * ratio);
+}
+
+// A piece of a surface triangle, about a meter large at most: strands for a view are dealt out piece by piece.
+struct Piece {
+    std::size_t face = 0;
+    glm::vec2 corner{0.0f};  // weights of the triangle's second and third corners
+    float size = 1.0f;       // of the triangle's; negative for the ones that stand on their head
+};
+
 }  // namespace
 
 HairResult grow_hair(const Mesh& surface, const HairOptions& o) {
@@ -80,7 +97,61 @@ HairResult grow_hair(const Mesh& surface, const HairOptions& o) {
 
     HairResult result;
     result.wanted = static_cast<std::size_t>(std::llround(std::min(area * static_cast<double>(o.density), 1e12)));
-    const std::size_t count = std::clamp<std::size_t>(result.wanted, 1, o.max_strands);
+    std::size_t count = std::clamp<std::size_t>(result.wanted, 1, o.max_strands);
+
+    // For a view: which pieces of the surface it sees, and how far the full density can reach.
+    std::vector<Piece> pieces;
+    const auto place = [&](std::size_t f, float u, float v) {
+        const glm::vec3& a = surface.positions[surface.indices[f]];
+        return a + (surface.positions[surface.indices[f + 1]] - a) * u + (surface.positions[surface.indices[f + 2]] - a) * v;
+    };
+    const auto middle_of = [&](const Piece& p) { return place(p.face, p.corner.x + p.size / 3.0f, p.corner.y + p.size / 3.0f); };
+    std::vector<float> radii, most;  // of the pieces: their extent round the middle, the highest share of the density in them
+    if (o.view && result.wanted > o.max_strands) {
+        const float edge = std::max(0.7f, static_cast<float>(std::sqrt(area / 100'000.0)));
+        std::vector<double> areas;
+        for (const std::size_t f : faces) {
+            const glm::vec3 a = place(f, 0, 0), b = place(f, 1, 0), c = place(f, 0, 1);
+            const float longest = std::max({glm::length(b - a), glm::length(c - a), glm::length(c - b)});
+            const int k = std::clamp(static_cast<int>(std::ceil(longest / edge)), 1, 400);
+            const float size = 1.0f / static_cast<float>(k);
+            const double each = 0.5 * static_cast<double>(glm::length(glm::cross(b - a, c - a))) / (static_cast<double>(k) * k);
+            for (int i = 0; i < k; ++i) {
+                for (int j = 0; i + j < k; ++j) {
+                    for (int half = 0; half < (i + j + 1 < k ? 2 : 1); ++half) {
+                        const Piece p{f, glm::vec2(static_cast<float>(i + half), static_cast<float>(j + half)) * size, half == 0 ? size : -size};
+                        const float radius = longest * size * 0.67f;
+                        if (needed(*o.view, middle_of(p), 1.0f, radius) <= 0.0f) continue;
+                        pieces.push_back(p);
+                        radii.push_back(radius);
+                        areas.push_back(each);
+                    }
+                }
+            }
+        }
+        const auto strands_for = [&](float full_to) {
+            double sum = 0.0;
+            for (std::size_t k = 0; k < pieces.size(); ++k) sum += areas[k] * static_cast<double>(needed(*o.view, middle_of(pieces[k]), full_to));
+            return sum * static_cast<double>(o.density);
+        };
+        float low = 0.0f, high = 1e5f;
+        if (strands_for(high) >= 1.0) {
+            for (int k = 0; k < 40; ++k) {
+                const float full_to = 0.5f * (low + high);
+                (strands_for(full_to) < static_cast<double>(o.max_strands) ? low : high) = full_to;
+            }
+            result.full_to = std::max(low, 1e-3f);
+            count = std::clamp<std::size_t>(static_cast<std::size_t>(strands_for(result.full_to)), 1, o.max_strands);
+            cdf.clear();
+            double sum = 0.0;
+            for (std::size_t k = 0; k < pieces.size(); ++k) {
+                most.push_back(needed(*o.view, middle_of(pieces[k]), result.full_to, radii[k]));
+                sum += areas[k] * static_cast<double>(most.back());
+                cdf.push_back(sum);
+            }
+            area = sum;
+        }
+    }
 
     const bool blades = o.style == HairStyle::Grass;
     const float tilt = blades ? 0.35f : (o.style == HairStyle::Fur ? 0.4f : 0.15f);
@@ -90,10 +161,23 @@ HairResult grow_hair(const Mesh& surface, const HairOptions& o) {
     const int n = o.segments;
     for (std::size_t s = 0; s < count; ++s) {
         // A point on a triangle chosen by area, and the surface's normal there.
-        const double pick = random.next() * area;
-        const std::size_t f = faces[std::min<std::size_t>(static_cast<std::size_t>(std::lower_bound(cdf.begin(), cdf.end(), pick) - cdf.begin()), faces.size() - 1)];
-        float u = random.next(), v = random.next();
-        if (u + v > 1.0f) u = 1.0f - u, v = 1.0f - v;
+        std::size_t f = 0;
+        float u = 0.0f, v = 0.0f, share = 1.0f;
+        for (int attempt = 0; attempt < 200; ++attempt) {
+            const double pick = (static_cast<double>(random.next()) + (result.full_to > 0.0f ? static_cast<double>(random.next()) / 16777216.0 : 0.0)) * area;
+            const std::size_t k = std::min<std::size_t>(static_cast<std::size_t>(std::lower_bound(cdf.begin(), cdf.end(), pick) - cdf.begin()), cdf.size() - 1);
+            u = random.next(), v = random.next();
+            if (u + v > 1.0f) u = 1.0f - u, v = 1.0f - v;
+            if (!(result.full_to > 0.0f)) {
+                f = faces[k];
+                break;
+            }
+            f = pieces[k].face;
+            u = pieces[k].corner.x + pieces[k].size * u;
+            v = pieces[k].corner.y + pieces[k].size * v;
+            share = needed(*o.view, place(f, u, v), result.full_to);
+            if (random.next() * most[k] < share) break;
+        }
         const std::uint32_t i0 = surface.indices[f], i1 = surface.indices[f + 1], i2 = surface.indices[f + 2];
         const glm::vec3 root = surface.positions[i0] + (surface.positions[i1] - surface.positions[i0]) * u + (surface.positions[i2] - surface.positions[i0]) * v;
         glm::vec3 normal = glm::normalize(glm::cross(surface.positions[i1] - surface.positions[i0], surface.positions[i2] - surface.positions[i0]));
@@ -138,6 +222,8 @@ HairResult grow_hair(const Mesh& surface, const HairOptions& o) {
         }
         strand.side = glm::normalize(glm::cross(normal, lean)) ;
         strand.width = o.thickness * (1.0f - 0.3f * o.randomness * random.next());
+        // Fewer strands far away cover as much of the picture when they are wider.
+        if (share < 1.0f) strand.width = std::min(strand.width * std::min(5.0f, std::pow(1.0f / std::max(share, 1e-4f), 0.6f)), 0.5f * length);
         roots[s] = root;
         normals[s] = normal;
         result.root_faces.push_back(f);

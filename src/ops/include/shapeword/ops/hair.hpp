@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
@@ -19,6 +20,13 @@ namespace shapeword::ops {
 
 enum class HairStyle { Grass, Fur, Hair };
 
+// Where the grass is looked at from: a cone round the picture.
+struct HairView {
+    glm::vec3 eye{0.0f};
+    glm::vec3 forward{0, 1, 0};  // of length 1
+    float widening = 1.0f;       // the cone's radius per meter of distance
+};
+
 struct HairOptions {
     HairStyle style = HairStyle::Grass;
     float length = 0.15f;      // meters, root to tip along the strand
@@ -32,12 +40,16 @@ struct HairOptions {
     float max_slope = 180.0f;  // degrees from facing up: steeper parts of the surface grow nothing
     int segments = 4;          // along each strand
     std::uint32_t seed = 1;
+    // Where max_strands is too few for the density: grow only what this view sees, as dense as asked near it and
+    // thinner, with wider strands, further away.
+    std::optional<HairView> view;
 };
 
 struct HairResult {
     Mesh mesh;
     std::size_t strands = 0;
     std::size_t wanted = 0;  // what the density asked for, before max_strands
+    float full_to = 0.0f;    // grown for a view: as dense as asked up to this distance from it; 0 grown evenly
     // Where each strand grows from: the surface triangle (its first corner's place in
     // surface.indices) and the point on it (weights of its second and third corners). A strand's
     // vertices follow one another in the mesh, `vertices_per_strand` of them.

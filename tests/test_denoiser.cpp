@@ -1,7 +1,9 @@
-// The choice of denoiser: the built-in filter, or Open Image Denoise where the user has it. The library
+// The choice of denoiser: the built-in filter, a network with the published weights of Open Image Denoise (and a simple
+// filter where they are left out), or the library itself where the user has it. The library
 // is not part of Shapeword: GitHub's builds fetch it for this test and set SHAPEWORD_REQUIRE_OIDN.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +18,8 @@
 #include <nlohmann/json.hpp>
 
 #include "../src/render/src/denoise.hpp"
+#include "../src/render/src/network.hpp"
+#include "../src/render/src/oidn.hpp"
 #include "check.hpp"
 #include "shapeword/commands/command_processor.hpp"
 #include "shapeword/render/path_tracer.hpp"
@@ -112,11 +116,95 @@ void test_colorless() {
     CHECK(least > 0.5f && most < 0.7f);
 }
 
+// A picture of `width` x `height` with grain: two walls of different color and a striped floor, lit from one side.
+render::detail::DenoiseInput grainy(int width, int height, std::vector<glm::vec3>& truth) {
+    render::detail::DenoiseInput in;
+    in.width = width;
+    in.height = height;
+    in.samples = 8;
+    in.threads = 4;
+    unsigned state = 9;
+    const auto random = [&] {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<float>(state >> 8) / 16777216.0f;
+    };
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const bool floor = 3 * y > 2 * height, left = 2 * x < width;
+            const glm::vec3 color = floor ? (x / 7 % 2 == 0 ? glm::vec3(0.1f, 0.2f, 0.3f) : glm::vec3(0.8f)) : left ? glm::vec3(0.8f, 0.75f, 0.7f) : glm::vec3(0.6f, 0.2f, 0.15f);
+            const float light = 0.2f + 1.5f * static_cast<float>(x) / static_cast<float>(width);
+            truth.push_back(color * light);
+            const float grain = random() < 0.1f ? 5.5f : 0.5f;  // rare bright bounces, one on average
+            in.color.push_back(truth.back() * grain);
+            in.variance.push_back(1.0f);
+            in.albedo.push_back(color);
+            in.normal.push_back(floor ? glm::vec3(0, 0, 1) : left ? glm::vec3(1, 0, 0) : glm::vec3(0, -1, 0));
+            in.depth.push_back(4.0f);
+        }
+    }
+    return in;
+}
+
+double apart(const std::vector<glm::vec3>& a, const std::vector<glm::vec3>& b) {
+    if (a.size() != b.size() || a.empty()) return 1e9;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) sum += static_cast<double>(glm::dot(a[i] - b[i], a[i] - b[i])) / 3.0;
+    return std::sqrt(sum / static_cast<double>(a.size()));
+}
+
+// The network: much closer to the truth than the grain and than the simple filter; the same whatever the number of
+// threads; any size of picture; black, burnt out and broken pixels; and the same as Intel's library where that is here.
+void test_network() {
+    test::context = "denoiser, network";
+    std::vector<glm::vec3> truth;
+    render::detail::DenoiseInput in = grainy(250, 167, truth);
+    const std::vector<glm::vec3> smooth = render::detail::denoise_with_network(in);
+    const double before = apart(in.color, truth), after = apart(smooth, truth), simple = apart(render::detail::denoise(in), truth);
+    std::printf("    grain of %.2f: %.3f left by the network, %.3f by the simple filter\n", before, after, simple);
+    CHECK(after < 0.12 * before && after < 0.8 * simple);
+    in.threads = 1;
+    CHECK(render::detail::denoise_with_network(in) == smooth);
+
+    std::string problem;
+    if (const auto library = render::detail::denoise_with_oidn(in, problem)) {
+        const double difference = apart(library->image, smooth);
+        std::printf("    against Open Image Denoise %s: %.6f\n", library->version.c_str(), difference);
+        CHECK(difference < 0.002);
+    }
+
+    for (const auto& [w, h] : {std::pair(1, 1), std::pair(17, 3), std::pair(5, 40)}) {
+        std::vector<glm::vec3> unused;
+        const render::detail::DenoiseInput tiny = grainy(w, h, unused);
+        const std::vector<glm::vec3> out = render::detail::denoise_with_network(tiny);
+        CHECK(out.size() == tiny.color.size() && std::all_of(out.begin(), out.end(), [](const glm::vec3& c) { return std::isfinite(c.r + c.g + c.b) && c.r >= 0.0f; }));
+    }
+    in.color[1000] = glm::vec3(std::nanf(""));
+    in.color[2000] = glm::vec3(1e30f);
+    for (const glm::vec3& c : render::detail::denoise_with_network(in)) {
+        if (!std::isfinite(c.r + c.g + c.b)) {
+            CHECK(false);
+            break;
+        }
+    }
+    std::fill(in.color.begin(), in.color.end(), glm::vec3(0.0f));
+    CHECK(apart(render::detail::denoise_with_network(in), in.color) < 0.01);
+    CHECK(render::detail::denoise_with_network({}).empty());
+
+    std::vector<glm::vec3> large_truth;
+    render::detail::DenoiseInput large = grainy(1200, 800, large_truth);
+    large.threads = 8;
+    const auto start = std::chrono::steady_clock::now();
+    const std::vector<glm::vec3> out = render::detail::denoise_with_network(large);
+    std::printf("    1200 x 800 in %.2f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    CHECK(apart(out, large_truth) < 0.12 * apart(large.color, large_truth));
+}
+
 }  // namespace
 
 void run_denoiser_tests() {
     test_edges();
     test_colorless();
+    test_network();
     test::context = "denoiser";
     const bool asked = std::getenv("SHAPEWORD_OIDN") != nullptr;
     const bool needed = std::getenv("SHAPEWORD_REQUIRE_OIDN") != nullptr;

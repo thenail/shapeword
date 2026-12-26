@@ -7,8 +7,10 @@
 #include <vector>
 
 #include "args.hpp"
+#include "formula.hpp"
 #include "recipes.hpp"
 #include "relations.hpp"
+#include "rules.hpp"
 #include "shapeword/ops/modifiers.hpp"
 #include "shapeword/ops/scene_check.hpp"
 #include "scene_commands.hpp"
@@ -309,6 +311,12 @@ CommandResult CommandProcessor::execute_whole(std::string_view name, const json&
     if (!arguments.is_object()) {
         return CommandResult::failure("arguments must be a JSON object");
     }
+    // "Book {i}" in a list of names stands for all objects of that repeat, and answers name them so.
+    const bool about_named = arguments.contains("names") || arguments.contains("name");
+    const bool by_rules = scene_.rules() != nullptr && name != kDocumentTool && !spec->composite;
+    if (by_rules && detail::has_formula(arguments)) {
+        arguments = detail::Rules(scene_).spread(arguments);
+    }
     if (const std::string problem = prepare_arguments(*spec, arguments); !problem.empty()) {
         return CommandResult::failure(problem);
     }
@@ -393,6 +401,9 @@ CommandResult CommandProcessor::execute_whole(std::string_view name, const json&
         add_scene_warnings(result);
     }
     if (result.ok && result.data.is_object()) {
+        if (scene_.rules() != nullptr && !spec->composite && name != "get_scene_document" && !(about_named && spec->read_only)) {
+            result.data = detail::summed_up(result.data, detail::Rules(scene_).groups());
+        }
         result.data["revision"] = revision_;
     }
     return result;

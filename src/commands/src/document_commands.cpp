@@ -19,6 +19,7 @@
 #include "layout.hpp"
 #include "recipes.hpp"
 #include "relations.hpp"
+#include "rules.hpp"
 #include "scene_commands.hpp"
 #include "shapeword/ops/modifiers.hpp"
 #include "shapeword/ops/scene_query.hpp"
@@ -26,7 +27,7 @@
 namespace shapeword::detail {
 namespace {
 
-constexpr std::size_t kMaxEntries = 2000;
+constexpr std::size_t kMaxEntries = 4000;
 constexpr std::size_t kListed = 60;
 
 // The ways to make an object: the key that names the kind in 'make', the tool behind it, and the
@@ -573,8 +574,9 @@ void correct_fields(json& kept, const json& given) {
     }
 }
 
-// What an object is made by: a maker's key, "copy" or "scatter"; "" if 'make' does not say, or says two.
-std::string kind_of(const json& make) {
+}  // namespace
+
+std::string made_by(const json& make) {
     std::string kind;
     for (const Maker& m : makers()) {
         if (!make.contains(m.key)) continue;
@@ -586,6 +588,27 @@ std::string kind_of(const json& make) {
     }
     return kind;
 }
+
+std::string signature(const Scene& scene, const Object& o) {
+    json all = json::array({o.kind, o.collection, o.visible, relations_to_json(scene, o)});
+    if (o.recipe) all.push_back({o.recipe->tool, o.recipe->arguments, o.recipe->edits.size()});
+    if (o.type == ObjectType::Mesh) all.push_back(material_fields(o.material));
+    if (o.type == ObjectType::Light) all.push_back(light_fields(o.light));
+    if (o.type == ObjectType::Camera) all.push_back(camera_fields(scene, o));
+    if (!o.modifiers.empty()) all.push_back(modifier_fields(scene, o));
+    if (o.relations.empty()) {
+        for (const glm::vec3& v : {o.transform.translation, o.transform.rotation, o.transform.scale}) {
+            for (int a = 0; a < 3; ++a) all.push_back(std::llround(static_cast<double>(v[a]) * 1000.0));
+        }
+    }
+    std::uint64_t h = 14695981039346656037u;  // FNV-1a
+    for (const char c : all.dump(-1, ' ', false, json::error_handler_t::replace)) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211u;
+    std::string out;
+    for (int i = 0; i < 8; ++i, h >>= 6) out += "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_"[h & 63];
+    return out;
+}
+
+namespace {
 
 void correct_entry(json& kept, json given) {
     if (!kept.is_object() || !given.is_object()) {
@@ -605,13 +628,13 @@ void correct_entry(json& kept, json given) {
     try_gather(kept, nullptr);
     const Maker* known = nullptr;
     if (kept.contains("make") && kept["make"].is_object()) {
-        const std::string kind = kind_of(kept["make"]);
+        const std::string kind = made_by(kept["make"]);
         for (const Maker& m : makers()) {
             if (kind == m.key) known = &m;
         }
     }
     try_gather(given, known);
-    for (const char* part : {"make", "material", "light", "camera"}) {
+    for (const char* part : {"make", "material", "light", "camera", "let"}) {
         if (!given.contains(part) || !kept.contains(part)) continue;
         json &from = kept[part], &to = given[part];
         if (std::string(part) == "material") {
@@ -624,8 +647,8 @@ void correct_entry(json& kept, json given) {
         }
         if (!from.is_object() || !to.is_object()) continue;
         if (std::string(part) == "make") {
-            const std::string kind = kind_of(to);
-            if (!kind.empty() && !to[kind].is_null() && kind != kind_of(from) && !kind_of(from).empty()) continue;  // made another way: nothing of the old one holds
+            const std::string kind = made_by(to);
+            if (!kind.empty() && !to[kind].is_null() && kind != made_by(from) && !made_by(from).empty()) continue;  // made another way: nothing of the old one holds
         }
         correct_fields(from, to);
         given.erase(part);
@@ -650,8 +673,9 @@ std::vector<std::string> targets_of(const json& entry) {
 
 class Applier {
 public:
-    Applier(const CommandProcessor& processor, Scene& scene, const json& args)
-        : processor_(processor), scene_(scene), before_(scene), run_(processor, scene), fresh_(processor) {
+    // `groups`: the repeats that objects were made by, to tell of them as one.
+    Applier(const CommandProcessor& processor, Scene& scene, const json& args, const std::map<std::string, std::string>& groups)
+        : processor_(processor), scene_(scene), before_(scene), groups_(groups), run_(processor, scene), fresh_(processor) {
         if (args.contains("objects")) {
             if (!args["objects"].is_object()) throw std::invalid_argument("'objects' must be an object of entries by name: {\"Table\": {...}, \"Vase\": {...}}");
             if (args["objects"].size() > kMaxEntries) throw std::invalid_argument("'objects' can have at most " + std::to_string(kMaxEntries) + " entries");
@@ -668,7 +692,7 @@ public:
         if (args.contains("dry_run") && !args["dry_run"].is_boolean()) throw std::invalid_argument("'dry_run' must be true or false");
         dry_ = args.value("dry_run", false);
         if (replace_ && !args.contains("objects")) throw std::invalid_argument("mode \"replace\" needs 'objects': everything else is deleted");
-        if (!args.contains("objects") && environment_.is_null() && clips_.is_null()) throw std::invalid_argument("give 'objects', 'environment' or 'clips'");
+        if (!args.contains("objects") && environment_.is_null() && clips_.is_null()) throw std::invalid_argument("give 'objects', 'environment', 'clips', 'vars' or 'parts'");
     }
 
     CommandResult apply() {
@@ -1192,9 +1216,24 @@ private:
                 whole.update(entry["make"]);
                 entry["make"] = std::move(whole);
             }
+            std::erase_if(entry["make"].get_ref<json::object_t&>(), [](const auto& item) { return item.second.is_null(); });
+        }
+        // Fields taken out of a look: what is left of it is put on afresh.
+        if (!replace_ && entry.contains("material") && entry["material"].is_object() && !entry["material"].contains("preset") && now.contains("material") &&
+            std::any_of(entry["material"].begin(), entry["material"].end(), [](const json& v) { return v.is_null(); })) {
+            json whole = now["material"];
+            correct_fields(whole, entry["material"]);
+            std::erase_if(whole.get_ref<json::object_t&>(), [](const auto& item) { return item.second.is_null(); });
+            if (whole == now["material"]) {
+                entry.erase("material");
+            } else {
+                entry["material"] = std::move(whole);
+                afresh_.insert(name);
+            }
         }
         for (const char* key : {"material", "light", "camera"}) {  // field by field
             if (!entry.contains(key) || !entry[key].is_object() || !now.contains(key)) continue;
+            if (std::string(key) == "material" && afresh_.contains(name)) continue;
             if (replace_ && std::string(key) == "material" && entry[key] != now[key]) continue;
             json changed = json::object();
             for (const auto& [field, value] : entry[key].items()) {
@@ -1323,7 +1362,7 @@ private:
             if (!fields.is_null() && !fields.is_object()) throw std::invalid_argument("'material' must be a preset name or an object of set_material's fields");
             if (o.type != ObjectType::Mesh) throw std::invalid_argument("a light or camera has no material");
             if (fields.is_object() && fields.contains("pattern") && fields["pattern"].is_null()) fields["pattern"] = "none";
-            if (fields.is_null() || (replace_ && std::find(changed_.begin(), changed_.end(), name) != changed_.end())) {
+            if (fields.is_null() || afresh_.contains(name) || (replace_ && std::find(changed_.begin(), changed_.end(), name) != changed_.end())) {
                 o.material = Material{};
                 o.material.base_color = glm::vec3(0.6038f);
                 const Object* parent = scene_.find(o.parent);
@@ -1340,7 +1379,13 @@ private:
                     if (std::string(key) == "image") o.material.image_tint = old.image_tint;
                     fields.erase(key);
                 }
-                if (!fields.empty()) run_("set_material", {{"names", {name}}, {"material", fields}});
+                // As set_material does it, without its description of the object, which looks through the whole scene.
+                if (!fields.empty()) {
+                    Material changed = o.material;
+                    apply_material_args(changed, {{"material", fields}});
+                    if (changed.is_volume()) run_("set_material", {{"names", {name}}, {"material", fields}});  // it warns
+                    else o.material = std::move(changed);
+                }
             }
         }
         if (entry.contains("light")) {
@@ -1526,7 +1571,8 @@ private:
     CommandResult result(const SolveReport& report) {
         ops::evaluate_modifiers(scene_);
         json out = json::object();
-        const auto list = [](const std::vector<std::string>& names) {
+        const auto list = [&](const std::vector<std::string>& all) {
+            const json names = summed_up(all, groups_);
             json shown = json::array();
             for (std::size_t i = 0; i < names.size() && i < 2 * kListed; ++i) shown.push_back(names[i]);
             if (names.size() > 2 * kListed) shown.push_back("... and " + std::to_string(names.size() - 2 * kListed) + " more");
@@ -1543,14 +1589,17 @@ private:
         for (const std::vector<std::string>* names : {&created_, &changed_}) {
             for (const std::string& name : *names) {
                 const Object* o = scene_.find_by_name(name);
-                if (o != nullptr && placed.size() < kListed) placed[name] = solved_fields(scene_, *o);
+                if (o != nullptr) placed[name] = solved_fields(scene_, *o);
             }
         }
+        placed = summed_up(placed, groups_);
+        while (placed.size() > kListed) placed.erase(std::prev(placed.end()));
         if (!placed.empty()) out["placed"] = std::move(placed);
         if (!report.followed.empty()) out["followed"] = list(report.followed);
         if (!report.notes.empty()) out["relations_ended"] = list(report.notes);
         json warnings = std::move(run_.warnings);
         for (const std::string& w : report.warnings) warnings.push_back(w);
+        warnings = summed_up(warnings, groups_);
         while (warnings.size() > 30) warnings.erase(warnings.size() - 1);
         if (!warnings.empty()) out["warnings"] = std::move(warnings);
         const bool same = created_.empty() && changed_.empty() && deleted_.empty() && !environment_changed_ && changed_clips_.empty();
@@ -1564,6 +1613,7 @@ private:
     const CommandProcessor& processor_;
     Scene& scene_;
     const Scene before_;
+    const std::map<std::string, std::string>& groups_;
     Runner run_;
     FreshBuilds fresh_;
     json entries_ = json::object();
@@ -1571,6 +1621,7 @@ private:
     json look_;  // what the look did, for the result
     std::map<std::string, json> scatters_;  // by group: scatter_objects' arguments
     std::set<std::string> hide_sources_;
+    std::set<std::string> afresh_;  // looks some fields were taken out of
     json scattered_ = json::object();
     std::vector<std::string> changed_clips_;
     bool replace_ = false, dry_ = false, environment_changed_ = false;
@@ -1607,6 +1658,13 @@ void add_picture(const CommandProcessor& processor, Scene& scene, const json& ca
 
 }  // namespace
 
+constexpr const char* kVars = R"txt(Named values for formulas, e.g. {"storey": 3, "h": "=storey*5", "w(i)": "=rand(0.02, 0.045, i)"}; "w(i)" is a function. Change one later and all that uses it follows; null removes it.
+Formulas: any value anywhere in 'objects' that starts with "=": "location": ["=i*0.3", 0, "=h/2"]; {expr} works inside names and other text ({{ and }} are braces). Python-like: + - * / // % **, comparisons, a if c else b, lists, [f(t) for t in range(n)], sin cos tan (radians) atan2 hypot sqrt abs min max sum len range round floor ceil int clamp(x,lo,hi) lerp(a,b,t) mix("#a00000", "#0000a0", t) pi tau, rand(lo, hi, keys...) and choice(list, keys...): the same keys give the same value, no keys a new one for each object. A formula can give a whole list, such as an outline: {"extrusion": "=[[r(t)*cos(t*tau/n), r(t)*sin(t*tau/n)] for t in range(n)]", "height": 0.02}.
+Repeats: "Book {k} {i}": {"repeat": {"k": 5, "i": "=n[k]"}, "let": {"x": "=sum([w(j) for j in range(i)])"}, "if": "=x < 0.9", "make": ..., "location": ...} in 'objects' makes one object for each turn. Each value of repeat is a count (from 0), a list or a formula; one may use the others. let names values for this entry, if leaves some out. Later {"Book {k} {i}": {"material": ...}} changes all books, null deletes them, and only what differs is changed. Answers and get_scene_document name a repeat once, for all of its objects; other tools take that name in 'names' too.)txt";
+constexpr const char* kParts = R"txt(Things made once and used many times, with parameters: {"House": {"params": {"floors": 5, "color": "#aa6655"}, "let": {"h": "=floors*3"}, "main": "Body", "objects": {"Body": {"make": {"shape": "box", "dimensions": [8, 6, "=h"]}, "material": {"color": "=color"}}, "Window {f} {c}": {"repeat": {"f": "=floors", "c": 3}, "make": ..., "location": ["=(c-1)*2.4", -3, "=f*3+1.6-h/2"]}}}}.
+Use one as an entry of 'objects': "House 1": {"part": "House", "floors": 6, "location": [0, 8], "on": "ground", "rotation": [0, 0, 90]}, also with repeat. The part's main object gets the entry's name, location, relations and other fields. The rest are its children, called "House 1 Window 0 2", with their location relative to its origin (a box's is its center, an extrusion's its underside). Inside a part, objects call each other by their short names, and may be parts themselves. rand differs from one use to the next.
+Later: {"House 1": {"floors": 7}} changes only that house, {"parts": {"House": {"params": {"floors": 7}}}} all that do not say otherwise. Formulas and repeats: see 'vars'.)txt";
+
 json corrected_document(json kept, json given) {
     if (given.contains("objects") && given["objects"].is_object() && kept.contains("objects") && kept["objects"].is_object()) {
         json& entries = kept["objects"];
@@ -1617,7 +1675,24 @@ json corrected_document(json kept, json given) {
         }
         given.erase("objects");
     }
-    for (const char* part : {"environment", "clips"}) {
+    if (given.contains("parts") && given["parts"].is_object() && kept.contains("parts") && kept["parts"].is_object()) {
+        for (auto& [name, part] : given["parts"].items()) {
+            json& old = kept["parts"][name];
+            if (!old.is_object() || !part.is_object()) {
+                if (part.is_null()) kept["parts"].erase(name);
+                else old = std::move(part);
+                continue;
+            }
+            for (const char* map : {"params", "let"}) {
+                if (!part.contains(map) || !part[map].is_object() || !old.contains(map) || !old[map].is_object()) continue;
+                correct_fields(old[map], part[map]);
+                part.erase(map);
+            }
+            old = corrected_document(std::move(old), std::move(part));
+        }
+        given.erase("parts");
+    }
+    for (const char* part : {"environment", "clips", "vars"}) {
         if (!given.contains(part) || !given[part].is_object() || !kept.contains(part) || !kept[part].is_object()) continue;
         correct_fields(kept[part], given[part]);
         given.erase(part);
@@ -1682,6 +1757,9 @@ void register_document_commands(CommandProcessor& processor) {
             "({\"Table\": {\"make\": {\"dimensions\": [1.6, 0.9, 0.95]}}} makes the table taller and everything on it follows). All or "
             "nothing, one undo step. The result gives where each object came to stand, a picture through the scene's camera, and "
             "check_scene's warnings: no capture_view or check_scene is needed after it.\n"
+            "Say rules instead of listing things: entries can repeat, any value can be a formula, and parts are made once and used many times. Use this wherever "
+            "things repeat, vary or are computed (books that fill a shelf, fringe, windows, slats, spokes, gear teeth, folds of cloth): thousands of small objects "
+            "are fine, and a few lines give the detail that makes a scene believable. The arguments 'vars' and 'parts' say how.\n"
             "An entry's fields:\n"
             "make: the kind and its create tool's arguments: {\"shape\": \"box\", \"dimensions\": [x, y, z], \"bevel\": 0.01} (create_primitive), "
             "{\"furniture\": \"table\", ...}, {\"extrusion\": points, \"height\": 1}, {\"lathe\": profile}, {\"tube\": points, \"radius\": 0.02}, "
@@ -1706,11 +1784,15 @@ void register_document_commands(CommandProcessor& processor) {
                 "clips": {"type": "object", "description": "Animation clips by name: {\"Wave\": {\"length\": 1, \"tracks\": {\"Arm\": [{\"time\": 0, \"rotation\": [0, 0, 0]}, {\"time\": 0.5, \"rotation\": [0, 40, 0]}]}, \"plays\": [{\"start\": 0, \"repeat\": 4}]}}. A key takes time (from the clip's start), location, rotation, scale, shapes and interpolation. null deletes a clip."},
                 "mode": {"type": "string", "enum": ["merge", "replace"], "description": "merge (default) changes only what is listed. replace makes the scene exactly this document: objects not listed are deleted, fields not given go back to their default."},
                 "capture": {"type": ["boolean", "object"], "description": "The picture: capture_view's arguments, e.g. {\"view\": \"perspective\", \"focus\": [\"Desk\"]}; false for none. Default: the scene's camera, or perspective."},
+                "vars": {"type": "object"},
+                "parts": {"type": "object"},
                 "dry_run": {"type": "boolean", "description": "Work it out and report without changing the scene. Default false."},
                 "again": {"type": "integer", "minimum": 1, "description": "After a rejected call: the number its description was kept as. Then give only what to correct in it; null takes a field or object out."}
             },
             "additionalProperties": false
         })");
+        c.input_schema["properties"]["vars"]["description"] = kVars;
+        c.input_schema["properties"]["parts"]["description"] = kParts;
         c.destructive = true;
         c.solves = true;
         c.run = [&processor](Scene& scene, const json& args) {
@@ -1722,7 +1804,18 @@ void register_document_commands(CommandProcessor& processor) {
                     if (capture.contains("path") || capture.contains("frame_start") || capture.contains("frame_end")) throw std::invalid_argument("'capture' is one picture; use capture_view for files and frames");
                 }
             }
-            CommandResult result = Applier(processor, scene, args).apply();
+            Rules rules(scene);
+            const std::string was = rules.text();
+            const json plain = rules.apply(args, scene);
+            CommandResult result = Applier(processor, scene, plain, rules.groups()).apply();
+            if (!args.value("dry_run", false)) {
+                rules.keep(scene);
+                if (std::string now = rules.text(); now != was) {
+                    scene.set_rules(std::move(now));
+                    if (result.unchanged) result.data["message"] = "the rules were changed; the objects they come to are the same";
+                    result.unchanged = false;
+                }
+            }
             if (capture != json(false) && !args.value("dry_run", false)) add_picture(processor, scene, capture, result);
             return result;
         };
@@ -1752,6 +1845,7 @@ void register_document_commands(CommandProcessor& processor) {
             constexpr std::size_t kMost = 400;
             json beyond = json::object();
             json document = scene_document(processor, scene, filtered ? &only : nullptr, args.value("solved", false), &beyond);
+            if (!filtered && scene.rules()) Rules(scene).fold(document, scene);
             if (document["objects"].size() > kMost) {
                 const std::size_t count = document["objects"].size();
                 json first = json::object();

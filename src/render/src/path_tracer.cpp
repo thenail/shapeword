@@ -27,6 +27,7 @@
 
 #include "bloom.hpp"
 #include "denoise.hpp"
+#include "network.hpp"
 #include "oidn.hpp"
 #include "gpu.hpp"
 #include "shapeword/core/job.hpp"
@@ -3270,9 +3271,11 @@ RenderResult render(const Scene& rest_scene, const RenderSettings& settings) {
         if (std::optional<detail::OidnResult> smooth = detail::denoise_with_oidn(input, result.denoiser_note)) {
             image = std::move(smooth->image);
             result.denoiser = "Open Image Denoise " + smooth->version;
+        } else if (image = detail::denoise_with_network(input); !image.empty()) {
+            result.denoiser = "built-in";
         } else {
             image = detail::denoise(input);
-            result.denoiser = "built-in";
+            result.denoiser = "built-in, simple";
         }
     } else {
         image = input.color;
