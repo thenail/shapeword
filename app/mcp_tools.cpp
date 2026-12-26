@@ -30,21 +30,21 @@ constexpr const char* kVersion = SHAPEWORD_VERSION;  // from the CMake project v
 // Claude Code shows an AI only the first 4,096 characters of this, so the most important comes first. packaging/plugin/make_plugin.py
 // takes it from here for the plugin, and adds a few sentences.
 constexpr const char* kInstructions =
-    R"(Shapeword is a 3D modeling engine. The user can watch what you build, live, by opening Shapeword from the Windows Start menu (or running shapeword --watch); tell them if they want to see it as you work. They can click things there: when they say "this" or "here", get_pointed tells you what they mean.
+    R"(Shapeword is a 3D modeling engine. The user can watch what you build by opening Shapeword from the Windows Start menu (or running shapeword --watch); say so if they want to see it. They can click things there: when they say "this" or "here", get_pointed tells you what they mean.
 Meters, Z up, the ground is z = 0, a thing's front is -Y, rotations are XYZ Euler degrees as in Blender, colors sRGB hex such as "#ff8800". Names are unique.
 
 Work with apply_scene: plan the whole scene, then describe all of it, with floor, walls, furniture, materials, lights and camera, in one call. Take the request literally, and where it leaves room, add the small things such a place has in life. The result has a picture and warnings: correct all you see in the next call, giving only what changes. Change how a thing was made ('make') instead of scaling or remaking it.
-Say rules instead of listing things: entries can repeat ("Book {i}" with 'repeat'), values can be formulas ("=i*0.3"), and 'parts' are made once and used many times. Fill shelves, streets and machines with small parts this way.
+Say rules instead of listing things: entries can repeat ("Book {i}" with 'repeat'), values can be formulas ("=i*0.3"), and 'parts' are made once and used many times. Fill shelves and streets this way.
 Turns cost far more than calls: give independent calls in one turn, and steps you already know in one run_tools call. tool_help gives the arguments of tools you do not know (ask for all in one call) and guides by topic.
 Do not work out heights: give location [x, y] and what a thing stands on ("on": an object or "ground"). Build something of several parts around a main part, the others with it as 'parent' and a location relative to it. A camera with 'frames': [names] stands where they fill the picture.
 
-Before you finish, fix what the warnings name (floating, buried or intersecting things, faces in one plane, a blocked camera); a rug or decal needs a gap of 1 mm, and what is meant can stay. Then call render_image with purpose "final" (seconds to minutes): the first time it returns a small picture and questions. List all that is wrong, correct it in one call, and call it again with the list as 'corrected'. Keep the work with save_scene; undo reverts any change.
+Before you finish, fix what the warnings name (floating, buried or intersecting things, a blocked camera); a rug or decal needs a gap of 1 mm, and what is meant can stay. Then call render_image with purpose "final": the first time it returns a small picture and questions. List all that is wrong, correct it in one call, and call it again with the list as 'corrected'. Keep the work with save_scene; undo reverts any change.
 
 Arguments, all optional:
 environment: look "interior" (room by day), "evening" (room or street; add the lamps) or "product" (things on a backdrop; light_from "left") sets all light, sky and exposure: add no others. Else sky studio, sky (daylight), dusk or image; sun_direction (toward the sun), sun_strength, fog 0.02-0.2, exposure, bloom 0.3, view_transform agx for bright scenes.
 light: type point, spot or area, power in watts (100 dim, 1000 lights a room), color, size, look_at. camera: lens in mm, fstop with focus_on for blur.
 make shape: box {dimensions, bevel}, cube, plane {size}, uv_sphere {radius}, cylinder, cone {radius, depth}, torus {major_radius, minor_radius}, centered on their location. extrusion: outline [[x, y], ...], height, holes, bevel. lathe: profile [[radius, z], ...] upward, with a thickness for bowls. tube: points, radius. loft: sections [{at, size [w, h], round 0-1}, ...]. text: text, size, depth; it lies flat, rotation [90, 0, 0] stands it up.
-Standing on their location: furniture: table, chair, stool, bench, bookcase, sofa, armchair, crate, table_lamp, floor_lamp {dimensions, material, color, accent_color}. tree: round, pine, low_poly, bush, houseplant {height, seed}. rock: size. terrain: size {height, style}. backdrop: width.
+Standing on their location: furniture: table, chair, stool, bench, bookcase {filled 0.8}, sofa {cushions 3}, armchair, lounge_chair, counter {splashback 0.5}, curtains, cushion, picture, books, crate, table_lamp, floor_lamp {dimensions, material, color, accent_color}. tree: round, pine, low_poly, bush, houseplant {height, seed}. rock: size. terrain: size {height, style}. backdrop: width.
 scatter: what {over, count, seed, min_distance}.
 material: grass, soil, sand, snow, stone, concrete, asphalt, brick, marble, plaster, tiles, oak, walnut, pine, fabric, leather, rubber, plastic, ceramic, paper, wax, brushed_steel, chrome, aluminum, gold, brass, copper, iron, glass, frosted_glass, water, or {preset, color, roughness, metallic, pattern, pattern_color, pattern_scale, bump, transmission, emission, emission_strength (screens 1, neon 5, lamp shades 10), image}. Plain colors look satiny: roughness 0.9 for ground, stone and cloth.
 modifiers: {type: bevel, width, segments}, subdivision, array, mirror, boolean {object, operation}, bend, twist, taper, displace, solidify. Round the edges of manufactured things.)";
@@ -171,8 +171,7 @@ void add_capture_command(CommandProcessor& processor, Viewer* viewer) {
     CommandSpec c;
     c.name = "capture_view";
     c.description =
-        "Render the scene to an image so you can see it. Use it after building or changing something to check "
-        "shapes, proportions, placement and colors. 'current' shows the scene from a three-quarter view above (or, "
+        "Render the scene to an image so you can see it. 'current' shows the scene from a three-quarter view above (or, "
         "when Shapeword was started with its own window, what that window shows); "
         "the other views look from that side and frame the whole scene, or only the 'focus' objects. Front looks along +Y, right looks "
         "along -X, top looks down. 'camera' renders through the scene's active camera (or the one named in "

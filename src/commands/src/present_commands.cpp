@@ -737,8 +737,7 @@ void register_present_commands(CommandProcessor& processor) {
         "Turn a 3D print design into finished pictures in one call: a 3MF or STL file from Claude's 3D Builds, a slicer or CAD, or objects "
         "already in the scene. It gives the parts a printed look with visible layers, stands the model at its true size in a studio, on a desk, "
         "on a shelf or against a wall, lights it, and sets up cameras for a main picture, a close-up, a turntable and, with several parts, "
-        "an exploded view. Without 'folder' it returns a quick look; with 'folder' it saves the finished main picture and close-up there, for a shop "
-        "listing or a post, in about a minute. 'pictures' asks for the videos too; each can take several minutes, so look at one with \"draft\": true first. Call it again to change the setting, filament or shape: "
+        "an exploded view. Without 'folder' it returns a quick look; with 'folder' it saves the finished main picture and close-up there, in about a minute. 'pictures' asks for the videos too; each can take several minutes, so look at one with \"draft\": true first. Call it again to change the setting, filament or shape: "
         "the old stage is replaced and the model kept. With the path of a new version of the same file the new design takes the old one's place. "
         "Other objects in the scene are hidden, not deleted. Everything it adds is ordinary objects in the collection 'Presentation', to adjust as you like.";
     c.input_schema = json::parse(R"({

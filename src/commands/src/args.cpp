@@ -319,7 +319,7 @@ const MaterialPreset kMaterialPresets[] = {
     {"walnut", "#6b4a32", 0.5f, 0.0f, Pattern::Timber, "#3e2a1a", 0.6f, 0.0008f},
     {"pine", "#d6b88a", 0.6f, 0.0f, Pattern::Timber, "#a8875c", 0.6f, 0.0008f},
     // Cloth, plastics and soft things
-    {"fabric", "#6e7f8c", 0.95f, 0.0f, Pattern::Noise, "#5a6873", 0.05f, 0.0006f},
+    {"fabric", "#6e7f8c", 0.95f, 0.0f, Pattern::Checker, "#5f6e79", 0.006f, 0.0004f},
     {"leather", "#6b3a22", 0.45f, 0.0f, Pattern::Noise, "#52301c", 0.05f, 0.0008f},
     {"rubber", "#2a2a2a", 0.9f},
     {"plastic", "#e0e0e0", 0.3f},
@@ -914,7 +914,7 @@ const char* const kMaterialProperties = R"(
     "ior": {"type": "number", "minimum": 1, "maximum": 3, "description": "Index of refraction for glass: 1.45 (default) glass, 1.33 water, 1.5 acrylic, 2.42 diamond."},
     "flat_shading": {"type": "boolean", "description": "true lights every face as one flat plane, so edges show crisply: the faceted low-poly look (low-poly trees, rocks, terrain, gems). false (default) blends light smoothly across edges, as it does on a sphere."},
     "smooth_angle": {"type": "number", "minimum": 0, "maximum": 180, "description": "Shades the surface anew: smooth across edges whose faces meet at less than this many degrees, crisp at sharper ones (30 for a machined part, 60 for a smooth one with a few hard edges, 180 smooth everywhere). 0 (default) keeps the shape's own shading."},
-    "bump": {"type": "number", "minimum": 0, "maximum": 0.1, "description": "Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Changes the shading, not the shape. Default 0 (flat)."},
+    "bump": {"type": "number", "minimum": 0, "maximum": 0.1, "description": "Relief of the pattern in meters: the pattern_color parts (brick mortar, tile grout, board joints, stone veins, the second color of checker squares) lie this much lower, so light catches their edges. 0.003-0.01 for bricks, tiles and floorboards. Default 0 (flat)."},
     "subsurface": {"type": "number", "minimum": 0, "maximum": 1, "description": "Light that enters the surface, spreads inside and comes out elsewhere, so it glows softly where it is thin and shadows are colored: candle wax, skin, soap, milk, jade, fruit, leaves. 0 (default) none, 1 fully. Shows in render_image."},
     "subsurface_radius": {"type": "number", "description": "With subsurface: how far light travels inside, in meters. About 0.01-0.05 for skin, wax and fruit, more for milky liquids. Default 0.05."},
     "volume_density": {"type": "number", "minimum": 0, "maximum": 1000, "description": "Makes the object a volume: its inside scatters light like smoke, a cloud, mist or murky water, and its surface is no longer drawn (with transmission it stays glass, filled with the volume: tinted water, a liquid). How much per meter: about 0.5-2 for mist and smoke, 5-20 for a dense cloud, 0.05-0.5 for murky water in glass. color is the share of light it scatters (white: a bright cloud; dark: soot that absorbs); emission with emission_strength makes it glow (fire, glowing gas). 0 (default) none. Shows in render_image; the viewer shows a see-through shape."},

@@ -114,9 +114,7 @@ void register_cloth_commands(CommandProcessor& processor) {
     CommandSpec c;
     c.name = "simulate_cloth";
     c.description =
-        "Make objects cloth and let them fall, drape and fold over everything else: a tablecloth over a "
-        "table, a blanket or sheet on a bed, a towel over a chair, a curtain hanging from its rail (pin "
-        "'top'), a flag on a pole (pin the side at the pole, add wind). Start from a plane or a few planes "
+        "Make objects cloth and let them fall, drape and fold over everything else: a tablecloth, a curtain (pin 'top'), a flag (pin the side at the pole, add wind). Start from a plane or a few planes "
         "placed above or where they hang (a curtain: a plane stood upright); the mesh is refined to "
         "'resolution' first, so a plain plane is fine. fabric sets weight and stiffness like Blender's "
         "presets: silk flows, cotton (default) drapes, denim and leather fold in wide stiff curves, rubber "

@@ -10,6 +10,8 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "furniture.hpp"
+#include "generator_parts.hpp"
 #include "plants.hpp"
 #include "random.hpp"
 #include "shapeword/ops/deform.hpp"
@@ -18,16 +20,8 @@
 #include "shapeword/ops/subdivide.hpp"
 
 namespace shapeword::ops {
+using namespace parts;
 namespace {
-
-// sRGB 0xRRGGBB to linear RGB.
-glm::vec3 srgb(std::uint32_t hex) {
-    auto channel = [](std::uint32_t v) {
-        const float c = static_cast<float>(v & 0xffu) / 255.0f;
-        return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-    };
-    return {channel(hex >> 16), channel(hex >> 8), channel(hex)};
-}
 
 float hash01(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
     std::uint32_t h = a * 0x8da6b343u ^ b * 0xd8163841u ^ c * 0xcb1ab31fu;
@@ -37,29 +31,6 @@ float hash01(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
     h *= 0x297a2d39u;
     h ^= h >> 15;
     return static_cast<float>(h >> 8) * (1.0f / 16777216.0f);
-}
-
-void require(bool condition, const std::string& message) {
-    if (!condition) throw std::invalid_argument(message);
-}
-
-Mesh moved(const Mesh& mesh, const glm::vec3& offset) {
-    return transformed(mesh, glm::translate(glm::mat4(1.0f), offset));
-}
-
-Mesh scaled(const Mesh& mesh, const glm::vec3& factor) {
-    return transformed(mesh, glm::scale(glm::mat4(1.0f), factor));
-}
-
-// A box from its size and the middle of its bottom face, with edges rounded by up to `bevel`.
-Mesh block(const glm::vec3& size, const glm::vec3& bottom_center, float bevel = 0.0f) {
-    const float limit = 0.45f * std::min({size.x, size.y, size.z});
-    return moved(make_box(size, std::min(bevel, limit), 2), bottom_center + glm::vec3(0.0f, 0.0f, size.z * 0.5f));
-}
-
-// A cylinder standing on `bottom_center`.
-Mesh post(float radius, float height, const glm::vec3& bottom_center, int segments = 16) {
-    return moved(make_cylinder(radius, height, segments), bottom_center + glm::vec3(0.0f, 0.0f, height * 0.5f));
 }
 
 // A unit sphere made from a subdivided cube: evenly spread vertices, no poles, so noise shapes it evenly.
@@ -90,43 +61,6 @@ float top_of(const Generated& generated) {
         if (!b.empty) top = std::max(top, b.max.z);
     }
     return top;
-}
-
-Material matte(const glm::vec3& color, float roughness) {
-    Material m;
-    m.base_color = color;
-    m.roughness = roughness;
-    return m;
-}
-
-// A surface with a soft mottled look (bark, leaves, stone, fabric).
-Material mottled(const glm::vec3& color, float roughness, float darker, float scale, float bump) {
-    Material m = matte(color, roughness);
-    m.pattern = Pattern::Noise;
-    m.pattern_color = color * darker;
-    m.pattern_scale = scale;
-    m.bump = std::min(bump, 0.1f);
-    return m;
-}
-
-Material wood(const std::optional<glm::vec3>& color) {
-    const glm::vec3 c = color.value_or(srgb(0xa0703c));
-    Material m = matte(c, 0.55f);
-    m.pattern = Pattern::Timber;
-    m.pattern_color = c * 0.55f;
-    m.pattern_scale = 0.6f;
-    m.bump = 0.0008f;
-    return m;
-}
-
-Material metal(const std::optional<glm::vec3>& color) {
-    Material m = matte(color.value_or(srgb(0x2b2b2b)), 0.35f);
-    m.metallic = 1.0f;
-    return m;
-}
-
-Material fabric(const glm::vec3& color) {
-    return mottled(color, 0.95f, 0.82f, 0.05f, 0.0006f);
 }
 
 // ---------------------------------------------------------------------------------------------- trees
@@ -298,26 +232,8 @@ Generated make_rock(const RockOptions& options) {
     return g;
 }
 
-glm::vec3 default_dimensions(FurnitureKind kind) {
-    switch (kind) {
-        case FurnitureKind::Table: return {1.6f, 0.9f, 0.75f};
-        case FurnitureKind::Chair: return {0.45f, 0.5f, 0.9f};
-        case FurnitureKind::Stool: return {0.36f, 0.36f, 0.65f};
-        case FurnitureKind::Bench: return {1.4f, 0.38f, 0.45f};
-        case FurnitureKind::Bookcase: return {0.9f, 0.32f, 1.8f};
-        case FurnitureKind::Sofa: return {2.0f, 0.9f, 0.82f};
-        case FurnitureKind::Armchair: return {0.9f, 0.85f, 0.8f};
-        case FurnitureKind::Crate: return {0.5f, 0.35f, 0.25f};
-        case FurnitureKind::TableLamp: return {0.3f, 0.3f, 0.5f};
-        case FurnitureKind::FloorLamp: return {0.4f, 0.4f, 1.6f};
-    }
-    return {1.0f, 1.0f, 1.0f};
-}
-
-Generated make_furniture(const FurnitureOptions& options) {
+Generated make_simple_furniture(const FurnitureOptions& options) {
     const glm::vec3 d = options.dimensions.value_or(default_dimensions(options.kind));
-    require(d.x >= 0.1f && d.y >= 0.1f && d.z >= 0.1f && d.x <= 20.0f && d.y <= 20.0f && d.z <= 20.0f,
-            "'dimensions' must each be between 0.1 and 20 meters");
     const float W = d.x, D = d.y, H = d.z;
     Generated g;
     Mesh m;
@@ -471,6 +387,7 @@ Generated make_furniture(const FurnitureOptions& options) {
             if (options.light) g.lights.push_back({" light", {0.0f, 0.0f, light_z}, floor ? 60.0f : 25.0f, {1.0f, 0.72f, 0.45f}});
             break;
         }
+        default: break;  // made in furniture.cpp only
     }
     return g;
 }

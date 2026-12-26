@@ -293,3 +293,5 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 84. **Looks that are found and used**: the product light can come from the left or the right (`light_from`) and lights the front
     too; the second look says when a product or a room is lit by hand although a look would do it; the final picture warns
     when its main thing is cut off *(done)*
+85. **Furniture worth looking at**: chairs, tables, sofas and armchairs in three styles, lounge chairs, kitchen counters, curtains,
+    cushions, pictures and books, bookcases filled with books and ornaments; every piece exactly as large as asked *(done)*

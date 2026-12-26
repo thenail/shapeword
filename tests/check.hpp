@@ -127,6 +127,7 @@ void run_second_look_tests();
 void run_parts_tests();
 void run_room_light_tests();
 void run_product_light_tests();
+void run_furniture_tests();
 void run_first_scene_tests();
 void run_present_tests();
 void run_fuzz_tests();

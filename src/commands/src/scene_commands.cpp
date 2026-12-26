@@ -468,7 +468,7 @@ void register_scene_commands(CommandProcessor& processor) {
         c.name = "get_material";
         c.description =
             "Open a material as a node graph to change and give back with set_material 'graph': an object's (name) or a "
-            "preset's (material: brick, oak, marble, ...). Every preset is a graph you can start from. A graph is "
+            "preset's (material: brick, oak, marble, ...). A graph is "
             "{\"coordinates\": box|object|world|uv, \"scale\": meters per repeat (box), \"nodes\": {name: {\"type\": ..., inputs}}, "
             "\"output\": {...}}. box (default) lays the graph on each side of the object as patterns are, tiling every 'scale' "
             "meters (noise, voronoi and patterns tile with it); object and world are positions in meters (object moves with it); "

@@ -58,7 +58,13 @@ struct RockOptions {
 };
 Generated make_rock(const RockOptions& options);
 
-enum class FurnitureKind { Table, Chair, Stool, Bench, Bookcase, Sofa, Armchair, TableLamp, FloorLamp, Crate };
+enum class FurnitureKind {
+    Table, Chair, Stool, Bench, Bookcase, Sofa, Armchair, TableLamp, FloorLamp, Crate,
+    LoungeChair, Counter, Curtains, Cushion, Picture, Books
+};
+
+// Of tables, chairs, sofas and armchairs. Simple is straight blocks, as all furniture was before 2.0.
+enum class FurnitureStyle { Modern, Simple, Classic };
 
 // Default dimensions (x, y, z in meters) of each kind.
 glm::vec3 default_dimensions(FurnitureKind kind);
@@ -66,9 +72,15 @@ glm::vec3 default_dimensions(FurnitureKind kind);
 struct FurnitureOptions {
     FurnitureKind kind = FurnitureKind::Table;
     std::optional<glm::vec3> dimensions;  // overall size; default_dimensions() when unset
-    std::optional<glm::vec3> color;       // the main material: wood, fabric or a lamp's base
-    std::optional<glm::vec3> accent_color;  // sofa and armchair cushions, lamp shades
-    bool light = true;                     // lamps: add a light under the shade
+    FurnitureStyle style = FurnitureStyle::Modern;
+    std::optional<glm::vec3> color;         // the main material: wood, fabric or a lamp's base
+    std::optional<glm::vec3> accent_color;  // cushions, lamp shades, tiles, a curtain rod
+    bool light = true;                      // lamps: add a light under the shade
+    std::uint32_t seed = 1;                 // books, pictures, throw cushions
+    float filled = 0.0f;                    // bookcase: the share of its shelves with things on them
+    int throw_cushions = 0;                 // sofa, armchair
+    float splashback = 0.0f;                // counter: tiles this high above it, on a low wall of their own
+    float drawn = 0.0f;                     // curtains: 0 open, 1 closed
 };
 Generated make_furniture(const FurnitureOptions& options);
 

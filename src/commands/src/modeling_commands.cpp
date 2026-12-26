@@ -1248,14 +1248,12 @@ void register_modeling_commands(CommandProcessor& processor) {
         c.description =
             "Load the meshes of a glTF file (.glb or .gltf) or a binary FBX file (.fbx, as asset packs, Mixamo, Unity and "
             "Maya give them; its units and axes are converted) as new objects, converted to Z-up. Colors, metallic "
-            "and roughness are kept, with the model's textures and texture coordinates. Parts keep their parents "
-            "from the file (wheels hang from a car's body; a node that only holds parts together becomes a group). "
+            "and roughness are kept, with the model's textures and texture coordinates. Parts keep their parents from the file. "
             "Point and spot lights and perspective cameras come too, and a directional light becomes the sun. Rigged characters come with their skeleton: each joint becomes a bone "
             "(parented as in the file, with no rotation of its own at rest, so pose_bones angles are from the file's "
             "rest pose) and skinned meshes bend with them using the file's own weights; the skeleton rides on the mesh it bends, so moving, keying or "
-            "sending the character along a path takes its bones along. A skeleton without a mesh (a rig on its own, an animation file's bones) "
-            "comes in as bones; to put an animation file onto a character already in the scene, use 'rig' instead. Each of the file's animations "
-            "(a walk, a run, an idle) becomes a clip in the scene's clip library (one with only an exporter's name, as Mixamo's \"mixamo.com\", is named after the file), and the first (or the one named by "
+            "sending the character along a path takes its bones along. To put an animation file onto a character already in the scene, use 'rig' instead. Each of the file's animations "
+            "(a walk, a run, an idle) becomes a clip in the scene's clip library, and the first (or the one named by "
             "'animation'; \"none\" for none) is played from time 0: loop, sequence and blend them with play_clip. A relative path is read from Shapeword's working directory. Use "
             "'scale' for glTF files made in other units (0.01 for centimeters); FBX files carry their unit. Returns the created objects with their dimensions and bounds, and warns when "
             "the model reaches below the ground, as models made around their middle do.";

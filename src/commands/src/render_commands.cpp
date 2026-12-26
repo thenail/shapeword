@@ -124,11 +124,9 @@ void register_render_commands(CommandProcessor& processor) {
     CommandSpec c;
     c.name = "render_image";
     c.description =
-        "Render a final, photographic image through a camera by path tracing: soft shadows from the sun and "
-        "every lamp, light bouncing between surfaces (color bleeding, lit shadows), real reflections "
-        "of other objects, glowing materials that light their surroundings, and glass that bends light and "
-        "casts tinted, lighter shadows. The remaining grain is filtered away (denoise, on by default) while "
-        "edges and textures stay sharp. Slower than capture_view (seconds to minutes); use capture_view while building and render_image for the result. Uses the active camera "
+        "Render a final, photographic image through a camera by path tracing: soft shadows, light bouncing between surfaces, "
+        "real reflections, glowing materials that light their surroundings, and glass that bends light. "
+        "The remaining grain is filtered away. Slower than capture_view (seconds to minutes); use capture_view while building and render_image for the result. Uses the active camera "
         "unless 'camera' names one. The camera's fstop and focus (set_camera) blur what is out of focus. Give "
         "'path' to also save a PNG; renders larger than 2048 pixels must be saved and come back shrunk. "
         "Animation: frame_start and frame_end (with fps, default 24) render every frame to numbered PNG files "
@@ -149,17 +147,17 @@ void register_render_commands(CommandProcessor& processor) {
             "max_seconds": {"type": "number", "minimum": 1, "maximum": 600, "description": "Stop early, with fewer samples, after this long. Default 60."},
             "time": {"type": "number", "minimum": 0, "description": "Seconds into the animation. Default: the scene's time."},
             "denoise": {"type": "boolean", "description": "Smooth away the remaining noise, keeping edges. Default true; turn off to see the raw samples."},
-            "device": {"type": "string", "enum": ["cpu", "gpu", "auto"], "description": "Where to render: cpu (default), or gpu for the graphics card through Vulkan (any card with a Vulkan driver, built-in graphics too), which leaves the processor free. The card gives the same picture, give or take the grain, for plain and node materials, patterns, pictures and texture maps, see-through and cut-out surfaces, subsurface scattering, glass, fog, volumes, every light, the skies, depth of field and motion blur; what it cannot take (volumes folded very often, very detailed moving meshes) is rendered on the processor, and the result's gpu_note says why. auto: the card when it can."},
+            "device": {"type": "string", "enum": ["cpu", "gpu", "auto"], "description": "Where to render: cpu (default), or gpu for the graphics card through Vulkan (built-in graphics too), which leaves the processor free and gives the same picture, give or take the grain. What the card cannot take is rendered on the processor, and the result's gpu_note says why. auto: the card when it can."},
             "bounces": {"type": "integer", "minimum": 1, "maximum": 32, "description": "Light bounces after the first surface: more brightens deep interiors and lights things through several glass panes, and takes longer. Default 6."},
-            "clamp": {"type": "number", "minimum": 0, "maximum": 1000, "description": "Brightest light one sample may add after bouncing off a rough surface (as Cycles' clamp indirect): lower removes rare bright speckles but dims strongly bounced light. Default 10; 0 for no limit."},
+            "clamp": {"type": "number", "minimum": 0, "maximum": 1000, "description": "Brightest light one sample may add after bouncing off a rough surface: lower removes rare bright speckles but dims strongly bounced light. Default 10; 0 for no limit."},
             "path": {"type": "string", "description": "Also save the image here, as a .png file. With frames: the file name pattern, # marking the frame number (\"walk_####.png\"); without #, \"_####\" is added before .png."},
             "frame_start": {"type": "integer", "minimum": 0, "description": "Render an animation from this frame (time = frame / fps). Needs frame_end and path."},
             "frame_end": {"type": "integer", "minimum": 0, "description": "The last frame to render, inclusive. At most 1000 frames at a time."},
             "fps": {"type": "number", "minimum": 1, "maximum": 240, "description": "Frames per second of the animation. Default 24."},
             "motion_blur": {"type": "number", "minimum": 0, "maximum": 1, "description": "Smear what moves during the shot, as a real camera does: how long the shutter stays open, as a share of one frame at fps (0.5 as in Blender and film; 1 smears the whole frame). Objects, bones, shape keys and the camera itself blur along their motion. Default 0: sharp."},
             "overwrite": {"type": "boolean", "description": "Replace existing files at 'path'. Default false."},
-            "gif": {"type": "boolean", "description": "Frames: also save the animation as one looping GIF next to them (\"renders/walk_####.png\" gives \"renders/walk.gif\"), at most 800 pixels wide, to watch or share it. Default false."},
-            "video": {"type": "boolean", "description": "Frames: also save the animation as an H.264 .mp4 video next to them (\"renders/walk_####.png\" gives \"renders/walk.mp4\"), full size, which plays in any player, browser or video editor. Default false."},
+            "gif": {"type": "boolean", "description": "Frames: also save the animation as one looping GIF next to them (\"renders/walk_####.png\" gives \"renders/walk.gif\"), at most 800 pixels wide. Default false."},
+            "video": {"type": "boolean", "description": "Frames: also save the animation as an H.264 .mp4 video next to them (\"renders/walk_####.png\" gives \"renders/walk.mp4\"), full size. Default false."},
             "skip_existing": {"type": "boolean", "description": "Frames: keep frames already saved at 'path' instead of rendering them again, to finish a long sequence over several calls (render 0-99, then 0-199 with skip_existing...). The GIF and video still get every frame. Default false."}
         },
         "additionalProperties": false
