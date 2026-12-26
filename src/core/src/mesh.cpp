@@ -4,6 +4,7 @@
 
 #include <glm/common.hpp>
 #include <glm/geometric.hpp>
+#include <glm/vec4.hpp>
 
 namespace shapeword {
 
@@ -24,6 +25,16 @@ void Bounds::expand(const Bounds& other) {
     }
     expand(other.min);
     expand(other.max);
+}
+
+Bounds Bounds::transformed(const glm::mat4& matrix) const {
+    Bounds result;
+    if (empty) return result;
+    for (int corner = 0; corner < 8; ++corner) {
+        const glm::vec3 p((corner & 1) ? max.x : min.x, (corner & 2) ? max.y : min.y, (corner & 4) ? max.z : min.z);
+        result.expand(glm::vec3(matrix * glm::vec4(p, 1.0f)));
+    }
+    return result;
 }
 
 Bounds Mesh::bounds() const {

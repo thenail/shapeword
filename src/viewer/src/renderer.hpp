@@ -72,6 +72,7 @@ private:
         gl::GLuint uv2_buffer = 0;
         gl::GLuint piece_buffer = 0;  // the size of each vertex's piece, made when first shown in timber
         gl::GLsizei index_count = 0;
+        Bounds bounds;  // measured once: finding it goes through every vertex
         gl::GLuint edge_vao = 0;     // the edges as lines, made when first drawn as a wireframe
         gl::GLuint edge_buffer = 0;
         gl::GLsizei edge_count = -1;  // -1: not made yet
@@ -129,6 +130,7 @@ private:
         bool drawn[kShadowLamps * 6] = {};
         int count = 0;
     };
+    Bounds scene_bounds_;  // around all that shows in the picture being drawn
     SunShadow fit_light(const Scene& scene, const RenderView& view) const;
     void draw_shadow_maps(const Scene& scene, const SunShadow& light);  // those not drawn yet
     void draw_casters(const Scene& scene, const glm::mat4& view_proj, bool for_lamps);

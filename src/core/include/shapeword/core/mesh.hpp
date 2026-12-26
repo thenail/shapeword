@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include <glm/mat4x4.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
@@ -18,6 +19,7 @@ struct Bounds {
 
     void expand(const glm::vec3& point);
     void expand(const Bounds& other);
+    Bounds transformed(const glm::mat4& matrix) const;  // around this box's corners, moved by it
     glm::vec3 center() const { return (min + max) * 0.5f; }
     glm::vec3 size() const { return max - min; }
 };

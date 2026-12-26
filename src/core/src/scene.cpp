@@ -156,22 +156,10 @@ const Object* Scene::find_by_name(std::string_view name) const {
 }
 
 Bounds Scene::world_bounds(const Object& o) const {
-    Bounds result;
     if (!o.shown_mesh()) {
-        return result;
+        return {};
     }
-    const Bounds local = o.shown_mesh()->bounds();
-    if (local.empty) {
-        return result;
-    }
-    const glm::mat4 m = world_matrix(o);
-    for (int corner = 0; corner < 8; ++corner) {
-        const glm::vec3 p((corner & 1) ? local.max.x : local.min.x,
-                          (corner & 2) ? local.max.y : local.min.y,
-                          (corner & 4) ? local.max.z : local.min.z);
-        result.expand(glm::vec3(m * glm::vec4(p, 1.0f)));
-    }
-    return result;
+    return o.shown_mesh()->bounds().transformed(world_matrix(o));
 }
 
 float Scene::animation_end() const {
@@ -502,15 +490,14 @@ float vertical_fov(const Camera& camera, float aspect) {
 
 Bounds Scene::world_bounds() const {
     Bounds result;
+    std::unordered_map<const Mesh*, Bounds> local;  // each mesh measured once, however many objects share it
     for (const Object& o : objects_) {
-        if (!o.visible) {
+        if (!o.visible || !o.shown_mesh()) {
             continue;
         }
-        const Bounds b = world_bounds(o);
-        if (!b.empty) {
-            result.expand(b.min);
-            result.expand(b.max);
-        }
+        const auto [found, added] = local.try_emplace(o.shown_mesh().get());
+        if (added) found->second = o.shown_mesh()->bounds();
+        result.expand(found->second.transformed(world_matrix(o)));
     }
     return result;
 }

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -982,6 +983,22 @@ gl::GLsizeiptr byte_size(const std::vector<T>& v) {
     return static_cast<gl::GLsizeiptr>(v.size() * sizeof(T));
 }
 
+// Whether a box lies wholly beyond one side of what a view or a light sees, so that nothing in it
+// could be drawn. `to_clip` takes the box's own coordinates to clip space.
+bool out_of_view(const Bounds& box, const glm::mat4& to_clip) {
+    if (box.empty) return true;
+    int beyond[6] = {};
+    for (int c = 0; c < 8; ++c) {
+        const glm::vec4 p = to_clip * glm::vec4((c & 1) ? box.max.x : box.min.x, (c & 2) ? box.max.y : box.min.y, (c & 4) ? box.max.z : box.min.z, 1.0f);
+        const float edge = p.w + 1e-4f * std::abs(p.w);  // a hair wider, against rounding
+        for (int axis = 0; axis < 3; ++axis) {
+            if (p[axis] < -edge) ++beyond[2 * axis];
+            if (p[axis] > edge) ++beyond[2 * axis + 1];
+        }
+    }
+    return std::any_of(std::begin(beyond), std::end(beyond), [](int corners) { return corners == 8; });
+}
+
 // How much a volume (smoke, a cloud) hides what is behind it, through its middle: its density over its
 // mean depth (4 V / S of its box), thinner on average with noise. `density` is that density.
 float volume_opacity(const Scene& scene, const Object& o, float& density) {
@@ -1292,6 +1309,7 @@ void Renderer::build_grid() {
 Renderer::GpuMesh Renderer::upload(const Mesh& mesh) {
     constexpr auto stride = static_cast<gl::GLsizei>(sizeof(glm::vec3));
     GpuMesh gpu;
+    gpu.bounds = mesh.bounds();
     gl::GenVertexArrays(1, &gpu.vao);
     gl::BindVertexArray(gpu.vao);
 
@@ -1403,6 +1421,7 @@ void Renderer::draw_wires(const Scene& scene, const glm::mat4& view_proj, const 
             const GpuMesh& gpu = wire_mesh_for(mesh);
             if (gpu.edge_count == 0) continue;
             const glm::mat4 model = scene.world_matrix(object);
+            if (out_of_view(gpu.bounds, view_proj * model)) continue;
             const glm::vec3 tint = glm::pow(glm::clamp(object.material.base_color, 0.0f, 1.0f), glm::vec3(1.0f / 2.2f));
             const glm::vec3 color = glm::mix(ink, tint, 0.3f);
             gl::UniformMatrix4fv(wire_model_, 1, 0, glm::value_ptr(model));
@@ -1521,7 +1540,7 @@ void Renderer::build_ao_targets(int width, int height) {
 
 bool Renderer::draw_ambient_occlusion(const Scene& scene, const RenderView& view, int width, int height) {
     if (ao_program_ == 0 || blur_program_ == 0 || width <= 0 || height <= 0) return false;
-    const Bounds bounds = scene.world_bounds();
+    const Bounds bounds = scene_bounds_;
     if (bounds.empty) return false;
     if (width != ao_width_ || height != ao_height_) build_ao_targets(width, height);
     if (ao_depth_framebuffer_ == 0) return false;
@@ -1757,7 +1776,7 @@ void Renderer::build_lamp_target() {
 
 Renderer::LampShadows Renderer::plan_lamp_shadows(const Scene& scene) const {
     LampShadows plan;
-    const Bounds bounds = scene.world_bounds();
+    const Bounds bounds = scene_bounds_;
     if (lamp_framebuffer_ == 0 || !scene.environment().shadows || bounds.empty) return plan;
     // The lamps in the shader's order (as set_lights), the strongest kShadowLamps of them shadowed.
     struct Lamp {
@@ -1825,7 +1844,7 @@ void Renderer::draw_lamp_shadows(const Scene& scene, const LampShadows& lamps) {
 // to a few times the distance it looks at, within the scene's box) at the same resolution.
 Renderer::SunShadow Renderer::fit_light(const Scene& scene, const RenderView& view) const {
     SunShadow light;
-    const Bounds bounds = scene.world_bounds();
+    const Bounds bounds = scene_bounds_;
     const Environment& environment = scene.environment();
     if (bounds.empty || shadow_framebuffer_ == 0 || !environment.shadows || environment.sun_strength <= 0.0f) return light;
     const glm::vec3 sun = glm::normalize(environment.sun_direction);
@@ -1920,6 +1939,7 @@ void Renderer::draw_casters(const Scene& scene, const glm::mat4& view_proj, bool
         }
         const GpuMesh& gpu = gpu_mesh_for(mesh);
         const glm::mat4 model = scene.world_matrix(object);
+        if (out_of_view(gpu.bounds, view_proj * model)) continue;
         gl::UniformMatrix4fv(shadow_model_, 1, 0, glm::value_ptr(model));
         gl::Uniform3fv(shadow_object_scale_, 1, glm::value_ptr(object.transform.scale));
         const Material& m = object.material;
@@ -1938,7 +1958,7 @@ void Renderer::draw_casters(const Scene& scene, const glm::mat4& view_proj, bool
                 gl::TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, wrap);
                 gl::Uniform1f(shadow_image_scale_, std::max(m.image_scale, 0.001f));
                 gl::Uniform1f(shadow_image_aspect_, static_cast<float>(m.image->height) / static_cast<float>(std::max(m.image->width, 1)));
-                const Bounds local = mesh->bounds();
+                const Bounds& local = gpu.bounds;
                 const glm::vec3 a = local.min * object.transform.scale, b = local.max * object.transform.scale;
                 const glm::vec3 low = glm::min(a, b), size = glm::max(a, b) - low;
                 gl::Uniform3fv(shadow_bounds_min_, 1, glm::value_ptr(low));
@@ -2239,6 +2259,14 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
     for (auto& [key, entry] : maps_) entry.used = false;
     for (auto& [key, entry] : graph_textures_) entry.used = false;
 
+    scene_bounds_ = {};
+    for (const Object& object : scene.objects()) {
+        const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
+        if (!object.visible || !mesh || mesh->positions.empty()) continue;
+        const Bounds local = mesh->indices.empty() ? mesh->bounds() : gpu_mesh_for(mesh).bounds;
+        scene_bounds_.expand(local.transformed(scene.world_matrix(object)));
+    }
+
     const bool solid = options.shading == Shading::Solid;
     const SunShadow light = solid ? fit_light(scene, view) : SunShadow{};
     if (options.scene_version == 0 || options.scene_version != shadows_version_) {
@@ -2333,7 +2361,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
             return bands;
         }();
         const std::array<glm::vec3, kSkyBands>& bands = panorama ? sky_bands_ : studio_bands;
-        Bounds box = scene.world_bounds();
+        Bounds box = scene_bounds_;
         for (const Object& o : scene.objects()) {
             if (o.type == ObjectType::Light && o.visible) box.expand(glm::vec3(scene.world_matrix(o)[3]));
         }
@@ -2373,6 +2401,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
         const GpuMesh& gpu = gpu_mesh_for(mesh);
         const glm::mat4 model = scene.world_matrix(object);
+        if (out_of_view(gpu.bounds, view_proj * model)) return;
         gl::UniformMatrix4fv(mesh_model_, 1, 0, glm::value_ptr(model));
         gl::Uniform3fv(mesh_color_, 1, glm::value_ptr(object.material.base_color));
         gl::Uniform1f(mesh_roughness_, object.material.roughness);
@@ -2414,7 +2443,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
             gl::Uniform1f(mesh_occlusion_strength_, material.occlusion_strength);
             gl::Uniform1f(mesh_image_scale_, std::max(material.image_scale, 0.001f));
             gl::Uniform1f(mesh_image_aspect_, static_cast<float>(first_picture->height) / static_cast<float>(std::max(first_picture->width, 1)));
-            const Bounds local = mesh->bounds();
+            const Bounds& local = gpu.bounds;
             const glm::vec3 a = local.min * object.transform.scale, b = local.max * object.transform.scale;
             const glm::vec3 low = glm::min(a, b), size = glm::max(a, b) - low;
             gl::Uniform3fv(mesh_bounds_min_, 1, glm::value_ptr(low));
@@ -2445,11 +2474,11 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
                 gl::BindTexture(gl::TEXTURE_2D, texture_for(shown));
             }
             gl::Uniform1f(mesh_pattern_scale_, std::max(object.material.pattern_scale, 0.001f));
-            const glm::vec3 extent = mesh->bounds().size() * glm::abs(object.transform.scale);
+            const glm::vec3 extent = gpu.bounds.size() * glm::abs(object.transform.scale);
             gl::Uniform1i(mesh_swap_xy_, pattern == Pattern::Timber ? 3 : pattern == Pattern::Wood && extent.x > extent.y ? 1 : 0);
             // One piece: the same size for every vertex, as no buffer gives another.
             if (pattern == Pattern::Timber) {
-                const glm::vec3 piece = mesh->bounds().size();
+                const glm::vec3 piece = gpu.bounds.size();
                 gl::VertexAttrib3f(4, piece.x, piece.y, piece.z);
             }
         }
@@ -2467,7 +2496,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
             gl::Uniform1f(mesh_graph_scale_, std::max(graph->scale, 1e-4f));
             gl::Uniform3i(mesh_graph_out0_, graph->base_color, graph->roughness, graph->metallic);
             gl::Uniform3i(mesh_graph_out1_, graph->height, graph->emission, graph->alpha);
-            const glm::vec3 extent = mesh->bounds().size() * glm::abs(object.transform.scale);
+            const glm::vec3 extent = gpu.bounds.size() * glm::abs(object.transform.scale);
             gl::Uniform1i(mesh_swap_xy_, ops::graph_swap_xy(*graph, extent) ? 1 : 0);
         }
         gl::Uniform1f(mesh_bump_, patterned || graph != nullptr ? object.material.bump : 0.0f);
@@ -2570,7 +2599,7 @@ void Renderer::draw(const Scene& scene, const RenderView& view, int width, int h
         gl::BindVertexArray(0);
     }
     if (options.helpers) {
-        const Bounds bounds = scene.world_bounds();
+        const Bounds bounds = scene_bounds_;
         draw_helpers(scene, view_proj, bounds.empty ? 5.0f : 0.5f * glm::length(bounds.size()));
     }
     if (!options.marks.empty()) draw_marks(options.marks, view, view_proj);
