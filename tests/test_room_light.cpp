@@ -139,7 +139,9 @@ void test_manners() {
 
     // What is given beside it holds.
     const CommandResult own = run(p, "set_environment", {{"look", "evening"}, {"exposure", -1.5}, {"sun_direction", {-1, 0, 0.1}}, {"sky", "sky"}});
-    CHECK(warned(own).find("Leave sun_direction out") != std::string::npos);  // which way the look would have aimed it
+    CHECK(own.data["look"].contains("sun_direction"));  // but a sun that misses the walls in view is turned to them, and said so
+    CHECK(p.scene().environment().sun_direction.y < -0.2f);
+    run(p, "set_environment", {{"sun_direction", {-1, 0, 0.1}}});  // unless it is given without the look
     CHECK(std::abs(p.scene().environment().exposure + 1.5f) < 1e-6f);
     CHECK(std::abs(p.scene().environment().sun_direction.y) < 1e-6f);
     CHECK(p.scene().environment().sky == SkyMode::Sky);
@@ -166,13 +168,20 @@ void test_room_faults() {
     const json low_sun = {{"look", "evening"}, {"sun_direction", {-1, 0.3, 0.35}}};
     const std::string bad = warned(run(p, "apply_scene", {{"objects", objects}, {"environment", low_sun}, {"capture", false}}));
     std::printf("%s", bad.c_str());
-    CHECK(says(bad, "the sun falls on the floor"));
     CHECK(says(bad, "Give the room a ceiling") && says(bad, "[5.00, 4.00, 0.10] at [0.00, 0.00, 2.6"));
     CHECK(says(bad, "past the end of the walls on the right"));
     CHECK(says(bad, "empty foreground"));
     CHECK(says(bad, "'Chair' stands apart") && says(bad, "from 'Sofa'"));
     CHECK(says(bad, "the ground outside ends in view"));
-    CHECK(glm::length(p.scene().environment().sun_direction - glm::normalize(glm::vec3(-1, 0.3f, 0.35f))) < 1e-4f);  // kept all the same
+    CHECK(says(bad, "'Chair' is a dining chair"));
+    const glm::vec3 aimed = p.scene().environment().sun_direction;  // the look turned it onto the wall behind; as asked, it is wrong
+    CHECK(aimed.y < -0.3f && aimed.z < 0.2f);
+    run(p, "set_environment", {{"sun_direction", {-1, 0.3, 0.35}}});
+    const CommandResult again = run(p, "render_image", {{"purpose", "review"}, {"width", 60}, {"height", 40}, {"samples", 1}});
+    CHECK(again.data["second_look"]["found"].dump().find("the sun falls on the floor: sun_direction") != std::string::npos);
+    // and one that lies well is left alone
+    run(p, "set_environment", {{"look", "evening"}, {"sun_direction", {aimed.x, aimed.y + 0.03, aimed.z}}});
+    CHECK(std::abs(p.scene().environment().sun_direction.y - aimed.y) > 0.005f);
 
     json better;
     better["Ceiling"] = {{"make", {{"shape", "box"}, {"dimensions", {5.2, 4.2, 0.1}}}}, {"location", {0, 0, 2.65}}};

@@ -54,9 +54,13 @@ struct WindowSun {
 };
 WindowSun window_sun(const Scene& scene, const Room& room, const ops::SceneGeometry& shapes, const Object& camera, float aspect, float rise);
 
-// What is wrong when the scene's sun does not come to lie where the camera sees it well, and which direction would do
-// it. Nothing without a window or a sun.
-std::optional<std::string> sun_missed(const Scene& scene, const Room& room, const ops::SceneGeometry& shapes, const Object& camera, float aspect);
+// What the scene's sun does instead of lying where the camera sees it well ("falls on the floor"), and the direction that
+// would do it, if there is one. Nothing without a window or a sun, or when it lies well.
+struct SunMissed {
+    std::string what;
+    std::optional<glm::vec3> better;
+};
+std::optional<SunMissed> sun_missed(const Scene& scene, const Room& room, const ops::SceneGeometry& shapes, const Object& camera, float aspect);
 
 // What makes a room look like a stage set through this camera: sky over its walls, a side left open in view, a window
 // the frame crops, a seat apart from the rest, ground that ends in view, and a bare foreground, each with what to do.

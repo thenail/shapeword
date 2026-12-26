@@ -148,7 +148,7 @@ void test_in_a_scene() {
     test::context = "in a scene";
     for (const char* style : {"modern", "classic", "simple"}) {
         CommandProcessor p;
-        run(p, "create_primitive", {{"shape", "plane"}, {"name", "Floor"}, {"size", 60}});
+        run(p, "create_primitive", {{"shape", "plane"}, {"name", "Floor"}, {"size", 200}});  // large ground makes the check no coarser
         float x = -14.0f;
         for (const Kind& k : kinds()) {
             json args = {{"kind", k.name}, {"name", k.name}, {"style", style}, {"location", {x, 0, 0}}, {"rotation", {0, 0, 17}}};

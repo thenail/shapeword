@@ -273,6 +273,18 @@ json apply_look(Scene& scene, const std::string& look, const json& given) {
             if (free("sun_direction")) {
                 e.sun_direction = sun.toward;
                 lights.push_back(sun.on_wall ? "the sun through the largest window, onto the wall the camera faces" : "the sun through the largest window");
+            } else if (camera) {
+                // The look is asked to aim the light. A sun that would miss the walls in view is turned to them; one that lies well is kept.
+                if (free("sun_strength")) e.sun_strength = evening ? 60.0f : 35.0f;
+                const auto missed = sun_missed(scene, *room, shapes, *camera, 1.5f);
+                if (missed && missed->better) {
+                    e.sun_direction = *missed->better;
+                    char text[320];
+                    std::snprintf(text, sizeof text,
+                                  "turned to [%.2f, %.2f, %.2f], where it draws the window on the wall the camera looks at; the one you gave %s. To have yours all the same, give sun_direction in a call after this one, without 'look'",
+                                  e.sun_direction.x, e.sun_direction.y, e.sun_direction.z, missed->what.c_str());
+                    done["sun_direction"] = text;
+                }
             }
         }
         if (free("sun_strength")) e.sun_strength = evening ? 60.0f : 35.0f;

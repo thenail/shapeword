@@ -1220,10 +1220,12 @@ says what was found and made.
 
 The lights are ordinary objects in the collection `Look`, so they can be changed like any other. Asking for a look again
 replaces them, which is worth doing after large changes to the room or the camera. Your own lights are left alone, and
-whatever you give in the same call (`exposure`, `sun_direction`, `sky` and so on) is used instead of the look's value.
+whatever you give in the same call (`exposure`, `sky` and so on) is used instead of the look's value. One thing is
+different: a `sun_direction` whose light misses the walls the camera looks at is turned to them, and the result says so. To
+have yours all the same, give it in a call after the look, without `look`.
 
 A room gets warnings about what makes it look like a stage set, each with what to do about it: a sun that you aimed
-and that falls on the floor, sky over the walls (with the size and place of the missing ceiling), a view past the end of a
+and that falls on the floor, a dining chair beside a sofa, sky over the walls (with the size and place of the missing ceiling), a view past the end of a
 wall, a foreground of bare floor (with a better place for the camera), a cropped window, a chair that stands apart, and
 ground outside that ends in view. The second look before the final picture says the same. A room seen from above, like a
 doll's house, is left alone.

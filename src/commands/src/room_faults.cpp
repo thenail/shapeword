@@ -147,7 +147,7 @@ WindowSun window_sun(const Scene& scene, const Room& room, const ops::SceneGeome
     return best;
 }
 
-std::optional<std::string> sun_missed(const Scene& scene, const Room& room, const ops::SceneGeometry& shapes, const Object& camera, float aspect) {
+std::optional<SunMissed> sun_missed(const Scene& scene, const Room& room, const ops::SceneGeometry& shapes, const Object& camera, float aspect) {
     const Environment& e = scene.environment();
     if (room.windows.empty() || e.sun_strength <= 0.0f || glm::length(e.sun_direction) <= 0.0f) return std::nullopt;
     const glm::vec3 sun = glm::normalize(e.sun_direction);
@@ -155,15 +155,14 @@ std::optional<std::string> sun_missed(const Scene& scene, const Room& room, cons
     const Patch now = patch_of(room, room.windows.front(), shapes, View(scene, camera, aspect), sun);
     const WindowSun better = window_sun(scene, room, shapes, camera, aspect, glm::radians(low ? 4.0f : 26.0f));
     if (better.blocker != 0 && now.upright < 0.15f && low) {
-        return "no sun comes in: '" + scene.find(ops::family_of(scene, *scene.find(better.blocker)))->name + "' stands outside in its way. Move it aside, so that the low sun draws the window on the wall";
+        return SunMissed{"does not come in: '" + scene.find(ops::family_of(scene, *scene.find(better.blocker)))->name + "' stands outside in its way", std::nullopt};
     }
     if (better.seen < 0.3f || (low ? now.upright > better.seen - 0.25f : now.in > 0.1f)) return std::nullopt;
-    const std::string where = now.in < 0.1f                          ? (now.blocked > 0.5f ? "is kept out by what stands outside" : "does not come in through the window")
+    const char* const what = now.in < 0.1f                          ? (now.blocked > 0.5f ? "is kept out by what stands outside" : "does not come in through the window")
                               : now.level > std::max(now.upright, 0.2f) ? "falls on the floor"
                               : now.upright + now.level < 0.3f          ? "falls where the camera hardly sees it"
                                                                         : "hardly reaches the walls";
-    return "the sun " + where + ". Leave sun_direction out beside the look, or give " + numbers({better.toward.x, better.toward.y, better.toward.z}, 2) +
-           ": then it draws the window on the wall the camera looks at, which is what makes " + (low ? "an evening" : "a sunny") + " room beautiful";
+    return SunMissed{what, better.toward};
 }
 
 std::vector<std::string> room_faults(const Scene& scene, const Object& camera, float aspect) {
@@ -174,7 +173,11 @@ std::vector<std::string> room_faults(const Scene& scene, const Object& camera, f
     const Room& room = *found;
     const View view(scene, camera, aspect);
     const float ground = room.floor.max.z;
-    if (const auto sun = sun_missed(scene, room, shapes, camera, aspect)) faults.push_back(*sun);
+    if (const auto sun = sun_missed(scene, room, shapes, camera, aspect)) {
+        faults.push_back("the sun " + sun->what +
+                         (sun->better ? ": sun_direction " + numbers({sun->better->x, sun->better->y, sun->better->z}, 2) + " draws the window on the wall the camera looks at. Leave sun_direction out, and the look finds it"
+                                      : ". Move that aside, so that the low sun draws the window on the wall"));
+    }
     if (view.eye.z > room.top + 0.3f) return faults;  // looked into from above, as into a doll's house: open on purpose
 
     // What the picture shows past the room: over its walls, and beside them where a side is left open.
@@ -253,7 +256,7 @@ std::vector<std::string> room_faults(const Scene& scene, const Object& camera, f
     }
     if (static_cast<float>(beside) > 0.015f * all) {
         faults.push_back(percent(static_cast<float>(beside) / all) + " of the picture looks past the end of the walls" + where(beside_at, beside) +
-                         ", out of the room: put a wall on that side too, up to the ceiling, or turn the camera away from it");
+                         ", out of the room, as on a stage: put a wall on that side too, up to the ceiling. Every room has one, also when the request names only the others");
     }
     if (empty > 0.14f) {
         std::string text = "empty foreground: the lowest " + percent(empty) + " of the picture is bare floor. ";
@@ -313,9 +316,15 @@ std::vector<std::string> room_faults(const Scene& scene, const Object& camera, f
     }
     // A seat that belongs to nothing.
     std::vector<std::pair<const Object*, Bounds>> seats, others;
+    std::vector<const Object*> straight;
+    bool low_seats = false, high_tables = false;
     for (const Object& o : scene.objects()) {
         if (!o.visible || o.type != ObjectType::Mesh || !o.shown_mesh() || ops::family_of(scene, o) != o.id) continue;
         const std::string made = o.recipe && o.recipe->tool == "create_furniture" ? o.recipe->arguments : "";
+        // A straight chair is for a table to eat or work at; beside a sofa it looks lost.
+        if (o.kind == "chair") straight.push_back(&o);
+        low_seats = low_seats || o.kind == "sofa" || o.kind == "armchair" || o.kind == "lounge_chair" || o.kind == "lounge chair" || says(o.name, {"sofa", "couch"});
+        high_tables = high_tables || ((says(o.name, {"table", "desk"}) || says(made, {"\"table\""})) && !says(o.name, {"lamp"}) && scene.world_bounds(o).max.z - ground > 0.62f);
         const bool seat = says(o.name, {"chair", "stool"}) || says(made, {"chair", "stool"});
         const bool other = !seat && !says(o.name, {"lamp"}) && !says(made, {"lamp"}) && (says(o.name, {"table", "sofa", "couch", "desk", "counter", "bar", "bed", "hearth", "fireplace"}) || says(made, {"table", "sofa", "counter"}));
         if (!seat && !other) continue;
@@ -324,6 +333,9 @@ std::vector<std::string> room_faults(const Scene& scene, const Object& camera, f
         const glm::vec3 c = b.center();
         if (b.empty || c.x < low.x || c.y < low.y || c.x > high.x || c.y > high.y) continue;
         (seat ? seats : others).emplace_back(&o, b);
+    }
+    if (!straight.empty() && low_seats && !high_tables) {
+        faults.push_back("'" + straight.front()->name + "' is a dining chair, thin and stiff beside a sofa: make it {\"furniture\": \"lounge_chair\"} or \"armchair\", unless the request asks for such a chair");
     }
     for (const auto& [seat, b] : seats) {
         const Object* nearest = nullptr;
