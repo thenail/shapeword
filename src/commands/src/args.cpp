@@ -924,7 +924,7 @@ const char* const kMaterialProperties = R"(
 
 const char* const kCreationMaterialProperties = R"(
     "material": {"anyOf": [{"type": "string", "enum": ["grass", "soil", "sand", "snow", "stone", "concrete", "asphalt", "brick", "marble", "plaster", "tiles", "oak", "walnut", "pine", "fabric", "leather", "rubber", "plastic", "ceramic", "paper", "wax", "brushed_steel", "chrome", "aluminum", "gold", "brass", "copper", "iron", "glass", "frosted_glass", "water", "pla", "matte_pla", "silk_pla", "petg", "clear_petg"]}, {"type": "object"}],
-                 "description": "A ready-made real surface that sets color, roughness, metallic, pattern, relief and glass together (oak for furniture, brushed_steel for appliances, glass for windows, grass or soil for ground); color, roughness and metallic given beside it adjust it. Or an object of any set_material fields, the preset under 'preset': {\"preset\": \"oak\", \"pattern_scale\": 2}, {\"color\": \"#d0e8ff\", \"transmission\": 1, \"roughness\": 0.02}, {\"emission\": \"#fff4e0\", \"emission_strength\": 10}."},
+                 "description": "A ready-made real surface, adjusted by color, roughness and metallic given beside it. Or any of set_material's fields: {\"preset\": \"oak\", \"pattern_scale\": 2}."},
     "color": {"type": "string", "description": "sRGB hex base color such as \"#ff8800\"."},
     "roughness": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 mirror-smooth, 1 fully matte. Default 0.5."},
     "metallic": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 non-metal, 1 metal. Default 0."})";
