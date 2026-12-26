@@ -358,6 +358,42 @@ move it, and the vase comes along, with whatever stands on the vase. The result 
   Imported meshes show as `mesh`, which can be read but not written. What the document has no words for
   (bones, skins, shape keys, `set_ik`, seams) is listed under `not_shown` and has its own tools.
 
+### Parts, repeats and formulas
+
+A description can say rules instead of listing every object. A street of ten houses with their windows, or a bookcase
+full of books of differing widths, is then a few lines:
+
+```json
+{"vars": {"w(i)": "=rand(0.02, 0.045, i)"},
+ "parts": {"House": {
+   "params": {"floors": 3, "color": "#aa6655"}, "let": {"h": "=floors*3"}, "main": "Body",
+   "objects": {
+     "Body": {"make": {"shape": "box", "dimensions": [8, 6, "=h"]}, "material": {"color": "=color"}},
+     "Window {f} {c}": {"repeat": {"f": "=floors", "c": 3}, "make": {"shape": "box", "dimensions": [1, 0.1, 1.4]},
+                        "location": ["=(c-1)*2.4", -3, "=f*3+1.6-h/2"]}}}},
+ "objects": {
+   "House {i}": {"repeat": {"i": 10}, "part": "House", "floors": "=2+i%3", "location": ["=i*9", 0], "on": "ground"},
+   "Book {i}": {"repeat": {"i": 30}, "let": {"x": "=sum([w(j) for j in range(i)])"}, "if": "=x < 0.9",
+                "make": {"shape": "box", "dimensions": ["=w(i)", 0.2, "=rand(0.2, 0.3)"]}, "location": ["=x", 0, 1]}}}
+```
+
+- **Formulas.** Any value that starts with `=` is worked out, and so is `{expr}` in a name or other text. `{{` and `}}`
+  stand for braces. The language reads like Python's expressions: arithmetic, comparisons, `a if c else b`, lists,
+  `[f(t) for t in range(n)]`, `sin cos tan` (radians) `atan2 hypot sqrt abs min max sum len range round floor ceil int
+  clamp lerp mix pi tau`. `rand(low, high, keys...)` and `choice(list, keys...)` give the same value for the same keys,
+  and without keys another one for each object. A formula can only calculate: it cannot reach files or anything else.
+- **Names for values.** `vars` hold for the whole scene, `let` for one entry or part. `"w(i)"` is a function.
+- **Repeats.** `repeat` gives each name a count (from 0), a list or a formula; `if` leaves some out.
+- **Parts.** `params` are what a use may set, with their defaults. The `main` object gets the entry's name, place,
+  relations and other fields, and the others become its children: `House 3 Window 0 2`. Parts can use other parts.
+- **Changes.** The scene keeps the rules, also in its file. `{"House {i}": {"floors": 4}}` changes all houses,
+  `{"House {i} Window {f} {c}": {...}}` their windows, `{"parts": {"House": {"params": {"color": "#8899aa"}}}}` every use that says no
+  color of its own, and `{"vars": {...}}` all that uses the value. Only objects that come out different are touched.
+- What they make are ordinary objects. One that you or a tool changed by itself keeps that change until a rule gives that
+  very field another value, and one that was deleted stays away.
+- Results and `get_scene_document` name a repeat once for all of its objects, and lists of names in other tools take
+  it too: `{"names": ["Book {i}"]}`. The rules of a scene can come to 4,000 objects; for more, `scatter` copies.
+
 ## Modifiers
 
 Each object keeps its own shape and a stack of modifiers applied on top, re-evaluated automatically

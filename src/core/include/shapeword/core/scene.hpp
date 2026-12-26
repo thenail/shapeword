@@ -410,6 +410,11 @@ public:
     // Removes a clip and every play of it. Returns false if there is none by that name.
     bool remove_clip(std::string_view name);
 
+    // What the scene was described with where that says more than the objects do: named values, parts and repeats
+    // (apply_scene's rules, as JSON text); null for none. The objects are complete without them.
+    const std::shared_ptr<const std::string>& rules() const { return rules_; }
+    void set_rules(std::string text) { rules_ = text.empty() ? nullptr : std::make_shared<const std::string>(std::move(text)); }
+
     // The camera renders use by default: the one set active, else the first camera; null if none.
     const Object* active_camera() const;
     void set_active_camera(ObjectId id) { active_camera_ = id; }
@@ -418,6 +423,7 @@ private:
     std::vector<Object> objects_;
     Environment environment_;
     std::vector<Clip> clips_;
+    std::shared_ptr<const std::string> rules_;
     ObjectId active_camera_ = 0;
     float time_ = 0.0f;
     ObjectId next_id_ = 1;

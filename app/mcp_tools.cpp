@@ -34,6 +34,7 @@ constexpr const char* kInstructions =
 Meters, Z up, the ground is z = 0, a thing's front is -Y, rotations are XYZ Euler degrees as in Blender, colors sRGB hex such as "#ff8800". Names are unique.
 
 Work with apply_scene: plan the whole scene, then describe all of it, with floor, walls, furniture, materials, lights and camera, in one call. Take the request literally, and where it leaves room, add the small things such a place has in life. The result has a picture and warnings: correct all you see in the next call, giving only what changes. Change how a thing was made ('make') instead of scaling or remaking it.
+Say rules instead of listing things: entries can repeat ("Book {i}" with 'repeat'), values can be formulas ("=i*0.3"), and 'parts' are made once and used many times. Fill shelves, streets and machines with small parts this way.
 Turns cost far more than calls: give independent calls in one turn, and steps you already know in one run_tools call. tool_help gives the arguments of tools you do not know (ask for all in one call) and guides by topic.
 Do not work out heights: give location [x, y] and what a thing stands on ("on": an object or "ground"). Build something of several parts around a main part, the others with it as 'parent' and a location relative to it. A camera with 'frames': [names] stands where they fill the picture.
 

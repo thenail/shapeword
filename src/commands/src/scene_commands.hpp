@@ -71,5 +71,9 @@ void register_cloth_commands(CommandProcessor& processor);
 
 // apply_scene's arguments with a correction worked into them: what is given takes its place, null takes a thing out.
 nlohmann::json corrected_document(nlohmann::json kept, nlohmann::json given);
+// What an object is made by: the key in 'make' that names it, "copy" or "scatter"; "" if it does not say, or says two.
+std::string made_by(const nlohmann::json& make);
+// A few letters that differ when what was made of an object, or where it was put by itself, differs.
+std::string signature(const Scene& scene, const Object& object);
 
 }  // namespace shapeword::detail

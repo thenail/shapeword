@@ -58,7 +58,10 @@ int hex_digit(char c) {
 }  // namespace
 
 std::string check_arguments(const json& schema, const json& args, const json& quiet) {
-    const json properties = schema.value("properties", json::object());
+    // Looked at in place: a schema is large, and apply_scene checks the arguments of thousands of steps.
+    static const json none = json::object();
+    const auto given = schema.find("properties"), needed = schema.find("required");
+    const json& properties = given != schema.end() ? *given : none;
     for (const auto& [key, value] : args.items()) {
         if (!properties.contains(key) && !(quiet.is_object() && quiet.contains(key))) {
             std::string allowed;
@@ -69,7 +72,7 @@ std::string check_arguments(const json& schema, const json& args, const json& qu
                    (allowed.empty() ? std::string(" (this command takes no arguments)") : " (expected one of: " + allowed + ")");
         }
     }
-    for (const json& required : schema.value("required", json::array())) {
+    for (const json& required : needed != schema.end() ? *needed : none) {
         const std::string key = required.get<std::string>();
         if (!args.contains(key)) {
             return "missing required argument '" + key + "'";

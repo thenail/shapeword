@@ -284,3 +284,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 81. **Light and a second look**: `set_environment` `look` lights a room in one setting (`interior`, `evening`), with a dusk sky,
     bloom and measured exposure; before the final picture the AI gets what can be measured in it, and answers with what it
     corrected *(done)*
+82. **Parts, repeats and formulas**: `apply_scene` takes named values, entries that repeat, formulas in any value, and parts
+    with parameters that are made once and used many times; the scene keeps these rules, so one number changes a whole street
+    and only what differs is touched *(done)*

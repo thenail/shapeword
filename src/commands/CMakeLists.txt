@@ -3,6 +3,7 @@ add_library(shapeword_commands
     src/args.cpp
     src/command_processor.cpp
     src/file_commands.cpp
+    src/formula.cpp
     src/frames.cpp
     src/generator_commands.cpp
     src/layout_commands.cpp
@@ -17,6 +18,7 @@ add_library(shapeword_commands
     src/cloth_commands.cpp
     src/shape_commands.cpp
     src/room_light.cpp
+    src/rules.cpp
     src/scene_commands.cpp
     src/second_look.cpp
     src/recipe_commands.cpp
