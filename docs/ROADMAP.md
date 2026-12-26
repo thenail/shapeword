@@ -298,3 +298,5 @@ Each phase is one release of new capability; see the [README](../README.md) and 
 86. **Rooms composed like a photograph**: the evening and day looks find a way for the sun past what stands outside, and a room
     is told what makes it look like a stage set: a sun aimed at the floor, no ceiling, a wall missing in view, an empty
     foreground, a cropped window, a chair apart, ground that ends *(done)*
+87. **Product light, second fitting**: closer, narrower strips that upright sides mirror over most of their height, white ground
+    that stays white without burning out, colors no more saturated than given, a clearer main side *(done)*

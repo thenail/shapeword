@@ -280,6 +280,68 @@ void test_product() {
     CHECK(q.scene().objects().empty());
 }
 
+// A glossy cream cylinder with upright sides, seen from 10 degrees above: a streak down most of its side, ground that is
+// white but not burnt out, its own color, and no light in the picture, whatever the lens.
+void test_glaze() {
+    for (const float lens : {35.0f, 85.0f, 135.0f}) {
+        CommandProcessor p;
+        const float away = 0.3f * lens / 13.0f;  // so that it fills the same part of the picture
+        const float rise = glm::radians(10.0f);
+        json objects;
+        objects["Backdrop"] = {{"make", {{"backdrop", 4}, {"color", "#ffffff"}}}};
+        objects["Jar"] = {{"make", {{"shape", "cylinder"}, {"radius", 0.1}, {"depth", 0.3}, {"segments", 128}}}, {"on", "ground"}, {"material", {{"color", "#f1e4c8"}, {"roughness", 0.06}}}};
+        objects["Cam"] = {{"camera", {{"lens", lens}, {"active", true}, {"look_at", {0, 0, 0.15}}}}, {"location", {0, -away * std::cos(rise), 0.15 + away * std::sin(rise)}}};
+        run(p, "apply_scene", {{"objects", objects}, {"environment", {{"look", "product"}, {"light_from", "left"}}}, {"capture", false}});
+        // Every corner of every light lies outside the picture.
+        const Object& cam = *p.scene().find_by_name("Cam");
+        const glm::mat4 to_camera = glm::inverse(p.scene().world_matrix(cam));
+        const float half = 18.0f / lens;
+        for (const Object* o : look_lights(p.scene(), "Look")) {
+            bool inside = false;
+            for (int i = 0; i <= 8; ++i) {
+                for (int k = 0; k <= 8; ++k) {
+                    const glm::vec3 at = glm::vec3(to_camera * p.scene().world_matrix(*o) * glm::vec4((i / 8.0f - 0.5f) * o->light.size_x, (k / 8.0f - 0.5f) * o->light.size_y, 0, 1));
+                    inside = inside || (at.z < -0.01f && std::abs(at.x / -at.z) < half && std::abs(at.y / -at.z) < half / 1.5f);
+                }
+            }
+            if (inside) std::printf("    %s is in the picture at %.0f mm\n", o->name.c_str(), lens);
+            CHECK(!inside);
+        }
+        render::RenderSettings s;
+        s.width = 240;
+        s.height = 160;
+        s.samples = 48;
+        const render::RenderResult r = render::render(p.scene(), s);
+        const auto color = [&](float x, float y) {  // of the picture, as a mean of 5 x 5 pixels
+            glm::vec3 sum(0.0f);
+            for (int j = -2; j <= 2; ++j) {
+                for (int i = -2; i <= 2; ++i) {
+                    const std::size_t at = 3 * static_cast<std::size_t>((static_cast<int>(y * 160.0f) + j) * 240 + static_cast<int>(x * 240.0f) + i);
+                    sum += glm::vec3(r.rgb[at], r.rgb[at + 1], r.rgb[at + 2]) / 255.0f;
+                }
+            }
+            return sum / 25.0f;
+        };
+        // How far down the left half some column is clearly brighter than what lies between the two streaks.
+        const float top = 0.5f - 0.15f / (2.0f * half / 1.5f * away), bottom = 1.0f - top;
+        int streaked = 0, rows = 0;
+        for (int y = static_cast<int>((top + 0.03f) * 160.0f); y < static_cast<int>((bottom - 0.03f) * 160.0f); ++y, ++rows) {
+            const auto blue = [&](int x) { return r.rgb[3 * static_cast<std::size_t>(y * 240 + x) + 2] / 255.0; };  // where cream is darkest
+            const int side = static_cast<int>(240.0f * 0.1f / (2.0f * half * away));
+            double most = 0.0, middle = 0.0;
+            for (int x = 120 - side * 8 / 10; x < 120 - side / 4; ++x) most = std::max(most, blue(x));
+            for (int x = 118; x < 122; ++x) middle += blue(x) / 4.0;
+            streaked += most > middle + 0.1 ? 1 : 0;
+        }
+        const glm::vec3 wall = color(0.1f, 0.15f), ground = color(0.12f, 0.6f), front = color(0.5f, 0.6f);
+        const float shown = 1.0f - front.b / front.r, asked = 1.0f - 200.0f / 241.0f;
+        std::printf("  %.0f mm: wall %.2f, ground %.2f, streak on %d of %d rows, cream %.2f %.2f %.2f, saturation %.2f of %.2f\n", lens, wall.g, ground.g, streaked, rows, front.r, front.g, front.b, shown, asked);
+        CHECK(wall.g > 0.88f && wall.g < 0.985f && ground.g > 0.88f);
+        CHECK(3 * streaked > 2 * rows);
+        CHECK(shown < asked + 0.05f);
+    }
+}
+
 // The main light from one side: brighter there, on the jar and in its strips, and the other way round.
 void test_light_from() {
     double sides[2][2] = {};
@@ -425,4 +487,5 @@ void run_room_light_tests() {
 void run_product_light_tests() {
     test_product();
     test_light_from();
+    test_glaze();
 }

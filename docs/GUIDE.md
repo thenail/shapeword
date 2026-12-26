@@ -1208,8 +1208,9 @@ which of these to change.
   streak down whatever is glossy, a soft light overhead, a wide dim one from behind the camera so that the front keeps its
   color, and a light of its own for the wall behind. All of it is laid out from the size of the product and the camera, and
   stays out of the picture. `light_from` (`left` or `right`) makes that side the main light and the other a weaker one;
-  without it both sides are about as bright. The exposure is measured on the
-  surroundings as if they were white, so white ground comes out white and a dark backdrop stays dark.
+  without it both sides are about as bright. The strips stand as
+  close as the picture allows, so that upright sides mirror them over most of their height too. The exposure is measured on
+  the surroundings as if they were white, so white ground comes out white without burning out, and a dark backdrop stays dark.
 - **`none`** removes the lights a look made. The sky, sun and exposure stay; undo brings the earlier ones back.
 
 Shapeword finds the room by itself: a floor with a wall at least 2 m high on one of its sides. Windows may be holes or

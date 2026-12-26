@@ -149,8 +149,8 @@ void light_product(Scene& scene, const std::optional<Object>& camera, const json
     // What a light shines with, against white ground in this light. An area light of one watt shines with 0.2 / area.
     const auto watts = [](float brightness, float width, float height) { return 5.0f * brightness * width * height; };
     const auto strip = [&](const char* name, float turn, float spread, float side, float brightness) {
-        const float away = std::max(2.5f * size, 1.25f * half + 0.5f * size), angle = glm::radians(turn);
-        const float width = 2.0f * away * std::tan(glm::radians(0.5f * spread)), low = base + 0.03f * size, high = base + std::max(3.2f * size, 1.2f * away);
+        const float away = std::max(1.5f * size, 1.25f * half), angle = glm::radians(turn);
+        const float width = 2.0f * away * std::tan(glm::radians(0.5f * spread)), low = base + 0.02f * size, high = base + std::max(3.2f * size, 1.2f * away);
         const glm::vec3 out = front * std::cos(angle) + left * (side * std::sin(angle));
         const glm::vec3 at = glm::vec3(center.x, center.y, 0.5f * (low + high)) + out * away;
         add_light(scene, name, at, at - out, width, high - low, watts(brightness, width, high - low), "#ffffff");
@@ -161,17 +161,17 @@ void light_product(Scene& scene, const std::optional<Object>& camera, const json
         lights.push_back("a tall strip on each side, for long crisp reflections; light_from \"left\" or \"right\" makes that side the brighter one");
     } else {
         const bool left_main = from == "left";
-        strip(left_main ? "Look strip left" : "Look strip right", 66.0f, 11.0f, main_side, 19.0f);
-        strip(left_main ? "Look strip right" : "Look strip left", 83.0f, 5.5f, -main_side, 7.0f);
+        strip(left_main ? "Look strip left" : "Look strip right", 62.0f, 7.5f, main_side, 17.0f);
+        strip(left_main ? "Look strip right" : "Look strip left", 68.0f, 3.5f, -main_side, 8.0f);
         lights.push_back("the main light from the " + from + " and a weaker one from the other side, as tall strips for long crisp reflections");
     }
     const float height = std::max(3.6f * size, 1.7f * half + size);
-    const glm::vec3 above = glm::vec3(center.x, center.y, base + height) + (front * 0.28f + left * (from.empty() ? 0.17f : 0.42f * main_side)) * height;
+    const glm::vec3 above = glm::vec3(center.x, center.y, base + height) + (front * 0.28f + left * (from.empty() ? 0.17f : 0.6f * main_side)) * height;
     add_light(scene, "Look top", above, glm::vec3(center.x, center.y, base), 1.1f * height, 1.1f * height, watts(0.6f, 1.1f * height, 1.1f * height), "#ffffff");
     lights.push_back("a wide soft light overhead");
     // Wide and dim, from behind the camera: what faces it gets its own color, and hardly mirrors it.
     {
-        const float away = std::max(1.15f * distance, 4.0f * size), rise = glm::radians(38.0f), turn = glm::radians(from.empty() ? 6.0f : 20.0f);
+        const float away = std::max(1.15f * distance, 4.0f * size), rise = glm::radians(38.0f), turn = glm::radians(from.empty() ? 6.0f : 40.0f);
         const glm::vec3 out = (front * std::cos(turn) + left * (main_side * std::sin(turn))) * std::cos(rise) + glm::vec3(0, 0, std::sin(rise));
         const float w = 2.6f * away, h = 1.2f * away;
         add_light(scene, "Look front", center + out * away, center, w, h, watts(4.0f, w, h), "#ffffff");
@@ -208,12 +208,16 @@ void light_product(Scene& scene, const std::optional<Object>& camera, const json
     Scene white = scene;
     for (const ObjectId id : surroundings) {
         Material plain;
-        plain.base_color = glm::vec3(0.8f);
+        Object& o = *white.find(id);
+        // White, or as light as it is where it is lighter still, so that this does not burn out.
+        const bool even = !o.material.image && !o.material.graph && o.material.pattern == Pattern::None;
+        const glm::vec3 own = o.material.base_color;
+        plain.base_color = glm::vec3(std::max(0.8f, even ? glm::dot(own, glm::vec3(0.2126f, 0.7152f, 0.0722f)) : 0.0f));
         plain.roughness = 1.0f;
-        white.find(id)->material = plain;
+        o.material = plain;
     }
     const render::RenderResult picture = render::render(white, metering(white));
-    e.exposure = std::round(metered_exposure(picture.linear, e.view_transform, 0.88f) * 20.0f) / 20.0f;
+    e.exposure = std::round(metered_exposure(picture.linear, e.view_transform, 0.92f) * 20.0f) / 20.0f;
     done["exposure"] = "measured through '" + camera->name + "', so that white ground shows as white; give 'exposure' to change it";
 }
 
