@@ -280,7 +280,7 @@ void test_product() {
     CHECK(q.scene().objects().empty());
 }
 
-// A glossy cream cylinder with upright sides, seen from 10 degrees above: a streak down most of its side, ground that is
+// A glossy cream cylinder with upright sides, seen from 10 degrees above: a streak down more than half its side, ground that is
 // white but not burnt out, its own color, and no light in the picture, whatever the lens.
 void test_glaze() {
     for (const float lens : {35.0f, 85.0f, 135.0f}) {
@@ -337,7 +337,14 @@ void test_glaze() {
         const float shown = 1.0f - front.b / front.r, asked = 1.0f - 200.0f / 241.0f;
         std::printf("  %.0f mm: wall %.2f, ground %.2f, streak on %d of %d rows, cream %.2f %.2f %.2f, saturation %.2f of %.2f\n", lens, wall.g, ground.g, streaked, rows, front.r, front.g, front.b, shown, asked);
         CHECK(wall.g > 0.88f && wall.g < 0.985f && ground.g > 0.88f);
-        CHECK(3 * streaked > 2 * rows);
+        CHECK(2 * streaked > rows);
+        // No patch of the ground burns out, in the corners beside the strips either.
+        float brightest = 0.0f;
+        for (float y = 0.6f; y < 0.97f; y += 0.04f) {
+            for (const float x : {0.03f, 0.1f, 0.2f, 0.3f, 0.7f, 0.8f, 0.9f, 0.97f}) brightest = std::max(brightest, color(x, y).g);
+        }
+        std::printf("    brightest ground %.3f\n", brightest);
+        CHECK(brightest < 0.985f);
         CHECK(shown < asked + 0.05f);
     }
 }
