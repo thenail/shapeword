@@ -88,6 +88,14 @@ void test_area_light() {
     const Object& panel = *area.scene().find_by_name("Panel");
     CHECK(panel.light.type == LightType::Area && test::approx(panel.light.size_x, 2.0f) && test::approx(panel.light.size_y, 0.5f));
     CHECK(!area.execute("set_light", {{"name", "Panel"}, {"size", 0}}).ok);
+    // Another width leaves a strip its height, in a scene's description too; a square light stays square.
+    CHECK(area.execute("set_light", {{"name", "Panel"}, {"size", 0.2}}).ok);
+    CHECK(test::approx(area.scene().find_by_name("Panel")->light.size_x, 0.2f) && test::approx(area.scene().find_by_name("Panel")->light.size_y, 0.5f));
+    CHECK(area.execute("apply_scene", {{"objects", {{"Panel", {{"light", {{"size", 0.3}}}}}}}, {"capture", false}}).ok);
+    CHECK(test::approx(area.scene().find_by_name("Panel")->light.size_x, 0.3f) && test::approx(area.scene().find_by_name("Panel")->light.size_y, 0.5f));
+    CHECK(area.execute("create_light", {{"name", "Square"}, {"type", "area"}, {"size", 2}}).ok && area.execute("set_light", {{"name", "Square"}, {"size", 3}}).ok);
+    CHECK(test::approx(area.scene().find_by_name("Square")->light.size_y, 3.0f));
+    CHECK(area.execute("set_light", {{"name", "Panel"}, {"size", 2}, {"size_y", 0.5}}).ok);
 
     // glTF has no area lights: a spot that lights the half space, with the panel kept in extras.
     const json doc = glb_json(io::export_glb(area.scene()));

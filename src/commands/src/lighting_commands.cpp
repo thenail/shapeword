@@ -32,7 +32,7 @@ const char* const kLightProperties = R"(
     "spot_size": {"type": "number", "description": "spot: full cone angle in degrees (1-180). Default 45."},
     "spot_blend": {"type": "number", "description": "spot: softness of the cone's edge, 0 (hard) to 1. Default 0.15."},
     "size": {"type": "number", "description": "area: width of the rectangle in meters (and its height unless size_y is given). Larger is softer. Default 1."},
-    "size_y": {"type": "number", "description": "area: height of the rectangle in meters. Default: the same as size."})";
+    "size_y": {"type": "number", "description": "area: height of the rectangle in meters. Default: as size, or as it was."})";
 
 const char* const kCameraProperties = R"(
     "lens": {"type": "number", "description": "Focal length in mm on a 36 mm sensor, as in Blender: 24 wide, 50 normal (default), 85+ telephoto."},
@@ -100,8 +100,10 @@ bool apply_light_args(Light& light, const json& args) {
         }
     }
     if (args.contains("size")) {
+        // A square light stays square; a strip that gets another width keeps its height.
+        const bool square = light.size_x == light.size_y;
         light.size_x = ranged(args, "size", 1.0f, 0.001f, 1000.0f);
-        if (!args.contains("size_y")) light.size_y = light.size_x;
+        if (square && !args.contains("size_y")) light.size_y = light.size_x;
         changed = true;
     }
     if (args.contains("size_y")) {

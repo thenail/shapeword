@@ -826,7 +826,7 @@ Add a point, spot or area light to light part of the scene: desk and ceiling lam
 | `rotation` | number[3] |  | [x, y, z] Euler degrees. |
 | `scale` | number[3] |  | [x, y, z] factors. |
 | `size` | number |  | area: width of the rectangle in meters (and its height unless size_y is given). Larger is softer. Default 1. |
-| `size_y` | number |  | area: height of the rectangle in meters. Default: the same as size. |
+| `size_y` | number |  | area: height of the rectangle in meters. Default: as size, or as it was. |
 | `spot_blend` | number |  | spot: softness of the cone's edge, 0 (hard) to 1. Default 0.15. |
 | `spot_size` | number |  | spot: full cone angle in degrees (1-180). Default 45. |
 | `type` | `point`, `spot`, `area` |  | point shines in all directions; spot shines a cone along its -Z axis (down with no rotation; aim it with look_at); area is a glowing rectangle shining from its -Z side, like a softbox, a ceiling panel or light from a window: the softest light and shadows, best for products and interiors. |
@@ -842,7 +842,7 @@ Change a light's type, color, power, spot cone or area size. Move or aim it with
 | `name` | string | yes | The light to change. |
 | `power` | number |  | Watts, as in Blender: 100 is a dim lamp, 1000 lights a room from 3-4 m away. Default 1000. |
 | `size` | number |  | area: width of the rectangle in meters (and its height unless size_y is given). Larger is softer. Default 1. |
-| `size_y` | number |  | area: height of the rectangle in meters. Default: the same as size. |
+| `size_y` | number |  | area: height of the rectangle in meters. Default: as size, or as it was. |
 | `spot_blend` | number |  | spot: softness of the cone's edge, 0 (hard) to 1. Default 0.15. |
 | `spot_size` | number |  | spot: full cone angle in degrees (1-180). Default 45. |
 | `type` | `point`, `spot`, `area` |  | point shines in all directions; spot shines a cone along its -Z axis (down with no rotation; aim it with look_at); area is a glowing rectangle shining from its -Z side, like a softbox, a ceiling panel or light from a window: the softest light and shadows, best for products and interiors. |
