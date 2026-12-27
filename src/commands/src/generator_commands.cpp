@@ -108,7 +108,7 @@ void register_generator_commands(CommandProcessor& processor) {
                 "seed": {"type": "integer", "minimum": 0, "description": "Picks the shape. Default 1."},
                 "trunk_color": {"type": "string", "description": "sRGB hex bark color. Default a brown \"#5b4331\"."},
                 "leaf_color": {"type": "string", "description": "sRGB hex leaf color. Default a green that suits the style."},
-                "bare_trunk": {"type": "number", "minimum": 0, "maximum": 0.8, "description": "pine: share of the height below its branches. Default 0.12 up to 5 m, 0.36 from 12 m."},
+                "bare_trunk": {"type": "number", "minimum": 0, "maximum": 0.8, "description": "pine: share of the height without branches. Default 0.12 (to 5 m) to 0.36 (from 12 m)."},
                 "pot_color": {"type": "string", "description": "houseplant: sRGB hex color of the pot. Default terracotta \"#b5623f\"."},)") +
                                 kTransformProperties + R"(
             },

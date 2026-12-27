@@ -1673,16 +1673,13 @@ void register_layout_commands(CommandProcessor& processor) {
         c.name = "scatter_objects";
         c.description =
             "Scatter copies of an object over the surface of another: trees on terrain, flowers in a bed, crowds on a square. Copies rest on the surface with their "
-            "bottom, get random turns about their up axis and random sizes, keep 'min_distance' apart, and by "
-            "default only go where the surface faces up within 'max_slope' and is not covered by other objects, "
-            "and only where the surface holds them up. "
-            "The same 'seed' gives the same result. Objects attached to the source (set_parent: a crown on a "
+            "bottom, with random turns and sizes, and by default only where the surface is not covered by other objects and holds them up. "
+            "Objects attached to the source (set_parent: a crown on a "
             "trunk, a shade on a lamp) are copied with it, so build multi-part things as a parent with children "
             "and scatter the parent. Copies share the original's meshes and are attached to a "
-            "group object ('group'), which you can move or hide (set_visibility) as one, and stay on the surface when "
-            "it is reshaped, moved or resized: no need to scatter again. To change the scatter itself (count, seed, spacing) use set_recipe "
-            "on the group. "
-            "Make the camera first: copies keep out of its way, and the result says how many it sees.";
+            "group object ('group'), which you can move or hide as one, and stay on the surface when "
+            "it changes. To change the scatter itself (count, seed, spacing) use set_recipe on the group. "
+            "Make the camera first: copies keep out of its way.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
@@ -1690,7 +1687,7 @@ void register_layout_commands(CommandProcessor& processor) {
                 "target": {"type": "string", "description": "The object whose surface receives the copies."},
                 "count": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "How many copies to place."},
                 "seed": {"type": "integer", "minimum": 0, "description": "Change it for a different arrangement. Default 1."},
-                "min_distance": {"type": "number", "minimum": 0, "description": "Least distance in meters between copies' base points. Default 0. Fewer copies are placed if they do not fit."},
+                "min_distance": {"type": "number", "minimum": 0, "description": "Least meters between copies' base points. Default 0. Those that do not fit are left out."},
                 "keep_apart": {"type": "boolean", "description": "Copies do not run into each other: each keeps its footprint clear of the others (trees, rocks, crates). Default true; false lets them overlap freely (grass tufts, leaves, pebbles)."},
                 "max_slope": {"type": "number", "minimum": 0, "maximum": 180, "description": "Steepest surface in degrees from flat to use. Default 45: only ground-like parts; 90 includes walls; 180 everything."},
                 "rotation_random": {"type": "number", "minimum": 0, "maximum": 360, "description": "Random turn about the up axis, up to this many degrees. Default 360."},
@@ -1699,8 +1696,8 @@ void register_layout_commands(CommandProcessor& processor) {
                 "uncovered_only": {"type": "boolean", "description": "Skip spots with another object above them (under a house or a table). Default true."},
                 "avoid_objects": {"anyOf": [{"type": "boolean"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}], "description": "Skip spots where a copy's bounding box would run into another object's (a tree through a table or a wall): true for every object, a list of names (a path, a house) for only those, false for none. Default true."},
                 "group": {"type": "string", "description": "Name of the group object the copies are attached to. Default: '<source> scatter'. An existing empty group is reused."},
-                "in_view": {"type": "integer", "minimum": 0, "description": "Place at least this many of them where the active camera sees them well. Default 0: by chance, often one in ten."},
-                "clear_view": {"type": "boolean", "description": "Keep copies from standing right in front of the active camera. Default true."},
+                "in_view": {"type": "integer", "minimum": 0, "description": "At least this many stand where the camera sees them well. Default 0: by chance, often one in ten."},
+                "clear_view": {"type": "boolean", "description": "No copy right in front of the camera. Default true."},
                 "hide_source": {"type": "boolean", "description": "Hide the original (it stays where it is). Default false."}
             },
             "required": ["source", "target", "count"],
