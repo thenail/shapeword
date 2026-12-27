@@ -110,12 +110,12 @@ def panels(M,gap=2.1):
     return out
 def cached():
     """The skin takes a while: it is kept until the shape or this file's grid changes."""
-    import hashlib,inspect,pickle; from kit import OUT
-    k=hashlib.md5("".join(inspect.getsource(f) for f in(belt,Y,Zt,Xf,Xr,F,skin,rmin,smax)).encode()+repr([(c.x.tolist(),c.c.tolist()) for c in(BON,CAB)]).encode()).hexdigest(); f=OUT/"car/skin.pkl"; f.parent.mkdir(parents=True,exist_ok=True)
+    import hashlib,inspect; from kit import OUT
+    k=hashlib.md5("".join(inspect.getsource(f) for f in(belt,Y,Zt,Xf,Xr,F,skin,rmin,smax)).encode()+repr([(c.x.tolist(),c.c.tolist()) for c in(BON,CAB)]).encode()).hexdigest(); f=OUT/"car/skin.npz"; f.parent.mkdir(parents=True,exist_ok=True)
     if f.exists():
-        a,M=pickle.loads(f.read_bytes())
+        with np.load(f) as z: a,M=str(z["key"]),(z["points"],z["normals"],z["triangles"])
         if a==k: return M
-    M=skin(); f.write_bytes(pickle.dumps((k,M))); return M
+    M=skin(); np.savez(f,key=k,points=M[0],normals=M[1],triangles=M[2]); return M
 def parts():
     M=cached(); O={}; _,M=split(M,arch); clad,M=split(M,cladding); O["Cladding"]=clad; G={}
     for n,f in(("Side glass",side_window),("Windscreen",screen),("Rear screen",rear_screen),("Front lamp",front_band),("Tail lamp",tail_band)): G[n],M=split(M,f)
