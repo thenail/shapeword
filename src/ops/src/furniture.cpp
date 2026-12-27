@@ -694,7 +694,7 @@ Generated counter(const FurnitureOptions& options, const glm::vec3& d) {
     const glm::vec3 glaze = options.accent_color.value_or(srgb(0x4f8f9c));
     const std::array<glm::vec3, 3> shades{glaze, glaze * 0.62f, glm::mix(glaze, glm::vec3(1.0f), 0.22f)};
     for (std::size_t i = 0; i < tiles.size(); ++i) {
-        if (!tiles[i].positions.empty()) g.parts.push_back({i == 0 ? " tiles" : " tiles " + std::to_string(i + 1), "tiles", std::move(tiles[i]), matte(shades[i], 0.12f)});
+        if (!tiles[i].positions.empty()) g.parts.push_back({i == 0 ? " tiles" : " tiles " + std::to_string(i + 1), "tiles", std::move(tiles[i]), matte(shades[i], 0.05f)});
     }
     return g;
 }

@@ -306,3 +306,5 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     second look when hardly any of a group can be seen *(done)*
 89. **Glaze under lamps**: a very glossy surface that is no metal keeps its own color under soft lights and round lamps, where it lost about
     half of it before, and mirrors a soft light at full strength, on the processor and on the graphics card *(done)*
+90. **Lamps that shine in the evening**: table and floor lamps have a warm glowing shade and light the wall and table beside them, the
+    evening sun is calmer so that it no longer colors the whole room, and the tiles of a counter are truly glazed *(done)*

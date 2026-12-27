@@ -1202,8 +1202,9 @@ which of these to change.
 
 - **`interior`** is a room by day: soft light as large as the window in each window, the sun through the largest
   one onto the wall the camera faces, a weak fill, and film tones.
-- **`evening`** is a room or a street with its lamps on: a setting sun, the dusk sky, weak violet light in the windows,
-  and `bloom` 0.3. The lamps are yours to make.
+- **`evening`** is a room or a street with its lamps on: a setting sun that leaves the lamps their share, the dusk sky, weak violet
+  light in the windows, and `bloom` 0.3. The lamps are yours to make; `create_furniture`'s table and floor lamps shine warm and
+  as strong as this light needs.
 - **`product`** is a thing on a backdrop in a photo studio: a tall narrow strip light on each side that draws a long crisp
   streak down whatever is glossy, a soft light overhead, a wide dim one from behind the camera so that the front keeps its
   color, and a light of its own for the wall behind. All of it is laid out from the size of the product and the camera, and

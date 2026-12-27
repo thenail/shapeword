@@ -272,7 +272,7 @@ json apply_look(Scene& scene, const std::string& look, const json& given) {
         if (free("show_sky")) e.show_sky = true;
     }
     if (free("view_transform")) e.view_transform = ViewTransform::AgX;
-    if (free("sun_color")) e.sun_color = from_hex(evening ? "#ffa866" : "#fff1de");
+    if (free("sun_color")) e.sun_color = from_hex(evening ? "#ffbd84" : "#fff1de");
     if (free("ambient")) e.ambient = 1.0f;
     if (free("bloom")) e.bloom = evening ? 0.3f : 0.0f;
 
@@ -294,7 +294,7 @@ json apply_look(Scene& scene, const std::string& look, const json& given) {
                 lights.push_back(sun.on_wall ? "the sun through the largest window, onto the wall the camera faces" : "the sun through the largest window");
             } else if (camera) {
                 // The look is asked to aim the light. A sun that would miss the walls in view is turned to them; one that lies well is kept.
-                if (free("sun_strength")) e.sun_strength = evening ? 60.0f : 35.0f;
+                if (free("sun_strength")) e.sun_strength = evening ? 28.0f : 35.0f;
                 const auto missed = sun_missed(scene, *room, shapes, *camera, 1.5f);
                 if (missed && missed->better) {
                     e.sun_direction = *missed->better;
@@ -306,7 +306,7 @@ json apply_look(Scene& scene, const std::string& look, const json& given) {
                 }
             }
         }
-        if (free("sun_strength")) e.sun_strength = evening ? 60.0f : 35.0f;
+        if (free("sun_strength")) e.sun_strength = evening ? 28.0f : 35.0f;
         json windows = json::array();
         for (std::size_t k = 0; k < room->windows.size() && k < 6; ++k) {
             const Opening& w = room->windows[k];

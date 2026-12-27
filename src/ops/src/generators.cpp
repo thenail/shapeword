@@ -436,14 +436,15 @@ Generated make_simple_furniture(const FurnitureOptions& options) {
             // An open shade, wide at the bottom, with real walls.
             Mesh shade = make_lathe({{r, shade_bottom}, {0.66f * r, shade_top}}, 40);
             shade = solidify(shade, 0.004f);
-            const glm::vec3 cloth = options.accent_color.value_or(srgb(0xf0e6d2));
+            const glm::vec3 linen = srgb(0xf0e6d2), cloth = options.accent_color.value_or(linen);
             Material shade_material = matte(cloth, 0.9f);
             if (options.light) {
-                shade_material.emission = cloth;
-                shade_material.emission_strength = 0.4f;
+                // The bulb's light seen through the cloth: warm in the usual linen, tinted by a cloth of another color.
+                shade_material.emission = glm::min(srgb(0xffc27a) * cloth / linen, glm::vec3(1.0f));
+                shade_material.emission_strength = 2.5f;
             }
             g.parts.push_back({" shade", "lamp shade", std::move(shade), shade_material});
-            if (options.light) g.lights.push_back({" light", {0.0f, 0.0f, light_z}, floor ? 60.0f : 25.0f, {1.0f, 0.72f, 0.45f}});
+            if (options.light) g.lights.push_back({" light", {0.0f, 0.0f, light_z}, floor ? 140.0f : 60.0f, srgb(0xffb868)});
             break;
         }
         default: break;  // made in furniture.cpp only

@@ -47,11 +47,11 @@ struct Seen {
     std::string device;
 };
 
-Seen look(const Scene& scene, render::RenderDevice device, float clamp = 10.0f) {
+Seen look(const Scene& scene, render::RenderDevice device, float clamp = 10.0f, int samples = 256) {
     render::RenderSettings s;
     s.width = 96;
     s.height = 64;
-    s.samples = 256;
+    s.samples = samples;
     s.denoise = false;
     s.adaptive = false;
     s.keep_linear = true;
@@ -84,14 +84,15 @@ void run_gloss_tests() {
         CommandProcessor smooth, satin;
         ball(smooth, lamp, 0.05);
         ball(satin, lamp, 0.12);
-        const Seen a = look(smooth.scene(), render::RenderDevice::Cpu), b = look(satin.scene(), render::RenderDevice::Cpu);
+        const int samples = std::string(lamp) == "shade" ? 2048 : 256;  // only light off the ground reaches the front there: grainy
+        const Seen a = look(smooth.scene(), render::RenderDevice::Cpu, 10.0f, samples), b = look(satin.scene(), render::RenderDevice::Cpu, 10.0f, samples);
         std::printf("  %s: front %.3f at roughness 0.05 and %.3f at 0.12, picture %.4f and %.4f, brightest %.2f and %.2f\n", lamp, a.front, b.front, a.all, b.all, a.brightest, b.brightest);
         CHECK(a.front > 0.02);
         CHECK(std::abs(a.front / b.front - 1.0) < 0.06);
         CHECK(std::abs(a.all / b.all - 1.0) < 0.05);
         // The lamp still mirrors in it: a soft light at least as bright as in the satin one.
         if (std::string(lamp) == "area") CHECK(a.brightest > b.brightest * 0.95 && a.brightest > a.front * 1.5);
-        const Seen c = look(smooth.scene(), render::RenderDevice::Gpu);
+        const Seen c = look(smooth.scene(), render::RenderDevice::Gpu, 10.0f, samples);
         if (c.device == "cpu") {
             std::printf("    no GPU\n");
         } else {
