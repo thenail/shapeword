@@ -349,6 +349,45 @@ void test_glaze() {
     }
 }
 
+// Framed as an AI frames a product, small on a wide backdrop: the backdrop is even from top to bottom beside the
+// product, without bands, and no corner of the ground burns out.
+void test_even_backdrop() {
+    for (const float lens : {100.0f, 120.0f}) {
+        CommandProcessor p;
+        json objects;
+        objects["Backdrop"] = {{"make", {{"backdrop", 3}, {"color", "#ffffff"}}}};
+        objects["Jar"] = {{"make", {{"shape", "cylinder"}, {"radius", 0.035}, {"depth", 0.08}, {"segments", 96}}}, {"on", "ground"}, {"material", {{"color", "#f1e4c8"}, {"roughness", 0.1}}}};
+        objects["Cam"] = {{"camera", {{"lens", lens}, {"active", true}}}, {"frames", {"Jar"}}, {"from", "front"}, {"elevation", 9}, {"margin", 0.12}};
+        run(p, "apply_scene", {{"objects", objects}, {"environment", {{"look", "product"}, {"light_from", "left"}}}, {"capture", false}});
+        render::RenderSettings s;
+        s.width = 240;
+        s.height = 160;
+        s.samples = 48;
+        const render::RenderResult r = render::render(p.scene(), s);
+        const auto mean = [&](int left, int right, int top) {  // of eight rows of the picture
+            double sum = 0.0;
+            for (int y = top; y < top + 8; ++y) {
+                for (int x = left; x < right; ++x) sum += r.rgb[3 * static_cast<std::size_t>(y * 240 + x) + 1] / 255.0;
+            }
+            return sum / (8.0 * (right - left));
+        };
+        double spread[2] = {}, corner = 0.0;
+        for (int side = 0; side < 2; ++side) {
+            const int left = side == 0 ? 6 : 194;
+            double low = 1.0, high = 0.0;
+            for (int y = 0; y < 160; y += 8) {
+                low = std::min(low, mean(left, left + 40, y));
+                high = std::max(high, mean(left, left + 40, y));
+            }
+            spread[side] = high - low;
+            for (int y = 96; y < 160; y += 8) corner = std::max(corner, mean(side == 0 ? 0 : 224, side == 0 ? 16 : 240, y));
+        }
+        std::printf("  framed at %.0f mm: backdrop varies by %.3f on the left and %.3f on the right, brightest corner %.3f\n", lens, spread[0], spread[1], corner);
+        CHECK(spread[0] < 0.09 && spread[1] < 0.12);
+        CHECK(corner < 0.975);
+    }
+}
+
 // The main light from one side: brighter there, on the jar and in its strips, and the other way round.
 void test_light_from() {
     double sides[2][2] = {};
@@ -495,4 +534,5 @@ void run_product_light_tests() {
     test_product();
     test_light_from();
     test_glaze();
+    test_even_backdrop();
 }
