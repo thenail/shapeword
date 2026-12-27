@@ -93,17 +93,23 @@ render::RenderSettings metering(const Scene& scene) {
 
 // The numbers of the product light: angles from the picture's front in degrees, brightness against white ground, sizes and
 // places as shares of the light's height above the product.
+struct ProductStrip {
+    float turn, spread, brightness;
+    float away, low, lean;  // distance against the usual, foot above the ground, degrees that its top leans away from the product
+};
 struct ProductLight {
-    float main_turn, main_spread, main_brightness;     // the brighter strip
-    float other_turn, other_spread, other_brightness;  // the one on the other side
-    float strip_height;                                // against the usual height of both
+    ProductStrip main, other;  // the brighter one and the one on the other side
+    float strip_height;        // against the usual height of both
     float top_brightness, top_size, top_front, top_side;
     float front_brightness, front_rise, front_turn;
-    float wall_brightness, ambient, white;             // white: how bright white ground gets in the picture
+    float wall_brightness, wall_aim, wall_high, wall_tall;  // the light for the wall: where it points, how high it hangs, how tall it is
+    float ambient, white;                                   // white: how bright white ground gets in the picture
 };
-constexpr ProductLight kFromBothSides = {70.5f, 7.5f, 17.0f, 83.0f, 5.5f, 14.0f, 1.0f, 0.6f, 1.1f, 0.28f, 0.17f, 4.0f, 38.0f, 6.0f, 4.0f, 0.12f, 0.89f};
-// Found by trying: well over a hundred lights on dark, colorful, white and metal things, ranked blind, and less for each that burnt out.
-constexpr ProductLight kFromOneSide = {38.0f, 7.0f, 23.5f, 84.0f, 2.2f, 16.0f, 1.25f, 0.48f, 1.15f, 0.41f, 0.53f, 2.9f, 18.0f, 25.0f, 6.4f, 0.04f, 0.91f};
+constexpr ProductLight kFromBothSides = {{70.5f, 7.5f, 17.0f, 1.0f, 0.1f, 0.0f}, {83.0f, 5.5f, 14.0f, 1.0f, 0.1f, 0.0f}, 1.0f, 0.6f, 1.1f, 0.28f, 0.17f, 4.0f, 38.0f, 6.0f, 4.0f, 0.3f, 1.7f, 0.8f, 0.12f, 0.89f};
+// Found by trying: some hundreds of lights on dark, colorful, white and metal things, ranked blind, and less for each that burnt out,
+// left the backdrop uneven or drew only a short streak. The main strip stands low, near and leaning back: upright sides mirror
+// it as brightly as an upright one, and the ground beside it gets less of its light.
+constexpr ProductLight kFromOneSide = {{38.0f, 5.9f, 43.0f, 1.32f, 0.0f, 20.0f}, {86.0f, 1.5f, 28.4f, 2.5f, 0.14f, 0.0f}, 2.58f, 0.438f, 0.868f, 0.41f, 0.684f, 3.89f, 37.2f, 47.6f, 8.25f, 0.63f, 2.4f, 0.37f, 0.06f, 0.91f};
 
 // Light for a product on a backdrop, as in a photo studio: a tall narrow strip on each side that draws one long crisp
 // streak down whatever is glossy, a wide soft box overhead that lights the ground evenly, and a light of its own for
@@ -163,15 +169,15 @@ void light_product(Scene& scene, const std::optional<Object>& camera, const json
     json lights = json::array();
     // What a light shines with, against white ground in this light. An area light of one watt shines with 0.2 / area.
     const auto watts = [](float brightness, float width, float height) { return 5.0f * brightness * width * height; };
-    const auto strip = [&](const char* name, float turn, float spread, float side, float brightness) {
-        const float away = std::max(1.5f * size, 1.65f * half), angle = glm::radians(turn);
-        const float width = 2.0f * away * std::tan(glm::radians(0.5f * spread)), low = base + 0.1f * size, high = base + use.strip_height * std::max(3.2f * size, 1.2f * away);
-        const glm::vec3 out = front * std::cos(angle) + left * (side * std::sin(angle));
-        const glm::vec3 at = glm::vec3(center.x, center.y, 0.5f * (low + high)) + out * away;
-        add_light(scene, name, at, at - out, width, high - low, watts(brightness, width, high - low), "#ffffff");
+    const auto strip = [&](const char* name, const ProductStrip& one, float side) {
+        const float away = one.away * std::max(1.5f * size, 1.65f * half), angle = glm::radians(one.turn), lean = glm::radians(one.lean);
+        const float width = 2.0f * away * std::tan(glm::radians(0.5f * one.spread)), low = base + one.low * size, high = base + use.strip_height * std::max(3.2f * size, 1.2f * away);
+        const glm::vec3 up(0, 0, 1), out = front * std::cos(angle) + left * (side * std::sin(angle));
+        const glm::vec3 at = glm::vec3(center.x, center.y, low) + out * away + (up * std::cos(lean) + out * std::sin(lean)) * (0.5f * (high - low));
+        add_light(scene, name, at, at - out * std::cos(lean) + up * std::sin(lean), width, high - low, watts(one.brightness, width, high - low), "#ffffff");
     };
-    strip(main_side > 0.0f ? "Look strip left" : "Look strip right", use.main_turn, use.main_spread, main_side, use.main_brightness);
-    strip(main_side > 0.0f ? "Look strip right" : "Look strip left", use.other_turn, use.other_spread, -main_side, use.other_brightness);
+    strip(main_side > 0.0f ? "Look strip left" : "Look strip right", use.main, main_side);
+    strip(main_side > 0.0f ? "Look strip right" : "Look strip left", use.other, -main_side);
     lights.push_back(from.empty() ? "a tall strip on each side, for long crisp reflections; light_from \"left\" or \"right\" makes that side the brighter one"
                                   : "the main light from the " + from + " and a weaker one from the other side, as tall strips for long crisp reflections");
     const float height = std::max(3.6f * size, 1.7f * half + size);
@@ -194,10 +200,10 @@ void light_product(Scene& scene, const std::optional<Object>& camera, const json
     if (wall) {
         const float far = glm::length(glm::vec2(wall->point - center));
         const float wide = camera ? (distance + far) * widening : 3.0f * size;  // half the picture's width, there
-        const glm::vec3 aim(wall->point.x, wall->point.y, wall->point.z + 0.3f * wide);
-        const glm::vec3 at(glm::vec2(aim) + glm::vec2(front) * 0.65f * far, wall->point.z + 1.7f * wide + 0.3f * far);
+        const glm::vec3 aim(wall->point.x, wall->point.y, wall->point.z + use.wall_aim * wide);
+        const glm::vec3 at(glm::vec2(aim) + glm::vec2(front) * 0.65f * far, wall->point.z + use.wall_high * wide + 0.3f * far);
         const glm::vec3 way = aim - at;
-        const float w = 3.6f * wide, h = 0.8f * wide, r2 = glm::dot(way, way), slant = std::max(0.65f * far / std::sqrt(r2), 0.2f);
+        const float w = 3.6f * wide, h = use.wall_tall * wide, r2 = glm::dot(way, way), slant = std::max(0.65f * far / std::sqrt(r2), 0.2f);
         add_light(scene, "Look backdrop", at, aim, w, h, watts(use.wall_brightness * r2 / (w * h * slant), w, h), "#ffffff");
         lights.push_back("a light for the wall behind, out of the picture");
     } else {
