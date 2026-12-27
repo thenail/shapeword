@@ -1844,6 +1844,22 @@ vec3 brdf(Surface s, vec3 wo, vec3 wi) {
     return diffuse + specular;
 }
 
+// The matte part of `brdf` (Tracer::matte_brdf).
+vec3 matte_brdf(Surface s, vec3 wo, vec3 wi) {
+    if (dot(s.normal, wi) <= 0.0 || dot(s.normal, wo) <= 0.0) return vec3(0.0);
+    const float vh = max(dot(wo, normalize(wo + wi)), 0.0);
+    const vec3 f0 = mix(vec3(0.04), s.albedo, s.metallic);
+    const vec3 f = f0 + (1.0 - f0) * pow5(1.0 - vh);
+    return (1.0 - f) * s.albedo * ((1.0 - s.metallic) * (kHasSubsurface ? s.diffuse_scale : 1.0) / kPi);
+}
+
+// How much of the light sent back this way is gloss, 0 to 1 per color (Tracer::gloss_share).
+vec3 gloss_share(Surface s, vec3 wo, vec3 wi) {
+    const vec3 all = brdf(s, wo, wi), matte = matte_brdf(s, wo, wi);
+    return vec3(all.r > 0.0 ? clamp(1.0 - matte.r / all.r, 0.0, 1.0) : 1.0, all.g > 0.0 ? clamp(1.0 - matte.g / all.g, 0.0, 1.0) : 1.0,
+                all.b > 0.0 ? clamp(1.0 - matte.b / all.b, 0.0, 1.0) : 1.0);
+}
+
 float specular_probability(Surface s, vec3 wo) {
     if (kHasSubsurface && s.lambert) return 0.0;
     const float nv = max(dot(s.normal, wo), 0.0);
@@ -2109,8 +2125,10 @@ bool light_share(uint i, Surface s, vec3 wo, vec3 throughput, bool sample_lamps,
         return unshadowed.r + unshadowed.g + unshadowed.b > 0.0 && worth(throughput, unshadowed);
     }
     i -= 1u;
+    // A mirror-smooth surface: only its matte part gets round lamps from here (Tracer::direct_light).
+    const bool smooth_surface = !(kMedia != 0u && s.medium) && s.alpha < kSmoothAlpha;
     if (i < P.counts.x) {
-        if (!sample_lamps) return false;
+        if (!sample_lamps || (smooth_surface && s.metallic >= 1.0)) return false;
         const uint o = P.offsets0.w + 3u * i;
         const vec4 la = f4(o), lb = f4(o + 1u), lc = f4(o + 2u);
         if (in_room && la.w > 1.5 && shade_holds(uint(la.w) - 2u, s.position)) return false;
@@ -2131,7 +2149,7 @@ bool light_share(uint i, Surface s, vec3 wo, vec3 throughput, bool sample_lamps,
         float cone = 1.0;
         if (la.w == 1.0) cone = smoothstep(lb.w, lc.w, dot(-wi, lb.xyz));
         if (cone <= 0.0) return false;
-        unshadowed = brdf(s, wo, wi) * lc.xyz * (cone * cosine(s, wi) / distance2);
+        unshadowed = (smooth_surface ? matte_brdf(s, wo, wi) : brdf(s, wo, wi)) * lc.xyz * (cone * cosine(s, wi) / distance2);
         if (unshadowed.r + unshadowed.g + unshadowed.b <= 0.0 || !worth(throughput, unshadowed)) return false;
         origin = shadow_origin(s, wi);
         reach = length(on_lamp - origin) * 0.9999;
@@ -2152,10 +2170,11 @@ bool light_share(uint i, Surface s, vec3 wo, vec3 throughput, bool sample_lamps,
         if (!faces(s, wi)) return false;
         const float cos_l = -dot(wi, a.normal);
         if (cos_l <= 0.0) return false;
-        const vec3 f = brdf(s, wo, wi);
+        const bool matte_only = smooth_surface && a.opening && !in_room;
+        const vec3 f = matte_only ? matte_brdf(s, wo, wi) : brdf(s, wo, wi);
         if (f.r + f.g + f.b <= 0.0) return false;
         const float light_pdf = view.by_angle ? 1.0 / view.solid_angle : d2 / (cos_l * a.area);
-        const float bp = bsdf_pdf(s, wo, wi);
+        const float bp = matte_only ? 0.0 : bsdf_pdf(s, wo, wi);
         const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bp * bp);
         unshadowed = f * a.radiance * (cosine(s, wi) * weight / light_pdf);
         if (!worth(throughput, unshadowed)) return false;
@@ -2411,6 +2430,8 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
     bool camera_ray = true;
     bool lamps_visible = false;
     bool light_sampled = false, lamps_sampled = false;
+    vec3 lamp_share = vec3(1.0);
+    bool glazed = false;
     vec3 sampled_from = vec3(0.0);
     int glass_since_sampled = 0;
     g_nested_count = 0;
@@ -2451,7 +2472,7 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
         if (!inside && lamps_visible && !camera_ray && !lamps_sampled && P.counts.x > 0u) {
             const vec3 lamp = lamp_seen(origin, direction, segment_end);
             if (lamp.r + lamp.g + lamp.b > 0.0) {
-                radiance += limit_light(throughput * lamp, diffuse_seen);
+                radiance += limit_light(throughput * lamp * lamp_share, diffuse_seen || glazed);
                 break;
             }
         }
@@ -2462,7 +2483,7 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
                 if (a.opening && !in_room) continue;
                 if (!area_hit(a, origin, direction, segment_end, t)) continue;
                 float weight = 1.0;
-                if (!specular_before || lamps_sampled) {
+                if (!specular_before || light_sampled) {
                     const vec3 point = origin + direction * t;
                     const vec3 from = specular_before ? sampled_from : origin;
                     const vec3 to = point - from;
@@ -2592,7 +2613,7 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
                 }
             }
         }
-        if (!glass) radiance += limit_light(throughput * direct_light(s, wo, throughput, !scattered && s.alpha >= kSmoothAlpha, in_room || scattered), diffuse_seen);
+        if (!glass) radiance += limit_light(throughput * direct_light(s, wo, throughput, !scattered, in_room || scattered), diffuse_seen);
         if (glass ? ++glass_surfaces > max_bounces + kGlassBounces : bounces++ >= max_bounces) break;
 
         vec3 wi, weight;
@@ -2627,6 +2648,7 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
             if (!refracted || ++glass_since_sampled > kMaxGlassLayers) {
                 light_sampled = false;
                 lamps_sampled = false;
+                lamp_share = vec3(1.0);
             }
             specular_before = true;
             lamps_visible = true;
@@ -2650,13 +2672,16 @@ vec3 trace(vec3 origin, vec3 direction, float t_max, float blend_chance) {
             only_through_glass = false;
             specular_before = false;
             lamps_visible = s.alpha < kSmoothAlpha;
+            if (lamps_visible) lamp_share = gloss_share(s, wo, wi);
+            const bool mirrored = lamps_visible && luminance(lamp_share) > 0.5;
             light_sampled = true;
             lamps_sampled = !lamps_visible;
             in_room = in_room || (lamps_sampled && !in_shade(s.position));
             sampled_from = s.position;
             glass_since_sampled = 0;
             last_pdf = p;
-            diffuse_seen = diffuse_seen || s.alpha >= kSmoothAlpha || s.metallic < 0.5;
+            diffuse_seen = diffuse_seen || !mirrored;
+            glazed = glazed || (mirrored && s.metallic < 0.5);
         }
         throughput *= weight;
         if (bounces >= 3) {

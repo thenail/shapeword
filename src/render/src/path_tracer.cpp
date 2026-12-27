@@ -1299,7 +1299,9 @@ public:
         // surface and then only passed through glass finds light that sampling there already
         // counted, so the two are weighed as if the glass were not there, and lamps it runs into
         // are skipped: counting both made everything behind or under glass too bright.
-        bool light_sampled = false, lamps_sampled = false;  // sky and glowing surfaces; lamps
+        bool light_sampled = false, lamps_sampled = false;  // sky, glowing surfaces and area lamps; round lamps
+        bool glazed = false;         // the ray left the gloss of a smooth surface that is no metal
+        glm::vec3 lamp_share(1.0f);  // of a round lamp met by the ray, what the last surface has not already got by sampling
         bool after_fog = false;  // the ray left a point in the fog
         bool in_room = false;    // scattered outside of every lamp shade: see Shade
         glm::vec3 sampled_from(0.0f);  // where that surface is
@@ -1366,17 +1368,17 @@ public:
                     }
                 }
             }
-            // Lamps are found by sampling them, except from glass and mirror-smooth surfaces, which
-            // cannot sample a tiny light: there the ray itself may run into a lamp's sphere and show
+            // Lamps are found by sampling them, except from glass and in the gloss of mirror-smooth surfaces,
+            // which cannot sample a tiny light: there the ray itself may run into a lamp's sphere and show
             // its highlight. The camera does not see lamps, as in Blender.
             const float segment_end = scatter_at >= 0.0f ? scatter_at : (found ? hit.t : kInfinity);
             if (lamps_visible && !camera_ray && !lamps_sampled && !lamps_.empty()) {
                 if (const glm::vec3 lamp = lamp_seen(ray, segment_end); lamp.r + lamp.g + lamp.b > 0.0f) {
-                    radiance += limit(throughput * lamp, diffuse_seen);
+                    radiance += limit(throughput * lamp * lamp_share, diffuse_seen || glazed);  // tiny lights in a glaze would sparkle
                     break;
                 }
             }
-            // Area lamps are sampled from rough surfaces and also found by bounced rays; the two are
+            // Area lamps are sampled from every surface but glass and also found by bounced rays; the two are
             // weighed against each other so glossy highlights of a softbox come out clean.
             // The camera does not see them, as in Blender.
             if (!camera_ray && !after_fog && !area_lamps_.empty()) {
@@ -1386,7 +1388,7 @@ public:
                     if (a.opening && !in_room) continue;  // seen in a mirror, say: the shade itself is there
                     if (!area_hit(a, ray, end, t)) continue;
                     float weight = 1.0f;
-                    if (!specular_before || lamps_sampled) {  // light sampling could have found it too
+                    if (!specular_before || light_sampled) {  // light sampling could have found it too
                         const glm::vec3 point = ray.origin + ray.direction * t;
                         const glm::vec3 from = specular_before ? sampled_from : ray.origin;
                         const glm::vec3 to = point - from;
@@ -1506,7 +1508,7 @@ public:
                     wo = s.normal;
                 }
             }
-            if (!glass) radiance += limit(throughput * direct_light(s, wo, random, throughput, s.alpha >= kSmoothAlpha, in_room), diffuse_seen);
+            if (!glass) radiance += limit(throughput * direct_light(s, wo, random, throughput, true, in_room), diffuse_seen);
             if (glass ? ++glass_surfaces > max_bounces_ + kGlassBounces : bounces++ >= max_bounces_) break;
 
             glm::vec3 wi, weight;
@@ -1548,7 +1550,10 @@ public:
                 if (!refracted && !feature.set) feature.reflected = true;
                 only_through_glass = only_through_glass && refracted && s.alpha < kSmoothAlpha;
                 // Sampling sees neither reflections nor past kMaxGlassLayers surfaces.
-                if (!refracted || ++glass_since_sampled > kMaxGlassLayers) light_sampled = lamps_sampled = false;
+                if (!refracted || ++glass_since_sampled > kMaxGlassLayers) {
+                    light_sampled = lamps_sampled = false;
+                    lamp_share = glm::vec3(1.0f);
+                }
                 specular_before = true;
                 lamps_visible = true;
             } else {
@@ -1556,14 +1561,18 @@ public:
                 if (!sample_bsdf(s, wo, random, wi, weight, pdf)) break;
                 only_through_glass = false;
                 specular_before = false;
-                lamps_visible = s.alpha < kSmoothAlpha;  // a mirror: lamps are found by the reflected ray
+                lamps_visible = s.alpha < kSmoothAlpha;  // a mirror: round lamps are found by the reflected ray
+                if (lamps_visible) lamp_share = gloss_share(s, wo, wi);
+                // A glaze sends light on as a mirror does or, from its own color, as a matte wall does.
+                const bool mirrored = lamps_visible && luminance(lamp_share) > 0.5f;
                 light_sampled = true;
                 lamps_sampled = !lamps_visible;
                 in_room = in_room || (lamps_sampled && !in_shade(s.position));
                 sampled_from = s.position;
                 glass_since_sampled = 0;
                 last_pdf = pdf;
-                diffuse_seen = diffuse_seen || s.alpha >= kSmoothAlpha || s.metallic < 0.5f;
+                diffuse_seen = diffuse_seen || !mirrored;
+                glazed = glazed || (mirrored && s.metallic < 0.5f);
             }
             throughput *= weight;
             if (bounces >= 3) {  // Russian roulette: end dim paths early, without bias (not inside clear glass)
@@ -2456,6 +2465,25 @@ private:
         return &f;
     }
 
+    // The matte part of `brdf`: a surface's own color, without the gloss on top.
+    static glm::vec3 matte_brdf(const Surface& s, const glm::vec3& wo, const glm::vec3& wi) {
+        if (glm::dot(s.normal, wi) <= 0.0f || glm::dot(s.normal, wo) <= 0.0f) return glm::vec3(0.0f);
+        const float vh = std::max(glm::dot(wo, glm::normalize(wo + wi)), 0.0f);
+        const glm::vec3 f0 = glm::mix(glm::vec3(0.04f), s.albedo, s.metallic);
+        const glm::vec3 f = f0 + (1.0f - f0) * pow5(1.0f - vh);
+        return (1.0f - f) * s.albedo * ((1.0f - s.metallic) * s.diffuse_scale / kPi);
+    }
+
+    // How much of the light sent back this way is gloss, 0 to 1 per color.
+    static glm::vec3 gloss_share(const Surface& s, const glm::vec3& wo, const glm::vec3& wi) {
+        const glm::vec3 all = brdf(s, wo, wi), matte = matte_brdf(s, wo, wi);
+        glm::vec3 share(1.0f);
+        for (int c = 0; c < 3; ++c) {
+            if (all[c] > 0.0f) share[c] = std::clamp(1.0f - matte[c] / all[c], 0.0f, 1.0f);
+        }
+        return share;
+    }
+
     // Metallic-roughness BRDF: Lambert diffuse plus GGX specular with Smith shadowing.
     static glm::vec3 brdf(const Surface& s, const glm::vec3& wo, const glm::vec3& wi) {
         if (s.medium) return glm::vec3(henyey_greenstein(-glm::dot(wo, wi), s.phase_g));
@@ -2755,6 +2783,8 @@ private:
     // the times it is not: the same on average, for far fewer rays at deep bounces and faint glows.
     glm::vec3 direct_light(const Surface& s, const glm::vec3& wo, Random& random, const glm::vec3& throughput, bool sample_lamps, bool in_room) const {
         glm::vec3 light(0.0f);
+        // A mirror-smooth surface: only its matte part gets round lamps from here, the reflected ray finds their highlight.
+        const bool smooth = !s.medium && s.alpha < kSmoothAlpha;
         const auto worth = [&](const glm::vec3& unshadowed, float& scale) {
             scale = 1.0f;
             const float estimate = luminance(throughput * unshadowed);
@@ -2780,7 +2810,7 @@ private:
             }
         }
         for (const Lamp& lamp : lamps_) {
-            if (!sample_lamps) break;  // a mirror: the reflected ray finds the lamp instead
+            if (!sample_lamps || (smooth && s.metallic >= 1.0f)) break;
             if (in_room && lamp.shade >= 0 && shades_[static_cast<std::size_t>(lamp.shade)].holds(s.position)) continue;
             // A point on the lamp's small sphere, for soft shadows.
             glm::vec3 jitter;
@@ -2797,7 +2827,7 @@ private:
             float cone = 1.0f;
             if (lamp.spot) cone = glm::smoothstep(lamp.cos_outer, lamp.cos_inner, glm::dot(-wi, lamp.axis));
             if (cone <= 0.0f) continue;
-            const glm::vec3 unshadowed = brdf(s, wo, wi) * lamp.intensity * (cone * cosine(s, wi) / distance2);
+            const glm::vec3 unshadowed = (smooth ? matte_brdf(s, wo, wi) : brdf(s, wo, wi)) * lamp.intensity * (cone * cosine(s, wi) / distance2);
             if (unshadowed.r + unshadowed.g + unshadowed.b <= 0.0f || !worth(unshadowed, scale)) continue;
             const glm::vec3 origin = shadow_origin(s, wi);
             const glm::vec3 seen = visibility(origin, wi, glm::length(on_lamp - origin) * 0.9999f);
@@ -2818,10 +2848,12 @@ private:
             if (!faces(s, wi)) continue;
             const float cos_l = -glm::dot(wi, a.normal);
             if (cos_l <= 0.0f) continue;
-            const glm::vec3 f = brdf(s, wo, wi);
+            // A mirror shows a lamp's shade itself and not the light out of its opening: no bounce finds that one.
+            const bool matte_only = smooth && a.opening && !in_room;
+            const glm::vec3 f = matte_only ? matte_brdf(s, wo, wi) : brdf(s, wo, wi);
             if (f.r + f.g + f.b <= 0.0f) continue;
             const float light_pdf = view.by_angle ? 1.0f / view.solid_angle : d2 / (cos_l * a.area);
-            const float bsdf_pdf = pdf(s, wo, wi);
+            const float bsdf_pdf = matte_only ? 0.0f : pdf(s, wo, wi);
             const float weight = light_pdf * light_pdf / (light_pdf * light_pdf + bsdf_pdf * bsdf_pdf);
             const glm::vec3 unshadowed = f * a.radiance * (cosine(s, wi) * weight / light_pdf);
             if (!worth(unshadowed, scale)) continue;

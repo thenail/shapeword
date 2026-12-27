@@ -123,6 +123,7 @@ void run_render_queue_tests();
 void run_surface_tests();
 void run_denoiser_tests();
 void run_lamp_shade_tests();
+void run_gloss_tests();
 void run_second_look_tests();
 void run_parts_tests();
 void run_room_light_tests();
