@@ -124,6 +124,7 @@ int main(int argc, char** argv) {
     run("loft and terrain", run_surface_tests);
     run("denoiser", run_denoiser_tests);
     run("lamp shades", run_lamp_shade_tests);
+    run("gloss", run_gloss_tests);
     run("second look", run_second_look_tests);
     run("parts", run_parts_tests);
     run("room light", run_room_light_tests);
