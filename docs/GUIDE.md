@@ -147,7 +147,7 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `create_lathe` | Spins a `[radius, z]` profile around Z, cornered or `smooth` through its points (vases, bottles, cups, columns) |
 | `create_text` | Extruded 3D text in an installed font, with alignment, line and letter spacing, and rounded front and back edges (`bevel`) |
 | `list_fonts` | Lists installed font families and their styles |
-| `create_tree` / `create_rock` | A finished tree (round, pine, low_poly), bush or houseplant with its crown as a child, or a rock with a flat base; the seed picks the shape |
+| `create_tree` / `create_rock` | A finished tree (round, pine, low_poly), bush or houseplant with its crown as a child, or a rock with broken faces that lies half in the ground; the seed picks the shape. A tall pine has a bare trunk (`bare_trunk`), a young one is green to the ground |
 | `create_furniture` | A table, chair, stool, bench, bookcase (empty or filled), sofa, armchair, lounge chair, kitchen counter, curtains, cushion, framed picture, row of books, crate, table lamp or floor lamp (lamps with a glowing shade and a light), at default or given dimensions, optionally in a material preset (walnut, leather, brass, ...) |
 | `create_backdrop` | A seamless photo-studio sweep: a floor curving up into a wall, no horizon line |
 | `grow_hair` | Grass, fur or hair strands grown out of an object as its child: length, density, thickness, droop, curl, clump, slope limit, root-to-tip colors |
@@ -171,7 +171,7 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `simulate_cloth` | Makes meshes cloth that falls, drapes and folds over the scene (a tablecloth, a blanket), hangs from a pinned side (a curtain, a flag), rides on moving and animated objects (a cape on a walking character) and blows in the wind; silk, cotton, denim, leather or rubber; left draped or recorded as shape keys |
 | `align_objects` / `distribute_objects` | Lines objects up by their bounding boxes and spaces them evenly or by an exact gap |
 | `place_along_path` | Places copies at even steps along a smooth or cornered path (`count` or `spacing`): fence posts and rails, street lamps beside a road (`offset`), an avenue of trees, a ring of columns; upright, leaning with the path, or as they are |
-| `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) |
+| `scatter_objects` | Scatters copies over a surface: count, seed, spacing, slope limit, random turn and size, upright or tilted to the surface (leaves over a crown, moss on a wall), kept clear of other objects (also of a road or path that follows hilly ground) and of the active camera. `in_view` places at least that many where the camera sees them well |
 | `check_scene` | Finds faces of two objects in the same plane (z-fighting), objects floating just above a surface or left hanging above what they belong on (a roof over its house), objects hidden inside others, objects buried under uneven ground, lights and cameras inside objects, glass without thickness, two objects that run deep into each other (trees and scattered copies may grow into one another, and copies into what they were scattered on; parts that are fitted together, such as a mirror in its frame, a window in its wall or a lamp on its base, are left alone), something standing on feet that would tip over, a stem or straw that goes through the side of what it stands in, and a camera whose view is blocked by something right in front of it; `capture_view`, `render_image` and `export_gltf` add these to their `warnings` |
 | `raycast` / `measure` | What lies along a line (object, point, normal, distance); gaps and distances between two objects |
 | `set_material` | Sets color (sRGB hex such as `#ff8800`), roughness, metallic, a pattern (checker, stripes, bricks, tiles, wood, marble, noise), a PNG/JPEG image (tiled, fit, or the mesh's own UVs), normal, roughness, metallic, occlusion and emission maps, cut-out or see-through parts (`alpha_mode`, `opacity`), a glow (`emission`, `emission_strength`), glass (`transmission`, `ior`), `bump` relief for patterns, a node `graph` (see [Node materials](#node-materials)), `subsurface` scattering, or a volume inside the object (`volume_density`, `volume_anisotropy`, `volume_noise`, `volume_noise_size`): smoke, clouds, glowing gas, tinted liquid in glass |
@@ -1207,9 +1207,11 @@ which of these to change.
 - **`product`** is a thing on a backdrop in a photo studio: a tall narrow strip light on each side that draws a long crisp
   streak down whatever is glossy, a soft light overhead, a wide dim one from behind the camera so that the front keeps its
   color, and a light of its own for the wall behind. All of it is laid out from the size of the product and the camera, and
-  stays out of the picture. `light_from` (`left` or `right`) makes that side the main light and the other a weaker one;
-  without it both sides are about as bright. The exposure is measured on the
-  surroundings as if they were white, so white ground comes out white and a dark backdrop stays dark.
+  stays out of the picture. `light_from` (`left` or `right`) makes that side the main light and the other a weaker one,
+  with a crisp highlight on that side and a soft shadow to the other; without it both sides are about as bright. The strips are
+  narrow and bright and stand just outside the picture, so that upright sides mirror them over more than half their height
+  while the ground beside them does not burn out. The exposure is measured on
+  the surroundings as if they were white, so white ground comes out white without burning out, and a dark backdrop stays dark.
 - **`none`** removes the lights a look made. The sky, sun and exposure stay; undo brings the earlier ones back.
 
 Shapeword finds the room by itself: a floor with a wall at least 2 m high on one of its sides. Windows may be holes or

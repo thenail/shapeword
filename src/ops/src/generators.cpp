@@ -137,10 +137,16 @@ Generated make_tree(const TreeOptions& options) {
             break;
         }
         case TreeStyle::Pine: {
-            Plant plant = grow_pine(options.seed);
+            // Trees from 5 m on lose their lowest branches, and their needles do not grow with them.
+            const float old = std::clamp((options.height - 5.0f) / 7.0f, 0.0f, 1.0f);
+            const float bare = options.bare_trunk.value_or(0.12f + 0.24f * old);
+            require(bare >= 0.0f && bare <= 0.8f, "'bare_trunk' must be between 0 and 0.8");
+            const float fine = std::clamp(6.0f / options.height, 0.5f, 1.0f);
+            Plant plant = grow_pine(options.seed, std::max(bare, 0.02f), fine);
             wood_part.mesh = std::move(plant.wood);
             leaves.mesh = std::move(plant.leaves);
             leaves.material = foliage(options.leaf_color.value_or(srgb(0x3d6b3c)), options.height);
+            leaves.material.subsurface_radius *= 0.4f * fine;  // needles are narrower than leaves
             break;
         }
         case TreeStyle::Bush: {
@@ -181,21 +187,74 @@ Generated make_tree(const TreeOptions& options) {
     return g;
 }
 
+namespace {
+
+// A rock as it lies in the ground: flat faces that meet in worn edges, where pieces broke off, finer chips and
+// ledges on them, and the widest part at the ground, so that it seems to go on below.
+Generated broken_rock(const RockOptions& options, Random& random) {
+    Mesh mesh = ball(5);
+    const float high = random.range(0.62f, 0.95f);  // one by one, as for crowns
+    const float deep = random.range(0.62f, 0.9f);
+    struct Face {
+        glm::vec3 normal;
+        float at;
+    };
+    std::vector<Face> faces;
+    const auto add_faces = [&](int count, float nearest, float farthest) {
+        const float turn = random.range(0.0f, glm::two_pi<float>());
+        for (int i = 0; i < count; ++i) {
+            // Spread over the sphere, then moved at random: no two edges run alike.
+            const float z = 1.0f - 2.0f * (static_cast<float>(i) + 0.5f) / static_cast<float>(count);
+            const float around = turn + 2.3999632f * static_cast<float>(i) + random.range(-0.45f, 0.45f);
+            const float up = std::clamp(z + random.range(-0.22f, 0.22f), -1.0f, 1.0f), across = std::sqrt(1.0f - up * up);
+            faces.push_back({{std::cos(around) * across, std::sin(around) * across, up}, random.range(nearest, farthest)});
+        }
+    };
+    add_faces(11, 0.62f, 0.92f);  // the block it was
+    add_faces(16, 0.84f, 1.02f);  // corners knocked off
+    const float worn = random.range(0.012f, 0.03f);
+    for (glm::vec3& p : mesh.positions) {
+        // How far out the faces let this direction go; near an edge both have a say, which rounds it a little.
+        float reach = 1.05f;
+        for (const Face& f : faces) {
+            const float facing = glm::dot(p, f.normal);
+            if (facing < 0.05f) continue;
+            const float d = f.at / facing, h = std::max(worn - std::abs(reach - d), 0.0f) / worn;
+            reach = std::min(reach, d) - 0.25f * h * h * worn;
+        }
+        p *= reach;
+        p = {0.5f * p.x, 0.5f * p.y * deep, 0.5f * p.z * high};
+    }
+    mesh = transformed(mesh, glm::rotate(glm::mat4(1.0f), glm::radians(random.range(-14.0f, 14.0f)), glm::vec3(1, 0, 0)));
+    mesh = transformed(mesh, glm::rotate(glm::mat4(1.0f), random.range(0.0f, glm::two_pi<float>()), glm::vec3(0, 0, 1)));
+    recompute_normals(mesh);
+    mesh = displace(mesh, 0.035f, 0.35f, options.seed);
+    mesh = displace(mesh, 0.018f, 0.085f, options.seed + 3u);
+    mesh = displace(mesh, 0.007f, 0.03f, options.seed + 7u);
+    // The lower half, nearly, lies in the ground.
+    Bounds b = mesh.bounds();
+    flatten_below(mesh, b.min.z + random.range(0.4f, 0.5f) * (b.max.z - b.min.z));
+    b = mesh.bounds();
+    mesh = moved(mesh, {-(b.min.x + b.max.x) * 0.5f, -(b.min.y + b.max.y) * 0.5f, -b.min.z});
+    mesh = scaled(mesh, glm::vec3(options.size / std::max(b.max.x - b.min.x, b.max.y - b.min.y)));
+    Generated g;
+    g.parts.push_back({"", "rock", std::move(mesh), mottled(options.color.value_or(srgb(0x8c8780)), 0.9f, 0.55f, 0.22f * options.size, 0.006f * options.size)});
+    return g;
+}
+
+}  // namespace
+
 Generated make_rock(const RockOptions& options) {
     require(options.size > 0.01f && options.size <= 100.0f, "'size' must be between 0.01 and 100 meters");
     Random random(options.seed);
     const float S = 1.0f;
-    Mesh mesh = ball(options.faceted ? 1 : 3);
+    if (!options.faceted) return broken_rock(options, random);
+    Mesh mesh = ball(1);
     const float high = random.range(0.45f, 0.7f);  // one by one, as for crowns
     const float deep = random.range(0.65f, 0.9f);
     mesh = scaled(mesh, glm::vec3(0.5f * S, 0.5f * S * deep, 0.5f * S * high));
     mesh = transformed(mesh, glm::rotate(glm::mat4(1.0f), random.range(0.0f, glm::two_pi<float>()), glm::vec3(0, 0, 1)));
-    if (options.faceted) {
-        mesh = displace(mesh, 0.12f * S, 0.6f * S, options.seed);
-    } else {
-        mesh = displace(mesh, 0.12f * S, 0.6f * S, options.seed);
-        mesh = displace(mesh, 0.035f * S, 0.18f * S, options.seed + 3u);
-    }
+    mesh = displace(mesh, 0.12f * S, 0.6f * S, options.seed);
     // Two or three split faces, as where a rock broke off: flat planes across its sides at random
     // turns, cut a little into it.
     {
@@ -226,7 +285,7 @@ Generated make_rock(const RockOptions& options) {
 
     const glm::vec3 color = options.color.value_or(srgb(0x8c8780));
     Material material = mottled(color, 0.85f, 0.65f, 0.4f * options.size, 0.004f * options.size);
-    material.flat_shading = options.faceted;
+    material.flat_shading = true;
     Generated g;
     g.parts.push_back({"", "rock", std::move(mesh), material});
     return g;

@@ -47,6 +47,7 @@ struct TreeOptions {
     std::optional<glm::vec3> trunk_color;  // linear RGB
     std::optional<glm::vec3> leaf_color;
     std::optional<glm::vec3> pot_color;  // houseplant only
+    std::optional<float> bare_trunk;     // pine only: the share of its height without branches; more on a tall tree when unset
 };
 Generated make_tree(const TreeOptions& options);
 

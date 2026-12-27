@@ -270,9 +270,63 @@ void test_cut_subject() {
     std::filesystem::remove_all(folder);
 }
 
+// Copies keep out of the camera's way, some are placed where it sees them, and few in the picture are said.
+void test_scattered_in_view() {
+    const auto field = [](CommandProcessor& p, bool camera, const json& more) {
+        run(p, "create_primitive", {{"shape", "plane"}, {"name", "Field"}, {"size", 60}});
+        run(p, "create_primitive", {{"shape", "box"}, {"name", "Post"}, {"dimensions", {0.6, 0.6, 5}}, {"location", {0, 80, 2.5}}});
+        run(p, "create_primitive", {{"shape", "box"}, {"name", "Stone"}, {"dimensions", {0.6, 0.5, 0.4}}, {"location", {5, 80, 0.2}}});
+        if (camera) run(p, "create_camera", {{"name", "Cam"}, {"location", {0, -8, 1.6}}, {"look_at", {0, 4, 1.2}}, {"lens", 28}, {"active", true}});
+        json scatter = {{"scatter", "Post"}, {"over", "Field"}, {"count", 110}, {"seed", 3}, {"min_distance", 2}};
+        run(p, "apply_scene", {{"objects", {{"Posts", {{"make", scatter}}}}}, {"capture", false}});
+        scatter = {{"scatter", "Stone"}, {"over", "Field"}, {"count", 60}, {"seed", 5}};
+        scatter.update(more);
+        return run(p, "apply_scene", {{"objects", {{"Stones", {{"make", scatter}}}}}, {"capture", false}});
+    };
+    const auto places = [](const Scene& scene, const char* group) {
+        std::vector<glm::vec3> out;
+        for (const Object& o : scene.objects()) {
+            if (o.scattered_from != 0 && o.parent == scene.find_by_name(group)->id) out.push_back(o.transform.translation);
+        }
+        return out;
+    };
+    CommandProcessor without, with, open, seeing;
+    field(without, false, json::object());
+    const CommandResult plain = field(with, true, json::object());
+    field(open, true, {{"clear_view", false}});
+    const CommandResult asked = field(seeing, true, {{"in_view", 12}});
+    // The same places with and without a camera, but for those in its way.
+    const std::vector<glm::vec3> all = places(without.scene(), "Posts"), kept = places(with.scene(), "Posts");
+    CHECK(all.size() == 110 && kept.size() == 110);
+    const auto both = std::count_if(kept.begin(), kept.end(), [&](const glm::vec3& at) {
+        return std::any_of(all.begin(), all.end(), [&](const glm::vec3& other) { return glm::distance(at, other) < 1e-3f; });
+    });
+    std::printf("  %d of 110 posts stand where they do without a camera\n", static_cast<int>(both));
+    CHECK(both >= 100);
+    for (const glm::vec3& at : kept) CHECK(glm::distance(glm::vec2(at), glm::vec2(0, -8)) > 1.0f && !(at.y > -8.0f && at.y < -4.5f && std::abs(at.x) < 1.5f));
+    CHECK(places(without.scene(), "Stones") == places(open.scene(), "Stones") || places(open.scene(), "Stones").size() == 60);
+    // As many in view as asked for, and more than by chance.
+    const int by_chance = plain.data["scattered"]["Stones"]["in_view"], in_view = asked.data["scattered"]["Stones"]["in_view"];
+    std::printf("  stones in view: %d by chance, %d with 12 asked for\n", by_chance, in_view);
+    CHECK(in_view >= 12 && in_view > by_chance);
+    CHECK(asked.data["scattered"]["Stones"]["placed"] == 60);
+    // The second look names a group of which hardly any show.
+    const auto found = [](CommandProcessor& p) {
+        const CommandResult r = run(p, "render_image", {{"purpose", "review"}, {"width", 300}, {"height", 200}, {"samples", 1}});
+        return r.data["second_look"]["found"].dump();
+    };
+    CHECK(found(seeing).find("copies in 'Stones'") == std::string::npos);
+    run(with, "set_transform", {{"name", "Cam"}, {"location", {0, 29, 1.6}}, {"rotation", {90, 0, 0}}});  // looks out of the field
+    CHECK(found(with).find("of the 60 copies in 'Stones' can be seen") != std::string::npos);
+    // Without a camera nothing can be in view: said, not refused.
+    CommandProcessor blind;
+    CHECK(field(blind, false, {{"in_view", 5}}).data.dump().find("no active camera") != std::string::npos);
+}
+
 }  // namespace
 
 void run_second_look_tests() {
+    test_scattered_in_view();
     test_sight();
     test_light_faults();
     test_once();

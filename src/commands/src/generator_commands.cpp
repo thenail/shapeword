@@ -108,6 +108,7 @@ void register_generator_commands(CommandProcessor& processor) {
                 "seed": {"type": "integer", "minimum": 0, "description": "Picks the shape. Default 1."},
                 "trunk_color": {"type": "string", "description": "sRGB hex bark color. Default a brown \"#5b4331\"."},
                 "leaf_color": {"type": "string", "description": "sRGB hex leaf color. Default a green that suits the style."},
+                "bare_trunk": {"type": "number", "minimum": 0, "maximum": 0.8, "description": "pine: share of the height without branches. Default 0.12 (to 5 m) to 0.36 (from 12 m)."},
                 "pot_color": {"type": "string", "description": "houseplant: sRGB hex color of the pot. Default terracotta \"#b5623f\"."},)") +
                                 kTransformProperties + R"(
             },
@@ -128,6 +129,8 @@ void register_generator_commands(CommandProcessor& processor) {
             options.trunk_color = optional_color(args, "trunk_color");
             options.leaf_color = optional_color(args, "leaf_color");
             options.pot_color = optional_color(args, "pot_color");
+            options.bare_trunk = optional_number(args, "bare_trunk");
+            if (options.bare_trunk && options.style != ops::TreeStyle::Pine) throw std::invalid_argument("'bare_trunk' is for style pine");
             if (options.pot_color && !potted) throw std::invalid_argument("'pot_color' is for style houseplant");
             return add_generated(scene, ops::make_tree(options), args, bush ? "Bush" : potted ? "Houseplant" : "Tree");
         };
@@ -138,7 +141,7 @@ void register_generator_commands(CommandProcessor& processor) {
         c.name = "create_rock";
         c.makes_object = true;
         c.description = std::string(
-                            "Add a natural rock or boulder with a flat base, lumpy and mottled grey. Different "
+                            "Add a natural rock or boulder with broken faces and worn edges, lying half in the ground, mottled grey. Different "
                             "seeds give different rocks; faceted gives the low-poly look. For a rocky field, "
                             "make a few and scatter_objects them with a scale_range.") +
                         kStandsOnGround;
@@ -147,7 +150,7 @@ void register_generator_commands(CommandProcessor& processor) {
             "properties": {
                 "name": {"type": "string", "description": "Object name. Default \"Rock\"."},
                 "size": {"type": "number", "description": "Meters across the longest side. Default 1; a pebble 0.05, a boulder 2."},
-                "faceted": {"type": "boolean", "description": "Low-poly faces instead of a smooth lumpy surface. Default false."},
+                "faceted": {"type": "boolean", "description": "Low-poly faces. Default false."},
                 "seed": {"type": "integer", "minimum": 0, "description": "Picks the shape. Default 1."},
                 "color": {"type": "string", "description": "sRGB hex color. Default grey \"#8c8780\"."},)") +
                                 kTransformProperties + R"(

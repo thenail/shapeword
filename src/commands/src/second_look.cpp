@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -125,13 +126,16 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
     const ops::CameraSight sight = ops::camera_sight(scene, *camera, aspect);
 
     const auto quoted = [](const Object& o) { return "'" + o.name + "'"; };
+    const glm::vec3 eye(scene.world_matrix(*camera)[3]);
     // What shows, with scattered copies counted together.
     std::vector<std::pair<const Object*, float>> shown;
-    std::vector<std::string> hidden, plain, cut;
+    std::vector<std::string> hidden, plain, cut, covered;
+    std::map<ObjectId, int> copies_seen;  // by group: those that show enough to be noticed
     for (const ops::SeenThing& seen : sight.seen) {
         const Object* o = scene.find(seen.object);
         const Object* group = scattered_in(scene, *o);
         const Object* named = group != nullptr ? group : o;
+        if (group != nullptr && seen.share >= 0.0004f) ++copies_seen[group->id];
         const auto known = std::find_if(shown.begin(), shown.end(), [&](const auto& s) { return s.first == named; });
         if (known != shown.end()) {
             known->second += seen.share;
@@ -144,6 +148,9 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
         }
         Bounds bounds;
         for (const ObjectId part : ops::with_descendants(scene, o->id)) bounds.expand(scene.world_bounds(*scene.find(part)));
+        // Large enough to notice from there, and hardly any of it shows: something stands before it.
+        const float from = glm::distance(eye, bounds.center()), large = glm::length(bounds.size());
+        if (seen.share < 0.0006f && from > large && large / from > 0.06f && seen.inside > 0.9f) covered.push_back(o->name);
         const bool across = seen.cut_left && seen.cut_right, down = seen.cut_top && seen.cut_bottom;
         if (seen.share >= 0.004f && seen.inside < 0.9f && !across && !down && !flat(bounds.size())) {
             const std::string edge = seen.cut_left ? "left" : seen.cut_right ? "right" : seen.cut_top ? "top" : seen.cut_bottom ? "bottom" : "";
@@ -187,6 +194,16 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
     }
     if (!plain.empty()) found.push_back("made of one plain shape: " + joined(plain, kListed));
     if (!cut.empty()) found.push_back("cut off by the frame: " + joined(cut, kListed));
+    for (const Object& o : scene.objects()) {
+        if (!o.scatter || !o.visible || o.scatter->placed < 8) continue;
+        const int count = copies_seen.count(o.id) != 0 ? copies_seen.at(o.id) : 0;
+        const auto known = std::find_if(shown.begin(), shown.end(), [&](const auto& s) { return s.first->id == o.id; });
+        const float share = known != shown.end() ? known->second : 0.0f;
+        if (count >= 8 || (count >= 4 && share >= 0.003f)) continue;
+        found.push_back("hardly in the picture: " + (count == 0 ? std::string("none") : std::to_string(count)) + " of the " + std::to_string(o.scatter->placed) + " copies in " + quoted(o) +
+                        " can be seen; if they were asked for, give its 'make' {\"in_view\": 8} or so, and that many are placed where the camera sees them");
+    }
+    if (!covered.empty()) found.push_back("almost hidden behind other things: " + joined(counted(covered), kListed));
     if (!hidden.empty()) found.push_back("not in the picture at all: " + joined(counted(hidden), kListed));
 
     json look = {{"in_picture", joined(in_picture, kNamed)}, {"found", found}};
