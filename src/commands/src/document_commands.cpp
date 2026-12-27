@@ -960,6 +960,9 @@ private:
                 if (!result.ok) throw std::invalid_argument(result.data.value("error", "it failed"));
                 run_.note(result.data);
                 scattered_[name] = {{"placed", result.data["placed"]}, {"requested", result.data["requested"]}};
+                for (const char* key : {"in_view", "kept_clear_of_camera"}) {
+                    if (result.data.contains(key)) scattered_[name][key] = result.data[key];
+                }
                 if (hide_sources_.count(name) != 0) {
                     const std::vector<ObjectId> sources = object(name).scatter ? object(name).scatter->sources : std::vector<ObjectId>{};
                     for (const ObjectId source : sources) {

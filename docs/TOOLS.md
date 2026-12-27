@@ -580,6 +580,7 @@ Add a finished tree or bush: a trunk with a leafy crown (the crown is a child ob
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
+| `bare_trunk` | number (0 to 0.8) |  | pine: share of the height below its branches. Default 0.12 up to 5 m, 0.36 from 12 m. |
 | `expected_revision` | integer (at least 0) |  |  |
 | `height` | number |  | Meters from the ground to the top. Default 4 (bush and houseplant 1). |
 | `leaf_color` | string |  | sRGB hex leaf color. Default a green that suits the style. |
@@ -594,13 +595,13 @@ Add a finished tree or bush: a trunk with a leafy crown (the crown is a child ob
 
 ## create_rock
 
-Add a natural rock or boulder with a flat base, lumpy and mottled grey. Different seeds give different rocks; faceted gives the low-poly look. For a rocky field, make a few and scatter_objects them with a scale_range. Its origin is the middle of its footprint on the ground, so a location with z = 0 stands it on the floor (or use place_on).
+Add a natural rock or boulder with broken faces and worn edges, lying half in the ground, mottled grey. Different seeds give different rocks; faceted gives the low-poly look. For a rocky field, make a few and scatter_objects them with a scale_range. Its origin is the middle of its footprint on the ground, so a location with z = 0 stands it on the floor (or use place_on).
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `color` | string |  | sRGB hex color. Default grey "#8c8780". |
 | `expected_revision` | integer (at least 0) |  |  |
-| `faceted` | boolean |  | Low-poly faces instead of a smooth lumpy surface. Default false. |
+| `faceted` | boolean |  | Low-poly faces. Default false. |
 | `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
 | `name` | string |  | Object name. Default "Rock". |
 | `rotation` | number[3] |  | [x, y, z] Euler degrees. |
@@ -1093,16 +1094,18 @@ Space objects evenly along a world axis by their bounding boxes, in their curren
 
 ## scatter_objects
 
-Scatter copies of an object over the surface of another: trees on terrain, flowers in a bed, crowds on a square. Copies rest on the surface with their bottom, get random turns about their up axis and random sizes, keep 'min_distance' apart, and by default only go where the surface faces up within 'max_slope' and is not covered by other objects, and only where the surface holds them up (not hanging over an edge or perched on a rim). The same 'seed' gives the same result. Objects attached to the source (set_parent: a crown on a trunk, a shade on a lamp) are copied with it, so build multi-part things as a parent with children and scatter the parent. Copies share the original's meshes and are attached to a group object ('group'), which you can move or hide (set_visibility) as one, and stay on the surface when it is reshaped, moved or resized: no need to scatter again. To change the scatter itself (count, seed, spacing) use set_recipe on the group. The original stays where it is (hide it and its parts with 'hide_source').
+Scatter copies of an object over the surface of another: trees on terrain, flowers in a bed, crowds on a square. Copies rest on the surface with their bottom, get random turns about their up axis and random sizes, keep 'min_distance' apart, and by default only go where the surface faces up within 'max_slope' and is not covered by other objects, and only where the surface holds them up. The same 'seed' gives the same result. Objects attached to the source (set_parent: a crown on a trunk, a shade on a lamp) are copied with it, so build multi-part things as a parent with children and scatter the parent. Copies share the original's meshes and are attached to a group object ('group'), which you can move or hide (set_visibility) as one, and stay on the surface when it is reshaped, moved or resized: no need to scatter again. To change the scatter itself (count, seed, spacing) use set_recipe on the group. Make the camera first: copies keep out of its way, and the result says how many it sees.
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `align_to_normal` | boolean |  | Tilt copies to the surface (rocks, grass on a slope). Default false: they stand upright (trees, people). |
 | `avoid_objects` | boolean or string[] |  | Skip spots where a copy's bounding box would run into another object's (a tree through a table or a wall): true for every object, a list of names (a path, a house) for only those, false for none. Default true. |
+| `clear_view` | boolean |  | Keep copies from standing right in front of the active camera. Default true. |
 | `count` | integer (1 to 5000) | yes | How many copies to place. |
 | `expected_revision` | integer (at least 0) |  |  |
 | `group` | string |  | Name of the group object the copies are attached to. Default: '<source> scatter'. An existing empty group is reused. |
-| `hide_source` | boolean |  | Hide the original afterwards. Default false. |
+| `hide_source` | boolean |  | Hide the original (it stays where it is). Default false. |
+| `in_view` | integer (at least 0) |  | Place at least this many of them where the active camera sees them well. Default 0: by chance, often one in ten. |
 | `keep_apart` | boolean |  | Copies do not run into each other: each keeps its footprint clear of the others (trees, rocks, crates). Default true; false lets them overlap freely (grass tufts, leaves, pebbles). |
 | `max_slope` | number (0 to 180) |  | Steepest surface in degrees from flat to use. Default 45: only ground-like parts; 90 includes walls; 180 everything. |
 | `min_distance` | number (at least 0) |  | Least distance in meters between copies' base points. Default 0. Fewer copies are placed if they do not fit. |

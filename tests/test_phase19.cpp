@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -67,6 +68,19 @@ void test_trees() {
         for (const ops::GeneratedPart& p : tree.parts) all.max = glm::max(all.max, p.mesh.bounds().max);
         CHECK(test::approx(all.min.z, 0.0f, 1e-3f) && test::approx(all.max.z, 3.0f, 1e-3f));
         CHECK(tree.parts.back().material.flat_shading == (style == ops::TreeStyle::LowPoly));
+    }
+    // A tall pine stands on a bare trunk, a young one is green to the ground; and its needles stay small.
+    for (const auto& [height, bare, asked] : {std::tuple{3.0f, 0.12f, false}, std::tuple{12.0f, 0.36f, false}, std::tuple{10.0f, 0.5f, true}}) {
+        ops::TreeOptions options;
+        options.style = ops::TreeStyle::Pine;
+        options.height = height;
+        if (asked) options.bare_trunk = bare;
+        const ops::Generated tree = ops::make_tree(options);
+        CHECK(sound(tree));
+        const Mesh& green = tree.parts[1].mesh;
+        std::printf("  pine of %.0f m: green from %.2f m, %zu triangles\n", height, green.bounds().min.z, green.triangle_count());
+        CHECK(green.bounds().min.z > (bare - 0.1f) * height && green.bounds().min.z < (bare + 0.03f) * height);
+        CHECK(green.triangle_count() < 260000);
     }
     // The seed decides the shape.
     ops::TreeOptions a, b;
@@ -138,6 +152,15 @@ void test_rocks() {
         const Bounds b = rock.parts[0].mesh.bounds();
         CHECK(test::approx(std::max(b.max.x - b.min.x, b.max.y - b.min.y), 0.8f, 1e-3f));
         CHECK(test::approx(b.min.z, 0.0f, 1e-4f) && b.max.z > 0.15f && b.max.z < 0.8f);
+        // It goes on into the ground: about as wide there as anywhere, not a ball that touches it.
+        if (!faceted) {
+            Bounds foot;
+            for (const glm::vec3& p : rock.parts[0].mesh.positions) {
+                if (p.z < 0.02f) foot.expand(p);
+            }
+            CHECK(foot.size().x > 0.85f * b.size().x && foot.size().y > 0.85f * b.size().y);
+            CHECK(rock.parts[0].mesh.triangle_count() < 15000);
+        }
         CHECK(rock.parts[0].material.flat_shading == faceted);
     }
     CommandProcessor p;

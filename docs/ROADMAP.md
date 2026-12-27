@@ -300,3 +300,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     foreground, a cropped window, a chair apart, ground that ends *(done)*
 87. **Product light, second fitting**: closer, narrower strips that upright sides mirror over more than half their height, white ground
     that stays white without burning out, colors no more saturated than given, a clearer main side *(done)*
+88. **A wood to look into**: tall pines with bare trunks and needles that stay small, rocks with broken faces that lie half in the
+    ground, scattered copies that keep out of the camera's way and can be placed where it sees them (`in_view`), and a line in the
+    second look when hardly any of a group can be seen *(done)*

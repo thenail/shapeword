@@ -253,13 +253,14 @@ Plant grow_broadleaf(std::uint32_t seed) {
     return plant;
 }
 
-Plant grow_pine(std::uint32_t seed) {
+Plant grow_pine(std::uint32_t seed, float bare, float fine) {
     Random random(seed);
     Plant plant;
     const std::vector<Node> trunk = crooked_trunk(random, 0.022f, 0.985f, 0.004f);
     add_branch(plant.wood, trunk, 10);
-    constexpr int kWhorls = 25;
-    const Leaf needle{0.029f, 0.0075f, 0.1f, 0.35f};
+    const int whorls = std::max(6, static_cast<int>(std::lround(25.0f * (0.925f - bare) / 0.805f)));
+    const float wide = 0.25f * std::min(1.0f, 1.12f - bare);  // an old tree in a wood is narrower for its height
+    const Leaf needle{0.029f * fine, 0.0075f * fine, 0.1f, 0.35f};
     // A twig with needles to both sides and on top.
     const auto needles = [&](const glm::vec3& from, const glm::vec3& way, float length, float spacing) {
         const glm::vec3 side = glm::normalize(glm::cross(way, kUp));
@@ -275,13 +276,23 @@ Plant grow_pine(std::uint32_t seed) {
             add_leaf(plant.leaves, from + way * (length * s), out * 0.8f + way * onward, above + any_direction(random) * 0.4f, leaf, true);
         }
     };
-    for (int w = 0; w < kWhorls; ++w) {
-        const float t = static_cast<float>(w) / (kWhorls - 1);
-        const float z = glm::mix(0.12f, 0.925f, std::pow(t, 0.92f));
+    if (bare > 0.2f) {  // what is left of the lowest branches
+        const int stubs = 4 + static_cast<int>(random.range(0.0f, 3.99f));
+        for (int i = 0; i < stubs; ++i) {
+            const float z = bare * random.range(0.45f, 0.98f), length = random.range(0.012f, 0.05f), hang = random.range(-0.35f, 0.15f);
+            const Node from = trunk_at(trunk, z);
+            const glm::vec3 out = around(random.range(0.0f, glm::two_pi<float>()));
+            const glm::vec3 to = from.at + (out + kUp * hang) * (from.radius + length);
+            add_branch(plant.wood, curve(from.at, out, to, from.radius * 0.16f, 3), 5);
+        }
+    }
+    for (int w = 0; w < whorls; ++w) {
+        const float t = static_cast<float>(w) / static_cast<float>(whorls - 1);
+        const float z = glm::mix(bare, 0.925f, std::pow(t, 0.92f));
         const int branches = t > 0.7f ? 4 : 5;
         const float turn = random.range(0.0f, glm::two_pi<float>());
         for (int b = 0; b < branches; ++b) {
-            const float length = (0.25f * std::pow(1.0f - t, 0.85f) + 0.02f) * random.range(0.68f, 1.12f);
+            const float length = (wide * std::pow(1.0f - t, 0.85f) + 0.02f) * random.range(0.68f, 1.12f);
             const glm::vec3 out = around(turn + glm::two_pi<float>() * (static_cast<float>(b) + random.range(-0.25f, 0.25f)) / static_cast<float>(branches));
             const Node from = trunk_at(trunk, z + random.range(-0.012f, 0.012f));
             // Low branches hang and lift their ends; high ones point up.
@@ -293,7 +304,7 @@ Plant grow_pine(std::uint32_t seed) {
                 path.push_back({from.at + (out * s + kUp * rise) * length, std::max(from.radius * 0.35f, 0.0015f) * (1.0f - s)});
             }
             add_branch(plant.wood, path, 5);
-            const int pairs = std::max(2, static_cast<int>(length / 0.021f));
+            const int pairs = std::max(2, static_cast<int>(length / (0.021f * std::sqrt(fine))));
             for (int i = 0; i < pairs; ++i) {
                 const float s = glm::mix(0.14f, 0.96f, (static_cast<float>(i) + random.range(0.2f, 0.8f)) / static_cast<float>(pairs));
                 glm::vec3 forward;
@@ -305,12 +316,12 @@ Plant grow_pine(std::uint32_t seed) {
                     const float reach = (0.42f * length * (1.0f - s) + 0.018f) * random.range(0.75f, 1.15f);
                     // As green as its needles: bark on every twig would color the whole tree.
                     add_branch(plant.leaves, {{at, 0.0011f}, {at + way * reach, 0.0f}}, 3);
-                    needles(at, way, reach, 0.0064f);
+                    needles(at, way, reach, 0.0064f * fine);
                 }
             }
             glm::vec3 forward;
             const glm::vec3 end = along(path, 0.8f, &forward).at;
-            needles(end, forward, length * 0.2f, 0.005f);
+            needles(end, forward, length * 0.2f, 0.005f * fine);
         }
     }
     // The leading shoot, its needles shorter and steeper toward the tip.

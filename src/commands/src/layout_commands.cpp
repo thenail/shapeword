@@ -768,6 +768,55 @@ namespace {
 
 // ---- scattering ----
 
+// What the active camera looks at, to keep copies from standing in its way and to place some where it sees them.
+struct CameraView {
+    glm::vec3 eye, forward, right, up;
+    float wide, high;  // half the picture, at one meter from the camera
+
+    explicit CameraView(const Scene& scene, const Object& camera) {
+        const glm::mat4 m = scene.world_matrix(camera);
+        eye = glm::vec3(m[3]);
+        forward = -glm::normalize(glm::vec3(m[2]));
+        right = glm::normalize(glm::vec3(m[0]));
+        up = glm::normalize(glm::vec3(m[1]));
+        wide = 18.0f / std::max(camera.camera.lens, 1.0f);
+        high = wide / 1.5f;
+    }
+
+    bool holds(const glm::vec3& point) const {
+        const glm::vec3 to = point - eye;
+        const float away = glm::dot(to, forward);
+        return away > 0.0f && std::abs(glm::dot(to, right)) < 0.95f * wide * away && std::abs(glm::dot(to, up)) < 0.95f * high * away;
+    }
+
+    // In the way: the camera stands in it, or it is in view and nearer than it is large (4 m are enough for a tree).
+    bool blocked_by(const Bounds& box) const {
+        const glm::vec3 size = box.size();
+        const float largest = std::max({size.x, size.y, size.z});
+        const float gap = glm::distance(eye, glm::clamp(eye, box.min, box.max));
+        if (gap < 0.2f * std::min(largest, 1.0f)) return true;
+        if (gap >= std::min(largest, 4.0f)) return false;
+        const glm::vec3 to = box.center() - eye;
+        const float away = glm::length(to), radius = 0.5f * glm::length(size);
+        if (radius >= away) return true;
+        return std::acos(glm::clamp(glm::dot(to / away, forward), -1.0f, 1.0f)) < std::atan(std::hypot(wide, high)) + std::asin(radius / away);
+    }
+
+    // Seen: its middle in the picture, not too small to notice, and not hidden behind what stands there.
+    bool shows(const Bounds& box, const ops::SceneGeometry& others) const {
+        const glm::vec3 middle = box.center();
+        const float away = glm::dot(middle - eye, forward), tall = box.size().z;
+        if (!holds(middle) || std::max({box.size().x, box.size().y, tall}) < 0.09f * high * away) return false;
+        int seen = 0;
+        for (const float up_to : {0.35f, 0.6f, 0.85f}) {
+            const glm::vec3 to = glm::vec3(middle.x, middle.y, box.min.z + up_to * tall) - eye;
+            const float far = glm::length(to);
+            seen += others.cast(eye, to / far, 0.98f * far) ? 0 : 1;
+        }
+        return seen >= 2;
+    }
+};
+
 CommandResult scatter_one(Scene& scene, const json& args) {
     ops::evaluate_modifiers(scene);
     const Object& source_object = require_object(scene, required_string(args, "source"));
@@ -819,6 +868,11 @@ CommandResult scatter_one(Scene& scene, const json& args) {
         avoid_objects = boolean(args, "avoid_objects", true);
     }
     const bool hide_source = boolean(args, "hide_source", false);
+    std::optional<CameraView> view;
+    if (const Object* camera = scene.active_camera()) view.emplace(scene, *camera);
+    const bool clear_view = view && boolean(args, "clear_view", true);
+    const int in_view = std::min(optional_integer(args, "in_view").value_or(0), count);
+    if (in_view < 0) throw std::invalid_argument("'in_view' must be 0 or more");
 
     // The target's surface, in the world, by area; only parts facing up enough.
     const ops::SceneGeometry surface(scene, [&](const Object& o) { return o.id == target_id; });
@@ -931,11 +985,15 @@ CommandResult scatter_one(Scene& scene, const json& args) {
         }
         return false;
     };
-    int crowded_out = 0;
+    int crowded_out = 0, kept_clear = 0, in_sight = 0;
     std::vector<ObjectId> copies;
     json created = json::array();
-    const int attempts = count * 30 + 100;
+    // First those that the camera is to see, if any are asked for; then the rest, anywhere.
+    const int seek = view ? in_view * 1000 : 0;
+    const int attempts = seek + count * 30 + 100;
     for (int attempt = 0; attempt < attempts && static_cast<int>(spots.size()) < count; ++attempt) {
+        const bool seeking = attempt < seek && in_sight < in_view;
+        if (attempt < seek && !seeking) attempt = seek;
         const float pick = random.uniform() * total;
         const std::size_t f = static_cast<std::size_t>(std::upper_bound(cdf.begin(), cdf.end(), pick) - cdf.begin());
         const std::array<glm::vec3, 3> c = surface.corners(faces[std::min(f, faces.size() - 1)]);
@@ -948,6 +1006,12 @@ CommandResult scatter_one(Scene& scene, const json& args) {
         }
         const glm::vec3 point = c[0] + a * (c[1] - c[0]) + b * (c[2] - c[0]);
         const glm::vec3 normal = glm::normalize(glm::cross(c[1] - c[0], c[2] - c[0]));
+        if (seeking) {
+            // Most of the ground in a picture is far away: spread them over its depth instead.
+            if (!view->holds(point)) continue;
+            const float largest = std::max({local_size.x, local_size.y, local_size.z}), away = glm::distance(point, view->eye);
+            if (random.uniform() > std::pow(std::min(1.0f, 4.0f * largest / away), 1.5f)) continue;
+        }
         if (min_distance > 0.0f && near_placed(point, [&](const Placed& p) { return glm::distance(p.point, point) < min_distance; })) continue;
         if (uncovered_only) {
             const glm::vec3 from(point.x, point.y, std::max(top, point.z + 1.0f));
@@ -985,6 +1049,12 @@ CommandResult scatter_one(Scene& scene, const json& args) {
             box.min -= sink;
             box.max -= sink;
         }
+        if (clear_view && view->blocked_by(box)) {
+            ++kept_clear;
+            continue;
+        }
+        const bool seen = view && view->shows(box, everything);
+        if (seeking && !seen) continue;
         // Clear of the copies already placed.
         const float radius = 0.4f * glm::length(glm::vec2(box.size()));
         if (keep_apart && near_placed(point, [&](const Placed& p) { return glm::distance(p.point, point) < p.radius + radius; })) {
@@ -1050,6 +1120,7 @@ CommandResult scatter_one(Scene& scene, const json& args) {
             if (part.id == source_id) id = new_id;
         }
         copies.push_back(id);
+        in_sight += seen ? 1 : 0;
         spots.push_back(point);
         grid[cell_key(point, 0, 0, 0)].push_back(static_cast<std::uint32_t>(placed.size()));
         placed.push_back({point, radius});
@@ -1060,6 +1131,14 @@ CommandResult scatter_one(Scene& scene, const json& args) {
     }
     if (std::any_of(body.begin(), body.end(), [](const Object& part) { return !part.modifiers.empty(); })) settle_scattered(scene, copies);
     json result = {{"group", group_name}, {"placed", spots.size()}, {"requested", count}, {"first_copies", created}};
+    json warnings = json::array();
+    if (view) result["in_view"] = in_sight;
+    if (kept_clear > 0) result["kept_clear_of_camera"] = kept_clear;
+    if (in_view > 0 && !view) warnings.push_back("'in_view' was left out: there is no active camera yet");
+    if (view && in_sight < in_view) {
+        warnings.push_back("only " + std::to_string(in_sight) + " of the " + std::to_string(in_view) +
+                           " stand where the camera sees them: other things hide the ground there, or little of it is in the picture");
+    }
     if (static_cast<int>(spots.size()) < count) {
         // Name the objects that turned the most spots away.
         const auto most = [&](const std::map<ObjectId, int>& counts) {
@@ -1081,9 +1160,10 @@ CommandResult scatter_one(Scene& scene, const json& args) {
         if (!blocked_by.empty()) {
             why += "; copies would run into " + most(blocked_by) + " (avoid_objects false or a list of names allows overlaps)";
         }
-        result["warnings"] = json::array({"only " + std::to_string(spots.size()) + " of " + std::to_string(count) +
-                                          " copies fit: lower min_distance or count, or raise max_slope" + why});
+        warnings.push_back("only " + std::to_string(spots.size()) + " of " + std::to_string(count) +
+                           " copies fit: lower min_distance or count, or raise max_slope" + why);
     }
+    if (!warnings.empty()) result["warnings"] = warnings;
     return CommandResult::success(result);
 }
 
@@ -1106,15 +1186,20 @@ CommandResult scatter_all(Scene& scene, const json& args) {
     json total = {{"group", group}, {"placed", 0}, {"requested", count}, {"first_copies", json::array()}, {"by_source", json::object()}};
     json warnings = json::array();
     const int n = static_cast<int>(names.size());
+    const int in_view = optional_integer(args, "in_view").value_or(0);
     for (int i = 0; i < n; ++i) {
         json one = args;
         one["source"] = names[static_cast<std::size_t>(i)];
         one["count"] = count / n + (i < count % n ? 1 : 0);
+        if (in_view > 0) one["in_view"] = in_view / n + (i < in_view % n ? 1 : 0);
         one["seed"] = seed + 7919 * i;
         one["group"] = group;
         const CommandResult r = scatter_one(scene, one);
         if (!r.ok) return r;
         total["placed"] = total["placed"].get<int>() + r.data.at("placed").get<int>();
+        for (const char* key : {"in_view", "kept_clear_of_camera"}) {
+            if (r.data.contains(key)) total[key] = total.value(key, 0) + r.data.at(key).get<int>();
+        }
         total["by_source"][names[static_cast<std::size_t>(i)]] = r.data.at("placed");
         for (const json& name : r.data.at("first_copies")) {
             if (total["first_copies"].size() < 20) total["first_copies"].push_back(name);
@@ -1590,14 +1675,14 @@ void register_layout_commands(CommandProcessor& processor) {
             "Scatter copies of an object over the surface of another: trees on terrain, flowers in a bed, crowds on a square. Copies rest on the surface with their "
             "bottom, get random turns about their up axis and random sizes, keep 'min_distance' apart, and by "
             "default only go where the surface faces up within 'max_slope' and is not covered by other objects, "
-            "and only where the surface holds them up (not hanging over an edge or perched on a rim). "
+            "and only where the surface holds them up. "
             "The same 'seed' gives the same result. Objects attached to the source (set_parent: a crown on a "
             "trunk, a shade on a lamp) are copied with it, so build multi-part things as a parent with children "
             "and scatter the parent. Copies share the original's meshes and are attached to a "
             "group object ('group'), which you can move or hide (set_visibility) as one, and stay on the surface when "
             "it is reshaped, moved or resized: no need to scatter again. To change the scatter itself (count, seed, spacing) use set_recipe "
-            "on the group. The original stays "
-            "where it is (hide it and its parts with 'hide_source').";
+            "on the group. "
+            "Make the camera first: copies keep out of its way, and the result says how many it sees.";
         c.input_schema = schema(R"({
             "type": "object",
             "properties": {
@@ -1614,7 +1699,9 @@ void register_layout_commands(CommandProcessor& processor) {
                 "uncovered_only": {"type": "boolean", "description": "Skip spots with another object above them (under a house or a table). Default true."},
                 "avoid_objects": {"anyOf": [{"type": "boolean"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}], "description": "Skip spots where a copy's bounding box would run into another object's (a tree through a table or a wall): true for every object, a list of names (a path, a house) for only those, false for none. Default true."},
                 "group": {"type": "string", "description": "Name of the group object the copies are attached to. Default: '<source> scatter'. An existing empty group is reused."},
-                "hide_source": {"type": "boolean", "description": "Hide the original afterwards. Default false."}
+                "in_view": {"type": "integer", "minimum": 0, "description": "Place at least this many of them where the active camera sees them well. Default 0: by chance, often one in ten."},
+                "clear_view": {"type": "boolean", "description": "Keep copies from standing right in front of the active camera. Default true."},
+                "hide_source": {"type": "boolean", "description": "Hide the original (it stays where it is). Default false."}
             },
             "required": ["source", "target", "count"],
             "additionalProperties": false
