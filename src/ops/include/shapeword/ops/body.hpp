@@ -94,7 +94,7 @@ struct BodyOptions {
 };
 
 struct BodyBone {
-    std::string name;  // the joint it ends at
+    std::string name;  // the joint it starts at
     int parent = -1;   // into the list
     glm::vec3 head{0.0f}, tail{0.0f};
 };

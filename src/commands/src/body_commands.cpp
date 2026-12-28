@@ -667,7 +667,7 @@ void register_body_commands(CommandProcessor& processor) {
                 "webs": {"type": "array", "items": {"type": "object"}, "description": "Thin skin stretched between joints, a fan from the first: wings, fins, webbed feet: {\"joints\": [\"Wrist.L\", \"Finger 1.L\", \"Finger 2.L\", \"Hips\"], \"thick\": meters, \"color\"}; the other side is made too."},
                 "fur": {"type": "object", "description": "How it lies where joints or marks have fur: strands (to 150000), lift 0 flat to 1 up, clump, droop, tips (lighter, below 0 darker), random, flow_from: the joint it lies away from (the nose)."},
                 "join": {"type": "string", "enum": ["soft", "hard"], "description": "For joints that do not say. Default soft."},
-                "bones": {"type": "boolean", "description": "Also a bone for each joint, for pose_bones, clips and games. Default false: joints' 'turn' poses it without."},
+                "bones": {"type": "boolean", "description": "Also a bone for each joint, \"<name> <joint>\", that turns what hangs from it: for pose_bones, clips and games. Default false: joints' 'turn' poses it without."},
                 "detail": {"type": "number", "description": "Meters between points of the skin. Default 1/330 of its length."},
                 "triangles": {"type": "integer", "description": "At most so many in the skin, for games."},
                 "mottle": {"type": "number", "description": "Uneven color, 0 to 1. Default 0."},

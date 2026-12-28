@@ -1008,18 +1008,21 @@ Body make_body(const BodyOptions& options) {
     if (surface) body.material.roughness_map = body.material.metallic_map = surface;
     if (light) body.material.emission_map = light, body.material.emission = glm::vec3(1.0f), body.material.emission_strength = 3.0f;
 
-    // Bones: one to each joint from the one it hangs from.
-    std::vector<int> bone_of(options.joints.size(), -1);
+    // Bones: one from each joint toward the next, so that turning it does what the joint's own turn does.
     if (options.weights) {
-        const Node& root = figure.nodes[0];
-        body.bones.push_back({options.joints[0].name, -1, root.at, root.at + figure.turn[0] * glm::vec3(0, 0, std::max(0.25f * options.joints[0].size.z, 1e-3f))});
-        bone_of[0] = 0;
-        for (std::size_t j = 1; j < options.joints.size(); ++j) {
-            const std::size_t up = static_cast<std::size_t>(options.joints[j].from);
-            glm::vec3 tail = figure.nodes[j].at;
-            if (glm::length(tail - figure.nodes[up].at) < 1e-4f) tail += figure.turn[j] * glm::vec3(0, 0, 0.5f * options.joints[j].size.z);
-            bone_of[j] = static_cast<int>(body.bones.size());
-            body.bones.push_back({options.joints[j].name, bone_of[up], figure.nodes[up].at, tail});
+        for (std::size_t j = 0; j < options.joints.size(); ++j) {
+            const int up = options.joints[j].from;
+            const glm::vec3 head = figure.nodes[j].at;
+            glm::vec3 on(0.0f);
+            for (const int c : figure.below[j]) {
+                if (figure.on_from[static_cast<std::size_t>(c)] == static_cast<int>(j) || glm::length(on) < 1e-4f) on = figure.nodes[static_cast<std::size_t>(c)].at - head;
+            }
+            if (glm::length(on) < 1e-4f && up >= 0) {  // the last one: a little farther the same way
+                on = head - figure.nodes[static_cast<std::size_t>(up)].at;
+                if (glm::length(on) > 1e-4f) on *= std::max(0.5f * std::cbrt(options.joints[j].size.x * options.joints[j].size.y * options.joints[j].size.z), 1e-3f) / glm::length(on);
+            }
+            if (glm::length(on) < 1e-4f) on = glm::vec3(0, 0, std::max(0.5f * options.joints[j].size.z, 1e-3f));
+            body.bones.push_back({options.joints[j].name, up, head, head + on});
         }
     }
     const auto pull = [&](std::size_t piece, const glm::vec3& p, Joints& joints, glm::vec4& weights) {
@@ -1029,12 +1032,16 @@ Body make_body(const BodyOptions& options) {
         by_bone.assign(body.bones.size(), 0.0f);
         for (const auto& [s, weight, share, corners] : scratch) {
             if (s->web >= 0) {
-                for (int c = 0; c < 3; ++c) by_bone[static_cast<std::size_t>(bone_of[static_cast<std::size_t>(s->corners[c])])] += weight * corners[c];
+                for (int c = 0; c < 3; ++c) by_bone[static_cast<std::size_t>(s->corners[c])] += weight * corners[c];
                 continue;
             }
-            const std::size_t own = static_cast<std::size_t>(bone_of[static_cast<std::size_t>(s->joint)]);
-            // A joint's ball is halfway between the bone that ends in it and the one that goes on.
-            by_bone[own] += weight * (s->ball ? 0.5f : 1.0f);
+            // The part between two joints goes with the first of them, a joint's own shape with the joint.
+            const BodyJoint& j = options.joints[static_cast<std::size_t>(s->joint)];
+            by_bone[static_cast<std::size_t>(s->ball || j.from < 0 ? s->joint : j.from)] += weight * (s->ball && !j.hard ? 0.5f : 1.0f);
+        }
+        if (options.joints[static_cast<std::size_t>(scratch.front().part->joint)].hard) {  // stiff: with one bone only
+            const auto most = std::max_element(by_bone.begin(), by_bone.end());
+            for (auto it = by_bone.begin(); it != by_bone.end(); ++it) *it = it == most ? 1.0f : 0.0f;
         }
         joints = {}, weights = glm::vec4(0.0f);
         float sum = 0.0f;
@@ -1088,7 +1095,7 @@ Body make_body(const BodyOptions& options) {
                 }
             }
             if (options.weights) {
-                body.eye_joints.insert(body.eye_joints.end(), ball.positions.size(), Joints{static_cast<std::uint16_t>(bone_of[static_cast<std::size_t>(eye.on)]), 0, 0, 0});
+                body.eye_joints.insert(body.eye_joints.end(), ball.positions.size(), Joints{static_cast<std::uint16_t>(eye.on), 0, 0, 0});
                 body.eye_weights.insert(body.eye_weights.end(), ball.positions.size(), glm::vec4(1, 0, 0, 0));
             }
             append(all, ball);
