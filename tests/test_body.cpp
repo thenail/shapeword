@@ -262,8 +262,9 @@ void test_scene() {
     const json kept = json::parse(dog->recipe->arguments);
     CHECK(kept["joints"].size() == 5 && kept["joints"]["Head"]["at"].size() == 3 && kept["joints"]["Head"]["size"] == 0.2);
     // The same again changes nothing.
+    const std::shared_ptr<const Mesh> smaller = dog->mesh;
     r = p.execute("apply_scene", {{"objects", {{"Dog", {{"make", {{"body", {{"Head", {{"size", 0.2}}}}}}}}}}}});
-    CHECK(r.ok && p.scene().find_by_name("Dog")->mesh == dog->mesh);
+    CHECK(r.ok && p.scene().find_by_name("Dog")->mesh == smaller);
 
     const auto refuses = [&](json joints, const char* words) {
         const CommandResult bad = p.execute("create_body", {{"joints", std::move(joints)}});
