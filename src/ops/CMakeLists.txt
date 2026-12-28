@@ -1,5 +1,6 @@
 add_library(shapeword_ops
     src/bevel.cpp
+    src/body.cpp
     src/bvh.cpp
     src/camera_sight.cpp
     src/cloth.cpp

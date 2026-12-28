@@ -10,6 +10,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "args.hpp"
+#include "body_commands.hpp"
 #include "layout.hpp"
 #include "recipes.hpp"
 #include "scene_commands.hpp"
@@ -112,6 +113,8 @@ CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const 
         }
         if (value.is_null()) {
             arguments.erase(key);
+        } else if (old.tool == "create_body" && value.is_object() && arguments.contains(key)) {
+            merge_figure(arguments[key], value);
         } else {
             arguments[key] = value;
         }
@@ -125,6 +128,17 @@ CommandResult set_recipe(const CommandProcessor& processor, Scene& scene, const 
 CommandResult rebuild_object(const CommandProcessor& processor, Scene& scene, ObjectId id, const std::string& tool, const json& arguments, const json* edits) {
     const CommandSpec* maker = processor.find(tool);
     if (maker == nullptr || !maker->makes_object) throw std::invalid_argument("'" + tool + "' does not make objects");
+    if (tool == "create_body") {
+        const Object& object = *scene.find(id);
+        if ((edits != nullptr && !edits->empty()) || (object.recipe_holds() && !object.recipe->edits.empty())) {
+            throw std::invalid_argument("a body takes no face edits: use its 'marks', 'carve' and joints");
+        }
+        if (object.shapes) throw std::invalid_argument("'" + object.name + "' has shape keys fitted to its present shape, which a rebuilt one would not match");
+        if (const std::string problem = check_arguments(maker->input_schema, arguments); !problem.empty()) throw std::invalid_argument(problem);
+        CommandResult result = rebuild_body(scene, id, arguments);
+        result.data["recipe"] = recipe_to_json(*scene.find(id));
+        return result;
+    }
     Recipe old;  // empty when it was made another way, or not by a recipe
     {
         const Object& object = *scene.find(id);

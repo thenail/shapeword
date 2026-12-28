@@ -46,6 +46,9 @@ void register_animation_commands(CommandProcessor& processor);
 // Registers create_tree, create_rock, create_furniture and create_backdrop.
 void register_generator_commands(CommandProcessor& processor);
 
+// Registers create_body and try_values.
+void register_body_commands(CommandProcessor& processor);
+
 // Registers save_scene and open_scene.
 void register_file_commands(CommandProcessor& processor);
 

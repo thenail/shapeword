@@ -83,6 +83,7 @@ add_executable(shapeword_tests
     test_denoiser.cpp
     test_lamp_shades.cpp
     test_gloss.cpp
+    test_body.cpp
     test_second_look.cpp
     test_parts.cpp
     test_room_light.cpp
