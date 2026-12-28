@@ -150,6 +150,8 @@ topic (animation, characters, modeling, ...). A client that should have everythi
 | `create_tree` / `create_rock` | A finished tree (round, pine, low_poly), bush or houseplant with its crown as a child, or a rock with broken faces that lies half in the ground; the seed picks the shape. A tall pine has a bare trunk (`bare_trunk`), a young one is green to the ground |
 | `create_furniture` | A table, chair, stool, bench, bookcase (empty or filled), sofa, armchair, lounge chair, kitchen counter, curtains, cushion, framed picture, row of books, crate, table lamp or floor lamp (lamps with a glowing shade and a light), at default or given dimensions, optionally in a material preset (walnut, leather, brass, ...) |
 | `create_backdrop` | A seamless photo-studio sweep: a floor curving up into a wall, no horizon line |
+| `create_body` | Any animal, person, creature or robot from the joints of a stick figure: one closed skin with colors, fur, eyes and bones (see [Bodies from joints](#bodies-from-joints)) |
+| `try_values` | One picture of up to nine numbered versions of the scene with other values, to choose by eye (see [Choosing by eye](#choosing-by-eye)) |
 | `grow_hair` | Grass, fur or hair strands grown out of an object as its child: length, density, thickness, droop, curl, clump, slope limit, root-to-tip colors |
 | `create_tube` | Sweeps a circle or custom profile along a smooth or cornered 3D path, open or closed, of one `radius` or a `radii` list that changes along it (pipes, rails, handles, rings, horns, tentacles) |
 | `create_loft` | A smooth body through cross-sections, each a rounded box, an ellipse or an outline of its own: car bodies, hulls, bottles, handles |
@@ -763,6 +765,53 @@ What makes a room look lived in:
 | `books`, `cushion` | A row of books, and a loose cushion that stands up |
 
 `seed` picks another arrangement. Every piece is exactly as large as its `dimensions` say.
+
+### Bodies from joints
+
+`create_body` (in `apply_scene`: `"make": {"body": {...}}`) makes a fox, a dragon, a baker or a robot from the same
+few words: the joints of a stick figure, each with its place, its thickness and the joint it hangs from.
+
+```json
+{"objects": {"Cat": {"make": {"body": {
+  "Hips":     {"at": [0, 0.12, 0.2], "size": [0.09, 0.13, 0.12], "color": "#c98a4b", "fur": 0.01},
+  "Chest":    {"from": "Hips", "at": [0, -0.08, 0.2], "size": [0.09, 0.12, 0.13]},
+  "Head":     {"from": "Chest", "at": [0, -0.17, 0.3], "size": [0.09, 0.085, 0.08], "fur": 0.005},
+  "Muzzle":   {"from": "Head", "at": [0, -0.21, 0.285], "size": [0.035, 0.03, 0.028], "color": "#f1e6d4"},
+  "Ear.L":    {"from": "Head", "at": [0.028, -0.165, 0.33], "size": [0.04, 0.02, 0.03], "fur": 0.002},
+  "Tip.L":    {"from": "Ear.L", "at": [0.036, -0.165, 0.365], "size": 0.007},
+  "Elbow.L":  {"from": "Chest", "at": [0.035, -0.07, 0.12], "size": [0.035, 0.045, 0.05]},
+  "Paw.L":    {"from": "Elbow.L", "at": [0.035, -0.1, 0.014], "size": [0.03, 0.045, 0.026]},
+  "Knee.L":   {"from": "Hips", "at": [0.04, 0.09, 0.12], "size": [0.045, 0.08, 0.07]},
+  "Hock.L":   {"from": "Knee.L", "at": [0.04, 0.17, 0.06], "size": 0.024},
+  "Foot.L":   {"from": "Hock.L", "at": [0.04, 0.12, 0.013], "size": [0.028, 0.05, 0.024]},
+  "Tail":     {"from": "Hips", "at": [0, 0.27, 0.2], "size": 0.024, "fur": 0.014},
+  "Tail end": {"from": "Tail", "at": [0, 0.37, 0.32], "size": 0.018}},
+  "eyes": [{"on": "Head", "at": [0.022, -0.2, 0.308], "size": 0.018, "look": [0.4, -1, 0], "color": "#7d9a3a", "pupil": "slit"}]}}}}
+```
+
+- **Skin.** It runs smoothly from one thickness to the next. `"join": "hard"` makes a part a shell of its own, for robots and
+  armor. Names ending in `.L` make the right side too.
+- **Colors** run into each other from joint to joint; `fade` 0 gives a sharp edge, such as a sleeve's. `marks` paint a bib, a
+  mask or spots.
+- **Details.** `carve` cuts a mouth or the inside of an ear, `eyes` sit under lids, `webs` stretch skin between joints for wings
+  and fins, and `fur` is a length for each joint.
+- **Pose.** `turn` on a joint turns everything that hangs from it. With `bones`, every joint becomes a bone of the same name, to
+  be keyed with `pose_bones` and exported to glTF.
+- **Changes** name only what differs: `{"Cat": {"make": {"body": {"Tail": {"size": 0.04}}}}}`.
+
+A detailed animal has around 400,000 triangles and one color picture of 2048 pixels; `triangles` sets a limit for games.
+
+### Choosing by eye
+
+Proportions, a pose or a color are easier to see than to work out. `try_values` gives a few values a range and shows up to nine
+small numbered versions in one picture. The scene stays as it is until one is picked.
+
+```json
+{"vary": {"width": {"from": 0.07, "to": 0.11}, "coat": ["#c98a4b", "#6b5a4a"]},
+ "change": {"objects": {"Cat": {"make": {"body": {"Head": {"size": ["=width", 0.085, 0.08]}, "Hips": {"color": "=coat"}}}}}}}
+```
+
+`{"pick": 6}` applies version 6; with `"narrow": true` it also shows nine more, closer around it.
 
 ### Grass, fur and hair
 

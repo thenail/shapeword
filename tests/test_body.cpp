@@ -131,6 +131,68 @@ void test_skin() {
     CHECK(test::throws_invalid_argument([] { ops::make_body({}); }));
 }
 
+// Laid flat, an animal's front legs would lie over its belly: both face the front and hang together.
+// No two places of the skin may share a pixel, and none may take the color of what lies behind it.
+void test_skin_laid_flat() {
+    ops::BodyOptions o;
+    const auto joint = [&](const char* name, int from, glm::vec3 at, glm::vec3 size, glm::vec3 color) {
+        ops::BodyJoint j;
+        j.name = name, j.from = from, j.at = at, j.size = size, j.color = color, j.fade = 0.0f;
+        o.joints.push_back(j);
+        return static_cast<int>(o.joints.size()) - 1;
+    };
+    const glm::vec3 orange(0.6f, 0.15f, 0.02f), black(0.01f);
+    const int hips = joint("Hips", -1, {0, 0.14f, 0.12f}, {0.2f, 0.2f, 0.2f}, orange);
+    const int chest = joint("Chest", hips, {0, 0, 0.3f}, {0.15f, 0.16f, 0.18f}, orange);
+    for (const float s : {-1.0f, 1.0f}) {
+        const int elbow = joint(s < 0 ? "Elbow.R" : "Elbow.L", chest, {s * 0.05f, -0.05f, 0.19f}, {0.05f, 0.06f, 0.07f}, orange);
+        const int wrist = joint(s < 0 ? "Wrist.R" : "Wrist.L", elbow, {s * 0.045f, -0.075f, 0.1f}, {0.035f, 0.036f, 0.045f}, black);
+        joint(s < 0 ? "Paw.R" : "Paw.L", wrist, {s * 0.045f, -0.1f, 0.018f}, {0.046f, 0.068f, 0.036f}, black);
+    }
+    o.draft = true;
+    const ops::Body body = ops::make_body(o);
+    const Mesh& m = body.skin;
+    constexpr int kSize = 1024;
+    std::vector<std::uint32_t> owner(static_cast<std::size_t>(kSize) * kSize, UINT32_MAX);
+    int shared = 0;
+    for (std::size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+        const glm::vec2 a = m.uvs[m.indices[t]] * float(kSize), b = m.uvs[m.indices[t + 1]] * float(kSize), c = m.uvs[m.indices[t + 2]] * float(kSize);
+        const auto cross = [](const glm::vec2& p, const glm::vec2& q) { return p.x * q.y - p.y * q.x; };
+        const float area = cross(b - a, c - a);
+        if (std::abs(area) < 1e-6f) continue;
+        for (int y = std::max(0, int(std::min({a.y, b.y, c.y}))); y <= std::min(kSize - 1, int(std::max({a.y, b.y, c.y}))); ++y) {
+            for (int x = std::max(0, int(std::min({a.x, b.x, c.x}))); x <= std::min(kSize - 1, int(std::max({a.x, b.x, c.x}))); ++x) {
+                const glm::vec2 p(float(x) + 0.5f, float(y) + 0.5f);
+                const float u = cross(p - a, c - a) / area, v = cross(b - a, p - a) / area;
+                if (u < 1e-3f || v < 1e-3f || u + v > 0.999f) continue;
+                std::uint32_t& own = owner[static_cast<std::size_t>(y) * kSize + static_cast<std::size_t>(x)];
+                if (own != UINT32_MAX) ++shared;
+                own = static_cast<std::uint32_t>(t);
+            }
+        }
+    }
+    std::printf("    laid flat: %d pixels used twice\n", shared);
+    CHECK(shared == 0);
+    // Everything between the wrists and the ground at the front is black, also where the picture blends neighbors.
+    const Image& image = *body.material.image;
+    int legs = 0, stained = 0;
+    for (std::size_t i = 0; i < m.positions.size(); ++i) {
+        const glm::vec3& p = m.positions[i];
+        if (p.z > 0.075f || p.y > -0.04f) continue;
+        ++legs;
+        const glm::vec2 q = m.uvs[i] * glm::vec2(image.width, image.height) - 0.5f;
+        bool stain = false;
+        for (int k = 0; k < 4; ++k) {
+            const int x = std::clamp(int(std::floor(q.x)) + k % 2, 0, image.width - 1), y = std::clamp(int(std::floor(q.y)) + k / 2, 0, image.height - 1);
+            stain = stain || image.rgba[4 * (static_cast<std::size_t>(y) * static_cast<std::size_t>(image.width) + static_cast<std::size_t>(x))] > 60;
+        }
+        stained += stain;
+    }
+    std::printf("    front legs: %d of %d points touch the belly's color\n", stained, legs);
+    CHECK(legs > 200);
+    CHECK(stained == 0);
+}
+
 void test_fur_and_bones() {
     test::context = "body fur and bones";
     ops::BodyOptions o;
@@ -295,6 +357,7 @@ void test_try_values() {
 
 void run_body_tests() {
     test_skin();
+    test_skin_laid_flat();
     test_fur_and_bones();
     test_scene();
     test_try_values();

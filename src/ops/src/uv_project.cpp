@@ -120,18 +120,18 @@ void pack(std::vector<std::array<glm::vec2, 3>>& uv, const std::vector<int>& cha
     // Pack the patches' boxes in rows, tallest first, into a square as small as they fit in.
     std::vector<std::size_t> by_height(charts);
     double total = 0.0;
-    float widest = 0.0f;
+    float widest = 0.0f, tallest = 0.0f;
     for (std::size_t c = 0; c < charts; ++c) {
         by_height[c] = c;
         const glm::vec2 size = high[c] - low[c];
         total += static_cast<double>(size.x) * size.y;
-        widest = std::max(widest, size.x);
+        widest = std::max(widest, size.x), tallest = std::max(tallest, size.y);
     }
     std::stable_sort(by_height.begin(), by_height.end(), [&](std::size_t a, std::size_t b) { return high[a].y - low[a].y > high[b].y - low[b].y; });
     const float margin = 0.02f * static_cast<float>(std::sqrt(std::max(total, 1e-12)));
     std::vector<glm::vec2> origin(charts);
-    float side = std::max(static_cast<float>(std::sqrt(total)) * 1.1f, widest + 2.0f * margin);
-    for (int attempt = 0; attempt < 64; ++attempt) {
+    float side = std::max(static_cast<float>(std::sqrt(total)) * 1.02f, std::max(widest, tallest) + 2.0f * margin);
+    for (int attempt = 0; attempt < 200; ++attempt) {
         float x = margin, y = margin, row = 0.0f;
         for (const std::size_t c : by_height) {
             const glm::vec2 size = high[c] - low[c];
@@ -145,13 +145,123 @@ void pack(std::vector<std::array<glm::vec2, 3>>& uv, const std::vector<int>& cha
             row = std::max(row, size.y);
         }
         if (y + row + margin <= side) break;
-        side *= 1.1f;
+        side *= 1.02f;
     }
     for (std::size_t t = 0; t < triangles; ++t) {
         const std::size_t c = static_cast<std::size_t>(chart[t]);
         for (glm::vec2& p : uv[t]) {
             const glm::vec2 placed = (p - low[c] + origin[c]) / side;
             p = glm::vec2(placed.x, 1.0f - placed.y);
+        }
+    }
+}
+
+// Splits the patches that would cover themselves when laid flat (an animal's front legs lie over its
+// belly: both face the front and hang together), so that no two places share a piece of a picture.
+// Patches grow over the surface from their first face; a face that would come to lie over, or right
+// beside, one of the same patch at another depth is left for a patch of its own. A patch that does
+// not cover itself stays as it is.
+void split_overlaps(const Mesh& mesh, const std::vector<std::uint32_t>& place, const std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>>& edge_faces,
+                    const std::vector<std::array<glm::vec2, 3>>& uv, const std::vector<float>& areas, std::vector<int>& chart, std::vector<glm::vec3>& chart_normal) {
+    const std::size_t triangles = chart.size(), whole = chart_normal.size();
+    double total = 0.0;
+    for (const float a : areas) total += a;
+    if (!(total > 0.0)) return;
+    const float fine = 1.1f * static_cast<float>(std::sqrt(total)) / 1024.0f;  // about two pixels of a 2048 picture
+    std::vector<std::vector<std::uint32_t>> faces_of(whole);
+    for (std::size_t t = 0; t < triangles; ++t) faces_of[static_cast<std::size_t>(chart[t])].push_back(static_cast<std::uint32_t>(t));
+    std::vector<int> refused(triangles, -1);
+    std::vector<float> depths;
+    std::vector<std::uint32_t> cells, queue;
+    struct Spot {
+        std::uint32_t face = UINT32_MAX;
+        float depth = 0.0f;
+    };
+    std::vector<Spot> grid;
+    for (std::size_t c = 0; c < whole; ++c) {
+        if (faces_of[c].size() < 3) continue;
+        const glm::vec3 n = chart_normal[c];
+        glm::vec2 low(std::numeric_limits<float>::max()), high(-std::numeric_limits<float>::max());
+        for (const std::uint32_t t : faces_of[c]) {
+            for (const glm::vec2& p : uv[t]) low = glm::min(low, p), high = glm::max(high, p);
+        }
+        const glm::vec2 size = high - low;
+        constexpr float kMostCells = 1.6e7f;
+        const float h = std::max({fine, std::sqrt(size.x * size.y / kMostCells), std::max(size.x, size.y) / kMostCells * 4.0f});
+        const int nx = static_cast<int>(size.x / h) + 1, ny = static_cast<int>(size.y / h) + 1;
+        grid.assign(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny), {});
+        for (const std::uint32_t t : faces_of[c]) chart[t] = -1;
+        bool first = true;
+        for (const std::uint32_t seed : faces_of[c]) {
+            if (chart[seed] >= 0) continue;
+            const int id = first ? static_cast<int>(c) : static_cast<int>(chart_normal.size());
+            if (!first) chart_normal.push_back(n);
+            first = false;
+            queue.assign(1, seed);
+            chart[seed] = id;
+            for (std::size_t at = 0; at < queue.size(); ++at) {
+                const std::uint32_t t = queue[at];
+                const auto corner = [&](std::uint32_t f, int k) { return mesh.indices[3 * static_cast<std::size_t>(f) + static_cast<std::size_t>(k)]; };
+                glm::vec2 q[3];
+                glm::vec3 deep;
+                for (int k = 0; k < 3; ++k) q[k] = (uv[t][static_cast<std::size_t>(k)] - low) / h, deep[k] = glm::dot(mesh.positions[corner(t, k)], n) / h;
+                const float shallow = std::min({deep.x, deep.y, deep.z}), deepest = std::max({deep.x, deep.y, deep.z});
+                const glm::vec2 e1 = q[1] - q[0], e2 = q[2] - q[0];
+                const float area = e1.x * e2.y - e1.y * e2.x;
+                const float slack = 0.71f * std::max({glm::length(e1), glm::length(e2), glm::length(q[2] - q[1])}) / std::max(std::abs(area), 1e-9f);
+                const int x0 = std::clamp(static_cast<int>(std::min({q[0].x, q[1].x, q[2].x})), 0, nx - 1), x1 = std::clamp(static_cast<int>(std::max({q[0].x, q[1].x, q[2].x})), 0, nx - 1);
+                const int y0 = std::clamp(static_cast<int>(std::min({q[0].y, q[1].y, q[2].y})), 0, ny - 1), y1 = std::clamp(static_cast<int>(std::max({q[0].y, q[1].y, q[2].y})), 0, ny - 1);
+                cells.clear();
+                bool covers = false;
+                depths.clear();
+                for (int y = y0; y <= y1 && !covers; ++y) {
+                    for (int x = x0; x <= x1 && !covers; ++x) {
+                        float depth = 0.5f * (shallow + deepest);
+                        if (std::abs(area) > 1e-9f) {
+                            const glm::vec2 d = glm::vec2(x, y) + 0.5f - q[0];
+                            const float u = (d.x * e2.y - d.y * e2.x) / area, v = (e1.x * d.y - e1.y * d.x) / area;
+                            if (u < -slack || v < -slack || u + v > 1.0f + slack) continue;
+                            depth = std::clamp(deep.x + (deep.y - deep.x) * u + (deep.z - deep.x) * v, shallow, deepest);
+                        }
+                        for (int j = std::max(0, y - 2); j <= std::min(ny - 1, y + 2) && !covers; ++j) {
+                            for (int i = std::max(0, x - 2); i <= std::min(nx - 1, x + 2); ++i) {
+                                const Spot& spot = grid[static_cast<std::size_t>(j) * static_cast<std::size_t>(nx) + static_cast<std::size_t>(i)];
+                                if (spot.face == UINT32_MAX || chart[spot.face] != id) continue;
+                                // As far as a surface within the angle of the patch can rise over that way.
+                                const float rise = 3.5f * (1.0f + glm::length(glm::vec2(i - x, j - y)));
+                                if (std::abs(spot.depth - depth) <= rise) continue;
+                                bool touches = false;
+                                for (int a = 0; a < 3; ++a) {
+                                    for (int b = 0; b < 3; ++b) touches = touches || place[corner(t, a)] == place[corner(spot.face, b)];
+                                }
+                                if (!touches) {
+                                    covers = true;
+                                    break;
+                                }
+                            }
+                        }
+                        cells.push_back(static_cast<std::uint32_t>(y) * static_cast<std::uint32_t>(nx) + static_cast<std::uint32_t>(x));
+                        depths.push_back(depth);
+                    }
+                }
+                if (covers) {
+                    chart[t] = -1;
+                    refused[t] = id;
+                    continue;
+                }
+                for (std::size_t k = 0; k < cells.size(); ++k) {
+                    Spot& spot = grid[cells[k]];
+                    if (spot.face == UINT32_MAX || chart[spot.face] != id) spot = {t, depths[k]};
+                }
+                for (int k = 0; k < 3; ++k) {
+                    const std::uint32_t a = place[corner(t, k)], b = place[corner(t, (k + 1) % 3)];
+                    for (const std::uint32_t other : edge_faces.at({std::min(a, b), std::max(a, b)})) {
+                        if (chart[other] >= 0 || refused[other] == id) continue;
+                        chart[other] = id;
+                        queue.push_back(other);
+                    }
+                }
+            }
         }
     }
 }
@@ -255,7 +365,6 @@ std::vector<std::array<glm::vec2, 3>> smart_uvs(const Mesh& mesh) {
         }
     }
     // Lay each patch flat, upright where it can be, and readable from outside.
-    const std::size_t charts = chart_normal.size();
     std::vector<std::array<glm::vec2, 3>> uv(triangles);
     for (std::size_t t = 0; t < triangles; ++t) {
         const glm::vec3 n = chart_normal[static_cast<std::size_t>(chart[t])];
@@ -267,7 +376,8 @@ std::vector<std::array<glm::vec2, 3>> smart_uvs(const Mesh& mesh) {
             uv[t][static_cast<std::size_t>(k)] = glm::vec2(glm::dot(p, right), glm::dot(p, up));
         }
     }
-    pack(uv, chart, charts, 0.85f);
+    split_overlaps(mesh, place, edge_faces, uv, areas, chart, chart_normal);
+    pack(uv, chart, chart_normal.size(), 0.85f);
     return uv;
 }
 
