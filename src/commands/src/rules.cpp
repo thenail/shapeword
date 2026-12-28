@@ -266,6 +266,16 @@ json changed_fields(const json& before, const json& now) {
     return out;
 }
 
+// The same, however deep.
+json changed_deep(const json& before, const json& now) {
+    if (!before.is_object() || !now.is_object()) return now;
+    json out = changed_fields(before, now);
+    for (auto& [key, value] : out.items()) {
+        if (value.is_object() && before.contains(key)) value = changed_deep(before[key], value);
+    }
+    return out;
+}
+
 // What `now` says otherwise than `before`: null for a field that is gone.
 json difference(const json& before, const json& now) {
     json out = json::object();
@@ -274,7 +284,7 @@ json difference(const json& before, const json& now) {
         if (before.contains(key) && before[key] == value) continue;
         const bool both = before.contains(key) && before[key].is_object() && value.is_object();
         if (both && key == "make" && made_by(before[key]) == made_by(value) && !made_by(value).empty() && made_by(value) != "copy" && made_by(value) != "scatter") {
-            out[key] = changed_fields(before[key], value);
+            out[key] = made_by(value) == "body" ? changed_deep(before[key], value) : changed_fields(before[key], value);
         } else if (both && key == "material" && before[key].value("preset", json()) == value.value("preset", json())) {
             out[key] = changed_fields(before[key], value);
             const bool gone = std::any_of(out[key].begin(), out[key].end(), [](const json& v) { return v.is_null(); });

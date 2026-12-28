@@ -37,6 +37,8 @@ An AI client sees the same text in the tools' descriptions and argument schemas.
 - [create_furniture](#create_furniture)
 - [create_backdrop](#create_backdrop)
 - [grow_hair](#grow_hair)
+- [create_body](#create_body)
+- [try_values](#try_values)
 - [add_modifier](#add_modifier)
 - [set_modifier](#set_modifier)
 - [remove_modifier](#remove_modifier)
@@ -673,6 +675,44 @@ Grow grass, fur or hair on an object's surface: thousands of thin strands as one
 | `target` | string | yes | The object to grow on (a mesh). |
 | `thickness` | number |  | Meters across a blade or strand at the root. Default grass 0.008, fur 0.0015, hair 0.001. |
 | `tip_color` | string |  | sRGB hex color at the tip. Default grass "#9dbf55", otherwise the root color. |
+
+## create_body
+
+Make any animal, person, creature, robot or figure from a stick figure: joints with a place and a size, each hanging from another, become one closed, finished body with soft-edged color areas, fur, carved mouth and ears, real eyes and bones. Joints flow into each other (join soft) or are pieces of their own (join hard: a robot). In apply_scene: "make": {"body": joints, ...}. Read tool_help topic 'bodies' first.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `bones` | boolean |  | Also a bone for each joint, "<name> <joint>", that turns what hangs from it: for pose_bones, clips and games. Default false: joints' 'turn' poses it without. |
+| `carve` | object[] |  | Hollows, the same way: mouth, nostrils, ears, panel gaps: {"on", "at", "size", "turn", "soft"}. |
+| `detail` | number |  | Meters between points of the skin. Default 1/330 of its length. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `eyes` | object[] |  | {"on": "Head", "at": the eyeball's middle, "size": its width, "look": direction, "color", "iris": share 0.8, "open": 0.7 (0: a bare ball without lids), "tilt": degrees the outer corner is up, "pupil": round or slit}; the other side is made too. |
+| `fur` | object |  | How it lies where joints or marks have fur: strands (to 150000), lift 0 flat to 1 up, clump, droop, tips (lighter, below 0 darker), random, flow_from: the joint it lies away from (the nose). |
+| `join` | `soft`, `hard` |  | For joints that do not say. Default soft. |
+| `joints` | object | yes | By name, all at rest: {"Hips": {"at": [0, 0, 1], "size": [0.34, 0.24, 0.2], "color": "#c0392b"}, "Knee.L": {"from": "Hips", "at": [0.1, 0, 0.5], "size": 0.11}}. at: its middle [x, y, z]; from: the joint it hangs from (all but one); size: how thick it is there, across [x, y, z] or one number; the body runs from joint to joint and from size to size. Names ending in .L are made on the right too; say "Knee.R" only for what differs. Also: turn [x, y, z] degrees, turns all that hangs from it (poses); color, fur (length in meters), roughness, metallic: go on to the joints that hang from it until another is given; fade: how softly its color takes over, 0 a sharp edge (a sleeve) to 1; glow; round 1 to 0 (box); join soft or hard; limb: thickness of a straight part from the joint before (rods, robots); limb_color; blend: how widely it flows into a joint it branches from, default 1. |
+| `location` | number[3] |  | [x, y, z] of the origin in meters, relative to the parent if there is one. |
+| `marks` | object[] |  | Areas of other color or fur, painted in order: {"on": joint, "at": [x, y, z] or a path of points, "size", "turn", "soft": edge 0 to 1, "color", "fur"}. All within that ellipsoid of the skin takes it. Off the middle it is on both sides (mirror false: not). |
+| `mottle` | number |  | Uneven color, 0 to 1. Default 0. |
+| `name` | string |  | Object name. Default "Body". |
+| `rotation` | number[3] |  | [x, y, z] Euler degrees. |
+| `scale` | number[3] |  | [x, y, z] factors. |
+| `seed` | integer |  |  |
+| `triangles` | integer |  | At most so many in the skin, for games. |
+| `webs` | object[] |  | Thin skin stretched between joints, a fan from the first: wings, fins, webbed feet: {"joints": ["Wrist.L", "Finger 1.L", "Finger 2.L", "Hips"], "thick": meters, "color"}; the other side is made too. |
+
+## try_values
+
+Choose by eye instead of guessing numbers: one picture of up to nine numbered small versions of the scene with other values, for proportions, a face, a pose, colors, light, a camera. Number 1 is the scene as it is. The scene stays as it is until you pick.
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `change` | object |  | apply_scene's arguments with formulas of those names: {"objects": {"Fox": {"make": {"body": {"Ear.L": {"size": ["=ear", 0.02, "=ear*1.6"]}}}}}, "environment": {"exposure": "=e"}}. Not needed when they are 'vars'. |
+| `count` | integer (2 to 9) |  | Versions in the picture. Default 9. |
+| `expected_revision` | integer (at least 0) |  |  |
+| `narrow` | boolean |  | With pick: then show the same values again, closer around the picked ones. |
+| `pick` | integer (1 to 9) |  | Apply this number of the last picture (1: leave the scene as it is). |
+| `vary` | object |  | The values to try, by a name of your own: {"ear": {"from": 0.05, "to": 0.12}, "coat": ["#a4501c", "#8a3a10"]}. from and to can be numbers, colors or [x, y, z]. A name in apply_scene's 'vars' changes that. One to three at once are easiest to judge. |
+| `view` | object |  | capture_view's arguments: {"view": "front", "focus": ["Fox eyes"]}. Default: the scene's camera, or perspective. |
 
 ## add_modifier
 
@@ -1435,7 +1475,7 @@ Read-only: it does not change the scene.
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `tools` | string[] |  | Tool names, e.g. ["edit_faces", "set_keyframe"]. apply_scene's 'make', 'modifiers' and 'keys' take these tools' arguments too. |
-| `topics` | `ready_made`, `modeling`, `materials`, `glass_and_glow`, `volumes`, `images`, `light_and_camera`, `animation`, `characters`, `clips`, `shape_keys`, `layout`, `checking`, `structure`, `saving`, `final_images`, `large_scenes`, `several_agents`[] |  | Guides: how to go about it, and with which tools. |
+| `topics` | `ready_made`, `modeling`, `materials`, `glass_and_glow`, `volumes`, `images`, `light_and_camera`, `animation`, `bodies`, `characters`, `clips`, `shape_keys`, `layout`, `checking`, `structure`, `saving`, `final_images`, `large_scenes`, `several_agents`[] |  | Guides: how to go about it, and with which tools. |
 
 ## undo
 

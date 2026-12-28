@@ -308,3 +308,6 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     half of it before, and mirrors a soft light at full strength, on the processor and on the graphics card *(done)*
 90. **Lamps that shine in the evening**: table and floor lamps have a warm glowing shade and light the wall and table beside them, the
     evening sun is calmer so that it no longer colors the whole room, and the tiles of a counter are truly glazed *(done)*
+91. **Bodies from joints, and choosing by eye**: `create_body` makes any animal, person, creature or robot from the joints of a stick
+    figure as one closed skin with colors, fur, eyes, wings and bones; `try_values` shows up to nine numbered versions of a scene in
+    one picture. Patches of a texture no longer cover themselves when a model folds over itself, as legs do in front of a belly *(done)*

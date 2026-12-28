@@ -16,6 +16,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include "args.hpp"
+#include "body_commands.hpp"
 #include "layout.hpp"
 #include "recipes.hpp"
 #include "relations.hpp"
@@ -47,7 +48,7 @@ const std::vector<Maker>& makers() {
         {"loft", "create_loft", "sections", true, nullptr},       {"terrain", "create_terrain", "size", true, 100.0},
         {"text", "create_text", "text", true, nullptr},           {"furniture", "create_furniture", "kind", false, nullptr},
         {"tree", "create_tree", "style", false, "round"},         {"rock", "create_rock", "size", false, 1.0},
-        {"backdrop", "create_backdrop", "width", false, 4.0},
+        {"backdrop", "create_backdrop", "width", false, 4.0},     {"body", "create_body", "joints", false, nullptr},
     };
     return list;
 }
@@ -564,6 +565,15 @@ void tidy(json& entry) {
     if (entry.contains("at") && entry["at"].is_object() && entry["at"].contains("edge")) entry["at"] = json(entry["at"]["edge"]);
 }
 
+// How a thing is made with some of it otherwise: field by field, and a figure joint by joint.
+void change_make(json& kept, const json& given) {
+    for (const auto& [key, value] : given.items()) {
+        if (value.is_null()) kept.erase(key);
+        else if ((key == "body" || key == "fur") && value.is_object() && kept.contains(key)) merge_figure(kept[key], value);
+        else kept[key] = value;
+    }
+}
+
 // ---- Correcting a description that was not applied ----
 
 // The fields of `given` take the place of those in `kept`; null takes one out, or stays null if there was none.
@@ -649,6 +659,11 @@ void correct_entry(json& kept, json given) {
         if (std::string(part) == "make") {
             const std::string kind = made_by(to);
             if (!kind.empty() && !to[kind].is_null() && kind != made_by(from) && !made_by(from).empty()) continue;  // made another way: nothing of the old one holds
+        }
+        for (const char* figure : {"body", "fur"}) {
+            if (!to.contains(figure) || !to[figure].is_object() || !from.contains(figure)) continue;
+            merge_figure(from[figure], to[figure]);
+            to.erase(figure);
         }
         correct_fields(from, to);
         given.erase(part);
@@ -1160,10 +1175,7 @@ private:
             }
             tool = o.recipe->tool;
             arguments = json::parse(o.recipe->arguments);
-            for (const auto& [key, value] : make.items()) {
-                if (value.is_null()) arguments.erase(key);
-                else arguments[key] = value;
-            }
+            change_make(arguments, make);
         }
         if (edits != nullptr) {
             for (const json& edit : *edits) {
@@ -1205,10 +1217,7 @@ private:
         }
         if (entry.contains("make") && entry["make"].is_object() && maker_in(entry["make"]) == nullptr && now.contains("make")) {
             json whole = now["make"];
-            for (const auto& [key, value] : entry["make"].items()) {
-                if (value.is_null()) whole.erase(key);
-                else whole[key] = value;
-            }
+            change_make(whole, entry["make"]);
             if (whole == now["make"]) entry.erase("make");
         } else if (!replace_ && entry.contains("make") && entry["make"].is_object() && now.contains("make")) {
             // Its own kind named again: the arguments not given stay. Another shape or piece of furniture is made anew.
@@ -1216,7 +1225,7 @@ private:
             const bool named = said != nullptr && (std::string(said->key) == "shape" || std::string(said->key) == "furniture");
             if (said != nullptr && said == had && (!named || entry["make"][said->key] == now["make"][said->key])) {
                 json whole = now["make"];
-                whole.update(entry["make"]);
+                change_make(whole, entry["make"]);
                 entry["make"] = std::move(whole);
             }
             std::erase_if(entry["make"].get_ref<json::object_t&>(), [](const auto& item) { return item.second.is_null(); });

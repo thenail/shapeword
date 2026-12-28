@@ -1933,6 +1933,7 @@ void Renderer::draw_casters(const Scene& scene, const glm::mat4& view_proj, bool
         const std::shared_ptr<const Mesh>& mesh = object.shown_mesh();
         if (!object.visible || !mesh || mesh->indices.empty() || object.material.transmission > 0.5f) continue;
         if (for_lamps && object.material.emits()) continue;
+        if (object.recipe_part == "fur") continue;  // the skin under it casts; each strand on the next one would only darken the coat
         if (object.material.volume_only()) {  // as a see-through surface: a shadow where it hides half or more
             float density = 0.0f;
             if (volume_opacity(scene, object, density) < 0.5f) continue;

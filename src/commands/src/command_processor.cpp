@@ -158,6 +158,7 @@ CommandProcessor::CommandProcessor() {
     detail::register_scene_commands(*this);
     detail::register_modeling_commands(*this);
     detail::register_generator_commands(*this);
+    detail::register_body_commands(*this);
     detail::register_modifier_commands(*this);
     detail::register_lighting_commands(*this);
     detail::register_animation_commands(*this);

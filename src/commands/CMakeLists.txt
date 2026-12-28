@@ -5,6 +5,7 @@ add_library(shapeword_commands
     src/file_commands.cpp
     src/formula.cpp
     src/frames.cpp
+    src/body_commands.cpp
     src/generator_commands.cpp
     src/layout_commands.cpp
     src/render_commands.cpp
