@@ -179,6 +179,14 @@ void test_in_a_scene() {
 void test_settings() {
     test::context = "settings";
     CommandProcessor p;
+    // A lit shade glows warm in the usual cloth and in the color of a cloth that is given; tiles are glazed.
+    run(p, "create_furniture", {{"kind", "table_lamp"}, {"name", "Linen"}});
+    run(p, "create_furniture", {{"kind", "table_lamp"}, {"name", "Blue"}, {"accent_color", "#3060c0"}});
+    run(p, "create_furniture", {{"kind", "counter"}, {"name", "Tiled"}, {"splashback", 0.5}});
+    const glm::vec3 linen = p.scene().find_by_name("Linen shade")->material.emission, blue = p.scene().find_by_name("Blue shade")->material.emission;
+    CHECK(linen.r > 1.5f * linen.g && linen.g > 1.5f * linen.b && blue.b > 1.5f * blue.r);
+    CHECK(p.scene().find_by_name("Tiled tiles")->material.roughness < 0.1f);
+    run(p, "delete_objects", {{"names", {"Linen", "Blue", "Tiled"}}});
     // Made again with fewer cushions, and with none.
     const auto count = [&] {
         return std::count_if(p.scene().objects().begin(), p.scene().objects().end(), [](const Object& o) { return o.name.rfind("Sofa cushion ", 0) == 0; });

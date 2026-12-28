@@ -157,6 +157,48 @@ void test_manners() {
     CHECK(look_lights(q.scene(), "Look").empty());
 }
 
+// The color in the middle of a small picture, linear, from `eye` to `at`.
+glm::vec3 seen_at(Scene scene, const glm::vec3& eye, const glm::vec3& at) {
+    CommandProcessor p;
+    p.scene() = std::move(scene);
+    run(p, "create_camera", {{"name", "Probe"}, {"location", {eye.x, eye.y, eye.z}}, {"look_at", {at.x, at.y, at.z}}, {"lens", 400}, {"active", true}});
+    render::RenderSettings s;
+    s.width = 24;
+    s.height = 24;
+    s.samples = 96;
+    const render::RenderResult r = render::render(p.scene(), s);
+    glm::vec3 sum(0.0f);
+    for (int y = 8; y < 16; ++y) {
+        for (int x = 8; x < 16; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                const float v = r.rgb[static_cast<std::size_t>((y * r.width + x) * 3 + c)] / 255.0f;
+                sum[c] += (v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f)) / 64.0f;
+            }
+        }
+    }
+    return sum;
+}
+
+// In the evening a lamp as it is made shines: its shade is warm and bright without burning out, and the wall beside it
+// is clearly lit by it, while the rest of the room is not drowned in the color of the sun.
+void test_evening_lamps() {
+    test::context = "lamps in the evening";
+    CommandProcessor p;
+    json objects = room(true, true, false);
+    objects["Lamp"] = {{"make", {{"furniture", "floor_lamp"}}}, {"location", {1.8, 1.6}}, {"on", "Floor"}};
+    run(p, "apply_scene", {{"objects", objects}, {"environment", {{"look", "evening"}, {"bloom", 0}}}, {"capture", false}});
+    const glm::vec3 eye(0.5f, -4.0f, 1.5f), shade = p.scene().world_bounds(*p.scene().find_by_name("Lamp shade")).center();
+    const glm::vec3 near_lamp(1.8f, 2.0f, 2.1f), away(-0.6f, 2.0f, 2.3f);
+    const glm::vec3 cover = seen_at(p.scene(), eye, shade), lit = seen_at(p.scene(), eye, near_lamp), far_wall = seen_at(p.scene(), eye, away);
+    run(p, "set_light", {{"name", "Lamp light"}, {"power", 0}});
+    const glm::vec3 unlit = seen_at(p.scene(), eye, near_lamp);
+    const auto show = [](const char* name, const glm::vec3& c) { std::printf("  %s: %.3f %.3f %.3f\n", name, c.r, c.g, c.b); };
+    show("shade", cover), show("wall by the lamp", lit), show("the same without its light", unlit), show("wall far away", far_wall);
+    CHECK(cover.r > lit.r && cover.r < 0.97f && cover.r > 1.25f * cover.b);
+    CHECK(lit.r > 1.6f * unlit.r && lit.r > 1.6f * lit.b);
+    CHECK(far_wall.r < 1.15f * far_wall.b);
+}
+
 // A jar with a lid on a backdrop, `size` times 10 cm wide, seen from the front.
 // What makes a room look like a stage set is said with the look, and gone when it is put right.
 void test_room_faults() {
@@ -527,6 +569,7 @@ void run_room_light_tests() {
     test_metering();
     test_rooms();
     test_manners();
+    test_evening_lamps();
     test_room_faults();
 }
 
