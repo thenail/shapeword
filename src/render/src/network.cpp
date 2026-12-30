@@ -249,6 +249,9 @@ void in_bands(int rows, int band, int threads, const std::function<void(int, int
     const auto run = [&] {
         for (int b = next++; b < bands; b = next++) work(b * band, std::min(rows, (b + 1) * band));
     };
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    threads = 1;  // a page without threads has just the one: starting a std::thread there throws
+#endif
     std::vector<std::thread> others;
     for (int t = 1; t < std::min(threads, bands); ++t) others.emplace_back(run);
     run();

@@ -24,14 +24,14 @@ def instructions() -> str:
     """The desktop program's instructions to the AI, without what only the desktop program has."""
     source = (ROOT / "app" / "mcp_tools.cpp").read_text(encoding="utf-8")
     text = re.search(r'kInstructions =\s*R"\((.*?)\)";', source, re.S).group(1)
-    viewer = re.compile(r" The user can watch what you build by .*? want to see it\. They can click things there: .*? what they mean\.")
+    viewer = re.compile(r" The user can watch what you build by .*? want to see it\. When they say .*? what they clicked\.")
     if not viewer.search(text):
         sys.exit("make_plugin.py: the sentences about the viewer in app/mcp_tools.cpp have changed; look at instructions() here")
     text = viewer.sub("", text)
     text += (
-        "\n\nPortable build: render_image runs on one processor core, so start with width 800 and 32 samples."
-        " Animations: GIF or PNG frames, no .mp4. Files stay in the user's working folder:"
-        " give relative paths, and say where results are ('written')."
+        "\n\nPortable: render_image uses one core; start at width 800, 32 samples."
+        " GIF or PNG frames, no .mp4. Files stay in one folder:"
+        " use relative paths; say where results are ('written')."
     )
     if len(text) > 4096:
         sys.exit(f"make_plugin.py: the instructions are {len(text)} characters, and Claude Code cuts them off after 4096")
