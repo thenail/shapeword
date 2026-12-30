@@ -62,7 +62,7 @@ you can run yourself.*
   things where they belong. Ready-made trees, rocks and furniture arrive finished.
 - **Nothing is lost.** Modifiers stay adjustable. Undo goes back 200 steps. Several agents can work
   on one scene without overwriting each other.
-- **The tools describe themselves.** The AI starts with a short list of the 85 tools and asks `tool_help`
+- **The tools describe themselves.** The AI starts with a short list of the 87 tools and asks `tool_help`
   for the arguments of those it needs. [docs/TOOLS.md](docs/TOOLS.md) is generated from the same descriptions.
 
 ## Who it is for
@@ -141,7 +141,7 @@ most. Both export glTF, so a scene can start in Shapeword and be finished in Ble
 
 | | Shapeword | Blender |
 |---|---|---|
-| **Made for** | An AI, through 85 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
+| **Made for** | An AI, through 87 MCP tools with built-in checks and warnings | People, through a full editor; an AI can drive it through Python |
 | **Size** | One 6.6 MB executable | About 900 MB installed |
 | **Platforms** | Windows x64, Linux x64, macOS (Apple silicon) | Windows, macOS, Linux |
 | **License** | MIT | GPL |
@@ -220,10 +220,12 @@ meshoptimizer, Draco, volk (Vulkan, loaded at run time) and stb.
 
 ## Recent releases
 
-- **1.37**: cleaner final pictures without blotches; trees and bushes with real branches and leaves, and houseplants;
-  one setting that lights a room (`look`: interior or evening), with a dusk sky and bloom; a second look at the picture
-  before the final one; and from a 3D print file to product pictures (`present_model`), with printed finishes and the
-  colors of your slicer.
+- **1.37**: one setting that lights a room or a product (`look`: interior, evening or product), with rooms composed
+  like a photograph and lamps that shine in the evening; a second look at the picture before the final one; clean pictures
+  from few samples; `create_body`, any animal, person, creature or robot from the joints of a stick figure; `try_values`,
+  nine versions of a scene in one picture to choose by eye; parts, repeats and formulas in `apply_scene`; furniture in
+  three styles and bookcases filled with books; trees, bushes and houseplants with real leaves; and from a 3D print file
+  to product pictures (`present_model`), with printed finishes and the colors of your slicer.
 - **1.36.2**: Claude Code reads all of Shapeword's instructions; it used to cut off the end. Solid wood whose grain
   follows each part, smooth plaster, bushes with leaves and grass with blades; the watch window goes closer to what is
   being built; and installing takes one line.

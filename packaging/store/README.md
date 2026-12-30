@@ -152,7 +152,7 @@ the window shows on screen for a few seconds).
 
 > Shapeword is a 3D engine made for AI assistants. Describe a scene to Claude, or any app that speaks the Model Context Protocol (MCP), and the AI builds it in Shapeword while you watch: modeling, materials, lights, layout, animation and a photographic final render.
 >
-> The AI works through 85 tools, each describing itself to the model. It describes a whole scene in one call, and things that stand on each other follow when one of them changes. It makes shapes from primitives, extrusions, lathes, tubes and 3D text, edits faces, sculpts, cuts holes with booleans, and keeps modifiers such as bevel, array, mirror and subdivision adjustable. It paints with 36 material presets, node materials, procedural wood, bricks and marble, image textures, glass, glow and smoke. It places things on surfaces, drops them to fall and settle, scatters trees and rocks over terrain, drapes cloth, rigs and animates characters, and renders the result with a denoised path tracer, on the processor or the graphics card, to PNG, GIF or MP4 video.
+> The AI works through 87 tools, each describing itself to the model. It describes a whole scene in one call, and things that stand on each other follow when one of them changes. It makes shapes from primitives, extrusions, lathes, tubes and 3D text, edits faces, sculpts, cuts holes with booleans, and keeps modifiers such as bevel, array, mirror and subdivision adjustable. It paints with 36 material presets, node materials, procedural wood, bricks and marble, image textures, glass, glow and smoke. It places things on surfaces, drops them to fall and settle, scatters trees and rocks over terrain, drapes cloth, rigs and animates characters, and renders the result with a denoised path tracer, on the processor or the graphics card, to PNG, GIF or MP4 video.
 >
 > Shapeword checks the AI's work as it goes: it warns about objects floating above the floor, buried in each other or about to tip over, lamps inside their shades and cameras behind walls, and names the fix.
 >
@@ -166,20 +166,22 @@ the window shows on screen for a few seconds).
 
 **What's new in this version**
 
-> Your AI now receives all of Shapeword's instructions in Claude Code; the end used to be cut off. Wooden furniture has a grain that follows each part, plaster and snow no longer show a repeating pattern, bushes have real leaves and grass has blades. The window goes closer to what your AI is building, also beside a large garden.
+> Rooms and products are lit in one setting, with lamps that shine in the evening, and your AI takes a second look before the final picture and corrects what it finds. It can make any animal, person, creature or robot from the joints of a stick figure, show nine versions of a scene in one picture to choose from, and furnish rooms with furniture in three styles. Pictures are cleaner from fewer samples, trees and bushes have real leaves, and a 3D print file (3MF or STL) becomes product pictures with printed finishes and your filament colors.
 
 **Features**
 
-> An AI builds 3D scenes through 85 MCP tools, with checks that name its mistakes
+> An AI builds 3D scenes through 87 MCP tools, with checks that name its mistakes
 > Watch the scene take shape live in its own window
 > Primitives, extrusions, lathes, tubes, 3D text, face editing and booleans
 > 15 modifiers that stay adjustable, and undo of 200 steps
 > 36 material presets, procedural patterns, image textures, glass, glow, smoke and fog
 > Layout help: place on surfaces, drop and settle, scatter, align and distribute
+> Animals, people, creatures and robots from the joints of a stick figure, with fur and bones
 > Bones, IK, animation clips, shape keys and cloth
 > Denoised path-traced renders to PNG, GIF and MP4 video
 > A render queue: large pictures and animations wait until nobody uses the PC
 > glTF export; glTF, FBX, OBJ, STL and PLY import
+> Product pictures of a 3D print file (3MF or STL), with printed finishes and your filament colors
 > One command sets up Claude Desktop and Claude Code
 > No account, no API key, nothing leaves your PC
 
