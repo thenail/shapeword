@@ -475,12 +475,16 @@ void CommandProcessor::add_scene_warnings(CommandResult& result) {
     }
     std::set<std::string> found;
     std::size_t known = 0, more = 0;
+    std::string known_names;  // the first few of those told before, so that the AI knows which
     std::vector<std::pair<const ops::SceneIssue*, std::string>> unknown;  // with what told_ knows them by
     const auto tell = [&](const ops::SceneIssue& issue, std::string key) {
         for (const ObjectId id : issue.objects) key += " " + std::to_string(id);
         if (!found.insert(key).second) return;
         if (told_.count(key) != 0) {
-            ++known;
+            if (++known <= 3) {
+                const Object* first = issue.objects.empty() ? nullptr : scene_.find(issue.objects.front());
+                known_names += (known == 1 ? "" : ", ") + issue.kind + (first != nullptr ? " '" + first->name + "'" : std::string());
+            }
         } else {
             unknown.emplace_back(&issue, std::move(key));
         }
@@ -509,7 +513,10 @@ void CommandProcessor::add_scene_warnings(CommandResult& result) {
         if (key.rfind(blocked, 0) == 0) return !here.empty() && key.rfind(here, 0) == 0;
         return check.issues.size() < detail::kCheckedIssues;
     });
-    if (known > 0) result.data["known_problems"] = std::to_string(known) + " named before " + (known == 1 ? "is" : "are") + " still there: check_scene lists all";
+    if (known > 0) {
+        result.data["known_problems"] = std::to_string(known) + " named before " + (known == 1 ? "is" : "are") + " still there (" + known_names +
+                                        (known > 3 ? ", ..." : "") + "): check_scene lists all";
+    }
     if (more > 0) fresh.push_back("and " + std::to_string(more) + " more: check_scene lists them");
     if (fresh.empty()) return;
     json& list = result.data["warnings"];

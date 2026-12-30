@@ -473,7 +473,8 @@ void test_told_once() {
     CommandResult r = run(p, "capture_view", view);
     CHECK(said(r, "'Lost' is completely inside") && !r.data.contains("known_problems"));
     r = run(p, "capture_view", view);
-    CHECK(!r.data.contains("warnings") && contains(r.data.value("known_problems", ""), "1 named before is still there"));
+    CHECK(!r.data.contains("warnings") && contains(r.data.value("known_problems", ""), "1 named before is still there") &&
+          contains(r.data.value("known_problems", ""), "'Lost'"));
     CHECK(run(p, "check_scene", json::object()).data["count"] == 1);  // still the whole list
     // A new one beside it is told, also with apply_scene's picture.
     r = run(p, "apply_scene", {{"objects", {{"Hidden", {{"make", {{"shape", "cube"}, {"size", 0.1}}}, {"location", {0.5, 0.5, 1.5}}}}}}});

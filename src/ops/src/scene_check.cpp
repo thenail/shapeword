@@ -1197,7 +1197,8 @@ std::optional<SceneIssue> check_view(const Scene& scene, const Object& camera, f
     std::unordered_map<ObjectId, Crowd> crowds;  // per group
     for (const auto& [id, entry] : seen) {
         const Object* copy = scene.find(id);
-        if (copy == nullptr || copy->parent == 0 || !(entry.second < 0.4f * scene_distance)) continue;
+        // Only scattered copies: the parts of an imported model or of a thing in a group are what is shown.
+        if (copy == nullptr || copy->parent == 0 || copy->scattered_from == 0 || !(entry.second < 0.4f * scene_distance)) continue;
         const Object* group = scene.find(copy->parent);
         if (group == nullptr || group->type != ObjectType::Mesh || group->mesh) continue;  // a group: no shape of its own
         Crowd& crowd = crowds[group->id];

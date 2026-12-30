@@ -269,6 +269,16 @@ void test_present(const std::filesystem::path& dir) {
     CHECK(!single.execute("present_model", {{"pictures", {"exploded"}}, {"preview", false}}).ok);
     const CommandResult plain = run(single, "present_model", {{"preview", false}});
     CHECK(plain.data["filament"] == "none" && plain.data["cameras"].size() == 3);
+
+    // A camera close to the model's parts sees the product, no crowd of copies to delete.
+    CommandProcessor cup;
+    run(cup, "create_primitive", {{"shape", "box"}, {"name", "Base"}, {"dimensions", {0.09, 0.095, 0.012}}, {"location", {0, 0, 0.006}}});
+    run(cup, "create_primitive", {{"shape", "cylinder"}, {"name", "Cup"}, {"radius", 0.038}, {"depth", 0.09}, {"location", {0, 0, 0.057}}});
+    run(cup, "present_model", {{"preview", false}});
+    run(cup, "set_transform", {{"name", "Close-up camera"}, {"location", {0.1, -0.17, 0.075}}});
+    run(cup, "apply_scene", {{"objects", {{"Close-up camera", {{"look_at", {0, 0, 0.05}}}}}}, {"capture", false}});
+    const CommandResult close = run(cup, "render_image", {{"camera", "Close-up camera"}, {"width", 64}, {"height", 48}, {"samples", 1}, {"path", (dir / "close.png").string()}, {"overwrite", true}});
+    CHECK(close.data.dump().find("among the copies") == std::string::npos);
 }
 
 }  // namespace

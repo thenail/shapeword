@@ -20,7 +20,12 @@ void run(const char* name, void (*tests)()) {
     ran = true;
     std::printf("%s\n", name);
     std::fflush(stdout);
-    tests();
+    try {
+        tests();
+    } catch (const std::exception& e) {  // say what was thrown, and where: a browser only says that something was
+        std::fprintf(stderr, "[%s] threw: %s\n", test::context, e.what());
+        ++test::failures;
+    }
 }
 }  // namespace
 
