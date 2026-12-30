@@ -53,7 +53,9 @@ void for_rows(const DenoiseInput& in, const Row& row) {
         for (int y = next++; y < in.height; y = next++) row(y);
     };
     std::vector<std::thread> pool;
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)  // a page without threads has just the one: starting one throws
     for (int i = 1; i < std::min(in.threads, in.height); ++i) pool.emplace_back(work);
+#endif
     work();
     for (std::thread& t : pool) t.join();
 }
