@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://shapeword.app",
-  "version": "1.36.2",
+  "version": "1.37.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/thenail/shapeword/releases/download/v1.36.2/shapeword-mcp-1.36.2.mcpb",
-      "fileSha256": "df04422b374059a27c139ef34a6c4b374b45a5fd913748948c06af37a3f120cd",
+      "identifier": "https://github.com/thenail/shapeword/releases/download/v1.37.0/shapeword-mcp-1.37.0.mcpb",
+      "fileSha256": "e8c6d7e6419cdfc819b965d66e172cb02cb6f0ced110dba47e33cf3cf9485bbb",
       "transport": {
         "type": "stdio"
       }
