@@ -41,6 +41,15 @@ jobs:
           CTEST_PARALLEL_LEVEL: 3
         run: ./build.ps1 -Preset ${{ matrix.preset }} -Test
 
+      # What no longer looks as in tests/reference, with the differences beside it.
+      - name: Upload the pictures that changed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reference-failures-windows-${{ matrix.preset }}
+          path: build/reference-failures
+          if-no-files-found: ignore
+
       # Open Image Denoise is optional and not part of Shapeword: fetched here, checked, and used by one test,
       # then asked for where it is not, which must still render.
       - name: Test with Open Image Denoise
@@ -120,6 +129,15 @@ jobs:
           cmake --build --preset ${{ matrix.preset }} -- -k 0
           ctest --preset ${{ matrix.preset }} -j 3
 
+      # What no longer looks as in tests/reference, with the differences beside it.
+      - name: Upload the pictures that changed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reference-failures-${{ matrix.preset }}
+          path: build/reference-failures
+          if-no-files-found: ignore
+
       # Open Image Denoise is optional and not part of Shapeword: fetched here, checked, and used by one test,
       # then asked for where it is not, which must still render.
       - name: Test with Open Image Denoise
@@ -180,6 +198,15 @@ jobs:
           cmake --preset ${{ matrix.preset }}
           cmake --build --preset ${{ matrix.preset }} -- -k 0
           ctest --preset ${{ matrix.preset }} -j 3
+
+      # What no longer looks as in tests/reference, with the differences beside it.
+      - name: Upload the pictures that changed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reference-failures-${{ matrix.preset }}
+          path: build/reference-failures
+          if-no-files-found: ignore
 
       # Open Image Denoise is optional and not part of Shapeword: fetched here, checked, and used by one test,
       # then asked for where it is not, which must still render.
@@ -272,6 +299,15 @@ jobs:
           cmake --preset wasm
           cmake --build --preset wasm -- -k 0
           ctest --preset wasm -j 3
+
+      # What no longer looks as in tests/reference, with the differences beside it.
+      - name: Upload the pictures that changed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reference-failures-wasm
+          path: build/reference-failures
+          if-no-files-found: ignore
 
       # The core the demo page uses where it may have threads, tested, and put into the page.
       - name: Build and test with threads

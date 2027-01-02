@@ -1,0 +1,12 @@
+{
+ "description": "Grass and fur: thousands of thin strands.",
+ "steps": [
+  {"tool": "set_environment", "arguments": {"sky": "studio", "ambient": 0.5, "sun_strength": 2.5, "sun_direction": [-0.9, -0.4, 0.5]}},
+  {"tool": "create_primitive", "arguments": {"shape": "plane", "name": "Lawn", "location": [0, 0, 0], "size": 1.8, "color": "#4a5a30", "roughness": 1}},
+  {"tool": "grow_hair", "arguments": {"target": "Lawn", "style": "grass", "length": 0.22, "density": 110, "thickness": 0.025, "max_strands": 4000, "seed": 3}},
+  {"tool": "create_primitive", "arguments": {"shape": "uv_sphere", "name": "Ball", "location": [0, 0, 0.55], "radius": 0.5, "color": "#6a4a30", "roughness": 0.9, "segments": 32, "rings": 16}},
+  {"tool": "grow_hair", "arguments": {"target": "Ball", "style": "fur", "length": 0.16, "density": 95, "thickness": 0.02, "max_strands": 4000, "curl": 0.3, "seed": 4}},
+  {"tool": "create_camera", "arguments": {"name": "Camera", "location": [0, -2.6, 1.2], "look_at": [0, 0, 0.4], "lens": 35, "active": true}},
+  {"tool": "save_scene", "arguments": {"path": "hair.shapeword", "overwrite": true}}
+ ]
+}

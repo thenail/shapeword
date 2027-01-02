@@ -1,0 +1,25 @@
+{
+ "description": "Every built-in pattern, with relief.",
+ "steps": [
+  {"tool": "set_environment", "arguments": {"sky": "studio", "ambient": 0.5, "sun_strength": 2.5, "sun_direction": [-0.8, -0.6, 0.7]}},
+  {"tool": "create_primitive", "arguments": {"shape": "plane", "name": "Ground", "location": [0, 0, 0], "size": 14, "color": "#9a9a94", "roughness": 0.9}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Checker", "location": [-1.95, 0, 1.95], "dimensions": [1.15, 0.5, 1.15], "bevel": 0.06, "roughness": 0.5}},
+  {"tool": "set_material", "arguments": {"names": ["Checker"], "pattern": "checker", "color": "#d0d0c0", "pattern_color": "#404850", "pattern_scale": 0.4, "bump": 0.004}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Stripes", "location": [-0.6499999999999999, 0, 1.95], "dimensions": [1.15, 0.5, 1.15], "bevel": 0.06, "roughness": 0.5}},
+  {"tool": "set_material", "arguments": {"names": ["Stripes"], "pattern": "stripes", "color": "#c05038", "pattern_color": "#e8dcc0", "pattern_scale": 0.3, "bump": 0.004}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Bricks", "location": [0.6500000000000001, 0, 1.95], "dimensions": [1.15, 0.5, 1.15], "bevel": 0.06, "roughness": 0.5}},
+  {"tool": "set_material", "arguments": {"names": ["Bricks"], "pattern": "bricks", "color": "#9a4a36", "pattern_color": "#c8c0b0", "pattern_scale": 0.6, "bump": 0.004}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Tiles", "location": [1.9500000000000004, 0, 1.95], "dimensions": [1.15, 0.5, 1.15], "bevel": 0.06, "roughness": 0.5}},
+  {"tool": "set_material", "arguments": {"names": ["Tiles"], "pattern": "tiles", "color": "#3070b0", "pattern_color": "#e8e8e8", "pattern_scale": 0.4, "bump": 0.004}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Wood", "location": [-1.95, 0, 0.6499999999999999], "dimensions": [1.15, 0.5, 1.15], "bevel": 0.06, "roughness": 0.5}},
+  {"tool": "set_material", "arguments": {"names": ["Wood"], "pattern": "wood", "color": "#a87845", "pattern_color": "#5c3a1e", "pattern_scale": 0.5, "bump": 0.004}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Marble", "location": [-0.6499999999999999, 0, 0.6499999999999999], "dimensions": [1.15, 0.5, 1.15], "bevel": 0.06, "roughness": 0.5}},
+  {"tool": "set_material", "arguments": {"names": ["Marble"], "pattern": "marble", "color": "#ece8e0", "pattern_color": "#707078", "pattern_scale": 0.8, "bump": 0.004}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Noise", "location": [0.6500000000000001, 0, 0.6499999999999999], "dimensions": [1.15, 0.5, 1.15], "bevel": 0.06, "roughness": 0.5}},
+  {"tool": "set_material", "arguments": {"names": ["Noise"], "pattern": "noise", "color": "#80a060", "pattern_color": "#304020", "pattern_scale": 0.5, "bump": 0.004}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Grass", "location": [1.9500000000000004, 0, 0.6499999999999999], "dimensions": [1.15, 0.5, 1.15], "bevel": 0.06, "roughness": 0.5}},
+  {"tool": "set_material", "arguments": {"names": ["Grass"], "pattern": "grass", "color": "#4a7a30", "pattern_color": "#8aa050", "pattern_scale": 0.5, "bump": 0.004}},
+  {"tool": "create_camera", "arguments": {"name": "Camera", "location": [0, -5.6, 1.4], "look_at": [0, 0, 1.25], "lens": 35, "active": true}},
+  {"tool": "save_scene", "arguments": {"path": "patterns.shapeword", "overwrite": true}}
+ ]
+}

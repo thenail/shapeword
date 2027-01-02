@@ -1,0 +1,18 @@
+{
+ "description": "A closed room under the evening look: lamp shades, a mirror, mostly light that bounced, bloom.",
+ "steps": [
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Floor", "location": [0, 0, -0.05], "dimensions": [5, 4, 0.1], "material": "oak"}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Ceiling", "location": [0, 0, 2.65], "dimensions": [5, 4, 0.1], "color": "#eeeeee", "roughness": 0.9}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Back wall", "location": [0, 2.05, 1.3], "dimensions": [5, 0.1, 2.6], "color": "#d8c8b4", "roughness": 0.9}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Left wall", "location": [-2.55, 0, 1.3], "dimensions": [0.1, 4, 2.6], "color": "#d8c8b4", "roughness": 0.9}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Right wall", "location": [2.55, 0, 1.3], "dimensions": [0.1, 4, 2.6], "color": "#9fb0a0", "roughness": 0.9}},
+  {"tool": "create_furniture", "arguments": {"kind": "armchair", "name": "Armchair", "location": [-1.1, 0.9, 0], "rotation": [0, 0, 25], "color": "#7a4a3a"}},
+  {"tool": "create_furniture", "arguments": {"kind": "table", "name": "Table", "dimensions": [0.9, 0.6, 0.6], "location": [0.7, 1.2, 0]}},
+  {"tool": "create_furniture", "arguments": {"kind": "table_lamp", "name": "Lamp", "location": [0.7, 1.2, 0.6]}},
+  {"tool": "create_furniture", "arguments": {"kind": "floor_lamp", "name": "Floor lamp", "location": [-2, 1.5, 0]}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Mirror", "location": [1.5, 1.98, 1.6], "dimensions": [0.7, 0.02, 1], "color": "#f0f0f0", "metallic": 1, "roughness": 0.02}},
+  {"tool": "create_camera", "arguments": {"name": "Camera", "location": [0.2, -1.9, 1.5], "look_at": [0, 1.5, 0.95], "lens": 24, "active": true}},
+  {"tool": "set_environment", "arguments": {"look": "evening"}},
+  {"tool": "save_scene", "arguments": {"path": "room.shapeword", "overwrite": true}}
+ ]
+}
