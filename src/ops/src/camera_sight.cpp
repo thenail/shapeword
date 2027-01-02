@@ -22,6 +22,7 @@ constexpr std::size_t kSides = 24;    // flat sides told apart on one object; on
 constexpr std::size_t kBareMost = 3;
 constexpr std::size_t kLookedFor = 300;  // things no ray met that are looked for one by one
 constexpr int kTries = 24;               // rays at each of them
+constexpr float kLittle = 0.002f;        // of the picture: less, and it is looked at whether other things hide it
 
 bool seen_through(const Object& o) {
     return o.material.transmission > 0.5f || o.material.volume_only() || (o.material.alpha_mode == AlphaMode::Blend && o.material.opacity < 0.5f);
@@ -140,13 +141,59 @@ CameraSight camera_sight(const Scene& scene, const Object& camera, float aspect,
         sight.seen.push_back(count.thing);
     }
     // What the rays passed by may be small: look at spots on it before calling it unseen.
+    // And where little of a thing shows: whether it is small, or something stands before it.
     std::vector<ObjectId> missed;
+    std::unordered_map<ObjectId, std::pair<int, int>> spots;  // those in the picture, and those of them nothing else hides
+    for (const SeenThing& thing : sight.seen) {
+        if (thing.share < kLittle && spots.size() < kLookedFor) spots[thing.object] = {0, 0};
+    }
     for (const Object& o : scene.objects()) {
         const auto thing = things.find(o.id);
         if (thing == things.end() || seen_through(o)) continue;
         const auto count = counts.find(thing->second);
         if (count != counts.end() && count->second.in > 0) continue;
         if (std::find(missed.begin(), missed.end(), thing->second) == missed.end()) missed.push_back(thing->second);
+    }
+    // Where a spot on a thing is in the picture, if it is; and whether the thing is what one sees there.
+    const auto spot_at = [&](const glm::vec3& to, float& across, float& down) {
+        const glm::vec3 local = glm::transpose(basis) * to;
+        if (!(-local.z > camera.camera.clip_start)) return false;
+        across = 0.5f + 0.5f * local.x / (-local.z * tan_half * aspect);
+        down = 0.5f - 0.5f * local.y / (-local.z * tan_half);
+        return across >= 0.0f && across <= 1.0f && down >= 0.0f && down <= 1.0f;
+    };
+    const auto open_to = [&](const glm::vec3& to, ObjectId thing) {
+        const float distance = glm::length(to);
+        const std::optional<SceneHit> hit = geometry.cast(eye, to / distance, distance * 1.001f);
+        return hit && things[hit->object] == thing;
+    };
+    const auto middle_of = [](const Mesh& mesh, std::size_t triangle) {
+        glm::vec3 middle(0.0f);
+        for (std::size_t c = 0; c < 3; ++c) middle += mesh.positions[mesh.indices[3 * triangle + c]] / 3.0f;
+        return middle;
+    };
+    if (!spots.empty()) {
+        for (const Object& o : scene.objects()) {
+            const auto thing = things.find(o.id);
+            if (thing == things.end() || seen_through(o)) continue;
+            const auto tried = spots.find(thing->second);
+            if (tried == spots.end()) continue;
+            const Mesh& mesh = *o.shown_mesh();
+            const glm::mat4 place = scene.world_matrix(o);
+            const std::size_t triangles = mesh.indices.size() / 3;
+            const std::size_t step = std::max<std::size_t>(1, triangles / kTries);
+            for (std::size_t t = 0; t < triangles; t += step) {
+                const glm::vec3 to = glm::vec3(place * glm::vec4(middle_of(mesh, t), 1.0f)) - eye;
+                float across = 0.0f, down = 0.0f;
+                if (!spot_at(to, across, down)) continue;
+                ++tried->second.first;
+                if (open_to(to, thing->second)) ++tried->second.second;
+            }
+        }
+        for (SeenThing& thing : sight.seen) {
+            const auto tried = spots.find(thing.object);
+            if (tried != spots.end() && tried->second.first > 0) thing.open = static_cast<float>(tried->second.second) / static_cast<float>(tried->second.first);
+        }
     }
     for (std::size_t k = 0; k < missed.size(); ++k) {
         bool shows = false;
@@ -160,17 +207,9 @@ CameraSight camera_sight(const Scene& scene, const Object& camera, float aspect,
             const std::size_t triangles = mesh.indices.size() / 3;
             const std::size_t step = std::max<std::size_t>(1, triangles / kTries);
             for (std::size_t t = 0; t < triangles && !shows; t += step) {
-                glm::vec3 middle(0.0f);
-                for (std::size_t c = 0; c < 3; ++c) middle += mesh.positions[mesh.indices[3 * t + c]] / 3.0f;
-                const glm::vec3 to = glm::vec3(place * glm::vec4(middle, 1.0f)) - eye;
-                const glm::vec3 local = glm::transpose(basis) * to;
-                if (!(-local.z > camera.camera.clip_start)) continue;
-                const float across = 0.5f + 0.5f * local.x / (-local.z * tan_half * aspect);
-                const float down = 0.5f - 0.5f * local.y / (-local.z * tan_half);
-                if (across < 0.0f || across > 1.0f || down < 0.0f || down > 1.0f) continue;
-                const float distance = glm::length(to);
-                const std::optional<SceneHit> hit = geometry.cast(eye, to / distance, distance * 1.001f);
-                if (!hit || things[hit->object] != missed[k]) continue;
+                const glm::vec3 to = glm::vec3(place * glm::vec4(middle_of(mesh, t), 1.0f)) - eye;
+                float across = 0.0f, down = 0.0f;
+                if (!spot_at(to, across, down) || !open_to(to, missed[k])) continue;
                 shows = true;
                 box = {across, down, across, down};
             }

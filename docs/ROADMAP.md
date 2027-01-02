@@ -303,7 +303,8 @@ Each phase is one release of new capability; see the [README](../README.md) and 
     hundred variants on dark, colorful, white and metal things and ranking the pictures blind, and then once more for a backdrop that is even from top to bottom *(done)*
 88. **A wood to look into**: tall pines with bare trunks and needles that stay small, rocks with broken faces that lie half in the
     ground, scattered copies that keep out of the camera's way and can be placed where it sees them (`in_view`), and a line in the
-    second look when hardly any of a group can be seen *(done)*
+    second look when hardly any of a group can be seen. It also names single things that hardly show, and leaves small ones in
+    plain view alone *(done)*
 89. **Glaze under lamps**: a very glossy surface that is no metal keeps its own color under soft lights and round lamps, where it lost about
     half of it before, and mirrors a soft light at full strength, on the processor and on the graphics card *(done)*
 90. **Lamps that shine in the evening**: table and floor lamps have a warm glowing shade and light the wall and table beside them, the

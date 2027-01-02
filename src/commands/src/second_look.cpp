@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -129,20 +130,37 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
     const glm::vec3 eye(scene.world_matrix(*camera)[3]);
     // What shows, with scattered copies counted together.
     std::vector<std::pair<const Object*, float>> shown;
-    std::vector<std::string> hidden, plain, cut, covered;
-    std::map<ObjectId, int> copies_seen;  // by group: those that show enough to be noticed
+    std::vector<std::string> hidden, plain, cut, covered, slivers, distant;
+    struct Copies {
+        int noticed = 0;       // show enough to be noticed
+        int met = 0;           // show at all
+        float largest = 0.0f;  // longest side of the one that shows most, in meters
+    };
+    std::map<ObjectId, Copies> copies_seen;  // by group
+    std::set<ObjectId> patterns;  // what copies were made from often stands aside: the copies are what is to be seen
+    for (const Object& o : scene.objects()) {
+        if (o.scatter) patterns.insert(o.scatter->sources.begin(), o.scatter->sources.end());
+    }
     for (const ops::SeenThing& seen : sight.seen) {
         const Object* o = scene.find(seen.object);
         const Object* group = scattered_in(scene, *o);
         const Object* named = group != nullptr ? group : o;
-        if (group != nullptr && seen.share >= 0.0004f) ++copies_seen[group->id];
+        if (group != nullptr) {
+            Copies& copies = copies_seen[group->id];
+            if (seen.share >= 0.0004f) ++copies.noticed;
+            if (++copies.met == 1) {  // the one that shows most: thousands would take long
+                Bounds one;
+                for (const ObjectId part : ops::with_descendants(scene, o->id)) one.expand(scene.world_bounds(*scene.find(part)));
+                copies.largest = std::max({one.size().x, one.size().y, one.size().z});
+            }
+        }
         const auto known = std::find_if(shown.begin(), shown.end(), [&](const auto& s) { return s.first == named; });
         if (known != shown.end()) {
             known->second += seen.share;
             continue;
         }
         shown.emplace_back(named, seen.share);
-        if (group != nullptr) continue;
+        if (group != nullptr || (patterns.count(o->id) != 0 && seen.share < 0.002f)) continue;
         if (seen.share >= 0.002f) {
             if (const std::string shape = plain_shape(scene, *o); !shape.empty()) plain.push_back(quoted(*o) + " (" + shape + ")");
         }
@@ -150,11 +168,18 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
         for (const ObjectId part : ops::with_descendants(scene, o->id)) bounds.expand(scene.world_bounds(*scene.find(part)));
         // Large enough to notice from there, and hardly any of it shows: something stands before it.
         const float from = glm::distance(eye, bounds.center()), large = glm::length(bounds.size());
-        if (seen.share < 0.0006f && from > large && large / from > 0.06f && seen.inside > 0.9f) covered.push_back(o->name);
+        const bool notable = from > large && large / from > 0.06f;
+        if (seen.share < 0.002f && seen.open < 0.1f && notable && seen.inside > 0.9f) covered.push_back(o->name);
+        // A large thing so far off that it is a dot; a mast or a wire is thin from anywhere.
+        const glm::vec3 size = bounds.size();
+        const float longest = std::max({size.x, size.y, size.z}), shortest = std::min({size.x, size.y, size.z});
+        const float between = size.x + size.y + size.z - longest - shortest;
+        if (seen.share < 0.0006f && seen.open >= 0.1f && !notable && from > large && longest >= 1.5f && between >= 0.25f * longest) distant.push_back(o->name);
         const bool across = seen.cut_left && seen.cut_right, down = seen.cut_top && seen.cut_bottom;
-        if (seen.share >= 0.004f && seen.inside < 0.9f && !across && !down && !flat(bounds.size())) {
+        const bool sliver = seen.share < 0.004f && seen.inside < 0.5f && notable;
+        if ((sliver || (seen.share >= 0.004f && seen.inside < 0.9f)) && !across && !down && !flat(bounds.size())) {
             const std::string edge = seen.cut_left ? "left" : seen.cut_right ? "right" : seen.cut_top ? "top" : seen.cut_bottom ? "bottom" : "";
-            if (!edge.empty()) cut.push_back(quoted(*o) + " (" + edge + " edge)");
+            if (!edge.empty()) (sliver ? slivers : cut).push_back(quoted(*o) + " (" + edge + " edge)");
         }
     }
     std::stable_sort(shown.begin(), shown.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
@@ -168,7 +193,7 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
     in_picture.insert(in_picture.end(), small.begin(), small.end());
     for (const ObjectId id : sight.unseen) {
         const Object* o = scene.find(id);
-        if (scattered_in(scene, *o) == nullptr) hidden.push_back(o->name);
+        if (patterns.count(id) == 0 && scattered_in(scene, *o) == nullptr) hidden.push_back(o->name);
     }
 
     json found = json::array();
@@ -195,15 +220,20 @@ CommandResult second_look(const Scene& scene, render::RenderSettings settings) {
     if (!plain.empty()) found.push_back("made of one plain shape: " + joined(plain, kListed));
     if (!cut.empty()) found.push_back("cut off by the frame: " + joined(cut, kListed));
     for (const Object& o : scene.objects()) {
-        if (!o.scatter || !o.visible || o.scatter->placed < 8) continue;
-        const int count = copies_seen.count(o.id) != 0 ? copies_seen.at(o.id) : 0;
+        if (!o.scatter || !o.visible || o.scatter->placed == 0) continue;
+        const Copies copies = copies_seen.count(o.id) != 0 ? copies_seen.at(o.id) : Copies{};
+        const int count = copies.noticed, placed = static_cast<int>(o.scatter->placed);
         const auto known = std::find_if(shown.begin(), shown.end(), [&](const auto& s) { return s.first->id == o.id; });
         const float share = known != shown.end() ? known->second : 0.0f;
-        if (count >= 8 || (count >= 4 && share >= 0.003f)) continue;
-        found.push_back("hardly in the picture: " + (count == 0 ? std::string("none") : std::to_string(count)) + " of the " + std::to_string(o.scatter->placed) + " copies in " + quoted(o) +
-                        " can be seen; if they were asked for, give its 'make' {\"in_view\": 8} or so, and that many are placed where the camera sees them");
+        if (count >= 8 || (count >= 4 && share >= 0.003f) || (placed < 8 && 3 * count >= placed)) continue;
+        // Pebbles and tufts are small each, and in view all the same.
+        if (copies.met > 0 && copies.largest < 0.3f && (share >= 0.01f || copies.met >= 20 || 4 * copies.met >= placed)) continue;
+        found.push_back("hardly in the picture: " + (count == 0 ? std::string("none") : std::to_string(count)) + " of the " + std::to_string(placed) + " copies in " + quoted(o) +
+                        " can be seen; if they were asked for, give its 'make' {\"in_view\": " + std::to_string(std::min(placed, 8)) + "} or so, and that many are placed where the camera sees them");
     }
     if (!covered.empty()) found.push_back("almost hidden behind other things: " + joined(counted(covered), kListed));
+    if (!slivers.empty()) found.push_back("hardly in the picture, only a sliver at its edge: " + joined(slivers, kListed));
+    if (!distant.empty()) found.push_back("too far away to make out: " + joined(counted(distant), kListed) + "; if the request names it, bring it nearer");
     if (!hidden.empty()) found.push_back("not in the picture at all: " + joined(counted(hidden), kListed));
 
     json look = {{"in_picture", joined(in_picture, kNamed)}, {"found", found}};

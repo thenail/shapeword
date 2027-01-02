@@ -21,6 +21,7 @@ struct SeenThing {
     float share = 0.0f;   // of the picture
     PictureBox box;
     float inside = 1.0f;  // how much of what shows of it, in a view half as wide again, lies in the picture
+    float open = 1.0f;    // of spots on it in the picture, how many nothing else hides; looked at only where little shows
     bool cut_left = false, cut_right = false, cut_top = false, cut_bottom = false;  // goes on beyond that edge
 };
 
