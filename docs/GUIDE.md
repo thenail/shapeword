@@ -1195,7 +1195,8 @@ shrunk. While a render runs, the MCP server and its window wait for it.
 With `purpose: "final"` the first call in a scene saves nothing yet. It returns a small picture (up to 900 pixels
 and 25 seconds) for a critical look, with what can be measured in it: which things show and how much of the
 picture each fills, dim or flat light, one color over most of it, bare stretches of floor or wall, things made of
-one plain shape, cut off by the frame or not in the picture at all, a product or a room that is lit by hand although a
+one plain shape, cut off by the frame or not in the picture at all, what hardly shows (hidden behind other things, a sliver at
+the edge, too far away, or few of a group of scattered copies, with how many can be seen), a product or a room that is lit by hand although a
 [look](#light-in-one-setting) would do it, what makes a [room](#light-in-one-setting) look like a stage set, every warning of `check_scene` once more, and
 four questions for whoever knows what was asked for. Write down all that is wrong, correct it, and make the same
 call again with that list as `corrected`: it then renders and saves. It comes once per scene, so not again after a later change, and not for a scene opened from a

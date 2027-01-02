@@ -304,7 +304,6 @@ void test_scattered_in_view() {
     std::printf("  %d of 110 posts stand where they do without a camera\n", static_cast<int>(both));
     CHECK(both >= 100);
     for (const glm::vec3& at : kept) CHECK(glm::distance(glm::vec2(at), glm::vec2(0, -8)) > 1.0f && !(at.y > -8.0f && at.y < -4.5f && std::abs(at.x) < 1.5f));
-    CHECK(places(without.scene(), "Stones") == places(open.scene(), "Stones") || places(open.scene(), "Stones").size() == 60);
     // As many in view as asked for, and more than by chance.
     const int by_chance = plain.data["scattered"]["Stones"]["in_view"], in_view = asked.data["scattered"]["Stones"]["in_view"];
     std::printf("  stones in view: %d by chance, %d with 12 asked for\n", by_chance, in_view);
@@ -323,9 +322,113 @@ void test_scattered_in_view() {
     CHECK(field(blind, false, {{"in_view", 5}}).data.dump().find("no active camera") != std::string::npos);
 }
 
+// A camera changes only the places in its way: none when it is elsewhere or the call says so, and none in a saved scene.
+void test_scatter_and_camera() {
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "shapeword_scatter_camera";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    const auto camera = [](CommandProcessor& p, const json& at, const json& to) {
+        run(p, "create_camera", {{"name", "Cam"}, {"location", at}, {"look_at", to}, {"lens", 28}, {"active", true}});
+    };
+    const auto posts = [](CommandProcessor& p, const json& more) {
+        run(p, "create_primitive", {{"shape", "plane"}, {"name", "Field"}, {"size", 40}});
+        run(p, "create_primitive", box("Post", {0.6, 0.6, 5}, {0, 80, 2.5}));
+        json scatter = {{"source", "Post"}, {"target", "Field"}, {"group", "Posts"}, {"count", 120}, {"seed", 3}, {"min_distance", 1.5}};
+        scatter.update(more);
+        return run(p, "scatter_objects", scatter);
+    };
+    const auto places = [](const Scene& scene) {
+        std::vector<glm::vec3> out;
+        for (const Object& o : scene.objects()) {
+            if (o.scattered_from != 0) out.push_back(o.transform.translation);
+        }
+        return out;
+    };
+    const auto in_the_way = [&](const Scene& scene) {  // within 2 m of the camera and before it
+        int n = 0;
+        for (const glm::vec3& at : places(scene)) n += glm::distance(glm::vec2(at), glm::vec2(0, -8)) < 2.0f && at.y > -8.0f ? 1 : 0;
+        return n;
+    };
+    CommandProcessor none, away, inside, asked;
+    posts(none, json::object());
+    const std::vector<glm::vec3> all = places(none.scene());
+    CHECK(all.size() == 120);
+    CHECK(in_the_way(none.scene()) > 0);  // or the rest proves nothing
+    camera(away, {0, -70, 2}, {0, -100, 2});
+    CHECK(!posts(away, json::object()).data.contains("kept_clear_of_camera"));
+    CHECK(places(away.scene()) == all);
+    camera(inside, {0, -8, 1.6}, {0, 4, 1.2});
+    CHECK(posts(inside, json::object()).data.value("kept_clear_of_camera", 0) > 0);
+    CHECK(in_the_way(inside.scene()) == 0);
+    camera(asked, {0, -8, 1.6}, {0, 4, 1.2});
+    CHECK(!posts(asked, {{"clear_view", false}}).data.contains("kept_clear_of_camera"));
+    CHECK(places(asked.scene()) == all);
+
+    // Copies that stood in the way before there was a camera stay there, also in a file.
+    camera(none, {0, -8, 1.6}, {0, 4, 1.2});
+    none.set_export_directory(folder);
+    run(none, "save_scene", {{"path", "field.shapeword"}});
+    CommandProcessor opened;
+    opened.set_export_directory(folder);
+    run(opened, "open_scene", {{"path", "field.shapeword"}});
+    CHECK(places(opened.scene()) == all);
+    std::filesystem::remove_all(folder);
+}
+
+// What fills almost nothing of the picture is named, unless it is small by nature and clearly in view.
+void test_hardly_shows() {
+    const auto found = [](CommandProcessor& p) {
+        const CommandResult r = run(p, "render_image", {{"purpose", "review"}, {"width", 60}, {"height", 40}, {"samples", 1}});
+        return text_of(r.data["second_look"]["found"]);
+    };
+    const auto says = [](const std::string& text, const char* part) {
+        const bool there = text.find(part) != std::string::npos;
+        if (!there) std::printf("    no \"%s\" in:\n%s", part, text.c_str());
+        return there;
+    };
+    const auto quiet = [](const std::string& text, const char* name) {
+        const bool named = text.find(name) != std::string::npos;
+        if (named) std::printf("    '%s' is named in:\n%s", name, text.c_str());
+        return !named;
+    };
+    CommandProcessor p;
+    add_camera(p);
+    run(p, "create_primitive", box("Sliver", {2, 0.17, 2}, {5.97, 0.085, 0}));  // 3 cm of it at the right edge
+    run(p, "create_primitive", box("Barn", {4, 4, 4}, {-60, 400, 0}));        // large, and a dot from here
+    run(p, "create_primitive", box("Screen", {1.5, 0.1, 1.5}, {-3, 0, 0}));
+    run(p, "create_primitive", box("Chest", {1.4, 1, 1.4}, {-3.43, 2, 0}));   // all but a strip of it behind the screen
+    run(p, "create_primitive", box("Wire", {0.004, 0.004, 4}, {1, 0, 0}));    // thin, and in plain view
+    run(p, "create_primitive", box("Cup", {0.08, 0.08, 0.1}, {2, 0, 0}));     // small, and in plain view
+    const std::string one = found(p);
+    CHECK(says(one, "a sliver at its edge: 'Sliver' (right edge)"));
+    CHECK(says(one, "too far away to make out: Barn"));
+    CHECK(says(one, "almost hidden behind other things: Chest"));
+    CHECK(quiet(one, "Wire"));
+    CHECK(quiet(one, "Cup"));
+
+    const auto field = [](CommandProcessor& q, const json& size, int count, double ground) {
+        run(q, "create_primitive", {{"shape", "plane"}, {"name", "Ground"}, {"size", ground}});
+        run(q, "create_primitive", box("Bit", size, {0, -80, 1}));
+        run(q, "create_camera", {{"name", "Cam"}, {"location", {0, -9, 3}}, {"look_at", {0, 0, 0}}, {"lens", 36}, {"active", true}});
+        run(q, "scatter_objects", {{"source", "Bit"}, {"target", "Ground"}, {"group", "Bits"}, {"count", count}, {"seed", 2}});
+    };
+    CommandProcessor few;  // a handful counts too
+    field(few, {1, 1, 1}, 6, 10);
+    const std::string shown = found(few);
+    CHECK(quiet(shown, "'Bits'"));
+    CHECK(quiet(shown, "at all"));  // what they were made from stands aside
+    run(few, "set_transform", {{"name", "Cam"}, {"location", {0, 30, 1}}, {"rotation", {90, 0, 0}}});
+    CHECK(says(found(few), "none of the 6 copies in 'Bits'"));
+    CommandProcessor pebbles;
+    field(pebbles, {0.04, 0.04, 0.03}, 200, 6);
+    CHECK(quiet(found(pebbles), "'Bits'"));
+}
+
 }  // namespace
 
 void run_second_look_tests() {
+    test_scatter_and_camera();
+    test_hardly_shows();
     test_scattered_in_view();
     test_sight();
     test_light_faults();
