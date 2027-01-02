@@ -1,0 +1,15 @@
+{
+ "description": "A picture with normal, roughness and metallic maps, and a cut-out.",
+ "steps": [
+  {"tool": "set_environment", "arguments": {"sky": "studio", "ambient": 0.5, "sun_strength": 2.5, "sun_direction": [-0.9, -0.5, 0.6]}},
+  {"tool": "create_primitive", "arguments": {"shape": "plane", "name": "Ground", "location": [0, 0, 0], "size": 14, "color": "#9a9a94", "roughness": 0.9}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Crate", "location": [-0.9, 0, 0.7], "dimensions": [1.4, 1.4, 1.4], "rotation": [0, 0, 30]}},
+  {"tool": "set_material", "arguments": {"names": ["Crate"], "image": "color.png", "image_mapping": "tile", "image_scale": 0.7, "normal_map": "normal.png", "normal_strength": 0.8}},
+  {"tool": "create_primitive", "arguments": {"shape": "uv_sphere", "name": "Ball", "location": [1.2, 0, 0.8], "radius": 0.8}},
+  {"tool": "set_material", "arguments": {"names": ["Ball"], "image": "color.png", "image_mapping": "uv", "roughness": 1, "metallic": 1, "roughness_map": "data.png", "metallic_map": "data.png"}},
+  {"tool": "create_primitive", "arguments": {"shape": "box", "name": "Screen", "location": [0.3, -1.3, 0.35], "dimensions": [0.8, 0.03, 0.7]}},
+  {"tool": "set_material", "arguments": {"names": ["Screen"], "image": "holes.png", "image_mapping": "fit", "alpha_mode": "mask", "alpha_cutoff": 0.5}},
+  {"tool": "create_camera", "arguments": {"name": "Camera", "location": [0.1, -5, 1.8], "look_at": [0.1, 0, 0.65], "lens": 35, "active": true}},
+  {"tool": "save_scene", "arguments": {"path": "maps.shapeword", "overwrite": true}}
+ ]
+}

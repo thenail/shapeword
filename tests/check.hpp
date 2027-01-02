@@ -124,6 +124,7 @@ void run_surface_tests();
 void run_denoiser_tests();
 void run_lamp_shade_tests();
 void run_gloss_tests();
+void run_reference_picture_tests();
 void run_body_tests();
 void run_second_look_tests();
 void run_parts_tests();

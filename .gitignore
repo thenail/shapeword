@@ -4,6 +4,7 @@ out/
 .vscode/
 CMakeUserPresets.json
 *.png
+!/tests/reference/**/*.png
 __pycache__/
 !packaging/store/**/*.png
 !packaging/icon/preview.png
